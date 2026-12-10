@@ -1,0 +1,12 @@
+{
+  "name": "topos-workspace",
+  "private": true,
+  "workspaces": [
+    "packages/topos-ui",
+    "apps/topo-code"
+  ],
+  "scripts": {
+    "dev:ui": "npm --workspace @topos/topo-code run dev",
+    "build:ui": "npm --workspace @topos/topo-code run build"
+  }
+}

@@ -1,3 +1,6 @@
+mod mcp;
+mod server;
+
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -55,6 +58,28 @@ enum Commands {
 
     /// Print the canonical JSON Schema for SystemDelta v0.1.
     Schema,
+
+    /// Run a JSON-RPC 2.0 MCP server over stdio for AI coding agents.
+    Mcp {
+        /// Default git repository path.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+
+    /// Run a local HTTP API / UI server for the Topo Code Inspector.
+    Serve {
+        /// Default git repository path.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+
+        /// Port to listen on.
+        #[arg(long, default_value_t = 4780)]
+        port: u16,
+
+        /// Optional static UI dist directory to serve.
+        #[arg(long)]
+        dist: Option<PathBuf>,
+    },
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -199,6 +224,12 @@ fn main() -> Result<()> {
         Commands::Schema => {
             let schema = SystemDelta::json_schema();
             println!("{}", serde_json::to_string_pretty(&schema)?);
+        }
+        Commands::Mcp { repo } => {
+            mcp::run_mcp_server(repo)?;
+        }
+        Commands::Serve { repo, port, dist } => {
+            server::run_http_server(repo, port, dist)?;
         }
     }
 

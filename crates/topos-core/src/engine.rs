@@ -19,7 +19,15 @@ pub fn compute_delta(
 ) -> Result<SystemDelta> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
-    compute_delta_from_files(base_ref, head_label, &changed_files)
+    let mut delta = compute_delta_from_files(base_ref, head_label, &changed_files)?;
+
+    // Enrich with whole-repo parallel index for unchanged_impacted callers
+    let exclude: HashSet<String> = changed_files.iter().map(|f| f.path.clone()).collect();
+    if let Ok(index) = crate::index::RepoIndex::build(repo, &exclude) {
+        index.enrich_delta(&mut delta);
+    }
+
+    Ok(delta)
 }
 
 pub fn compute_delta_from_files(

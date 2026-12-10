@@ -1,17 +1,20 @@
-# topos
+# topos & Topo Code
 
-**System Graph Delta** protocol and engine — an alternative to raw line diffs for both humans and AI agents.
+**System Graph Delta** protocol, Rust core engine, MCP server, and **Topo Code** Inspector UI — an alternative to raw line diffs for both humans and AI agents.
 
-Instead of projecting software changes down to flat `File -> Line` hunks, `topos` models `Δ(SystemBefore, SystemAfter)` as a deterministic **System Graph Delta**: entities with identity across moves/renames, structural AST edit ops with a clean text-diff fallback heuristic, dependency & call-graph edges, impact-ordered clusters, and strict conservation of diff.
+Instead of projecting software changes down to flat `File -> Line` hunks, `topos` models `Δ(SystemBefore, SystemAfter)` as a deterministic **System Graph Delta**: entities with identity across moves/renames, structural AST edit ops with a clean text-diff fallback heuristic, dependency & call-graph edges, repo-wide unchanged caller blast radius, impact-ordered clusters, and strict conservation of diff.
 
-## Workspace Layout
+## Monorepo Layout
 
 - `crates/topos-protocol` — `SystemDelta` v0.1 types, JSON Schema export, and the self-describing Compact Manifest renderer.
-- `crates/topos-core` — Git snapshot reader (staged + unstaged + untracked), declarative Tree-sitter `.scm` query packs (TypeScript & Rust in M1), AST structural differ + 3-part fallback heuristic, entity identity matcher, and graph clusterer.
-- `crates/topos-cli` — CLI (`topos diff`, `topos inspect`, `topos schema`).
+- `crates/topos-core` — Git snapshot reader (staged + unstaged + untracked), declarative Tree-sitter `.scm` query packs (TypeScript & Rust), parallel repo-wide index (`rayon`), AST structural differ + 3-part fallback heuristic, entity identity matcher, and graph clusterer.
+- `crates/topos-cli` — CLI (`topos diff`, `topos inspect`, `topos schema`), JSON-RPC 2.0 MCP server (`topos mcp`), and local HTTP server (`topos serve`).
+- `packages/topos-ui` — Reusable React UI components (`ImpactOutline`, `DiffPane`, `NeighborhoodDrawer`) speaking the `SystemDelta` protocol.
+- `apps/topo-code` — **Topo Code** Inspector app (Vite + React + Tauri v2 desktop shell, also runnable directly in any browser via `topos serve`).
 
 ## Usage
 
+### CLI
 ```bash
 # Compact Manifest of uncommitted changes vs HEAD
 cargo run -p topos-cli -- diff
@@ -26,3 +29,21 @@ cargo run -p topos-cli -- inspect n1
 # Export canonical SystemDelta v0.1 JSON Schema
 cargo run -p topos-cli -- schema
 ```
+
+### MCP Server (for AI Coding Agents)
+Point any MCP-compatible agent at:
+```bash
+topos mcp --repo /path/to/repo
+```
+Exposes `get_manifest`, `get_node_diff`, `get_neighborhood`, and `get_unmapped_diff`.
+
+### Topo Code Inspector UI
+```bash
+# 1. Install & build the UI bundle
+npm install
+npm run build:ui
+
+# 2. Serve the Inspector UI + API locally (opens on http://127.0.0.1:4780)
+cargo run -p topos-cli -- serve --repo . --dist apps/topo-code/dist
+```
+*(For native desktop packaging via Tauri v2, install OS WebKit/GTK dev packages and run from `apps/topo-code/src-tauri`.)*

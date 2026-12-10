@@ -309,3 +309,63 @@ fn conserves_unsupported_and_unparseable_files_in_unmapped_hunks() {
     assert!(delta.unmapped_hunks.iter().any(|u| u.file == "package.json" && u.reason == "unsupported_language"));
     assert!(delta.unmapped_hunks.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
 }
+
+#[test]
+fn enriches_delta_with_unchanged_repo_callers() {
+    use std::process::Command;
+
+    let tmp = std::env::temp_dir().join(format!("topos_index_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("src")).unwrap();
+
+    // Init temp git repo
+    assert!(Command::new("git").current_dir(&tmp).args(["init"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.email", "test@topos.dev"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.name", "Topos Test"]).status().unwrap().success());
+
+    std::fs::write(
+        tmp.join("src/retry.ts"),
+        "export function withRetry(fn: () => void) {\n  return fn();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("src/checkout.ts"),
+        "import { withRetry } from './retry';\n\nexport function runCheckout() {\n  return withRetry(() => {});\n}\n",
+    )
+    .unwrap();
+    // Unrelated file with same call name but NO import — must NOT be linked
+    std::fs::write(
+        tmp.join("src/unrelated.ts"),
+        "export function other() {\n  return withRetry(() => {});\n}\n",
+    )
+    .unwrap();
+
+    assert!(Command::new("git").current_dir(&tmp).args(["add", "-A"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(&tmp).args(["commit", "-m", "init"]).status().unwrap().success());
+
+    // Modify src/retry.ts in working tree (leaving src/checkout.ts unchanged!)
+    std::fs::write(
+        tmp.join("src/retry.ts"),
+        "export function withRetry(fn: () => void, attempts = 3) {\n  for (let i = 0; i < attempts; i++) {\n    return fn();\n  }\n}\n",
+    )
+    .unwrap();
+
+    let delta = topos_core::compute_delta(&tmp, "HEAD", None).unwrap();
+
+    // Should find unchanged caller `runCheckout` as a Context node, and NOT `other`
+    let ctx_caller = delta.nodes.iter().find(|n| n.name == "runCheckout");
+    assert!(ctx_caller.is_some(), "expected unchanged caller runCheckout in delta.nodes");
+    assert_eq!(ctx_caller.unwrap().role, topos_protocol::NodeRole::Context);
+    assert!(delta.nodes.iter().all(|n| n.name != "other"));
+
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.change == EdgeChange::UnchangedImpacted
+            && e.from.contains("runCheckout")
+            && e.to.contains("withRetry")
+    }));
+
+    assert_eq!(delta.clusters[0].stats.impacted_unchanged_callers, 1);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
