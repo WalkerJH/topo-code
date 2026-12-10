@@ -1,0 +1,604 @@
+use crate::lang::{hash_normalized_ast, is_comment_kind, node_text};
+use similar::TextDiff;
+use std::collections::HashMap;
+use topos_protocol::{EditOp, RecommendedView, SourceSpan, StructuralHunk};
+use tree_sitter::{Node, Tree};
+
+/// Minimum number of named AST nodes required for a subtree to count as a
+/// meaningful preserved structural unit (prevents matching stray `return null`).
+pub const MIN_SUBTREE_MASS: usize = 6;
+
+const PRESERVATION_STRUCTURAL_MIN: f32 = 0.65;
+const PRESERVATION_REWRITE_MAX: f32 = 0.45;
+const MAX_STRUCTURAL_FRAGMENTATION: usize = 3;
+
+#[derive(Debug, Clone)]
+pub struct NodeDiffResult {
+    pub ops: Vec<EditOp>,
+    pub preservation_ratio: f32,
+    pub fragmentation: usize,
+    pub recommended_view: RecommendedView,
+    pub structural_hunks: Vec<StructuralHunk>,
+    pub text_diff: String,
+}
+
+#[derive(Debug, Clone)]
+struct SubtreeEntry {
+    hash: u64,
+    mass: usize,
+    start_byte: usize,
+    end_byte: usize,
+    start_line: usize,
+    end_line: usize,
+}
+
+pub fn diff_symbol_nodes(
+    before_tree: &Tree,
+    before_source: &str,
+    before_span: &SourceSpan,
+    before_body_span: Option<&SourceSpan>,
+    before_sig: &str,
+    before_hash: u64,
+    after_tree: &Tree,
+    after_source: &str,
+    after_span: &SourceSpan,
+    after_body_span: Option<&SourceSpan>,
+    after_sig: &str,
+    after_hash: u64,
+) -> NodeDiffResult {
+    let before_text = slice_span(before_source, before_span);
+    let after_text = slice_span(after_source, after_span);
+    let text_diff = unified_diff(
+        &before_span.file,
+        &after_span.file,
+        before_text,
+        after_text,
+        before_span.start_line,
+        after_span.start_line,
+    );
+
+    // 1. Cosmetic-only fast path (identical normalized AST)
+    if before_hash == after_hash {
+        return NodeDiffResult {
+            ops: vec![EditOp::CosmeticOnly],
+            preservation_ratio: 1.0,
+            fragmentation: 0,
+            recommended_view: RecommendedView::Collapsed,
+            structural_hunks: vec![StructuralHunk::UnchangedBlock {
+                before_lines: (before_span.start_line, before_span.end_line),
+                after_lines: (after_span.start_line, after_span.end_line),
+                line_count: after_span.end_line.saturating_sub(after_span.start_line) + 1,
+            }],
+            text_diff,
+        };
+    }
+
+    let mut ops = Vec::new();
+    if before_sig != after_sig {
+        ops.push(EditOp::SignatureChanged);
+    }
+
+    // Locate the AST nodes to compare (prefer body spans if both exist, else full symbol spans).
+    let b_span = before_body_span.unwrap_or(before_span);
+    let a_span = after_body_span.unwrap_or(after_span);
+
+    let b_node = find_node_for_span(before_tree.root_node(), b_span);
+    let a_node = find_node_for_span(after_tree.root_node(), a_span);
+
+    let (Some(b_node), Some(a_node)) = (b_node, a_node) else {
+        ops.push(EditOp::BodyEdited);
+        return NodeDiffResult {
+            ops,
+            preservation_ratio: 0.5,
+            fragmentation: 1,
+            recommended_view: RecommendedView::TextDiff,
+            structural_hunks: Vec::new(),
+            text_diff,
+        };
+    };
+
+    // If bodies are identical and only signature changed:
+    if before_body_span.is_some()
+        && after_body_span.is_some()
+        && hash_normalized_ast(b_node, before_source) == hash_normalized_ast(a_node, after_source)
+    {
+        return NodeDiffResult {
+            ops,
+            preservation_ratio: 1.0,
+            fragmentation: 0,
+            recommended_view: RecommendedView::Structural,
+            structural_hunks: vec![StructuralHunk::UnchangedBlock {
+                before_lines: (b_span.start_line, b_span.end_line),
+                after_lines: (a_span.start_line, a_span.end_line),
+                line_count: a_span.end_line.saturating_sub(a_span.start_line) + 1,
+            }],
+            text_diff,
+        };
+    }
+
+    // 2. Check for leaf-literal-only edits (strings, regexes, templates)
+    if let Some(literal_hunks) = detect_literal_only_diffs(b_node, before_source, a_node, after_source)
+    {
+        ops.push(EditOp::BodyEdited);
+        return NodeDiffResult {
+            ops,
+            preservation_ratio: 0.95,
+            fragmentation: literal_hunks.len(),
+            recommended_view: RecommendedView::Structural,
+            structural_hunks: literal_hunks,
+            text_diff,
+        };
+    }
+
+    // 3. Check for wrapper / unwrapper transforms
+    if let Some((wrapper_hunk, p_ratio)) = detect_wrapper(b_node, before_source, a_node, after_source)
+    {
+        ops.push(EditOp::Wrapped);
+        return NodeDiffResult {
+            ops,
+            preservation_ratio: p_ratio,
+            fragmentation: 1,
+            recommended_view: RecommendedView::Structural,
+            structural_hunks: vec![wrapper_hunk],
+            text_diff,
+        };
+    }
+
+    if let Some((unwrapper_hunk, p_ratio)) =
+        detect_wrapper(a_node, after_source, b_node, before_source)
+    {
+        if let StructuralHunk::Wrapper {
+            wrapper_kind,
+            preserved_before_lines,
+            preserved_after_lines,
+            preserved_line_count,
+            ..
+        } = unwrapper_hunk
+        {
+            ops.push(EditOp::Unwrapped);
+            return NodeDiffResult {
+                ops,
+                preservation_ratio: p_ratio,
+                fragmentation: 1,
+                recommended_view: RecommendedView::Structural,
+                structural_hunks: vec![StructuralHunk::Unwrapper {
+                    removed_wrapper_kind: wrapper_kind,
+                    preserved_before_lines: preserved_after_lines,
+                    preserved_after_lines: preserved_before_lines,
+                    preserved_line_count,
+                }],
+                text_diff,
+            };
+        }
+    }
+
+    // 4. General top-down subtree matching with Minimum Subtree Mass
+    let total_before = subtree_mass(b_node).max(1);
+    let total_after = subtree_mass(a_node).max(1);
+
+    let mut before_entries = Vec::new();
+    collect_subtrees(b_node, before_source, &mut before_entries);
+    let mut after_entries = Vec::new();
+    collect_subtrees(a_node, after_source, &mut after_entries);
+
+    // Sort descending by mass so we greedily anchor on the largest intact blocks first.
+    before_entries.sort_by(|x, y| y.mass.cmp(&x.mass));
+    after_entries.sort_by(|x, y| y.mass.cmp(&x.mass));
+
+    let mut after_by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (idx, e) in after_entries.iter().enumerate() {
+        after_by_hash.entry(e.hash).or_default().push(idx);
+    }
+
+    let mut matched_before_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut matched_after_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut matched_pairs: Vec<(&SubtreeEntry, &SubtreeEntry)> = Vec::new();
+    let mut matched_mass = 0usize;
+
+    for b_entry in &before_entries {
+        if overlaps_any(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
+            continue;
+        }
+        if let Some(candidates) = after_by_hash.get(&b_entry.hash) {
+            for &a_idx in candidates {
+                let a_entry = &after_entries[a_idx];
+                if overlaps_any(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
+                    continue;
+                }
+                matched_before_ranges.push((b_entry.start_byte, b_entry.end_byte));
+                matched_after_ranges.push((a_entry.start_byte, a_entry.end_byte));
+                matched_mass += b_entry.mass;
+                matched_pairs.push((b_entry, a_entry));
+                break;
+            }
+        }
+    }
+
+    let preservation_ratio =
+        ((2.0 * matched_mass as f32) / (total_before + total_after) as f32).clamp(0.0, 1.0);
+
+    // Estimate fragmentation: count distinct gaps around matched regions in `after`.
+    matched_pairs.sort_by_key(|(_, a)| a.start_byte);
+    let fragmentation = compute_fragmentation(a_node.start_byte(), a_node.end_byte(), &matched_pairs);
+
+    let (body_op, recommended_view, structural_hunks) =
+        if preservation_ratio >= PRESERVATION_STRUCTURAL_MIN
+            && fragmentation <= MAX_STRUCTURAL_FRAGMENTATION
+        {
+            let hunks = build_structural_hunks(a_node, after_source, &matched_pairs);
+            (EditOp::BodyEdited, RecommendedView::Structural, hunks)
+        } else if preservation_ratio < PRESERVATION_REWRITE_MAX {
+            (EditOp::BodyRewritten, RecommendedView::Replacement, Vec::new())
+        } else {
+            (EditOp::BodyEdited, RecommendedView::TextDiff, Vec::new())
+        };
+
+    ops.push(body_op);
+
+    NodeDiffResult {
+        ops,
+        preservation_ratio,
+        fragmentation,
+        recommended_view,
+        structural_hunks,
+        text_diff,
+    }
+}
+
+/// Detects when a contiguous high-mass sequence of statements from `before_body`
+/// is preserved intact inside a wrapping control-flow node in `after_body`.
+fn detect_wrapper(
+    before_body: Node,
+    before_source: &str,
+    after_body: Node,
+    after_source: &str,
+) -> Option<(StructuralHunk, f32)> {
+    let before_stmts = named_non_comment_children(before_body);
+    if before_stmts.is_empty() {
+        return None;
+    }
+
+    let before_stmt_hashes: Vec<u64> = before_stmts
+        .iter()
+        .map(|n| hash_normalized_ast(*n, before_source))
+        .collect();
+    let before_mass: usize = before_stmts.iter().map(|n| subtree_mass(*n)).sum();
+    if before_mass < MIN_SUBTREE_MASS {
+        return None;
+    }
+
+    let total_after_mass = subtree_mass(after_body).max(1);
+
+    // Search descendant blocks inside `after_body` for a block containing the intact `before_stmts`.
+    let mut stack = Vec::new();
+    let mut cursor = after_body.walk();
+    for child in after_body.named_children(&mut cursor) {
+        stack.push((child, child.kind().to_string(), child));
+    }
+
+    while let Some((node, wrapper_kind, wrapper_root)) = stack.pop() {
+        if is_block_kind(node.kind()) && node.start_byte() != after_body.start_byte() {
+            let inner_stmts = named_non_comment_children(node);
+            if inner_stmts.len() >= before_stmt_hashes.len() {
+                let inner_hashes: Vec<u64> = inner_stmts
+                    .iter()
+                    .map(|n| hash_normalized_ast(*n, after_source))
+                    .collect();
+                if let Some(pos) = find_subslice(&inner_hashes, &before_stmt_hashes) {
+                    let first_b = before_stmts.first().unwrap();
+                    let last_b = before_stmts.last().unwrap();
+                    let first_a = inner_stmts[pos];
+                    let last_a = inner_stmts[pos + before_stmt_hashes.len() - 1];
+                    let preserved_lines =
+                        (last_a.end_position().row + 1).saturating_sub(first_a.start_position().row);
+
+                    let p_ratio = ((2.0 * before_mass as f32)
+                        / (before_mass + total_after_mass) as f32)
+                        .clamp(0.0, 1.0);
+
+                    return Some((
+                        StructuralHunk::Wrapper {
+                            wrapper_kind,
+                            outer_lines: (
+                                wrapper_root.start_position().row + 1,
+                                wrapper_root.end_position().row + 1,
+                            ),
+                            preserved_before_lines: (
+                                first_b.start_position().row + 1,
+                                last_b.end_position().row + 1,
+                            ),
+                            preserved_after_lines: (
+                                first_a.start_position().row + 1,
+                                last_a.end_position().row + 1,
+                            ),
+                            preserved_line_count: preserved_lines,
+                        },
+                        p_ratio,
+                    ));
+                }
+            }
+        }
+
+        let mut c = node.walk();
+        for child in node.named_children(&mut c) {
+            let next_wrapper = if is_wrapper_kind(child.kind()) {
+                (child.kind().to_string(), child)
+            } else {
+                (wrapper_kind.clone(), wrapper_root)
+            };
+            stack.push((child, next_wrapper.0, next_wrapper.1));
+        }
+    }
+
+    None
+}
+
+/// Checks if two ASTs have identical structure except for literal leaf values
+/// (strings, template strings, regexes).
+fn detect_literal_only_diffs(
+    b: Node,
+    b_src: &str,
+    a: Node,
+    a_src: &str,
+) -> Option<Vec<StructuralHunk>> {
+    let mut hunks = Vec::new();
+    if !compare_literals_only(b, b_src, a, a_src, &mut hunks) || hunks.is_empty() {
+        return None;
+    }
+    Some(hunks)
+}
+
+fn compare_literals_only(
+    b: Node,
+    b_src: &str,
+    a: Node,
+    a_src: &str,
+    out: &mut Vec<StructuralHunk>,
+) -> bool {
+    if b.kind() != a.kind() {
+        return false;
+    }
+    if is_literal_kind(b.kind()) {
+        let bt = node_text(b, b_src);
+        let at = node_text(a, a_src);
+        if bt != at {
+            let diff = inline_text_diff(bt, at);
+            out.push(StructuralHunk::LiteralDiff {
+                node_kind: b.kind().to_string(),
+                before_lines: (b.start_position().row + 1, b.end_position().row + 1),
+                after_lines: (a.start_position().row + 1, a.end_position().row + 1),
+                diff,
+            });
+        }
+        return true;
+    }
+
+    let b_children = non_comment_children(b);
+    let a_children = non_comment_children(a);
+    if b_children.len() != a_children.len() {
+        return false;
+    }
+    if b_children.is_empty() {
+        return node_text(b, b_src) == node_text(a, a_src);
+    }
+
+    for (bc, ac) in b_children.into_iter().zip(a_children.into_iter()) {
+        if !compare_literals_only(bc, b_src, ac, a_src, out) {
+            return false;
+        }
+    }
+    true
+}
+
+fn build_structural_hunks(
+    after_node: Node,
+    after_source: &str,
+    matched: &[(&SubtreeEntry, &SubtreeEntry)],
+) -> Vec<StructuralHunk> {
+    let mut hunks = Vec::new();
+    let mut cursor = after_node.start_byte();
+
+    for (b, a) in matched {
+        if a.start_byte > cursor {
+            let gap = after_source[cursor..a.start_byte].trim();
+            if !gap.is_empty() && gap != "{" && gap != "}" {
+                let start_line = line_at_byte(after_source, cursor);
+                let end_line = line_at_byte(after_source, a.start_byte.saturating_sub(1));
+                hunks.push(StructuralHunk::Inserted {
+                    after_lines: (start_line, end_line),
+                    snippet: gap.to_string(),
+                });
+            }
+        }
+        hunks.push(StructuralHunk::UnchangedBlock {
+            before_lines: (b.start_line, b.end_line),
+            after_lines: (a.start_line, a.end_line),
+            line_count: a.end_line.saturating_sub(a.start_line) + 1,
+        });
+        cursor = a.end_byte;
+    }
+
+    if after_node.end_byte() > cursor {
+        let gap = after_source[cursor..after_node.end_byte()].trim();
+        if !gap.is_empty() && gap != "{" && gap != "}" {
+            let start_line = line_at_byte(after_source, cursor);
+            let end_line = after_node.end_position().row + 1;
+            hunks.push(StructuralHunk::Inserted {
+                after_lines: (start_line, end_line),
+                snippet: gap.to_string(),
+            });
+        }
+    }
+
+    hunks
+}
+
+fn compute_fragmentation(
+    after_start: usize,
+    after_end: usize,
+    matched: &[(&SubtreeEntry, &SubtreeEntry)],
+) -> usize {
+    if matched.is_empty() {
+        return 1;
+    }
+    let mut gaps = 0usize;
+    let mut cursor = after_start;
+    for (_, a) in matched {
+        if a.start_byte > cursor + 2 {
+            gaps += 1;
+        }
+        cursor = a.end_byte;
+    }
+    if after_end > cursor + 2 {
+        gaps += 1;
+    }
+    gaps
+}
+
+fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) {
+    if is_comment_kind(node.kind()) {
+        return;
+    }
+    let mass = subtree_mass(node);
+    if mass < MIN_SUBTREE_MASS {
+        return;
+    }
+    if node.is_named() {
+        out.push(SubtreeEntry {
+            hash: hash_normalized_ast(node, source),
+            mass,
+            start_byte: node.start_byte(),
+            end_byte: node.end_byte(),
+            start_line: node.start_position().row + 1,
+            end_line: node.end_position().row + 1,
+        });
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_subtrees(child, source, out);
+    }
+}
+
+pub fn subtree_mass(node: Node) -> usize {
+    if is_comment_kind(node.kind()) {
+        return 0;
+    }
+    let mut count = if node.is_named() { 1 } else { 0 };
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        count += subtree_mass(child);
+    }
+    count
+}
+
+fn find_node_for_span<'a>(root: Node<'a>, span: &SourceSpan) -> Option<Node<'a>> {
+    let mut node = root.descendant_for_byte_range(span.start_byte, span.end_byte)?;
+    while let Some(parent) = node.parent() {
+        if parent.start_byte() == span.start_byte && parent.end_byte() == span.end_byte {
+            node = parent;
+        } else {
+            break;
+        }
+    }
+    Some(node)
+}
+
+fn named_non_comment_children(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|c| !is_comment_kind(c.kind()))
+        .collect()
+}
+
+fn non_comment_children(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|c| !is_comment_kind(c.kind()))
+        .collect()
+}
+
+fn is_block_kind(kind: &str) -> bool {
+    matches!(kind, "statement_block" | "block")
+}
+
+fn is_wrapper_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "try_statement"
+            | "if_statement"
+            | "if_expression"
+            | "for_statement"
+            | "for_in_statement"
+            | "for_expression"
+            | "while_statement"
+            | "while_expression"
+            | "loop_expression"
+            | "match_expression"
+            | "switch_statement"
+            | "closure_expression"
+            | "arrow_function"
+    )
+}
+
+fn is_literal_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "string"
+            | "template_string"
+            | "regex"
+            | "string_literal"
+            | "raw_string_literal"
+    )
+}
+
+fn find_subslice(haystack: &[u64], needle: &[u64]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn overlaps_any(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
+    ranges.iter().any(|&(s, e)| start < e && end > s)
+}
+
+fn line_at_byte(source: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(source.len());
+    source[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+pub fn slice_span<'a>(source: &'a str, span: &SourceSpan) -> &'a str {
+    let start = span.start_byte.min(source.len());
+    let end = span.end_byte.min(source.len());
+    if start <= end {
+        &source[start..end]
+    } else {
+        ""
+    }
+}
+
+pub fn unified_diff(
+    before_file: &str,
+    after_file: &str,
+    before: &str,
+    after: &str,
+    _before_start_line: usize,
+    _after_start_line: usize,
+) -> String {
+    TextDiff::from_lines(before, after)
+        .unified_diff()
+        .header(&format!("a/{before_file}"), &format!("b/{after_file}"))
+        .to_string()
+}
+
+fn inline_text_diff(before: &str, after: &str) -> String {
+    let mut out = String::new();
+    for change in TextDiff::from_words(before, after).iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Delete => out.push_str(&format!("[-{}]", change)),
+            similar::ChangeTag::Insert => out.push_str(&format!("[+{}]", change)),
+            similar::ChangeTag::Equal => out.push_str(&change.to_string()),
+        }
+    }
+    out
+}

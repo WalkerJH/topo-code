@@ -1,0 +1,454 @@
+use anyhow::{Result, anyhow};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use streaming_iterator::StreamingIterator;
+use topos_protocol::{NodeKind, SourceSpan, Visibility};
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
+
+const TS_SYMBOLS_SCM: &str = include_str!("../queries/typescript/symbols.scm");
+const TS_IMPORTS_SCM: &str = include_str!("../queries/typescript/imports.scm");
+const TS_CALLS_SCM: &str = include_str!("../queries/typescript/calls.scm");
+
+const RUST_SYMBOLS_SCM: &str = include_str!("../queries/rust/symbols.scm");
+const RUST_IMPORTS_SCM: &str = include_str!("../queries/rust/imports.scm");
+const RUST_CALLS_SCM: &str = include_str!("../queries/rust/calls.scm");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LanguageId {
+    TypeScript,
+    Tsx,
+    Rust,
+}
+
+impl LanguageId {
+    pub fn from_path(path: &str) -> Option<Self> {
+        let ext = path.rsplit('.').next()?;
+        match ext {
+            "ts" | "mts" | "cts" => Some(Self::TypeScript),
+            "tsx" => Some(Self::Tsx),
+            "rs" => Some(Self::Rust),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::TypeScript | Self::Tsx => "ts",
+            Self::Rust => "rust",
+        }
+    }
+
+    pub fn ts_language(self) -> Language {
+        match self {
+            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
+        }
+    }
+
+    fn queries(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::TypeScript | Self::Tsx => (TS_SYMBOLS_SCM, TS_IMPORTS_SCM, TS_CALLS_SCM),
+            Self::Rust => (RUST_SYMBOLS_SCM, RUST_IMPORTS_SCM, RUST_CALLS_SCM),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractedSymbol {
+    pub file: String,
+    pub kind: NodeKind,
+    pub subkind: Option<String>,
+    pub name: String,
+    pub qualified_name: String,
+    pub owner_name: Option<String>,
+    pub visibility: Visibility,
+    pub span: SourceSpan,
+    pub signature_text: String,
+    pub body_span: Option<SourceSpan>,
+    pub normalized_ast_hash: u64,
+    pub body_ast_hash: Option<u64>,
+}
+
+impl ExtractedSymbol {
+    pub fn canonical_id(&self) -> String {
+        format!("sym:{}#{}", self.file, self.qualified_name)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractedImport {
+    pub source: String,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractedCall {
+    pub callee: String,
+    pub byte_offset: usize,
+    pub enclosing_symbol: Option<String>,
+}
+
+pub struct ParsedFile {
+    pub path: String,
+    pub lang: LanguageId,
+    pub source: String,
+    pub tree: Tree,
+    pub has_errors: bool,
+    pub symbols: Vec<ExtractedSymbol>,
+    pub imports: Vec<ExtractedImport>,
+    pub calls: Vec<ExtractedCall>,
+}
+
+pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFile> {
+    let ts_lang = lang.ts_language();
+    let mut parser = Parser::new();
+    parser
+        .set_language(&ts_lang)
+        .map_err(|e| anyhow!("failed to set tree-sitter language: {e}"))?;
+
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| anyhow!("tree-sitter failed to parse {path}"))?;
+
+    let root = tree.root_node();
+    let has_errors = root.has_error();
+    let (symbols_scm, imports_scm, calls_scm) = lang.queries();
+
+    let symbols = extract_symbols(path, lang, source, &ts_lang, root, symbols_scm)?;
+    let imports = extract_imports(path, lang, source, &ts_lang, root, imports_scm)?;
+    let calls = extract_calls(source, &ts_lang, root, calls_scm, &symbols)?;
+
+    Ok(ParsedFile {
+        path: path.to_string(),
+        lang,
+        source: source.to_string(),
+        tree,
+        has_errors,
+        symbols,
+        imports,
+        calls,
+    })
+}
+
+fn extract_symbols(
+    path: &str,
+    lang: LanguageId,
+    source: &str,
+    ts_lang: &Language,
+    root: Node,
+    scm: &str,
+) -> Result<Vec<ExtractedSymbol>> {
+    let query = Query::new(ts_lang, scm)?;
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&query, root, source.as_bytes());
+
+    let mut symbols = Vec::new();
+    let mut seen_ranges = std::collections::HashSet::new();
+
+    while let Some(m) = matches.next() {
+        let mut sym_node: Option<Node> = None;
+        let mut sym_capture = "";
+        let mut name_node: Option<Node> = None;
+        let mut body_node: Option<Node> = None;
+
+        for cap in m.captures {
+            let cap_name = &query.capture_names()[cap.index as usize];
+            if cap_name.starts_with("symbol.") {
+                sym_node = Some(cap.node);
+                sym_capture = cap_name;
+            } else if *cap_name == "name" {
+                name_node = Some(cap.node);
+            } else if *cap_name == "body" {
+                body_node = Some(cap.node);
+            }
+        }
+
+        let (Some(mut node), Some(name_n)) = (sym_node, name_node) else {
+            continue;
+        };
+
+        // In TypeScript, if a declaration is wrapped in `export_statement`, include the export in span/visibility.
+        let mut exported_ts = false;
+        if matches!(lang, LanguageId::TypeScript | LanguageId::Tsx) {
+            if let Some(parent) = node.parent() {
+                if parent.kind() == "export_statement" {
+                    exported_ts = true;
+                    node = parent;
+                }
+            }
+        }
+
+        if !seen_ranges.insert((node.start_byte(), node.end_byte())) {
+            continue;
+        }
+
+        let name = node_text(name_n, source).to_string();
+        let owner_name = find_owner_name(lang, node, source);
+
+        let (mut kind, subkind) = match sym_capture {
+            "symbol.function" => (NodeKind::Function, None),
+            "symbol.method" => (NodeKind::Method, None),
+            "symbol.class" => (NodeKind::Class, None),
+            "symbol.interface" => (NodeKind::Type, Some("interface".to_string())),
+            "symbol.struct" => (NodeKind::Type, Some("struct".to_string())),
+            "symbol.enum" => (NodeKind::Type, Some("enum".to_string())),
+            "symbol.trait" => (NodeKind::Type, Some("trait".to_string())),
+            "symbol.type_alias" => (NodeKind::Type, Some("type_alias".to_string())),
+            "symbol.const" => (NodeKind::Variable, Some("const".to_string())),
+            "symbol.static" => (NodeKind::Variable, Some("static".to_string())),
+            "symbol.macro" => (NodeKind::Macro, None),
+            "symbol.module" => (NodeKind::Module, None),
+            _ => (NodeKind::Variable, None),
+        };
+
+        // Rust functions inside `impl` or `trait` are methods.
+        if lang == LanguageId::Rust && kind == NodeKind::Function && owner_name.is_some() {
+            kind = NodeKind::Method;
+        }
+
+        let qualified_name = match &owner_name {
+            Some(owner) => format!("{owner}.{name}"),
+            None => name.clone(),
+        };
+
+        let visibility = detect_visibility(lang, node, source, exported_ts);
+        let span = node_to_span(path, node);
+        let body_span = body_node.map(|b| node_to_span(path, b));
+
+        let signature_text = match body_node {
+            Some(b) if b.start_byte() >= node.start_byte() => {
+                normalize_ws(&source[node.start_byte()..b.start_byte()])
+            }
+            _ => normalize_ws(node_text(node, source)),
+        };
+
+        let normalized_ast_hash = hash_normalized_ast(node, source);
+        let body_ast_hash = body_node.map(|b| hash_normalized_ast(b, source));
+
+        symbols.push(ExtractedSymbol {
+            file: path.to_string(),
+            kind,
+            subkind,
+            name,
+            qualified_name,
+            owner_name,
+            visibility,
+            span,
+            signature_text,
+            body_span,
+            normalized_ast_hash,
+            body_ast_hash,
+        });
+    }
+
+    symbols.sort_by_key(|s| (s.span.start_byte, std::cmp::Reverse(s.span.end_byte)));
+    Ok(symbols)
+}
+
+fn extract_imports(
+    path: &str,
+    lang: LanguageId,
+    source: &str,
+    ts_lang: &Language,
+    root: Node,
+    scm: &str,
+) -> Result<Vec<ExtractedImport>> {
+    let query = Query::new(ts_lang, scm)?;
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&query, root, source.as_bytes());
+
+    let mut imports = Vec::new();
+    while let Some(m) = matches.next() {
+        let mut import_node = None;
+        let mut src_node = None;
+        for cap in m.captures {
+            let cap_name = &query.capture_names()[cap.index as usize];
+            if *cap_name == "import" {
+                import_node = Some(cap.node);
+            } else if *cap_name == "source" {
+                src_node = Some(cap.node);
+            }
+        }
+        if let (Some(imp), Some(src)) = (import_node, src_node) {
+            let raw = node_text(src, source).trim();
+            let cleaned = match lang {
+                LanguageId::TypeScript | LanguageId::Tsx => {
+                    raw.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string()
+                }
+                LanguageId::Rust => normalize_ws(raw),
+            };
+            imports.push(ExtractedImport {
+                source: cleaned,
+                span: node_to_span(path, imp),
+            });
+        }
+    }
+    Ok(imports)
+}
+
+fn extract_calls(
+    source: &str,
+    ts_lang: &Language,
+    root: Node,
+    scm: &str,
+    symbols: &[ExtractedSymbol],
+) -> Result<Vec<ExtractedCall>> {
+    let query = Query::new(ts_lang, scm)?;
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&query, root, source.as_bytes());
+
+    let mut calls = Vec::new();
+    while let Some(m) = matches.next() {
+        for cap in m.captures {
+            let cap_name = &query.capture_names()[cap.index as usize];
+            if *cap_name == "callee" {
+                let callee = node_text(cap.node, source).to_string();
+                let byte_offset = cap.node.start_byte();
+                let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
+                calls.push(ExtractedCall {
+                    callee,
+                    byte_offset,
+                    enclosing_symbol,
+                });
+            }
+        }
+    }
+    Ok(calls)
+}
+
+fn find_enclosing_symbol(symbols: &[ExtractedSymbol], byte_offset: usize) -> Option<String> {
+    // Pick the innermost symbol containing this byte offset.
+    symbols
+        .iter()
+        .filter(|s| s.span.start_byte <= byte_offset && byte_offset < s.span.end_byte)
+        .min_by_key(|s| s.span.end_byte - s.span.start_byte)
+        .map(|s| s.canonical_id())
+}
+
+fn find_owner_name(lang: LanguageId, node: Node, source: &str) -> Option<String> {
+    let mut cur = node.parent();
+    while let Some(parent) = cur {
+        match lang {
+            LanguageId::TypeScript | LanguageId::Tsx => {
+                if parent.kind() == "class_declaration" {
+                    if let Some(name_n) = parent.child_by_field_name("name") {
+                        return Some(node_text(name_n, source).to_string());
+                    }
+                }
+            }
+            LanguageId::Rust => {
+                if parent.kind() == "impl_item" {
+                    if let Some(ty) = parent.child_by_field_name("type") {
+                        return Some(normalize_ws(node_text(ty, source)));
+                    }
+                } else if parent.kind() == "trait_item" {
+                    if let Some(name_n) = parent.child_by_field_name("name") {
+                        return Some(node_text(name_n, source).to_string());
+                    }
+                }
+            }
+        }
+        cur = parent.parent();
+    }
+    None
+}
+
+fn detect_visibility(
+    lang: LanguageId,
+    node: Node,
+    source: &str,
+    exported_ts: bool,
+) -> Visibility {
+    match lang {
+        LanguageId::TypeScript | LanguageId::Tsx => {
+            if exported_ts {
+                return Visibility::Public;
+            }
+            let text = node_text(node, source).trim_start();
+            if text.starts_with("public ") {
+                Visibility::Public
+            } else if text.starts_with("protected ") {
+                Visibility::Internal
+            } else if text.starts_with("private ") {
+                Visibility::Private
+            } else if node.kind() == "method_definition" {
+                Visibility::Public
+            } else {
+                Visibility::Private
+            }
+        }
+        LanguageId::Rust => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() == "visibility_modifier" {
+                    let vis = node_text(child, source).trim();
+                    return if vis == "pub" {
+                        Visibility::Public
+                    } else {
+                        Visibility::Internal
+                    };
+                }
+            }
+            Visibility::Private
+        }
+    }
+}
+
+pub fn node_to_span(file: &str, node: Node) -> SourceSpan {
+    let start = node.start_position();
+    let end = node.end_position();
+    SourceSpan {
+        file: file.to_string(),
+        start_line: start.row + 1,
+        end_line: end.row + 1,
+        start_byte: node.start_byte(),
+        end_byte: node.end_byte(),
+    }
+}
+
+pub fn node_text<'a>(node: Node, source: &'a str) -> &'a str {
+    source.get(node.start_byte()..node.end_byte()).unwrap_or("")
+}
+
+pub fn is_comment_kind(kind: &str) -> bool {
+    kind.contains("comment")
+}
+
+/// Computes a deterministic hash of a normalized AST subtree (ignoring whitespace & comments).
+pub fn hash_normalized_ast(node: Node, source: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hash_node_rec(node, source, &mut hasher);
+    hasher.finish()
+}
+
+fn hash_node_rec(node: Node, source: &str, hasher: &mut DefaultHasher) {
+    if is_comment_kind(node.kind()) {
+        return;
+    }
+    node.kind().hash(hasher);
+    if node.child_count() == 0 {
+        node_text(node, source).hash(hasher);
+        return;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node
+        .children(&mut cursor)
+        .filter(|c| !is_comment_kind(c.kind()))
+        .collect();
+    for (i, child) in children.iter().enumerate() {
+        // Ignore trailing commas before closing delimiters (purely cosmetic formatting)
+        if child.kind() == "," {
+            if let Some(next) = children.get(i + 1) {
+                if matches!(next.kind(), ")" | "]" | "}" | ">") {
+                    continue;
+                }
+            }
+        }
+        hash_node_rec(*child, source, hasher);
+    }
+}
+
+fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}

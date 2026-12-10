@@ -1,0 +1,311 @@
+use topos_core::{ChangedFile, FileStatus, compute_delta_from_files};
+use topos_protocol::{
+    ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind, RecommendedView, StructuralHunk,
+    Visibility,
+};
+
+#[test]
+fn detects_ts_try_catch_wrapper_as_structural() {
+    let before = r#"export function syncOrders(orders: Order[]) {
+  const valid = orders.filter((o) => o.total > 0);
+  const payload = valid.map((o) => ({ id: o.id, amount: o.total }));
+  const result = sendBatch(payload);
+  return result.count;
+}
+"#;
+    let after = r#"export function syncOrders(orders: Order[]) {
+  try {
+    const valid = orders.filter((o) => o.total > 0);
+    const payload = valid.map((o) => ({ id: o.id, amount: o.total }));
+    const result = sendBatch(payload);
+    return result.count;
+  } catch (err) {
+    logError(err);
+    return 0;
+  }
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/orders.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert_eq!(node.name, "syncOrders");
+    assert_eq!(node.visibility, Visibility::Public);
+    assert!(node.ops.contains(&EditOp::Wrapped), "ops: {:?}", node.ops);
+    assert_eq!(node.recommended_view, RecommendedView::Structural);
+    assert!(
+        node.structural_hunks
+            .iter()
+            .any(|h| matches!(h, StructuralHunk::Wrapper { wrapper_kind, .. } if wrapper_kind == "try_statement"))
+    );
+}
+
+#[test]
+fn collapses_cosmetic_only_changes_into_mechanical_cluster() {
+    let before = r#"export function add(a: number, b: number) {
+  return a + b;
+}
+"#;
+    let after = r#"export function add(
+  a: number,
+  b: number,
+) {
+  // Added a comment and reformatted
+  return a + b;
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/math.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert_eq!(node.ops, vec![EditOp::CosmeticOnly]);
+    assert_eq!(node.recommended_view, RecommendedView::Collapsed);
+    assert_eq!(delta.clusters.len(), 1);
+    assert_eq!(delta.clusters[0].category, ClusterCategory::Mechanical);
+}
+
+#[test]
+fn falls_back_to_replacement_on_full_rewrite() {
+    let before = r#"export function parseInput(raw: string) {
+  const parts = raw.split(",");
+  const trimmed = parts.map((p) => p.trim());
+  const nonEmpty = trimmed.filter((p) => p.length > 0);
+  if (nonEmpty.length === 0) {
+    return null;
+  }
+  return nonEmpty.join(":");
+}
+"#;
+    let after = r#"export function parseInput(raw: string) {
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed.value !== "string") {
+    return null;
+  }
+  return parsed.value.toUpperCase();
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/parser.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert!(
+        node.ops.contains(&EditOp::BodyRewritten),
+        "expected BodyRewritten, got {:?}",
+        node.ops
+    );
+    assert_eq!(node.recommended_view, RecommendedView::Replacement);
+    assert!(node.preservation_ratio.unwrap() < 0.45);
+}
+
+#[test]
+fn detects_literal_only_diff_for_regex_and_strings() {
+    let before = r#"export function isEmail(v: string) {
+  return /^[^@]+@[^@]+$/.test(v);
+}
+"#;
+    let after = r#"export function isEmail(v: string) {
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v);
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/validate.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert_eq!(node.recommended_view, RecommendedView::Structural);
+    assert!(
+        node.structural_hunks
+            .iter()
+            .any(|h| matches!(h, StructuralHunk::LiteralDiff { node_kind, .. } if node_kind == "regex"))
+    );
+}
+
+#[test]
+fn detects_cross_file_move_and_rename() {
+    let before_a = r#"export function calcTax(amount: number) {
+  const rate = 0.08;
+  const tax = amount * rate;
+  return Math.round(tax * 100) / 100;
+}
+"#;
+    let after_a = "";
+    let after_b = r#"export function computeSalesTax(amount: number) {
+  const rate = 0.08;
+  const tax = amount * rate;
+  return Math.round(tax * 100) / 100;
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "src/old_tax.ts".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(before_a.into()),
+                after_content: Some(after_a.into()),
+            },
+            ChangedFile {
+                path: "src/billing/tax.ts".into(),
+                before_path: None,
+                status: FileStatus::Added,
+                before_content: None,
+                after_content: Some(after_b.into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert_eq!(node.name, "computeSalesTax");
+    assert!(node.ops.contains(&EditOp::Moved));
+    assert!(node.ops.contains(&EditOp::Renamed));
+    assert_eq!(
+        node.related_ids.get("before_id").map(|s| s.as_str()),
+        Some("sym:src/old_tax.ts#calcTax")
+    );
+}
+
+#[test]
+fn handles_rust_impl_methods_traits_and_imports() {
+    let before = r#"pub struct Order {
+    pub total: u64,
+}
+
+impl Order {
+    pub fn total_cents(&self) -> u64 {
+        self.total * 100
+    }
+}
+"#;
+    let after = r#"use crate::billing::Currency;
+
+pub struct Order {
+    pub total: u64,
+    pub currency: Currency,
+}
+
+impl Order {
+    pub fn total_cents(&self) -> u64 {
+        self.total * 100
+    }
+
+    pub fn is_free(&self) -> bool {
+        self.total == 0
+    }
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/order.rs".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    // Order struct changed + Order.is_free created (total_cents unchanged and skipped)
+    assert_eq!(delta.nodes.len(), 2);
+    let order_struct = delta.nodes.iter().find(|n| n.name == "Order").unwrap();
+    assert_eq!(order_struct.kind, NodeKind::Type);
+    assert_eq!(order_struct.subkind.as_deref(), Some("struct"));
+
+    let is_free = delta.nodes.iter().find(|n| n.name == "is_free").unwrap();
+    assert_eq!(is_free.kind, NodeKind::Method);
+    assert_eq!(is_free.qualified_name, "Order.is_free");
+    assert!(is_free.ops.contains(&EditOp::Created));
+
+    // Import edge added + member_of edge for Order.is_free
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Imports
+            && e.change == EdgeChange::Added
+            && e.to.contains("crate::billing::Currency")
+    }));
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::MemberOf && e.from == is_free.id && e.to == order_struct.id
+    }));
+}
+
+#[test]
+fn conserves_unsupported_and_unparseable_files_in_unmapped_hunks() {
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "package.json".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some("{\"version\": \"1.0.0\"}\n".into()),
+                after_content: Some("{\"version\": \"1.1.0\"}\n".into()),
+            },
+            ChangedFile {
+                path: "src/broken.ts".into(),
+                before_path: None,
+                status: FileStatus::Added,
+                before_content: None,
+                after_content: Some("export function broken( { {\n".into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(delta.unmapped_hunks.len(), 2);
+    assert!(delta.unmapped_hunks.iter().any(|u| u.file == "package.json" && u.reason == "unsupported_language"));
+    assert!(delta.unmapped_hunks.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
+}
