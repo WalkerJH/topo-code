@@ -228,6 +228,41 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
     out
 }
 
+/// Formats a single node's header and diff (structural or text fallback) for CLI and MCP consumers.
+pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Node: {} ({})", node.qualified_name, node.handle);
+    let _ = writeln!(out, "  id: {}", node.id);
+    let _ = writeln!(out, "  ops: {:?}", node.ops);
+    if let Some(p) = node.preservation_ratio {
+        let _ = writeln!(
+            out,
+            "  preservation: {:.0}% | fragmentation: {} | recommended_view: {:?}",
+            p * 100.0,
+            node.fragmentation.unwrap_or(0),
+            node.recommended_view
+        );
+    }
+
+    let mode = view_override.unwrap_or(node.recommended_view);
+    let use_structural =
+        mode == RecommendedView::Structural && !node.structural_hunks.is_empty();
+
+    if use_structural {
+        let _ = writeln!(out, "\n--- Structural View ---");
+        for hunk in &node.structural_hunks {
+            let _ = writeln!(out, "{}", hunk.format_summary());
+        }
+    } else {
+        let _ = writeln!(out, "\n--- Text Diff ---");
+        if let Some(diff) = &node.text_diff {
+            out.push_str(diff);
+        }
+    }
+
+    out
+}
+
 fn short_id(id: &str) -> &str {
     id.strip_prefix("sym:")
         .or_else(|| id.strip_prefix("mod:"))

@@ -171,3 +171,7 @@ export interface NeighborhoodResponse {
   target_id: string;
   neighbors: NeighborEntry[];
 }
+
+export function nodeFile(node: NodeDelta): string {
+  return node.after_span?.file ?? node.before_span?.file ?? "";
+}

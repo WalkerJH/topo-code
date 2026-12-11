@@ -119,46 +119,17 @@ fn main() -> Result<()> {
             view,
         } => {
             let delta = topos_core::compute_delta(&repo, &base, head.as_deref())?;
-            let Some(node) = delta
-                .nodes
-                .iter()
-                .find(|n| n.handle == target || n.id == target || n.qualified_name == target)
-            else {
+            let Some(node) = topos_core::find_node(&delta, &target) else {
                 bail!("node '{target}' not found in delta");
             };
 
-            println!("Node: {} ({})", node.qualified_name, node.handle);
-            println!("  id: {}", node.id);
-            println!("  ops: {:?}", node.ops);
-            if let Some(p) = node.preservation_ratio {
-                println!(
-                    "  preservation: {:.0}% | fragmentation: {} | recommended_view: {:?}",
-                    p * 100.0,
-                    node.fragmentation.unwrap_or(0),
-                    node.recommended_view
-                );
-            }
-
-            let mode = match view.unwrap_or(ViewOverride::Auto) {
-                ViewOverride::Auto => node.recommended_view,
-                ViewOverride::Structural => RecommendedView::Structural,
-                ViewOverride::TextDiff => RecommendedView::TextDiff,
+            let view_override = match view.unwrap_or(ViewOverride::Auto) {
+                ViewOverride::Auto => None,
+                ViewOverride::Structural => Some(RecommendedView::Structural),
+                ViewOverride::TextDiff => Some(RecommendedView::TextDiff),
             };
 
-            match mode {
-                RecommendedView::Structural if !node.structural_hunks.is_empty() => {
-                    println!("\n--- Structural View ---");
-                    for hunk in &node.structural_hunks {
-                        println!("{}", hunk.format_summary());
-                    }
-                }
-                _ => {
-                    println!("\n--- Text Diff ---");
-                    if let Some(diff) = &node.text_diff {
-                        print!("{diff}");
-                    }
-                }
-            }
+            print!("{}", topos_protocol::manifest::format_node_diff(node, view_override));
         }
         Commands::Schema => {
             let schema = SystemDelta::json_schema();

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import type { NodeDelta, RawFileDiff, StructuralHunk } from "./types";
+import { nodeFile, type NodeDelta, type RawFileDiff, type StructuralHunk } from "./types";
 
 interface DiffPaneProps {
   node: NodeDelta | null;
@@ -46,7 +46,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
     node.recommended_view === "structural" &&
     (node.structural_hunks?.length ?? 0) > 0;
 
-  const file = node.after_span?.file ?? node.before_span?.file ?? "";
+  const file = nodeFile(node);
 
   return (
     <main className="topos-main">

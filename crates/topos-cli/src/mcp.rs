@@ -188,37 +188,13 @@ fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<Str
                 anyhow::bail!("node '{node_id}' not found in delta");
             };
 
-            let mut out = format!(
-                "Node: {} ({})\nid: {}\nops: {:?}\nrecommended_view: {:?}\n",
-                node.qualified_name, node.handle, node.id, node.ops, node.recommended_view
-            );
-            if let Some(p) = node.preservation_ratio {
-                out.push_str(&format!("preservation: {:.0}%\n", p * 100.0));
-            }
-
-            let use_structural = match view {
-                "structural" => !node.structural_hunks.is_empty(),
-                "text_diff" => false,
-                _ => {
-                    node.recommended_view == RecommendedView::Structural
-                        && !node.structural_hunks.is_empty()
-                }
+            let view_override = match view {
+                "structural" => Some(RecommendedView::Structural),
+                "text_diff" => Some(RecommendedView::TextDiff),
+                _ => None,
             };
 
-            if use_structural {
-                out.push_str("\n--- Structural View ---\n");
-                for h in &node.structural_hunks {
-                    out.push_str(&h.format_summary());
-                    out.push('\n');
-                }
-            }
-            if let Some(diff) = &node.text_diff {
-                if !use_structural {
-                    out.push_str("\n--- Text Diff ---\n");
-                    out.push_str(diff);
-                }
-            }
-            Ok(out)
+            Ok(topos_protocol::manifest::format_node_diff(node, view_override))
         }
         "get_neighborhood" => {
             let node_id = args

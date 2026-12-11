@@ -20,6 +20,18 @@ pub struct ChangedFile {
     pub after_content: Option<String>,
 }
 
+impl ChangedFile {
+    fn new(path: String, before_path: Option<String>, status: FileStatus) -> Self {
+        Self {
+            path,
+            before_path,
+            status,
+            before_content: None,
+            after_content: None,
+        }
+    }
+}
+
 /// Reads changed files between `base_ref` and `head_ref`.
 /// When `head_ref` is `None`, compares `base_ref` against the working tree,
 /// including staged, unstaged, and untracked (non-gitignored) files.
@@ -106,45 +118,27 @@ fn parse_name_status_z(bytes: &[u8]) -> Vec<ChangedFile> {
         let code = status_str.chars().next().unwrap_or('M');
         match code {
             'R' | 'C' => {
-                let Some(old_p) = parts.next() else { break };
-                let Some(new_p) = parts.next() else { break };
-                result.push(ChangedFile {
-                    path: String::from_utf8_lossy(new_p).to_string(),
-                    before_path: Some(String::from_utf8_lossy(old_p).to_string()),
-                    status: FileStatus::Renamed,
-                    before_content: None,
-                    after_content: None,
-                });
-            }
-            'A' => {
-                let Some(p) = parts.next() else { break };
-                result.push(ChangedFile {
-                    path: String::from_utf8_lossy(p).to_string(),
-                    before_path: None,
-                    status: FileStatus::Added,
-                    before_content: None,
-                    after_content: None,
-                });
-            }
-            'D' => {
-                let Some(p) = parts.next() else { break };
-                result.push(ChangedFile {
-                    path: String::from_utf8_lossy(p).to_string(),
-                    before_path: None,
-                    status: FileStatus::Deleted,
-                    before_content: None,
-                    after_content: None,
-                });
+                let (Some(old_p), Some(new_p)) = (parts.next(), parts.next()) else {
+                    break;
+                };
+                result.push(ChangedFile::new(
+                    String::from_utf8_lossy(new_p).to_string(),
+                    Some(String::from_utf8_lossy(old_p).to_string()),
+                    FileStatus::Renamed,
+                ));
             }
             _ => {
                 let Some(p) = parts.next() else { break };
-                result.push(ChangedFile {
-                    path: String::from_utf8_lossy(p).to_string(),
-                    before_path: None,
-                    status: FileStatus::Modified,
-                    before_content: None,
-                    after_content: None,
-                });
+                let status = match code {
+                    'A' => FileStatus::Added,
+                    'D' => FileStatus::Deleted,
+                    _ => FileStatus::Modified,
+                };
+                result.push(ChangedFile::new(
+                    String::from_utf8_lossy(p).to_string(),
+                    None,
+                    status,
+                ));
             }
         }
     }

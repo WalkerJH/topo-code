@@ -1,5 +1,12 @@
 import React, { useMemo, useState } from "react";
-import type { Cluster, EdgeDelta, NodeDelta, RawFileDiff, SystemDelta } from "./types";
+import {
+  nodeFile,
+  type Cluster,
+  type EdgeDelta,
+  type NodeDelta,
+  type RawFileDiff,
+  type SystemDelta,
+} from "./types";
 
 export type Selection =
   | { type: "node"; id: string }
@@ -108,7 +115,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {boundaryClusters.length > 0 && (
             <TierGroup
-              title="Boundary Changes"
+              title="Contract Changes"
               badge="boundary"
               count={boundaryClusters.reduce((s, c) => s + c.node_ids.length, 0)}
               open={openTiers.boundary}
@@ -129,7 +136,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {logicClusters.length > 0 && (
             <TierGroup
-              title="Logic Changes"
+              title="Internal Changes"
               badge="logic"
               count={logicClusters.reduce((s, c) => s + c.node_ids.length, 0)}
               open={openTiers.logic}
@@ -367,7 +374,7 @@ const NodeRow: React.FC<{
   active: boolean;
   onSelect: () => void;
 }> = ({ node, depth, relation, showFile, callerCount, active, onSelect }) => {
-  const file = node.after_span?.file ?? node.before_span?.file ?? "";
+  const file = nodeFile(node);
   return (
     <li style={{ paddingLeft: `${depth * 14}px` }}>
       <button
@@ -498,7 +505,7 @@ function buildModuleTree(nodes: NodeDelta[]): PkgGroupData[] {
 
   for (const n of nodes) {
     if (n.role !== "changed") continue;
-    const file = n.after_span?.file ?? n.before_span?.file ?? "(unknown)";
+    const file = nodeFile(n) || "(unknown)";
     const parts = file.split("/");
     const pkg =
       parts.length >= 2 && (parts[0] === "crates" || parts[0] === "packages" || parts[0] === "apps")
