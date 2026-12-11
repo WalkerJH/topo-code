@@ -14,6 +14,7 @@ import {
 import {
   fetchBranches,
   fetchDelta,
+  fetchFileLines,
   fetchHealth,
   fetchNeighborhood,
 } from "./client";
@@ -134,6 +135,16 @@ export const App: React.FC = () => {
     }
   };
 
+  const headRef = delta?.head_ref;
+  const handleLoadContext = useCallback(
+    (file: string, startLine: number, endLine: number) => {
+      const gitRef =
+        headRef && headRef !== "working-tree" ? headRef : undefined;
+      return fetchFileLines(repo, file, startLine, endLine, gitRef);
+    },
+    [repo, headRef],
+  );
+
   return (
     <div className={styles.app}>
       <header className={styles.topbar}>
@@ -207,6 +218,7 @@ export const App: React.FC = () => {
                 onClearFocus={() => handleSelectFlow(null)}
                 onJumpToNode={handleJumpToNode}
                 onOpenNeighborhood={handleOpenNeighborhood}
+                onLoadContext={handleLoadContext}
               />
             ) : (
               <ModuleView
@@ -214,6 +226,7 @@ export const App: React.FC = () => {
                 scrollTarget={scrollTarget}
                 onJumpToNode={handleJumpToNode}
                 onOpenNeighborhood={handleOpenNeighborhood}
+                onLoadContext={handleLoadContext}
               />
             )}
             <NeighborhoodDrawer

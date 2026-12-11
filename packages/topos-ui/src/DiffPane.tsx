@@ -1,13 +1,27 @@
 import React, { useMemo, useState } from "react";
 import styles from "./DiffPane.module.css";
 import shared from "./shared.module.css";
+import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
 import { nodeFile, type NodeDelta, type RawFileDiff, type StructuralHunk } from "./types";
+
+export type LoadContextFn = (
+  file: string,
+  startLine: number,
+  endLine: number,
+) => Promise<string[]>;
+
+export interface SymbolLineSpan {
+  file: string;
+  startLine: number;
+  endLine: number;
+}
 
 interface DiffPaneProps {
   node: NodeDelta | null;
   unmapped: RawFileDiff | null;
   impactedCallerCount: number;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }
 
 export const DiffPane: React.FC<DiffPaneProps> = ({
@@ -15,6 +29,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   unmapped,
   impactedCallerCount,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const [forceRaw, setForceRaw] = useState(false);
 
@@ -30,7 +45,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
             </span>
           </div>
         </div>
-        <UnifiedDiffBlock diff={unmapped.unified_diff} />
+        <UnifiedDiffBlock diff={unmapped.unified_diff} filePath={unmapped.file} />
       </main>
     );
   }
@@ -43,9 +58,11 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
     );
   }
 
-  const hasStructuralToggle =
-    node.recommended_view === "structural" &&
-    (node.structural_hunks?.length ?? 0) > 0;
+  const isReplacement = node.recommended_view === "replacement";
+  const hasViewToggle =
+    isReplacement ||
+    (node.recommended_view === "structural" &&
+      (node.structural_hunks?.length ?? 0) > 0);
 
   const file = nodeFile(node);
 
@@ -76,18 +93,28 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
             Neighbors{" "}
             {impactedCallerCount > 0 ? `(${impactedCallerCount} callers)` : ""}
           </button>
-          {hasStructuralToggle && (
+          {hasViewToggle && (
             <button
               className={`${shared.btn} ${forceRaw ? shared.btnActive : shared.btnSecondary}`}
               onClick={() => setForceRaw((v) => !v)}
             >
-              {forceRaw ? "Auto View" : "Raw Diff"}
+              {isReplacement
+                ? forceRaw
+                  ? "Split View"
+                  : "Unified"
+                : forceRaw
+                  ? "Auto View"
+                  : "Raw Diff"}
             </button>
           )}
         </div>
       </div>
 
-      <NodeDiffContent node={node} useRaw={forceRaw} />
+      <NodeDiffContent
+        node={node}
+        useRaw={forceRaw}
+        onLoadContext={onLoadContext}
+      />
     </main>
   );
 };
@@ -131,16 +158,38 @@ function extractFoldedRanges(hunks: StructuralHunk[]): FoldedRange[] {
 export const NodeDiffContent: React.FC<{
   node: NodeDelta;
   useRaw: boolean;
-}> = ({ node, useRaw }) => {
+  onLoadContext?: LoadContextFn;
+}> = ({ node, useRaw, onLoadContext }) => {
   const hunks = node.structural_hunks ?? [];
+  const file = nodeFile(node);
   const hasStructural =
     !useRaw && node.recommended_view === "structural" && hunks.length > 0;
+  const useSplit = !useRaw && node.recommended_view === "replacement";
+  const symbolSpan: SymbolLineSpan | undefined = node.after_span
+    ? {
+        file: node.after_span.file,
+        startLine: node.after_span.start_line,
+        endLine: node.after_span.end_line,
+      }
+    : undefined;
+
+  if (useSplit) {
+    return (
+      <SplitDiffBlock
+        diff={node.text_diff ?? "(no text diff available)"}
+        filePath={file}
+      />
+    );
+  }
 
   if (!hasStructural) {
     return (
       <UnifiedDiffBlock
         diff={node.text_diff ?? "(no text diff available)"}
+        filePath={file}
         foldReindents={!useRaw}
+        symbolSpan={symbolSpan}
+        onLoadContext={onLoadContext}
       />
     );
   }
@@ -150,20 +199,26 @@ export const NodeDiffContent: React.FC<{
   return (
     <div className={styles.structuralList}>
       {hunks.map((hunk, i) => (
-        <StructuralHunkCard key={i} hunk={hunk} />
+        <StructuralHunkCard key={i} hunk={hunk} filePath={file} />
       ))}
       {!hunksEmbedFullDiff(hunks) && node.text_diff && (
         <UnifiedDiffBlock
           diff={node.text_diff}
+          filePath={file}
           foldedRanges={foldedRanges}
           foldReindents={true}
+          symbolSpan={symbolSpan}
+          onLoadContext={onLoadContext}
         />
       )}
     </div>
   );
 };
 
-export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk }) => {
+export const StructuralHunkCard: React.FC<{
+  hunk: StructuralHunk;
+  filePath?: string;
+}> = ({ hunk, filePath }) => {
   switch (hunk.op) {
     case "wrapper":
       return (
@@ -234,7 +289,7 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
             </span>
           </div>
           {hunk.context_diff ? (
-            <UnifiedDiffBlock diff={hunk.context_diff} />
+            <UnifiedDiffBlock diff={hunk.context_diff} filePath={filePath} />
           ) : (
             <pre className={shared.codeBlock}>{hunk.diff}</pre>
           )}
@@ -275,6 +330,9 @@ type ParsedDiffRow =
   | {
       kind: "gap";
       context: string;
+      oldStart: number;
+      newStart: number;
+      newEnd: number;
     };
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
@@ -285,6 +343,10 @@ interface ParsedDiffResult {
   hasNew: boolean;
   isStructured: boolean;
   maxLineDigits: number;
+  firstOldLine: number | null;
+  firstNewLine: number | null;
+  lastOldNext: number;
+  lastNewNext: number;
   inlineHighlights: Map<number, [number, number]>;
 }
 
@@ -321,6 +383,10 @@ function parseUnifiedDiff(diff: string): {
   hasNew: boolean;
   isStructured: boolean;
   maxLineDigits: number;
+  firstOldLine: number | null;
+  firstNewLine: number | null;
+  lastOldNext: number;
+  lastNewNext: number;
 } {
   const rawLines = diff.split("\n");
   // Drop single trailing empty element produced by a final newline.
@@ -333,6 +399,8 @@ function parseUnifiedDiff(diff: string): {
   let hunkCount = 0;
   let oldLine = 0;
   let newLine = 0;
+  let firstOldLine: number | null = null;
+  let firstNewLine: number | null = null;
   let maxLine = 0;
   let hasOld = false;
   let hasNew = false;
@@ -344,12 +412,23 @@ function parseUnifiedDiff(diff: string): {
 
     const match = HUNK_HEADER_RE.exec(line);
     if (match) {
-      oldLine = parseInt(match[1], 10);
-      newLine = parseInt(match[3], 10);
+      const nextOld = parseInt(match[1], 10);
+      const nextNew = parseInt(match[3], 10);
       const trailingContext = match[5]?.trim() ?? "";
-      if (hunkCount > 0) {
-        rows.push({ kind: "gap", context: trailingContext });
+      if (hunkCount === 0) {
+        firstOldLine = nextOld;
+        firstNewLine = nextNew;
+      } else {
+        rows.push({
+          kind: "gap",
+          context: trailingContext,
+          oldStart: oldLine,
+          newStart: newLine,
+          newEnd: nextNew - 1,
+        });
       }
+      oldLine = nextOld;
+      newLine = nextNew;
       hunkCount += 1;
       inHunk = true;
       continue;
@@ -420,6 +499,10 @@ function parseUnifiedDiff(diff: string): {
     hasNew,
     isStructured: hunkCount > 0,
     maxLineDigits: Math.max(3, String(maxLine).length),
+    firstOldLine,
+    firstNewLine,
+    lastOldNext: oldLine,
+    lastNewNext: newLine,
   };
 }
 
@@ -494,19 +577,15 @@ function renderDiffCode(
   text: string,
   highlight: [number, number] | undefined,
   kind: "add" | "del" | "ctx",
+  language: string | undefined,
 ): React.ReactNode {
-  if (!text) return " ";
-  if (!highlight || kind === "ctx") return text;
-
-  const [start, end] = highlight;
-  const cls = kind === "add" ? styles.diffInlineAdd : styles.diffInlineDel;
-  return (
-    <>
-      {text.slice(0, start)}
-      <span className={cls}>{text.slice(start, end)}</span>
-      {text.slice(end)}
-    </>
-  );
+  const inlineCls =
+    highlight && kind !== "ctx"
+      ? kind === "add"
+        ? styles.diffInlineAdd
+        : styles.diffInlineDel
+      : undefined;
+  return renderHighlightedCode(text, language, highlight, inlineCls);
 }
 
 type CodeDiffRow = Extract<ParsedDiffRow, { kind: "add" | "del" | "ctx" }>;
@@ -773,142 +852,633 @@ function buildDisplayItems(
   return items;
 }
 
+const CONTEXT_EXPAND_CHUNK = 20;
+const CONTEXT_DIRECT_EXPAND_MAX = 25;
+
 export const UnifiedDiffBlock: React.FC<{
   diff: string;
+  filePath?: string;
   foldedRanges?: FoldedRange[];
   foldReindents?: boolean;
-}> = React.memo(({ diff, foldedRanges, foldReindents = true }) => {
-  const { rows, hasOld, hasNew, isStructured, maxLineDigits, inlineHighlights } =
-    getParsedDiff(diff);
-  const [foldState, setFoldState] = useState<{
-    diff: string;
-    open: Record<string, boolean>;
-  }>({ diff, open: {} });
-  const expandedFolds = foldState.diff === diff ? foldState.open : {};
+  symbolSpan?: SymbolLineSpan;
+  onLoadContext?: LoadContextFn;
+}> = React.memo(
+  ({
+    diff,
+    filePath,
+    foldedRanges,
+    foldReindents = true,
+    symbolSpan,
+    onLoadContext,
+  }) => {
+    const language = languageFromPath(filePath ?? symbolSpan?.file);
+    const {
+      rows,
+      hasOld,
+      hasNew,
+      isStructured,
+      maxLineDigits,
+      firstOldLine,
+      firstNewLine,
+      lastOldNext,
+      lastNewNext,
+      inlineHighlights,
+    } = getParsedDiff(diff);
+    const [foldState, setFoldState] = useState<{
+      diff: string;
+      open: Record<string, boolean>;
+    }>({ diff, open: {} });
+    const [contextState, setContextState] = useState<{
+      diff: string;
+      lines: Record<number, string>;
+      loadingKey: string | null;
+    }>({ diff, lines: {}, loadingKey: null });
 
-  const displayItems = useMemo(
-    () =>
-      isStructured
-        ? buildDisplayItems(rows, foldedRanges, foldReindents)
-        : [],
-    [isStructured, rows, foldedRanges, foldReindents],
+    const expandedFolds = foldState.diff === diff ? foldState.open : {};
+    const loadedLines = contextState.diff === diff ? contextState.lines : {};
+    const loadingKey = contextState.diff === diff ? contextState.loadingKey : null;
+
+    const displayItems = useMemo(
+      () =>
+        isStructured
+          ? buildDisplayItems(rows, foldedRanges, foldReindents)
+          : [],
+      [isStructured, rows, foldedRanges, foldReindents],
+    );
+
+    if (!isStructured) {
+      return (
+        <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>
+          {diff}
+        </pre>
+      );
+    }
+
+    const showOld = hasOld;
+    const showNew = hasNew || !hasOld;
+    const effectiveMaxDigits = Math.max(
+      maxLineDigits,
+      symbolSpan ? String(symbolSpan.endLine).length : 0,
+    );
+    const rowLayoutClass =
+      showOld && showNew ? styles.diffRowTwoLn : styles.diffRowOneLn;
+
+    const toggleFold = (id: string) => {
+      setFoldState((prev) => {
+        const current = prev.diff === diff ? prev.open : {};
+        return { diff, open: { ...current, [id]: !current[id] } };
+      });
+    };
+
+    const loadContextRange = async (
+      key: string,
+      startLine: number,
+      endLine: number,
+    ) => {
+      if (!onLoadContext || !symbolSpan || startLine > endLine) return;
+      setContextState((prev) => ({
+        diff,
+        lines: prev.diff === diff ? prev.lines : {},
+        loadingKey: key,
+      }));
+      try {
+        const fetched = await onLoadContext(symbolSpan.file, startLine, endLine);
+        setContextState((prev) => {
+          const base = prev.diff === diff ? prev.lines : {};
+          const next = { ...base };
+          fetched.forEach((line, idx) => {
+            next[startLine + idx] = line;
+          });
+          return { diff, lines: next, loadingKey: null };
+        });
+      } catch {
+        setContextState((prev) => ({
+          diff,
+          lines: prev.diff === diff ? prev.lines : {},
+          loadingKey: null,
+        }));
+      }
+    };
+
+    const renderExpandableGap = (
+      gapKey: string,
+      newStart: number,
+      newEnd: number,
+      oldStart: number | null,
+      direction: "up" | "down" | "between",
+      trailingContext?: string,
+    ): React.ReactNode => {
+      if (newEnd < newStart) return null;
+
+      // Partition [newStart..newEnd] into contiguous loaded vs unloaded segments.
+      const segments: Array<
+        | { kind: "loaded"; lines: number[] }
+        | { kind: "unloaded"; start: number; end: number }
+      > = [];
+
+      let n = newStart;
+      while (n <= newEnd) {
+        if (Object.prototype.hasOwnProperty.call(loadedLines, n)) {
+          const lines: number[] = [];
+          while (
+            n <= newEnd &&
+            Object.prototype.hasOwnProperty.call(loadedLines, n)
+          ) {
+            lines.push(n);
+            n += 1;
+          }
+          segments.push({ kind: "loaded", lines });
+        } else {
+          const start = n;
+          while (
+            n <= newEnd &&
+            !Object.prototype.hasOwnProperty.call(loadedLines, n)
+          ) {
+            n += 1;
+          }
+          segments.push({ kind: "unloaded", start, end: n - 1 });
+        }
+      }
+
+      const canLoad = Boolean(onLoadContext && symbolSpan);
+
+      return segments.map((seg, segIdx) => {
+        if (seg.kind === "loaded") {
+          return seg.lines.map((lineNum) => {
+            const oldNum =
+              oldStart !== null ? oldStart + (lineNum - newStart) : null;
+            return (
+              <div
+                key={`${gapKey}-ctx-${lineNum}`}
+                className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffCtx} ${styles.diffExpandedCtx}`}
+              >
+                {showOld && (
+                  <span className={styles.diffLn}>{oldNum ?? ""}</span>
+                )}
+                {showNew && <span className={styles.diffLn}>{lineNum}</span>}
+                <span className={styles.diffSign}> </span>
+                <span className={styles.diffCode}>
+                  {renderDiffCode(
+                    loadedLines[lineNum] ?? "",
+                    undefined,
+                    "ctx",
+                    language,
+                  )}
+                </span>
+              </div>
+            );
+          });
+        }
+
+        const count = seg.end - seg.start + 1;
+        const subKey = `${gapKey}-${seg.start}-${seg.end}`;
+        const isLoading = loadingKey === subKey;
+
+        if (!canLoad) {
+          if (direction !== "between") return null;
+          return (
+            <div key={`${subKey}-${segIdx}`} className={styles.diffGapCell}>
+              <span className={styles.diffGapDots}>···</span>
+              {trailingContext && (
+                <span className={styles.diffGapContext}>{trailingContext}</span>
+              )}
+            </div>
+          );
+        }
+
+        const icon =
+          direction === "up" ? "↑" : direction === "down" ? "↓" : "⇕";
+        const noun = count === 1 ? "line" : "lines";
+
+        if (count <= CONTEXT_DIRECT_EXPAND_MAX) {
+          const label =
+            direction === "up"
+              ? `Show ${count} ${noun} above`
+              : direction === "down"
+                ? `Show ${count} ${noun} below`
+                : `Expand ${count} hidden ${noun}`;
+          return (
+            <div key={`${subKey}-${segIdx}`} className={styles.diffExpandBar}>
+              <button
+                type="button"
+                className={styles.diffExpandBtn}
+                disabled={isLoading}
+                onClick={() => loadContextRange(subKey, seg.start, seg.end)}
+              >
+                <span className={styles.diffExpandIcon}>{icon}</span>
+                <span>{isLoading ? "Loading…" : label}</span>
+                <span className={styles.diffExpandRange}>
+                  ({formatLineRange([seg.start, seg.end])})
+                </span>
+              </button>
+              {trailingContext && (
+                <span className={styles.diffGapContext}>{trailingContext}</span>
+              )}
+            </div>
+          );
+        }
+
+        const chunkStart =
+          direction === "up"
+            ? Math.max(seg.start, seg.end - CONTEXT_EXPAND_CHUNK + 1)
+            : seg.start;
+        const chunkEnd =
+          direction === "up"
+            ? seg.end
+            : Math.min(seg.end, seg.start + CONTEXT_EXPAND_CHUNK - 1);
+
+        return (
+          <div key={`${subKey}-${segIdx}`} className={styles.diffExpandBar}>
+            <button
+              type="button"
+              className={styles.diffExpandBtn}
+              disabled={isLoading}
+              onClick={() => loadContextRange(subKey, chunkStart, chunkEnd)}
+            >
+              <span className={styles.diffExpandIcon}>{icon}</span>
+              <span>
+                {isLoading ? "Loading…" : `Show ${CONTEXT_EXPAND_CHUNK} lines`}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={styles.diffExpandBtnSecondary}
+              disabled={isLoading}
+              onClick={() => loadContextRange(subKey, seg.start, seg.end)}
+            >
+              Show all {count}
+            </button>
+            {trailingContext && (
+              <span className={styles.diffGapContext}>{trailingContext}</span>
+            )}
+          </div>
+        );
+      });
+    };
+
+    const leadingGap =
+      symbolSpan &&
+      onLoadContext &&
+      firstNewLine !== null &&
+      firstNewLine > symbolSpan.startLine
+        ? (() => {
+            const count = firstNewLine - symbolSpan.startLine;
+            const oldStart =
+              hasOld && firstOldLine !== null && firstOldLine > count
+                ? firstOldLine - count
+                : null;
+            return renderExpandableGap(
+              "leading",
+              symbolSpan.startLine,
+              firstNewLine - 1,
+              oldStart,
+              "up",
+            );
+          })()
+        : null;
+
+    const trailingGap =
+      symbolSpan &&
+      onLoadContext &&
+      lastNewNext > 0 &&
+      symbolSpan.endLine >= lastNewNext
+        ? renderExpandableGap(
+            "trailing",
+            lastNewNext,
+            symbolSpan.endLine,
+            hasOld ? lastOldNext : null,
+            "down",
+          )
+        : null;
+
+    const expandedContextCount = Object.keys(loadedLines).length;
+    const hasOpenFolds = Object.values(expandedFolds).some(Boolean);
+    const hasExpandedState = expandedContextCount > 0 || hasOpenFolds;
+
+    const resetExpanded = () => {
+      setContextState({ diff, lines: {}, loadingKey: null });
+      setFoldState({ diff, open: {} });
+    };
+
+    return (
+      <div className={styles.unifiedDiff}>
+        {hasExpandedState && (
+          <div className={styles.diffResetBar}>
+            <span className={styles.diffResetMeta}>
+              {expandedContextCount > 0
+                ? `${expandedContextCount} context ${expandedContextCount === 1 ? "line" : "lines"} expanded`
+                : "Expanded"}
+            </span>
+            <button
+              type="button"
+              className={styles.diffExpandBtn}
+              onClick={resetExpanded}
+            >
+              Collapse
+            </button>
+          </div>
+        )}
+        <div
+          className={styles.unifiedDiffRows}
+          style={{ "--ln-ch": effectiveMaxDigits } as React.CSSProperties}
+        >
+          {leadingGap}
+          {displayItems.map((item) => {
+            if (item.type === "fold") {
+              const isExpanded = Boolean(expandedFolds[item.id]);
+              const rangeMeta =
+                item.beforeLines && item.afterLines
+                  ? ` · lines ${item.beforeLines[0]}–${item.beforeLines[1]} → ${item.afterLines[0]}–${item.afterLines[1]}`
+                  : "";
+              return (
+                <React.Fragment key={item.id}>
+                  <button
+                    type="button"
+                    className={styles.diffFoldBtn}
+                    onClick={() => toggleFold(item.id)}
+                    aria-expanded={isExpanded}
+                  >
+                    <span className={styles.diffFoldChevron}>
+                      {isExpanded ? "▾" : "▸"}
+                    </span>
+                    <span className={styles.diffFoldCount}>
+                      {item.lineCount} unchanged{" "}
+                      {item.lineCount === 1 ? "line" : "lines"}
+                    </span>
+                    <span className={styles.diffFoldLabel}>
+                      {item.label}
+                      {rangeMeta}
+                    </span>
+                  </button>
+                  {isExpanded &&
+                    item.expandedRows.map((er, k) => (
+                      <div
+                        key={`${item.id}-${k}`}
+                        className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffReindent}`}
+                      >
+                        {showOld && (
+                          <span className={styles.diffLn}>
+                            {er.oldNum ?? ""}
+                          </span>
+                        )}
+                        {showNew && (
+                          <span className={styles.diffLn}>
+                            {er.newNum ?? ""}
+                          </span>
+                        )}
+                        <span className={styles.diffSign}>{er.sign}</span>
+                        <span className={styles.diffCode}>
+                          {renderDiffCode(er.text, undefined, "ctx", language)}
+                        </span>
+                      </div>
+                    ))}
+                </React.Fragment>
+              );
+            }
+
+            const { row, rowIndex, dimmedReindent } = item;
+
+            if (row.kind === "gap") {
+              return (
+                <React.Fragment key={rowIndex}>
+                  {renderExpandableGap(
+                    `gap-${rowIndex}`,
+                    row.newStart,
+                    row.newEnd,
+                    hasOld ? row.oldStart : null,
+                    "between",
+                    row.context,
+                  )}
+                </React.Fragment>
+              );
+            }
+
+            if (row.kind === "meta") {
+              return (
+                <div key={rowIndex} className={styles.diffMetaCell}>
+                  {row.text}
+                </div>
+              );
+            }
+
+            const cls =
+              row.kind === "add"
+                ? styles.diffAdd
+                : row.kind === "del"
+                  ? styles.diffDel
+                  : styles.diffCtx;
+
+            return (
+              <div
+                key={rowIndex}
+                className={`${styles.diffRow} ${rowLayoutClass} ${cls} ${dimmedReindent ? styles.diffDimmed : ""}`}
+              >
+                {showOld && (
+                  <span className={styles.diffLn}>{row.oldNum ?? ""}</span>
+                )}
+                {showNew && (
+                  <span className={styles.diffLn}>{row.newNum ?? ""}</span>
+                )}
+                <span className={styles.diffSign}>{row.sign}</span>
+                <span className={styles.diffCode}>
+                  {renderDiffCode(
+                    row.text,
+                    dimmedReindent ? undefined : inlineHighlights.get(rowIndex),
+                    row.kind,
+                    language,
+                  )}
+                </span>
+              </div>
+            );
+          })}
+          {trailingGap}
+        </div>
+      </div>
+    );
+  },
+);
+
+type SplitRow =
+  | {
+      type: "pair";
+      left: { num: number | null; text: string; kind: "del" | "ctx"; highlight?: [number, number] } | null;
+      right: { num: number | null; text: string; kind: "add" | "ctx"; highlight?: [number, number] } | null;
+    }
+  | { type: "gap"; context: string }
+  | { type: "meta"; text: string };
+
+function buildSplitRows(
+  rows: ParsedDiffRow[],
+  inlineHighlights: Map<number, [number, number]>,
+): SplitRow[] {
+  const out: SplitRow[] = [];
+  let i = 0;
+
+  while (i < rows.length) {
+    const row = rows[i];
+    if (row.kind === "gap") {
+      out.push({ type: "gap", context: row.context });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "meta") {
+      out.push({ type: "meta", text: row.text });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "ctx") {
+      out.push({
+        type: "pair",
+        left: { num: row.oldNum, text: row.text, kind: "ctx" },
+        right: { num: row.newNum, text: row.text, kind: "ctx" },
+      });
+      i += 1;
+      continue;
+    }
+
+    const delRows: Array<{ idx: number; row: CodeDiffRow }> = [];
+    while (i < rows.length && rows[i].kind === "del") {
+      delRows.push({
+        idx: i,
+        row: rows[i] as CodeDiffRow,
+      });
+      i += 1;
+    }
+
+    const addRows: Array<{ idx: number; row: CodeDiffRow }> = [];
+    while (i < rows.length && rows[i].kind === "add") {
+      addRows.push({
+        idx: i,
+        row: rows[i] as CodeDiffRow,
+      });
+      i += 1;
+    }
+
+    const len = Math.max(delRows.length, addRows.length);
+    for (let k = 0; k < len; k += 1) {
+      const d = delRows[k];
+      const a = addRows[k];
+      out.push({
+        type: "pair",
+        left: d
+          ? {
+              num: d.row.oldNum,
+              text: d.row.text,
+              kind: "del",
+              highlight: inlineHighlights.get(d.idx),
+            }
+          : null,
+        right: a
+          ? {
+              num: a.row.newNum,
+              text: a.row.text,
+              kind: "add",
+              highlight: inlineHighlights.get(a.idx),
+            }
+          : null,
+      });
+    }
+  }
+
+  return out;
+}
+
+export const SplitDiffBlock: React.FC<{
+  diff: string;
+  filePath?: string;
+}> = React.memo(({ diff, filePath }) => {
+  const language = languageFromPath(filePath);
+  const { rows, isStructured, maxLineDigits, inlineHighlights } =
+    getParsedDiff(diff);
+
+  const splitRows = useMemo(
+    () => (isStructured ? buildSplitRows(rows, inlineHighlights) : []),
+    [isStructured, rows, inlineHighlights],
   );
 
   if (!isStructured) {
-    return <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>{diff}</pre>;
+    return (
+      <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>
+        {diff}
+      </pre>
+    );
   }
 
-  const showOld = hasOld;
-  const showNew = hasNew || !hasOld;
-  const rowLayoutClass =
-    showOld && showNew ? styles.diffRowTwoLn : styles.diffRowOneLn;
-
-  const toggleFold = (id: string) => {
-    setFoldState((prev) => {
-      const current = prev.diff === diff ? prev.open : {};
-      return { diff, open: { ...current, [id]: !current[id] } };
-    });
-  };
-
   return (
-    <div className={styles.unifiedDiff}>
-      <div
-        className={styles.unifiedDiffRows}
-        style={{ "--ln-ch": maxLineDigits } as React.CSSProperties}
-      >
-        {displayItems.map((item) => {
-          if (item.type === "fold") {
-            const isExpanded = Boolean(expandedFolds[item.id]);
-            const rangeMeta =
-              item.beforeLines && item.afterLines
-                ? ` · lines ${item.beforeLines[0]}–${item.beforeLines[1]} → ${item.afterLines[0]}–${item.afterLines[1]}`
-                : "";
+    <div
+      className={`${styles.unifiedDiff} ${styles.splitDiff}`}
+      style={{ "--ln-ch": maxLineDigits } as React.CSSProperties}
+    >
+      <div className={styles.splitHeader}>
+        <span className={styles.splitHeaderCell}>Before</span>
+        <span className={styles.splitHeaderCell}>After</span>
+      </div>
+      <div className={styles.splitBody}>
+        {splitRows.map((item, i) => {
+          if (item.type === "gap") {
             return (
-              <React.Fragment key={item.id}>
-                <button
-                  type="button"
-                  className={styles.diffFoldBtn}
-                  onClick={() => toggleFold(item.id)}
-                  aria-expanded={isExpanded}
-                >
-                  <span className={styles.diffFoldChevron}>
-                    {isExpanded ? "▾" : "▸"}
-                  </span>
-                  <span className={styles.diffFoldCount}>
-                    {item.lineCount} unchanged {item.lineCount === 1 ? "line" : "lines"}
-                  </span>
-                  <span className={styles.diffFoldLabel}>
-                    {item.label}
-                    {rangeMeta}
-                  </span>
-                </button>
-                {isExpanded &&
-                  item.expandedRows.map((er, k) => (
-                    <div
-                      key={`${item.id}-${k}`}
-                      className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffReindent}`}
-                    >
-                      {showOld && (
-                        <span className={styles.diffLn}>{er.oldNum ?? ""}</span>
-                      )}
-                      {showNew && (
-                        <span className={styles.diffLn}>{er.newNum ?? ""}</span>
-                      )}
-                      <span className={styles.diffSign}>{er.sign}</span>
-                      <span className={styles.diffCode}>{er.text || " "}</span>
-                    </div>
-                  ))}
-              </React.Fragment>
-            );
-          }
-
-          const { row, rowIndex, dimmedReindent } = item;
-
-          if (row.kind === "gap") {
-            return (
-              <div key={rowIndex} className={styles.diffGapCell}>
+              <div key={i} className={styles.diffGapCell}>
                 <span className={styles.diffGapDots}>···</span>
-                {row.context && (
-                  <span className={styles.diffGapContext}>{row.context}</span>
+                {item.context && (
+                  <span className={styles.diffGapContext}>{item.context}</span>
                 )}
               </div>
             );
           }
 
-          if (row.kind === "meta") {
+          if (item.type === "meta") {
             return (
-              <div key={rowIndex} className={styles.diffMetaCell}>
-                {row.text}
+              <div key={i} className={styles.diffMetaCell}>
+                {item.text}
               </div>
             );
           }
 
-          const cls =
-            row.kind === "add"
+          const leftCls = item.left
+            ? item.left.kind === "del"
+              ? styles.diffDel
+              : styles.diffCtx
+            : styles.splitEmpty;
+          const rightCls = item.right
+            ? item.right.kind === "add"
               ? styles.diffAdd
-              : row.kind === "del"
-                ? styles.diffDel
-                : styles.diffCtx;
+              : styles.diffCtx
+            : styles.splitEmpty;
 
           return (
-            <div
-              key={rowIndex}
-              className={`${styles.diffRow} ${rowLayoutClass} ${cls} ${dimmedReindent ? styles.diffDimmed : ""}`}
-            >
-              {showOld && (
-                <span className={styles.diffLn}>{row.oldNum ?? ""}</span>
-              )}
-              {showNew && (
-                <span className={styles.diffLn}>{row.newNum ?? ""}</span>
-              )}
-              <span className={styles.diffSign}>{row.sign}</span>
-              <span className={styles.diffCode}>
-                {renderDiffCode(
-                  row.text,
-                  dimmedReindent ? undefined : inlineHighlights.get(rowIndex),
-                  row.kind,
-                )}
-              </span>
+            <div key={i} className={styles.splitRow}>
+              <div className={`${styles.splitSide} ${leftCls}`}>
+                <span className={styles.diffLn}>{item.left?.num ?? ""}</span>
+                <span className={styles.diffSign}>
+                  {item.left ? (item.left.kind === "del" ? "-" : " ") : ""}
+                </span>
+                <span className={styles.splitCode}>
+                  {item.left
+                    ? renderDiffCode(
+                        item.left.text,
+                        item.left.highlight,
+                        item.left.kind,
+                        language,
+                      )
+                    : " "}
+                </span>
+              </div>
+              <div className={`${styles.splitSide} ${styles.splitRight} ${rightCls}`}>
+                <span className={styles.diffLn}>{item.right?.num ?? ""}</span>
+                <span className={styles.diffSign}>
+                  {item.right ? (item.right.kind === "add" ? "+" : " ") : ""}
+                </span>
+                <span className={styles.splitCode}>
+                  {item.right
+                    ? renderDiffCode(
+                        item.right.text,
+                        item.right.highlight,
+                        item.right.kind,
+                        language,
+                      )
+                    : " "}
+                </span>
+              </div>
             </div>
           );
         })}

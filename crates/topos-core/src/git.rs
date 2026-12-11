@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,4 +175,81 @@ fn git_show_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<String
 fn read_disk_text(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     String::from_utf8(bytes).ok()
+}
+
+const MAX_CONTEXT_LINES: usize = 2000;
+
+/// Reads a 1-based inclusive line range `[start_line, end_line]` from a repo-relative file.
+/// When `git_ref` is `Some(r)` (and not `"working-tree"`), reads from `git show <r>:<file>`;
+/// otherwise reads directly from the working tree.
+pub fn read_file_lines(
+    repo: &Path,
+    file: &str,
+    start_line: usize,
+    end_line: usize,
+    git_ref: Option<&str>,
+) -> Result<Vec<String>> {
+    if file.is_empty() {
+        bail!("file path cannot be empty");
+    }
+    let rel = Path::new(file);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        bail!("invalid relative file path: {file}");
+    }
+
+    let start = start_line.max(1);
+    if end_line < start {
+        return Ok(Vec::new());
+    }
+    let count = (end_line - start + 1).min(MAX_CONTEXT_LINES);
+
+    let content = match git_ref.filter(|r| !r.is_empty() && *r != "working-tree") {
+        Some(rev) => git_show_optional(repo, rev, file)?
+            .ok_or_else(|| anyhow::anyhow!("file not found at {rev}:{file}"))?,
+        None => {
+            let full = repo.join(rel);
+            let canonical_repo = std::fs::canonicalize(repo)
+                .with_context(|| format!("failed to resolve repo path {}", repo.display()))?;
+            let canonical_file = std::fs::canonicalize(&full)
+                .with_context(|| format!("file not found: {file}"))?;
+            if !canonical_file.starts_with(&canonical_repo) {
+                bail!("file path escapes repository: {file}");
+            }
+            std::fs::read_to_string(&canonical_file)
+                .with_context(|| format!("failed to read {file}"))?
+        }
+    };
+
+    let lines = content
+        .lines()
+        .skip(start - 1)
+        .take(count)
+        .map(str::to_string)
+        .collect();
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_file_lines_slices_1_based_inclusive_and_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!("topos_file_lines_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sample.ts"), "line1\nline2\nline3\nline4\nline5\n").unwrap();
+
+        let lines = read_file_lines(&dir, "sample.ts", 2, 4, None).unwrap();
+        assert_eq!(lines, vec!["line2", "line3", "line4"]);
+
+        assert!(read_file_lines(&dir, "../etc/passwd", 1, 2, None).is_err());
+        assert!(read_file_lines(&dir, "/etc/passwd", 1, 2, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

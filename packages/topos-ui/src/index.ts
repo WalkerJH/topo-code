@@ -2,8 +2,14 @@ export * from "./types";
 export * from "./flowLayout";
 export { ImpactOutline } from "./ImpactOutline";
 export type { Selection, SidebarMode } from "./ImpactOutline";
-export { DiffPane, NodeDiffContent, StructuralHunkCard, UnifiedDiffBlock } from "./DiffPane";
-export type { FoldedRange } from "./DiffPane";
+export {
+  DiffPane,
+  NodeDiffContent,
+  SplitDiffBlock,
+  StructuralHunkCard,
+  UnifiedDiffBlock,
+} from "./DiffPane";
+export type { FoldedRange, LoadContextFn, SymbolLineSpan } from "./DiffPane";
 export {
   ChapterSection,
   ClusterView,

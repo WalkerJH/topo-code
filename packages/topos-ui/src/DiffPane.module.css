@@ -198,7 +198,7 @@
 
 .diffAdd {
   background: var(--green-bg);
-  color: #aff5b4;
+  color: var(--text);
 }
 
 .diffAdd .diffLn,
@@ -208,7 +208,7 @@
 
 .diffDel {
   background: var(--red-bg);
-  color: #ffdcd7;
+  color: var(--text);
 }
 
 .diffDel .diffLn,
@@ -302,4 +302,198 @@
 
 .diffDimmed {
   opacity: 0.55;
+}
+
+.diffExpandBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 12px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  user-select: none;
+}
+
+.diffExpandBtn,
+.diffExpandBtnSecondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.diffExpandBtn {
+  color: var(--accent);
+}
+
+.diffExpandBtn:hover:not(:disabled) {
+  background: rgba(88, 166, 255, 0.14);
+}
+
+.diffExpandBtnSecondary {
+  color: var(--muted);
+}
+
+.diffExpandBtnSecondary:hover:not(:disabled) {
+  background: rgba(139, 148, 158, 0.14);
+  color: var(--text);
+}
+
+.diffExpandBtn:disabled,
+.diffExpandBtnSecondary:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.diffExpandIcon {
+  opacity: 0.85;
+}
+
+.diffExpandRange {
+  color: var(--muted);
+}
+
+.diffExpandedCtx {
+  background: rgba(139, 148, 158, 0.04);
+}
+
+.diffResetBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  user-select: none;
+}
+
+.diffResetMeta {
+  color: var(--muted);
+}
+
+/* Side-by-side split diff (used for Replacement rewrites) */
+.splitDiff {
+  overflow-x: hidden;
+}
+
+.splitHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.splitHeaderCell {
+  padding: 4px 12px;
+}
+
+.splitHeaderCell + .splitHeaderCell {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.splitBody {
+  padding: 4px 0;
+}
+
+.splitRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.splitSide {
+  display: grid;
+  grid-template-columns: calc(var(--ln-ch, 3) * 1ch + 18px) 18px minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+}
+
+.splitRight {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.splitCode {
+  padding: 0 10px 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.splitEmpty {
+  background: rgba(139, 148, 158, 0.04);
+  user-select: none;
+}
+
+/* GitHub-dark-aligned syntax highlighting tokens */
+.unifiedDiff :global(.hljs-comment),
+.unifiedDiff :global(.hljs-quote) {
+  color: #8b949e;
+  font-style: italic;
+}
+
+.unifiedDiff :global(.hljs-keyword),
+.unifiedDiff :global(.hljs-selector-tag),
+.unifiedDiff :global(.hljs-meta .hljs-keyword),
+.unifiedDiff :global(.hljs-doctag),
+.unifiedDiff :global(.hljs-template-tag) {
+  color: #ff7b72;
+}
+
+.unifiedDiff :global(.hljs-string),
+.unifiedDiff :global(.hljs-regexp),
+.unifiedDiff :global(.hljs-addition),
+.unifiedDiff :global(.hljs-attribute),
+.unifiedDiff :global(.hljs-meta .hljs-string) {
+  color: #a5d6ff;
+}
+
+.unifiedDiff :global(.hljs-number),
+.unifiedDiff :global(.hljs-literal),
+.unifiedDiff :global(.hljs-symbol),
+.unifiedDiff :global(.hljs-bullet),
+.unifiedDiff :global(.hljs-variable.constant_),
+.unifiedDiff :global(.hljs-attr) {
+  color: #79c0ff;
+}
+
+.unifiedDiff :global(.hljs-title),
+.unifiedDiff :global(.hljs-title.function_),
+.unifiedDiff :global(.hljs-section) {
+  color: #d2a8ff;
+}
+
+.unifiedDiff :global(.hljs-type),
+.unifiedDiff :global(.hljs-title.class_),
+.unifiedDiff :global(.hljs-built_in),
+.unifiedDiff :global(.hljs-class .hljs-title) {
+  color: #ffa657;
+}
+
+.unifiedDiff :global(.hljs-tag),
+.unifiedDiff :global(.hljs-name) {
+  color: #7ee787;
+}
+
+.unifiedDiff :global(.hljs-variable),
+.unifiedDiff :global(.hljs-template-variable),
+.unifiedDiff :global(.hljs-params),
+.unifiedDiff :global(.hljs-property) {
+  color: #c9d1d9;
+}
+
+.unifiedDiff :global(.hljs-meta),
+.unifiedDiff :global(.hljs-decorator) {
+  color: #d2a8ff;
 }

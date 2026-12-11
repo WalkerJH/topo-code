@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { NodeDiffContent, UnifiedDiffBlock } from "./DiffPane";
+import { NodeDiffContent, UnifiedDiffBlock, type LoadContextFn } from "./DiffPane";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
 import {
@@ -44,6 +44,7 @@ interface ClusterViewProps {
   onClearFocus: () => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }
 
 export const ClusterView: React.FC<ClusterViewProps> = ({
@@ -54,6 +55,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
   onClearFocus,
   onJumpToNode,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const [density, setDensity] = useState<ViewDensity>("code");
   const [forceRaw, setForceRaw] = useState(false);
@@ -228,6 +230,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
                 onToggleNode={toggleNode}
                 onJumpToNode={onJumpToNode}
                 onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
               />
             ))}
           </ChapterSection>
@@ -249,6 +252,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
             onToggleNode={toggleNode}
             onJumpToNode={onJumpToNode}
             onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
           />
         ))}
 
@@ -271,6 +275,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
                 onToggleNode={toggleNode}
                 onJumpToNode={onJumpToNode}
                 onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
               />
             ))}
           </ChapterSection>
@@ -307,6 +312,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
                   onToggle={(cur) => toggleNode(node.id, cur)}
                   onJumpToNode={onJumpToNode}
                   onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
                 />
               );
             })}
@@ -451,6 +457,7 @@ const FlowSectionBlock: React.FC<{
   onToggleNode: (id: string, currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }> = ({
   flow,
   summaryState,
@@ -464,6 +471,7 @@ const FlowSectionBlock: React.FC<{
   onToggleNode,
   onJumpToNode,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const scopeText = flow.cluster.scope || flow.cluster.title;
   const { primary, secondary } = splitFlowTitle(scopeText);
@@ -528,6 +536,7 @@ const FlowSectionBlock: React.FC<{
               onToggleNode={onToggleNode}
               onJumpToNode={onJumpToNode}
               onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
             />
           ))}
         </div>
@@ -548,6 +557,7 @@ const FlowSectionBlock: React.FC<{
           onToggleNode={onToggleNode}
           onJumpToNode={onJumpToNode}
           onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
         />
       ))}
     </ChapterSection>
@@ -564,6 +574,7 @@ const StandaloneFileBlock: React.FC<{
   onToggleNode: (id: string, currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }> = ({
   group,
   density,
@@ -574,6 +585,7 @@ const StandaloneFileBlock: React.FC<{
   onToggleNode,
   onJumpToNode,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const allCreated =
     group.steps.length > 0 &&
@@ -596,6 +608,7 @@ const StandaloneFileBlock: React.FC<{
       onToggleNode={onToggleNode}
       onJumpToNode={onJumpToNode}
       onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
     />
   );
 };
@@ -616,6 +629,7 @@ export const FileStepBlock: React.FC<{
   onToggleNode: (id: string, currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }> = ({
   id,
   file,
@@ -632,6 +646,7 @@ export const FileStepBlock: React.FC<{
   onToggleNode,
   onJumpToNode,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const showNewFileBadge = allCreated && steps.length >= 2;
@@ -721,6 +736,7 @@ export const FileStepBlock: React.FC<{
               onToggle={(cur) => onToggleNode(step.node.id, cur)}
               onJumpToNode={onJumpToNode}
               onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
             />
           ))}
         </div>
@@ -754,6 +770,7 @@ const FlowStepCard: React.FC<{
   onToggle: (currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }> = ({
   step,
   density,
@@ -766,6 +783,7 @@ const FlowStepCard: React.FC<{
   onToggle,
   onJumpToNode,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const { node, depth, relation, edgeChange, isSharedHub, hubCallerCount, crossRefs, signals, lineDelta } = step;
   const [localRaw, setLocalRaw] = useState(false);
@@ -776,9 +794,11 @@ const FlowStepCard: React.FC<{
     expandedOverride !== undefined ? expandedOverride : !isCollapsedByDefault;
 
   const useRaw = forceRaw || localRaw;
-  const hasStructuralToggle =
-    node.recommended_view === "structural" &&
-    (node.structural_hunks?.length ?? 0) > 0;
+  const isReplacement = node.recommended_view === "replacement";
+  const hasViewToggle =
+    isReplacement ||
+    (node.recommended_view === "structural" &&
+      (node.structural_hunks?.length ?? 0) > 0);
 
   const file = nodeFile(node);
   const visibleOps =
@@ -870,12 +890,18 @@ const FlowStepCard: React.FC<{
                 {unchangedCallerCount === 1 ? "caller" : "callers"} ↗
               </button>
             )}
-            {isExpanded && hasStructuralToggle && (
+            {isExpanded && hasViewToggle && (
               <button
                 className={`${shared.btn} ${shared.btnXs} ${styles.stepGhostBtn} ${useRaw ? shared.btnActive : shared.btnGhost}`}
                 onClick={() => setLocalRaw((v) => !v)}
               >
-                {useRaw ? "Auto" : "Raw"}
+                {isReplacement
+                  ? useRaw
+                    ? "Split"
+                    : "Unified"
+                  : useRaw
+                    ? "Auto"
+                    : "Raw"}
               </button>
             )}
           </div>
@@ -903,7 +929,11 @@ const FlowStepCard: React.FC<{
 
         {isExpanded && (
           <div className={styles.stepCardBody}>
-            <NodeDiffContent node={node} useRaw={useRaw} />
+            <NodeDiffContent
+              node={node}
+              useRaw={useRaw}
+              onLoadContext={onLoadContext}
+            />
           </div>
         )}
       </article>
@@ -962,7 +992,7 @@ export const UnmappedCard: React.FC<{
       </div>
       {expanded && (
         <div className={`${styles.fileStepBlockBody} ${styles.unmappedDiffBody}`}>
-          <UnifiedDiffBlock diff={raw.unified_diff} />
+          <UnifiedDiffBlock diff={raw.unified_diff} filePath={raw.file} />
         </div>
       )}
     </div>

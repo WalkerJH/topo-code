@@ -14,6 +14,7 @@ import {
   nodeAnchorId,
   unmappedAnchorId,
 } from "./flowLayout";
+import type { LoadContextFn } from "./DiffPane";
 import type { SystemDelta } from "./types";
 
 interface ModuleViewProps {
@@ -21,6 +22,7 @@ interface ModuleViewProps {
   scrollTarget: ScrollTarget | null;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
+  onLoadContext?: LoadContextFn;
 }
 
 export const ModuleView: React.FC<ModuleViewProps> = ({
@@ -28,6 +30,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   scrollTarget,
   onJumpToNode,
   onOpenNeighborhood,
+  onLoadContext,
 }) => {
   const [density, setDensity] = useState<ViewDensity>("code");
   const [forceRaw, setForceRaw] = useState(false);
@@ -176,6 +179,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                 onToggleNode={toggleNode}
                 onJumpToNode={onJumpToNode}
                 onOpenNeighborhood={onOpenNeighborhood}
+                onLoadContext={onLoadContext}
               />
             ))}
           </ChapterSection>

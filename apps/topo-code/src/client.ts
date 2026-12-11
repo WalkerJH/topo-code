@@ -63,6 +63,36 @@ export async function fetchNeighborhood(
   return res.json();
 }
 
+export async function fetchFileLines(
+  repo: string,
+  file: string,
+  start: number,
+  end: number,
+  ref?: string,
+): Promise<string[]> {
+  if (isTauri()) {
+    return window.__TAURI_INTERNALS__!.invoke<string[]>("read_file_lines", {
+      repo,
+      file,
+      start,
+      end,
+      gitRef: ref ?? null,
+    });
+  }
+  const params: Record<string, string> = {
+    repo,
+    file,
+    start: String(start),
+    end: String(end),
+  };
+  if (ref) params.ref = ref;
+  const q = new URLSearchParams(params);
+  const res = await fetch(`/api/file-lines?${q}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = await res.json();
+  return data.lines;
+}
+
 async function extractErr(res: Response): Promise<string> {
   try {
     const body = await res.json();

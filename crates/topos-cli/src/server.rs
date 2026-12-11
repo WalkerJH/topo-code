@@ -131,6 +131,32 @@ fn handle_api(
             };
             Ok(serde_json::to_string(&res)?)
         }
+        "/api/file-lines" => {
+            let file = params
+                .get("file")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("missing file"))?;
+            let start: usize = params
+                .get("start")
+                .ok_or_else(|| anyhow::anyhow!("missing start"))?
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid start line"))?;
+            let end: usize = params
+                .get("end")
+                .ok_or_else(|| anyhow::anyhow!("missing end"))?
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid end line"))?;
+            let git_ref = params
+                .get("ref")
+                .map(|s| s.as_str())
+                .filter(|s| !s.is_empty());
+            let lines = topos_core::read_file_lines(&repo, file, start, end, git_ref)?;
+            Ok(serde_json::to_string(&json!({
+                "file": file,
+                "start": start.max(1),
+                "lines": lines,
+            }))?)
+        }
         _ => anyhow::bail!("unknown endpoint: {path}"),
     }
 }
