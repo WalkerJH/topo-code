@@ -103,8 +103,10 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       return (
         <div className="hunk-card hunk-wrapper">
           <div className="hunk-label">
-            WRAPPED in <code>{hunk.wrapper_kind}</code> (lines{" "}
-            {hunk.outer_lines[0]}–{hunk.outer_lines[1]})
+            <span className="hunk-badge hunk-badge-wrapper">Wrapped</span>
+            <span className="hunk-meta">
+              <code>{hunk.wrapper_kind}</code> · {formatLineRange(hunk.outer_lines)}
+            </span>
           </div>
           <div className="hunk-unchanged-pill">
             Preserved {hunk.preserved_line_count} unchanged lines (before{" "}
@@ -118,7 +120,10 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       return (
         <div className="hunk-card hunk-wrapper">
           <div className="hunk-label">
-            UNWRAPPED <code>{hunk.removed_wrapper_kind}</code>
+            <span className="hunk-badge hunk-badge-wrapper">Unwrapped</span>
+            <span className="hunk-meta">
+              <code>{hunk.removed_wrapper_kind}</code>
+            </span>
           </div>
           <div className="hunk-unchanged-pill">
             Preserved {hunk.preserved_line_count} unchanged lines
@@ -137,7 +142,8 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       return (
         <div className="hunk-card hunk-inserted">
           <div className="hunk-label">
-            INSERTED (lines {hunk.after_lines[0]}–{hunk.after_lines[1]})
+            <span className="hunk-badge hunk-badge-inserted">Inserted</span>
+            <span className="hunk-meta">{formatLineRange(hunk.after_lines)}</span>
           </div>
           <pre className="code-block">{hunk.snippet}</pre>
         </div>
@@ -146,7 +152,8 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       return (
         <div className="hunk-card hunk-deleted">
           <div className="hunk-label">
-            DELETED (lines {hunk.before_lines[0]}–{hunk.before_lines[1]})
+            <span className="hunk-badge hunk-badge-deleted">Deleted</span>
+            <span className="hunk-meta">{formatLineRange(hunk.before_lines)}</span>
           </div>
           <pre className="code-block">{hunk.snippet}</pre>
         </div>
@@ -155,14 +162,37 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       return (
         <div className="hunk-card hunk-literal">
           <div className="hunk-label">
-            LITERAL DIFF (<code>{hunk.node_kind}</code>, lines{" "}
-            {hunk.after_lines[0]}–{hunk.after_lines[1]})
+            <span className="hunk-badge hunk-badge-literal">Literal diff</span>
+            <span className="hunk-meta">
+              {formatLiteralKind(hunk.node_kind)} · {formatLineRange(hunk.after_lines)}
+            </span>
           </div>
-          <pre className="code-block">{hunk.diff}</pre>
+          {hunk.context_diff ? (
+            <UnifiedDiffBlock diff={hunk.context_diff} />
+          ) : (
+            <pre className="code-block">{hunk.diff}</pre>
+          )}
         </div>
       );
   }
 };
+
+function formatLiteralKind(kind: string): string {
+  switch (kind) {
+    case "string_literal":
+      return "string";
+    case "raw_string_literal":
+      return "raw string";
+    case "template_string":
+      return "template";
+    default:
+      return kind;
+  }
+}
+
+function formatLineRange([start, end]: [number, number]): string {
+  return start === end ? `line ${start}` : `lines ${start}–${end}`;
+}
 
 type ParsedDiffRow =
   | {
@@ -282,6 +312,92 @@ function parseUnifiedDiff(diff: string): {
   };
 }
 
+function computeInlineHighlights(
+  rows: ParsedDiffRow[],
+): Map<number, [number, number]> {
+  const highlights = new Map<number, [number, number]>();
+  let i = 0;
+
+  while (i < rows.length) {
+    if (rows[i].kind !== "del") {
+      i += 1;
+      continue;
+    }
+
+    const delStart = i;
+    while (i < rows.length && rows[i].kind === "del") {
+      i += 1;
+    }
+    const delCount = i - delStart;
+
+    const addStart = i;
+    while (i < rows.length && rows[i].kind === "add") {
+      i += 1;
+    }
+    const addCount = i - addStart;
+
+    if (delCount > 0 && delCount === addCount) {
+      for (let k = 0; k < delCount; k += 1) {
+        const delRow = rows[delStart + k];
+        const addRow = rows[addStart + k];
+        if (delRow.kind !== "del" || addRow.kind !== "add") continue;
+
+        const oldText = delRow.text;
+        const newText = addRow.text;
+        if (oldText === newText) continue;
+
+        let prefix = 0;
+        const minLen = Math.min(oldText.length, newText.length);
+        while (prefix < minLen && oldText[prefix] === newText[prefix]) {
+          prefix += 1;
+        }
+
+        let suffix = 0;
+        while (
+          suffix < minLen - prefix &&
+          oldText[oldText.length - 1 - suffix] ===
+            newText[newText.length - 1 - suffix]
+        ) {
+          suffix += 1;
+        }
+
+        // Skip highlighting when the entire line changed with no shared context.
+        if (prefix === 0 && suffix === 0) continue;
+
+        const delEnd = oldText.length - suffix;
+        const addEnd = newText.length - suffix;
+        if (delEnd > prefix) {
+          highlights.set(delStart + k, [prefix, delEnd]);
+        }
+        if (addEnd > prefix) {
+          highlights.set(addStart + k, [prefix, addEnd]);
+        }
+      }
+    }
+  }
+
+  return highlights;
+}
+
+function renderDiffCode(
+  text: string,
+  highlight: [number, number] | undefined,
+  kind: "add" | "del" | "ctx",
+): React.ReactNode {
+  if (!text) return " ";
+  if (!highlight || kind === "ctx") return text;
+
+  const [start, end] = highlight;
+  const cls = kind === "add" ? "diff-inline-add" : "diff-inline-del";
+  return (
+    <>
+      {text.slice(0, start)}
+      <span className={cls}>{text.slice(start, end)}</span>
+      {text.slice(end)}
+    </>
+  );
+}
+
 export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
   const { rows, hasOld, hasNew, isStructured } = parseUnifiedDiff(diff);
 
@@ -292,6 +408,7 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
   const showOld = hasOld;
   const showNew = hasNew || !hasOld;
   const totalCols = (showOld ? 1 : 0) + (showNew ? 1 : 0) + 2;
+  const inlineHighlights = computeInlineHighlights(rows);
 
   return (
     <div className="unified-diff">
@@ -337,7 +454,9 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
                   <td className="diff-ln">{row.newNum ?? ""}</td>
                 )}
                 <td className="diff-sign">{row.sign}</td>
-                <td className="diff-code">{row.text || " "}</td>
+                <td className="diff-code">
+                  {renderDiffCode(row.text, inlineHighlights.get(i), row.kind)}
+                </td>
               </tr>
             );
           })}

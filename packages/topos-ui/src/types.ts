@@ -76,6 +76,7 @@ export type StructuralHunk =
       before_lines: [number, number];
       after_lines: [number, number];
       diff: string;
+      context_diff?: string;
     };
 
 export interface NodeDelta {

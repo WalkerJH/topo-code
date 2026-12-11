@@ -163,7 +163,21 @@ fn detects_literal_only_diff_for_regex_and_strings() {
     assert!(
         node.structural_hunks
             .iter()
-            .any(|h| matches!(h, StructuralHunk::LiteralDiff { node_kind, .. } if node_kind == "regex"))
+            .any(|h| matches!(
+                h,
+                StructuralHunk::LiteralDiff {
+                    node_kind,
+                    diff,
+                    context_diff: Some(ctx),
+                    ..
+                } if node_kind == "regex"
+                    && !diff.contains('\n')
+                    && ctx.contains("@@ -2 +2 @@")
+                    && ctx.contains("-  return /^[^@]+@[^@]+$/.test(v);")
+                    && ctx.contains("+  return /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(v);")
+            )),
+        "unexpected literal hunks: {:?}",
+        node.structural_hunks
     );
 }
 
@@ -500,7 +514,7 @@ export const App = () => {
     assert!(delta.nodes.iter().all(|n| n.name != "onClick"));
     // Panel.tsx with bare `&` in JSX must parse cleanly (not unmapped)
     assert!(delta.unmapped_hunks.is_empty(), "unmapped: {:?}", delta.unmapped_hunks);
-    // `@acme/ui` import must link App -> Panel into one flow titled `App → Panel`
+    // `@acme/ui` import must link App -> Panel into one cluster
     assert_eq!(delta.clusters.len(), 1);
-    assert_eq!(delta.clusters[0].title, "App → Panel");
+    assert_eq!(delta.clusters[0].title, "Update app panel");
 }

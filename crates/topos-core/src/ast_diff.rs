@@ -367,12 +367,25 @@ fn compare_literals_only(
         let bt = node_text(b, b_src);
         let at = node_text(a, a_src);
         if bt != at {
+            let before_lines = (b.start_position().row + 1, b.end_position().row + 1);
+            let after_lines = (a.start_position().row + 1, a.end_position().row + 1);
             let diff = inline_text_diff(bt, at);
+            let before_ctx = slice_enclosing_lines(b_src, before_lines.0, before_lines.1);
+            let after_ctx = slice_enclosing_lines(a_src, after_lines.0, after_lines.1);
+            let context_diff = unified_diff(
+                "",
+                "",
+                &before_ctx,
+                &after_ctx,
+                before_lines.0,
+                after_lines.0,
+            );
             out.push(StructuralHunk::LiteralDiff {
                 node_kind: b.kind().to_string(),
-                before_lines: (b.start_position().row + 1, b.end_position().row + 1),
-                after_lines: (a.start_position().row + 1, a.end_position().row + 1),
+                before_lines,
+                after_lines,
                 diff,
+                context_diff: Some(context_diff),
             });
         }
         return true;
@@ -715,13 +728,38 @@ fn shift_hunk_range(part: &str, prefix: char, offset: usize, is_empty: bool) -> 
     }
 }
 
+fn slice_enclosing_lines(source: &str, start_line: usize, end_line: usize) -> String {
+    let start_idx = start_line.saturating_sub(1);
+    let end_idx = end_line.saturating_sub(1);
+    let mut out = String::new();
+    for (idx, line) in source.lines().enumerate() {
+        if idx > end_idx {
+            break;
+        }
+        if idx >= start_idx {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn inline_text_diff(before: &str, after: &str) -> String {
     let mut out = String::new();
     for change in TextDiff::from_words(before, after).iter_all_changes() {
+        let val = change.value();
         match change.tag() {
-            similar::ChangeTag::Delete => out.push_str(&format!("[-{}]", change)),
-            similar::ChangeTag::Insert => out.push_str(&format!("[+{}]", change)),
-            similar::ChangeTag::Equal => out.push_str(&change.to_string()),
+            similar::ChangeTag::Delete => {
+                out.push_str("[-");
+                out.push_str(val);
+                out.push(']');
+            }
+            similar::ChangeTag::Insert => {
+                out.push_str("[+");
+                out.push_str(val);
+                out.push(']');
+            }
+            similar::ChangeTag::Equal => out.push_str(val),
         }
     }
     out
@@ -750,5 +788,12 @@ mod tests {
             modified.contains("@@ -20,3 +30,3 @@"),
             "expected shifted modified hunk header, got:\n{modified}"
         );
+    }
+
+    #[test]
+    fn inline_text_diff_has_no_spurious_newlines() {
+        let diff = inline_text_diff("\"both\"", "\"callers\"");
+        assert!(!diff.contains('\n'), "unexpected newline in inline diff: {diff:?}");
+        assert_eq!(diff, "[-\"both\"][+\"callers\"]");
     }
 }

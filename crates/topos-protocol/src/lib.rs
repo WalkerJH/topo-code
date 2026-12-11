@@ -179,6 +179,8 @@ pub enum StructuralHunk {
         before_lines: (usize, usize),
         after_lines: (usize, usize),
         diff: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_diff: Option<String>,
     },
 }
 
