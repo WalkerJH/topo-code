@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use topos_protocol::{RecommendedView, StructuralHunk};
+use topos_protocol::RecommendedView;
 
 /// Runs a JSON-RPC 2.0 MCP server over stdio exposing the 4 Topos pull tools:
 /// - `get_manifest`
@@ -208,7 +208,7 @@ fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<Str
             if use_structural {
                 out.push_str("\n--- Structural View ---\n");
                 for h in &node.structural_hunks {
-                    out.push_str(&format_structural_hunk(h));
+                    out.push_str(&h.format_summary());
                     out.push('\n');
                 }
             }
@@ -243,52 +243,5 @@ fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<Str
             Ok(raw.unified_diff.clone())
         }
         _ => anyhow::bail!("unknown tool: {name}"),
-    }
-}
-
-fn format_structural_hunk(h: &StructuralHunk) -> String {
-    match h {
-        StructuralHunk::Wrapper {
-            wrapper_kind,
-            outer_lines,
-            preserved_before_lines,
-            preserved_after_lines,
-            preserved_line_count,
-        } => format!(
-            "[WRAPPED in {wrapper_kind}] lines {}..{} (preserved {preserved_line_count} unchanged lines: before {}..{} -> after {}..{})",
-            outer_lines.0,
-            outer_lines.1,
-            preserved_before_lines.0,
-            preserved_before_lines.1,
-            preserved_after_lines.0,
-            preserved_after_lines.1
-        ),
-        StructuralHunk::Unwrapper {
-            removed_wrapper_kind,
-            preserved_line_count,
-            ..
-        } => format!("[UNWRAPPED {removed_wrapper_kind}] preserved {preserved_line_count} unchanged lines"),
-        StructuralHunk::UnchangedBlock {
-            before_lines,
-            after_lines,
-            line_count,
-        } => format!(
-            "[UNCHANGED {line_count} lines] before {}..{} -> after {}..{}",
-            before_lines.0, before_lines.1, after_lines.0, after_lines.1
-        ),
-        StructuralHunk::Inserted {
-            after_lines,
-            snippet,
-        } => format!("[INSERTED lines {}..{}]\n{snippet}", after_lines.0, after_lines.1),
-        StructuralHunk::Deleted {
-            before_lines,
-            snippet,
-        } => format!("[DELETED lines {}..{}]\n{snippet}", before_lines.0, before_lines.1),
-        StructuralHunk::LiteralDiff {
-            node_kind,
-            after_lines,
-            diff,
-            ..
-        } => format!("[LITERAL DIFF ({node_kind}) lines {}..{}]\n{diff}", after_lines.0, after_lines.1),
     }
 }

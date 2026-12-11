@@ -128,6 +128,7 @@ export interface ClusterStats {
 
 export interface Cluster {
   id: string;
+  title: string;
   category: ClusterCategory;
   node_ids: string[];
   stats: ClusterStats;

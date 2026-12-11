@@ -53,7 +53,6 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
       <div className="topos-node-header">
         <div>
           <div className="topos-node-title-row">
-            <span className="node-handle-lg">{node.handle}</span>
             <h2>{node.qualified_name}</h2>
             <span className="pill">{node.visibility}</span>
             <span className="pill">{node.subkind ?? node.kind}</span>

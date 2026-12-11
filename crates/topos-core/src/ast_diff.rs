@@ -217,15 +217,20 @@ pub fn diff_symbol_nodes(
     let preservation_ratio =
         ((2.0 * matched_mass as f32) / (total_before + total_after) as f32).clamp(0.0, 1.0);
 
-    // Estimate fragmentation: count distinct gaps around matched regions in `after`.
+    // Sort matched pairs by `after` position and merge adjacent unchanged blocks
+    // separated only by whitespace, braces, or punctuation.
     matched_pairs.sort_by_key(|(_, a)| a.start_byte);
-    let fragmentation = compute_fragmentation(a_node.start_byte(), a_node.end_byte(), &matched_pairs);
+    let merged_blocks = merge_contiguous_matches(after_source, &matched_pairs);
+
+    // Estimate fragmentation: count distinct substantive gaps around merged unchanged blocks.
+    let fragmentation =
+        compute_fragmentation(after_source, a_node.start_byte(), a_node.end_byte(), &merged_blocks);
 
     let (body_op, recommended_view, structural_hunks) =
         if preservation_ratio >= PRESERVATION_STRUCTURAL_MIN
             && fragmentation <= MAX_STRUCTURAL_FRAGMENTATION
         {
-            let hunks = build_structural_hunks(a_node, after_source, &matched_pairs);
+            let hunks = build_structural_hunks(a_node, after_source, &merged_blocks);
             (EditOp::BodyEdited, RecommendedView::Structural, hunks)
         } else if preservation_ratio < PRESERVATION_REWRITE_MAX {
             (EditOp::BodyRewritten, RecommendedView::Replacement, Vec::new())
@@ -390,20 +395,68 @@ fn compare_literals_only(
     true
 }
 
+#[derive(Debug, Clone)]
+struct MergedBlock {
+    before_start_line: usize,
+    before_end_line: usize,
+    after_start_byte: usize,
+    after_end_byte: usize,
+    after_start_line: usize,
+    after_end_line: usize,
+}
+
+fn is_trivial_gap(text: &str) -> bool {
+    text.lines().all(|line| {
+        let code = line.split("//").next().unwrap_or("");
+        code.chars()
+            .all(|c| c.is_whitespace() || matches!(c, '{' | '}' | '(' | ')' | ';' | ','))
+    })
+}
+
+fn merge_contiguous_matches(
+    after_source: &str,
+    matched: &[(&SubtreeEntry, &SubtreeEntry)],
+) -> Vec<MergedBlock> {
+    let mut blocks: Vec<MergedBlock> = Vec::new();
+    for (b, a) in matched {
+        if let Some(last) = blocks.last_mut() {
+            if a.start_byte >= last.after_end_byte {
+                let between = &after_source[last.after_end_byte..a.start_byte];
+                if is_trivial_gap(between) {
+                    last.before_start_line = last.before_start_line.min(b.start_line);
+                    last.before_end_line = last.before_end_line.max(b.end_line);
+                    last.after_end_byte = a.end_byte;
+                    last.after_end_line = last.after_end_line.max(a.end_line);
+                    continue;
+                }
+            }
+        }
+        blocks.push(MergedBlock {
+            before_start_line: b.start_line,
+            before_end_line: b.end_line,
+            after_start_byte: a.start_byte,
+            after_end_byte: a.end_byte,
+            after_start_line: a.start_line,
+            after_end_line: a.end_line,
+        });
+    }
+    blocks
+}
+
 fn build_structural_hunks(
     after_node: Node,
     after_source: &str,
-    matched: &[(&SubtreeEntry, &SubtreeEntry)],
+    blocks: &[MergedBlock],
 ) -> Vec<StructuralHunk> {
     let mut hunks = Vec::new();
     let mut cursor = after_node.start_byte();
 
-    for (b, a) in matched {
-        if a.start_byte > cursor {
-            let gap = after_source[cursor..a.start_byte].trim();
-            if !gap.is_empty() && gap != "{" && gap != "}" {
+    for blk in blocks {
+        if blk.after_start_byte > cursor {
+            let gap = after_source[cursor..blk.after_start_byte].trim();
+            if !is_trivial_gap(gap) {
                 let start_line = line_at_byte(after_source, cursor);
-                let end_line = line_at_byte(after_source, a.start_byte.saturating_sub(1));
+                let end_line = line_at_byte(after_source, blk.after_start_byte.saturating_sub(1));
                 hunks.push(StructuralHunk::Inserted {
                     after_lines: (start_line, end_line),
                     snippet: gap.to_string(),
@@ -411,16 +464,16 @@ fn build_structural_hunks(
             }
         }
         hunks.push(StructuralHunk::UnchangedBlock {
-            before_lines: (b.start_line, b.end_line),
-            after_lines: (a.start_line, a.end_line),
-            line_count: a.end_line.saturating_sub(a.start_line) + 1,
+            before_lines: (blk.before_start_line, blk.before_end_line),
+            after_lines: (blk.after_start_line, blk.after_end_line),
+            line_count: blk.after_end_line.saturating_sub(blk.after_start_line) + 1,
         });
-        cursor = a.end_byte;
+        cursor = blk.after_end_byte;
     }
 
     if after_node.end_byte() > cursor {
         let gap = after_source[cursor..after_node.end_byte()].trim();
-        if !gap.is_empty() && gap != "{" && gap != "}" {
+        if !is_trivial_gap(gap) {
             let start_line = line_at_byte(after_source, cursor);
             let end_line = after_node.end_position().row + 1;
             hunks.push(StructuralHunk::Inserted {
@@ -434,23 +487,30 @@ fn build_structural_hunks(
 }
 
 fn compute_fragmentation(
+    after_source: &str,
     after_start: usize,
     after_end: usize,
-    matched: &[(&SubtreeEntry, &SubtreeEntry)],
+    blocks: &[MergedBlock],
 ) -> usize {
-    if matched.is_empty() {
+    if blocks.is_empty() {
         return 1;
     }
     let mut gaps = 0usize;
     let mut cursor = after_start;
-    for (_, a) in matched {
-        if a.start_byte > cursor + 2 {
+    for blk in blocks {
+        if blk.after_start_byte > cursor {
+            let gap = &after_source[cursor..blk.after_start_byte];
+            if !is_trivial_gap(gap) {
+                gaps += 1;
+            }
+        }
+        cursor = blk.after_end_byte;
+    }
+    if after_end > cursor {
+        let gap = &after_source[cursor..after_end];
+        if !is_trivial_gap(gap) {
             gaps += 1;
         }
-        cursor = a.end_byte;
-    }
-    if after_end > cursor + 2 {
-        gaps += 1;
     }
     gaps
 }

@@ -4,7 +4,7 @@ mod server;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
-use topos_protocol::{RecommendedView, StructuralHunk, SystemDelta};
+use topos_protocol::{RecommendedView, SystemDelta};
 
 #[derive(Parser)]
 #[command(
@@ -149,68 +149,7 @@ fn main() -> Result<()> {
                 RecommendedView::Structural if !node.structural_hunks.is_empty() => {
                     println!("\n--- Structural View ---");
                     for hunk in &node.structural_hunks {
-                        match hunk {
-                            StructuralHunk::Wrapper {
-                                wrapper_kind,
-                                outer_lines,
-                                preserved_before_lines,
-                                preserved_after_lines,
-                                preserved_line_count,
-                            } => {
-                                println!(
-                                    "[WRAPPED in {wrapper_kind}] lines {}..{} (preserved {} unchanged lines: before {}..{} -> after {}..{})",
-                                    outer_lines.0,
-                                    outer_lines.1,
-                                    preserved_line_count,
-                                    preserved_before_lines.0,
-                                    preserved_before_lines.1,
-                                    preserved_after_lines.0,
-                                    preserved_after_lines.1
-                                );
-                            }
-                            StructuralHunk::Unwrapper {
-                                removed_wrapper_kind,
-                                preserved_line_count,
-                                ..
-                            } => {
-                                println!(
-                                    "[UNWRAPPED {removed_wrapper_kind}] preserved {preserved_line_count} unchanged lines"
-                                );
-                            }
-                            StructuralHunk::UnchangedBlock {
-                                before_lines,
-                                after_lines,
-                                line_count,
-                            } => {
-                                println!(
-                                    "[UNCHANGED {line_count} lines] before {}..{} -> after {}..{}",
-                                    before_lines.0, before_lines.1, after_lines.0, after_lines.1
-                                );
-                            }
-                            StructuralHunk::Inserted {
-                                after_lines,
-                                snippet,
-                            } => {
-                                println!("[INSERTED lines {}..{}]\n{snippet}", after_lines.0, after_lines.1);
-                            }
-                            StructuralHunk::Deleted {
-                                before_lines,
-                                snippet,
-                            } => {
-                                println!("[DELETED lines {}..{}]\n{snippet}", before_lines.0, before_lines.1);
-                            }
-                            StructuralHunk::LiteralDiff {
-                                node_kind,
-                                after_lines,
-                                diff,
-                                ..
-                            } => {
-                                println!(
-                                    "[LITERAL DIFF ({node_kind}) lines {}..{}]\n{diff}",
-                                    after_lines.0, after_lines.1
-                                );
-                            }
-                        }
+                        println!("{}", hunk.format_summary());
                     }
                 }
                 _ => {

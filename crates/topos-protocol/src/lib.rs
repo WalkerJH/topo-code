@@ -182,6 +182,60 @@ pub enum StructuralHunk {
     },
 }
 
+impl StructuralHunk {
+    pub fn format_summary(&self) -> String {
+        match self {
+            StructuralHunk::Wrapper {
+                wrapper_kind,
+                outer_lines,
+                preserved_before_lines,
+                preserved_after_lines,
+                preserved_line_count,
+            } => format!(
+                "[WRAPPED in {wrapper_kind}] lines {}..{} (preserved {preserved_line_count} unchanged lines: before {}..{} -> after {}..{})",
+                outer_lines.0,
+                outer_lines.1,
+                preserved_before_lines.0,
+                preserved_before_lines.1,
+                preserved_after_lines.0,
+                preserved_after_lines.1
+            ),
+            StructuralHunk::Unwrapper {
+                removed_wrapper_kind,
+                preserved_line_count,
+                ..
+            } => format!(
+                "[UNWRAPPED {removed_wrapper_kind}] preserved {preserved_line_count} unchanged lines"
+            ),
+            StructuralHunk::UnchangedBlock {
+                before_lines,
+                after_lines,
+                line_count,
+            } => format!(
+                "[UNCHANGED {line_count} lines] before {}..{} -> after {}..{}",
+                before_lines.0, before_lines.1, after_lines.0, after_lines.1
+            ),
+            StructuralHunk::Inserted {
+                after_lines,
+                snippet,
+            } => format!("[INSERTED lines {}..{}]\n{snippet}", after_lines.0, after_lines.1),
+            StructuralHunk::Deleted {
+                before_lines,
+                snippet,
+            } => format!("[DELETED lines {}..{}]\n{snippet}", before_lines.0, before_lines.1),
+            StructuralHunk::LiteralDiff {
+                node_kind,
+                after_lines,
+                diff,
+                ..
+            } => format!(
+                "[LITERAL DIFF ({node_kind}) lines {}..{}]\n{diff}",
+                after_lines.0, after_lines.1
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
@@ -238,6 +292,7 @@ pub struct ClusterStats {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Cluster {
     pub id: String,
+    pub title: String,
     pub category: ClusterCategory,
     pub node_ids: Vec<String>,
     pub stats: ClusterStats,

@@ -19,9 +19,6 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
       <div className="drawer-header">
         <div>
           <strong>Neighborhood</strong>
-          {neighborhood && (
-            <span className="topos-muted"> ({neighborhood.target_handle})</span>
-          )}
         </div>
         <button className="btn btn-secondary" onClick={onClose}>
           Close
@@ -44,7 +41,6 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
               <span className={`badge badge-${n.direction}`}>
                 {n.direction}
               </span>
-              <span className="node-handle">{n.handle}</span>
               <strong>{n.qualified_name}</strong>
               <span className="pill">{n.resolution}</span>
             </div>

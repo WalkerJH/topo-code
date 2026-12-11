@@ -68,6 +68,7 @@ pub struct ExtractedSymbol {
     pub body_span: Option<SourceSpan>,
     pub normalized_ast_hash: u64,
     pub body_ast_hash: Option<u64>,
+    pub body_tokens: Vec<String>,
 }
 
 impl ExtractedSymbol {
@@ -225,6 +226,7 @@ fn extract_symbols(
 
         let normalized_ast_hash = hash_normalized_ast(node, source);
         let body_ast_hash = body_node.map(|b| hash_normalized_ast(b, source));
+        let body_tokens = collect_ast_tokens(body_node.unwrap_or(node), source);
 
         symbols.push(ExtractedSymbol {
             file: path.to_string(),
@@ -239,6 +241,7 @@ fn extract_symbols(
             body_span,
             normalized_ast_hash,
             body_ast_hash,
+            body_tokens,
         });
     }
 
@@ -272,16 +275,26 @@ fn extract_imports(
         }
         if let (Some(imp), Some(src)) = (import_node, src_node) {
             let raw = node_text(src, source).trim();
-            let cleaned = match lang {
+            let span = node_to_span(path, imp);
+            match lang {
                 LanguageId::TypeScript | LanguageId::Tsx => {
-                    raw.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string()
+                    let cleaned = raw
+                        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+                        .to_string();
+                    imports.push(ExtractedImport {
+                        source: cleaned,
+                        span,
+                    });
                 }
-                LanguageId::Rust => normalize_ws(raw),
-            };
-            imports.push(ExtractedImport {
-                source: cleaned,
-                span: node_to_span(path, imp),
-            });
+                LanguageId::Rust => {
+                    for expanded in expand_rust_use(&normalize_ws(raw)) {
+                        imports.push(ExtractedImport {
+                            source: expanded,
+                            span: span.clone(),
+                        });
+                    }
+                }
+            }
         }
     }
     Ok(imports)
@@ -451,4 +464,101 @@ fn hash_node_rec(node: Node, source: &str, hasher: &mut DefaultHasher) {
 
 fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collect_ast_tokens(node: Node, source: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    collect_tokens_rec(node, source, &mut tokens);
+    tokens
+}
+
+fn collect_tokens_rec(node: Node, source: &str, out: &mut Vec<String>) {
+    if is_comment_kind(node.kind()) {
+        return;
+    }
+    if node.child_count() == 0 {
+        let txt = node_text(node, source).trim();
+        if !txt.is_empty() && !matches!(txt, "{" | "}" | "(" | ")" | ";" | ",") {
+            out.push(format!("{}:{}", node.kind(), txt));
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_tokens_rec(child, source, out);
+    }
+}
+
+/// Expands grouped Rust `use` paths like `crate::lang::{A, B}` into `["crate::lang::A", "crate::lang::B"]`.
+fn expand_rust_use(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if let (Some(open), Some(close)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if open < close {
+            let prefix = trimmed[..open].trim().trim_end_matches("::");
+            let inner = &trimmed[open + 1..close];
+            let mut out = Vec::new();
+            for part in split_top_level_commas(inner) {
+                let p = part.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                for sub in expand_rust_use(p) {
+                    if sub == "self" {
+                        out.push(prefix.to_string());
+                    } else if prefix.is_empty() {
+                        out.push(sub);
+                    } else {
+                        out.push(format!("{prefix}::{sub}"));
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    vec![trimmed.to_string()]
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= s.len() {
+        parts.push(&s[start..]);
+    }
+    parts
+}
+
+/// Checks whether a target file's module stem, crate/package name, or callee symbol
+/// appears in a file's import list.
+pub fn file_matches_imports(target_file: &str, callee: &str, imports: &[&str]) -> bool {
+    let path = std::path::Path::new(target_file);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+
+    // Extract crate/package directory name if path looks like `crates/<name>/...` or `packages/<name>/...`
+    let crate_ident: Option<String> = {
+        let comps: Vec<&str> = target_file.split('/').collect();
+        comps
+            .windows(2)
+            .find(|w| matches!(w[0], "crates" | "packages"))
+            .map(|w| w[1].replace('-', "_"))
+    };
+
+    imports.iter().any(|imp| {
+        (!stem.is_empty() && stem != "lib" && stem != "mod" && stem != "index" && imp.contains(stem))
+            || crate_ident.as_deref().is_some_and(|c| imp.contains(c))
+            || imp.contains(callee)
+    })
 }

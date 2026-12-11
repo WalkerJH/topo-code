@@ -1,6 +1,8 @@
 use crate::ast_diff::{diff_symbol_nodes, slice_span, unified_diff};
 use crate::git::{ChangedFile, read_changed_files};
-use crate::lang::{ExtractedSymbol, LanguageId, ParsedFile, parse_file};
+use crate::lang::{
+    ExtractedSymbol, LanguageId, ParsedFile, file_matches_imports, parse_file,
+};
 use crate::matcher::{MatchedEntity, match_entities};
 use anyhow::Result;
 use similar::{ChangeTag, TextDiff};
@@ -249,7 +251,10 @@ pub fn compute_delta_from_files(
                     text_diff: Some(diff),
                 });
             }
-            MatchedEntity::Deleted { before_idx } => {
+            MatchedEntity::Deleted {
+                before_idx,
+                consolidated_into,
+            } => {
                 let b = &before_symbols[before_idx];
                 let b_pf = &before_parsed[&b.file];
                 let b_text = slice_span(&b_pf.source, &b.span);
@@ -259,6 +264,14 @@ pub fn compute_delta_from_files(
                     .entry(b.file.clone())
                     .or_default()
                     .push((b.span.start_line, b.span.end_line));
+
+                let mut related_ids = BTreeMap::new();
+                if let Some(target_idx) = consolidated_into {
+                    related_ids.insert(
+                        "consolidated_into".to_string(),
+                        after_symbols[target_idx].canonical_id(),
+                    );
+                }
 
                 nodes.push(NodeDelta {
                     handle: String::new(),
@@ -270,7 +283,7 @@ pub fn compute_delta_from_files(
                     visibility: b.visibility,
                     role: NodeRole::Changed,
                     ops: vec![EditOp::Deleted],
-                    related_ids: BTreeMap::new(),
+                    related_ids,
                     preservation_ratio: None,
                     fragmentation: None,
                     recommended_view: RecommendedView::TextDiff,
@@ -529,16 +542,6 @@ fn collect_scoped_call_edges(
     edges
 }
 
-fn file_matches_imports(target_file: &str, callee: &str, imports: &[&str]) -> bool {
-    let stem = Path::new(target_file)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    imports.iter().any(|imp| {
-        (!stem.is_empty() && imp.contains(stem)) || imp.contains(callee)
-    })
-}
-
 fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
     let changed: Vec<&NodeDelta> = nodes
         .iter()
@@ -563,13 +566,24 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
         }
     }
 
-    // Build undirected adjacency among substantive changed nodes
+    // Build undirected adjacency among substantive changed nodes (from edges AND related_ids)
     let subst_set: HashSet<&str> = substantive_ids.iter().map(|s| s.as_str()).collect();
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in edges {
         if subst_set.contains(edge.from.as_str()) && subst_set.contains(edge.to.as_str()) {
             adj.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
             adj.entry(edge.to.as_str()).or_default().push(edge.from.as_str());
+        }
+    }
+    for n in &changed {
+        if !subst_set.contains(n.id.as_str()) {
+            continue;
+        }
+        for rel_id in n.related_ids.values() {
+            if subst_set.contains(rel_id.as_str()) {
+                adj.entry(n.id.as_str()).or_default().push(rel_id.as_str());
+                adj.entry(rel_id.as_str()).or_default().push(n.id.as_str());
+            }
         }
     }
 
@@ -622,8 +636,11 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
             ClusterCategory::Logic
         };
 
+        let title = derive_cluster_title(&comp, &node_map);
+
         clusters.push(Cluster {
             id: String::new(),
+            title,
             category,
             stats: ClusterStats {
                 changed_nodes: comp.len(),
@@ -646,6 +663,7 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
         mechanical_ids.sort();
         clusters.push(Cluster {
             id: String::new(),
+            title: "Mechanical & Cosmetic".to_string(),
             category: ClusterCategory::Mechanical,
             stats: ClusterStats {
                 changed_nodes: mechanical_ids.len(),
@@ -660,6 +678,31 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
     }
 
     clusters
+}
+
+fn derive_cluster_title(comp: &[String], node_map: &HashMap<&str, &NodeDelta>) -> String {
+    // Prefer a public created/moved/signature-changed symbol as the anchor, else first symbol.
+    let anchor = comp
+        .iter()
+        .filter_map(|id| node_map.get(id.as_str()).copied())
+        .max_by_key(|n| {
+            let pub_score = if n.visibility == Visibility::Public { 4 } else { 0 };
+            let op_score = if n.ops.contains(&EditOp::Moved) {
+                3
+            } else if n.ops.contains(&EditOp::Created) || n.ops.contains(&EditOp::SignatureChanged)
+            {
+                2
+            } else {
+                1
+            };
+            pub_score + op_score
+        });
+
+    match anchor {
+        Some(a) if comp.len() == 1 => a.qualified_name.clone(),
+        Some(a) => format!("{} (+{} related)", a.qualified_name, comp.len() - 1),
+        None => "Changed group".to_string(),
+    }
 }
 
 fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
@@ -707,14 +750,17 @@ fn find_uncovered_hunk(
         match change.tag() {
             ChangeTag::Insert => {
                 let line = change.new_index().unwrap_or(0) + 1;
-                if !in_any_range(covered_after, line) && !change.value().trim().is_empty() {
+                if !in_any_range(covered_after, line) && !is_ignorable_top_level_line(change.value())
+                {
                     uncovered_added += 1;
                     has_uncovered = true;
                 }
             }
             ChangeTag::Delete => {
                 let line = change.old_index().unwrap_or(0) + 1;
-                if !in_any_range(covered_before, line) && !change.value().trim().is_empty() {
+                if !in_any_range(covered_before, line)
+                    && !is_ignorable_top_level_line(change.value())
+                {
                     uncovered_removed += 1;
                     has_uncovered = true;
                 }
@@ -744,4 +790,15 @@ fn find_uncovered_hunk(
 
 fn in_any_range(ranges: &[(usize, usize)], line: usize) -> bool {
     ranges.iter().any(|&(s, e)| line >= s && line <= e)
+}
+
+fn is_ignorable_top_level_line(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty()
+        || t == "{"
+        || t == "}"
+        || t.starts_with("//")
+        || t.starts_with("/*")
+        || t.starts_with('*')
+        || t.starts_with("impl ")
 }

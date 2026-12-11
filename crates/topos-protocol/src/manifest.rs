@@ -140,10 +140,11 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                 };
                 let _ = writeln!(
                     out,
-                    "\n## Cluster {} [{cat}] ({} changed, {} unchanged callers)",
-                    cluster.id,
+                    "\n## {} [{cat}] ({} changed, {} unchanged callers) [id: {}]",
+                    cluster.title,
                     cluster.stats.changed_nodes,
-                    cluster.stats.impacted_unchanged_callers
+                    cluster.stats.impacted_unchanged_callers,
+                    cluster.id
                 );
 
                 for nid in &cluster.node_ids {

@@ -1,4 +1,6 @@
-use crate::lang::{ExtractedCall, ExtractedImport, ExtractedSymbol, LanguageId, parse_file};
+use crate::lang::{
+    ExtractedCall, ExtractedImport, ExtractedSymbol, LanguageId, file_matches_imports, parse_file,
+};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -192,16 +194,6 @@ fn index_changed_nodes_by_name(nodes: &[NodeDelta]) -> HashMap<String, Vec<(Stri
         }
     }
     map
-}
-
-fn file_matches_imports(target_file: &str, callee: &str, imports: &[&str]) -> bool {
-    let stem = Path::new(target_file)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    imports
-        .iter()
-        .any(|imp| (!stem.is_empty() && imp.contains(stem)) || imp.contains(callee))
 }
 
 fn list_repo_files(repo: &Path) -> Result<Vec<String>> {
