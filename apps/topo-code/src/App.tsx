@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
 import styles from "./App.module.css";
 import {
   ClusterView,
@@ -24,6 +24,7 @@ export const App: React.FC = () => {
   const [base, setBase] = useState("HEAD");
   const [delta, setDelta] = useState<SystemDelta | null>(null);
   const [mode, setMode] = useState<SidebarMode>("flow");
+  const deferredMode = useDeferredValue(mode);
   const [selection, setSelection] = useState<Selection>(null);
   const [focusedClusterId, setFocusedClusterId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
@@ -198,7 +199,7 @@ export const App: React.FC = () => {
               onSelect={handleSelect}
               onSelectFlow={handleSelectFlow}
             />
-            {mode === "flow" ? (
+            {deferredMode === "flow" ? (
               <ClusterView
                 delta={delta}
                 focusedClusterId={focusedClusterId}

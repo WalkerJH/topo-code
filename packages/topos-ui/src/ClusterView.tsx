@@ -639,8 +639,26 @@ export const FileStepBlock: React.FC<{
   const dirPrefix = lastSlash >= 0 ? shortFile.slice(0, lastSlash + 1) : "";
   const fileName = lastSlash >= 0 ? shortFile.slice(lastSlash + 1) : shortFile;
 
+  const estimatedFileHeight = collapsed
+    ? 28
+    : 36 +
+      steps.reduce((sum, step) => {
+        const collapsedByDefault =
+          density === "skim" || step.node.recommended_view === "collapsed";
+        const expanded =
+          expandedNodes[step.node.id] !== undefined
+            ? expandedNodes[step.node.id]
+            : !collapsedByDefault;
+        if (!expanded) return sum + 38;
+        return sum + 64 + (step.lineDelta.added + step.lineDelta.removed + 6) * 18;
+      }, 0);
+
   return (
-    <div id={id} className={styles.fileStepBlock}>
+    <div
+      id={id}
+      className={styles.fileStepBlock}
+      style={{ "--file-intrinsic-h": `${estimatedFileHeight}px` } as React.CSSProperties}
+    >
       <div
         className={styles.fileStepBlockHeader}
         onClick={() => setCollapsed((v) => !v)}
@@ -769,15 +787,20 @@ const FlowStepCard: React.FC<{
       ? []
       : node.ops;
 
+  const estimatedHeight = isExpanded
+    ? 64 + (lineDelta.added + lineDelta.removed + 6) * 18
+    : 38;
+
+  const wrapperStyle: React.CSSProperties = {
+    "--step-intrinsic-h": `${estimatedHeight}px`,
+    ...(depth > 0 ? { "--step-depth": depth } : {}),
+  } as React.CSSProperties;
+
   return (
     <div
       id={nodeAnchorId(node.id)}
       className={`${styles.stepWrapper} ${embedded ? styles.stepWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""} ${highlighted ? styles.stepHighlighted : ""}`}
-      style={
-        depth > 0
-          ? ({ "--step-depth": depth } as React.CSSProperties)
-          : undefined
-      }
+      style={wrapperStyle}
     >
       <article
         className={`${styles.stepCard} ${embedded ? styles.stepCardEmbedded : ""} ${isSharedHub ? styles.stepCardHub : ""} ${!isExpanded ? styles.stepCardCompact : ""}`}
@@ -911,8 +934,16 @@ export const UnmappedCard: React.FC<{
   const dirPrefix = lastSlash >= 0 ? raw.file.slice(0, lastSlash + 1) : "";
   const fileName = lastSlash >= 0 ? raw.file.slice(lastSlash + 1) : raw.file;
 
+  const estimatedHeight = expanded
+    ? Math.max(80, 48 + (raw.added_lines + raw.removed_lines + 6) * 18)
+    : 32;
+
   return (
-    <div id={unmappedAnchorId(raw.file)} className={`${styles.fileStepBlock} ${styles.unmappedCard}`}>
+    <div
+      id={unmappedAnchorId(raw.file)}
+      className={`${styles.fileStepBlock} ${styles.unmappedCard}`}
+      style={{ "--step-intrinsic-h": `${estimatedHeight}px` } as React.CSSProperties}
+    >
       <div
         className={styles.fileStepBlockHeader}
         onClick={() => setExpanded((v) => !v)}

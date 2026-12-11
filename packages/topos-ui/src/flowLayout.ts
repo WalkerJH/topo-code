@@ -85,6 +85,35 @@ export interface FlowDocument {
 
 const MAX_VISUAL_DEPTH = 3;
 
+const flowDocumentCache = new WeakMap<SystemDelta, FlowDocument>();
+const moduleNarrativeCache = new WeakMap<
+  SystemDelta,
+  {
+    packages: ModulePackageGroup[];
+    contextCallerCountByNode: Map<string, number>;
+    totalChangedNodes: number;
+    totalFiles: number;
+  }
+>();
+const edgesByFromCache = new WeakMap<SystemDelta, Map<string, EdgeDelta[]>>();
+
+function getEdgesByFrom(delta: SystemDelta): Map<string, EdgeDelta[]> {
+  const cached = edgesByFromCache.get(delta);
+  if (cached) return cached;
+  const map = new Map<string, EdgeDelta[]>();
+  for (const e of delta.edges) {
+    if (e.from === e.to) continue;
+    let list = map.get(e.from);
+    if (!list) {
+      list = [];
+      map.set(e.from, list);
+    }
+    list.push(e);
+  }
+  edgesByFromCache.set(delta, map);
+  return map;
+}
+
 export function nodeAnchorId(nodeId: string): string {
   return `topos-node-${encodeURIComponent(nodeId)}`;
 }
@@ -129,7 +158,11 @@ export function buildModuleNarrative(delta: SystemDelta): {
   totalChangedNodes: number;
   totalFiles: number;
 } {
+  const cached = moduleNarrativeCache.get(delta);
+  if (cached) return cached;
+
   const doc = buildFlowDocument(delta);
+  const edgesByFrom = getEdgesByFrom(delta);
   const importAddedByFile = new Map<string, number>();
   for (const e of doc.importEdges) {
     if (e.change === "added") {
@@ -175,7 +208,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
               node.id,
               fileMemberSet,
               new Set(),
-              delta.edges,
+              edgesByFrom,
               doc.nodeById,
             ),
             signals: computeNodeSignals(
@@ -219,15 +252,21 @@ export function buildModuleNarrative(delta: SystemDelta): {
         }),
     }));
 
-  return {
+  const result = {
     packages,
     contextCallerCountByNode: doc.contextCallerCountByNode,
     totalChangedNodes: doc.totalChangedNodes,
     totalFiles: doc.totalFiles,
   };
+  moduleNarrativeCache.set(delta, result);
+  return result;
 }
 
 export function buildFlowDocument(delta: SystemDelta): FlowDocument {
+  const cached = flowDocumentCache.get(delta);
+  if (cached) return cached;
+
+  const edgesByFrom = getEdgesByFrom(delta);
   const nodeById = new Map<string, NodeDelta>(delta.nodes.map((n) => [n.id, n]));
 
   // Count only unchanged repo (`role === "context"`) callers/consumers per node
@@ -281,7 +320,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     buildFlowSection(
       cluster,
       nodeById,
-      delta.edges,
+      edgesByFrom,
       clusterByNodeId,
       contextCallerCountByNode,
       addedImportsByFile,
@@ -338,7 +377,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
           node.id,
           new Set([node.id]),
           new Set(),
-          delta.edges,
+          edgesByFrom,
           nodeById,
         ),
         signals: computeNodeSignals(
@@ -372,7 +411,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
           node.id,
           new Set([node.id]),
           new Set(),
-          delta.edges,
+          edgesByFrom,
           nodeById,
         ),
         signals: computeNodeSignals(node, contextCallerCountByNode.get(node.id) ?? 0),
@@ -417,7 +456,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     allFiles.add(u.file);
   }
 
-  return {
+  const result: FlowDocument = {
     flows,
     sharedNodes,
     standaloneGroups,
@@ -429,12 +468,14 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     totalChangedNodes: changedNodes.length,
     totalFiles: allFiles.size,
   };
+  flowDocumentCache.set(delta, result);
+  return result;
 }
 
 function buildFlowSection(
   cluster: Cluster,
   nodeById: Map<string, NodeDelta>,
-  edges: EdgeDelta[],
+  edgesByFrom: Map<string, EdgeDelta[]>,
   _clusterByNodeId: Map<string, string>,
   contextCallerCountByNode: Map<string, number>,
   addedImportsByFile: Map<string, number>,
@@ -445,14 +486,16 @@ function buildFlowSection(
   const callInDegree = new Map<string, number>();
   for (const id of cluster.node_ids) callInDegree.set(id, 0);
 
-  for (const e of edges) {
-    if (
-      (e.kind === "calls" || e.kind === "references_type") &&
-      memberSet.has(e.from) &&
-      memberSet.has(e.to) &&
-      e.from !== e.to
-    ) {
-      callInDegree.set(e.to, (callInDegree.get(e.to) ?? 0) + 1);
+  for (const id of cluster.node_ids) {
+    const outEdges = edgesByFrom.get(id);
+    if (!outEdges) continue;
+    for (const e of outEdges) {
+      if (
+        (e.kind === "calls" || e.kind === "references_type") &&
+        memberSet.has(e.to)
+      ) {
+        callInDegree.set(e.to, (callInDegree.get(e.to) ?? 0) + 1);
+      }
     }
   }
 
@@ -475,7 +518,7 @@ function buildFlowSection(
       depth: 0,
       isSharedHub: true,
       hubCallerCount: callInDegree.get(node.id) ?? 0,
-      crossRefs: findExternalRefs(node.id, memberSet, sharedHubIds, edges, nodeById),
+      crossRefs: findExternalRefs(node.id, memberSet, sharedHubIds, edgesByFrom, nodeById),
       signals: computeNodeSignals(node, contextCallerCountByNode.get(node.id) ?? 0),
       lineDelta: computeLineDelta(node),
     }));
@@ -494,31 +537,33 @@ function buildFlowSection(
     inDegree.set(id, 0);
   }
 
-  for (const e of edges) {
-    if (!treeMemberSet.has(e.from) || !treeMemberSet.has(e.to) || e.from === e.to) {
-      continue;
-    }
-    if (e.kind === "calls") {
-      const rel =
-        e.change === "added"
-          ? "+ calls"
-          : e.change === "removed"
-            ? "- calls"
-            : "calls";
-      children.get(e.from)!.push({ id: e.to, rel, change: e.change });
-      inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
-    } else if (e.kind === "references_type") {
-      const rel =
-        e.change === "added"
-          ? "+ type"
-          : e.change === "removed"
-            ? "- type"
-            : "type";
-      children.get(e.from)!.push({ id: e.to, rel, change: e.change });
-      inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
-    } else if (e.kind === "member_of") {
-      children.get(e.to)!.push({ id: e.from, rel: "method", change: e.change });
-      inDegree.set(e.from, (inDegree.get(e.from) ?? 0) + 1);
+  for (const id of treeMemberIds) {
+    const outEdges = edgesByFrom.get(id);
+    if (!outEdges) continue;
+    for (const e of outEdges) {
+      if (!treeMemberSet.has(e.to)) continue;
+      if (e.kind === "calls") {
+        const rel =
+          e.change === "added"
+            ? "+ calls"
+            : e.change === "removed"
+              ? "- calls"
+              : "calls";
+        children.get(e.from)!.push({ id: e.to, rel, change: e.change });
+        inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
+      } else if (e.kind === "references_type") {
+        const rel =
+          e.change === "added"
+            ? "+ type"
+            : e.change === "removed"
+              ? "- type"
+              : "type";
+        children.get(e.from)!.push({ id: e.to, rel, change: e.change });
+        inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
+      } else if (e.kind === "member_of") {
+        children.get(e.to)!.push({ id: e.from, rel: "method", change: e.change });
+        inDegree.set(e.from, (inDegree.get(e.from) ?? 0) + 1);
+      }
     }
   }
 
@@ -584,7 +629,7 @@ function buildFlowSection(
       depth: Math.min(depth, MAX_VISUAL_DEPTH),
       relation,
       edgeChange,
-      crossRefs: findExternalRefs(id, memberSet, sharedHubIds, edges, nodeById),
+      crossRefs: findExternalRefs(id, memberSet, sharedHubIds, edgesByFrom, nodeById),
       signals: computeNodeSignals(node, contextCallerCountByNode.get(id) ?? 0),
       lineDelta: computeLineDelta(node),
     });
@@ -639,18 +684,17 @@ function findExternalRefs(
   nodeId: string,
   memberSet: Set<string>,
   sharedHubIds: Set<string>,
-  edges: EdgeDelta[],
+  edgesByFrom: Map<string, EdgeDelta[]>,
   nodeById: Map<string, NodeDelta>,
 ): CrossRef[] {
+  const outEdges = edgesByFrom.get(nodeId);
+  if (!outEdges) return [];
+
   const refs: CrossRef[] = [];
   const seen = new Set<string>();
 
-  for (const e of edges) {
-    if (
-      e.from !== nodeId ||
-      (e.kind !== "calls" && e.kind !== "references_type") ||
-      e.to === nodeId
-    ) {
+  for (const e of outEdges) {
+    if (e.kind !== "calls" && e.kind !== "references_type") {
       continue;
     }
     const target = nodeById.get(e.to);

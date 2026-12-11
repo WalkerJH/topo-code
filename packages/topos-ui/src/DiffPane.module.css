@@ -139,22 +139,40 @@
   color: var(--muted);
 }
 
-.unifiedDiffTable {
-  width: 100%;
-  border-collapse: collapse;
+.unifiedDiffRows {
+  min-width: 100%;
+  width: max-content;
   padding: 6px 0;
 }
 
+.diffRow {
+  display: grid;
+  align-items: start;
+}
+
+.diffRowTwoLn {
+  grid-template-columns:
+    calc(var(--ln-ch, 3) * 1ch + 18px)
+    calc(var(--ln-ch, 3) * 1ch + 10px)
+    20px
+    minmax(0, 1fr);
+}
+
+.diffRowOneLn {
+  grid-template-columns:
+    calc(var(--ln-ch, 3) * 1ch + 18px)
+    20px
+    minmax(0, 1fr);
+}
+
 .diffLn {
-  width: 1px;
-  min-width: 3ch;
+  box-sizing: border-box;
   padding: 0 8px 0 10px;
   text-align: right;
   color: var(--muted);
   opacity: 0.55;
   white-space: nowrap;
   user-select: none;
-  vertical-align: top;
 }
 
 .diffLn + .diffLn {
@@ -162,18 +180,16 @@
 }
 
 .diffSign {
-  width: 1px;
+  box-sizing: border-box;
   padding: 0 6px 0 4px;
   white-space: pre;
   user-select: none;
-  vertical-align: top;
   opacity: 0.75;
 }
 
 .diffCode {
   padding: 0 12px 0 2px;
   white-space: pre;
-  vertical-align: top;
 }
 
 .diffCtx {

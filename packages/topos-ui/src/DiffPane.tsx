@@ -215,11 +215,48 @@ type ParsedDiffRow =
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
+interface ParsedDiffResult {
+  rows: ParsedDiffRow[];
+  hasOld: boolean;
+  hasNew: boolean;
+  isStructured: boolean;
+  maxLineDigits: number;
+  inlineHighlights: Map<number, [number, number]>;
+}
+
+const DIFF_CACHE_LIMIT = 1500;
+const parsedDiffCache = new Map<string, ParsedDiffResult>();
+
+function getParsedDiff(diff: string): ParsedDiffResult {
+  const cached = parsedDiffCache.get(diff);
+  if (cached) return cached;
+
+  const parsed = parseUnifiedDiff(diff);
+  const inlineHighlights = parsed.isStructured
+    ? computeInlineHighlights(parsed.rows)
+    : new Map<number, [number, number]>();
+
+  const result: ParsedDiffResult = {
+    ...parsed,
+    inlineHighlights,
+  };
+
+  if (parsedDiffCache.size >= DIFF_CACHE_LIMIT) {
+    const oldestKey = parsedDiffCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      parsedDiffCache.delete(oldestKey);
+    }
+  }
+  parsedDiffCache.set(diff, result);
+  return result;
+}
+
 function parseUnifiedDiff(diff: string): {
   rows: ParsedDiffRow[];
   hasOld: boolean;
   hasNew: boolean;
   isStructured: boolean;
+  maxLineDigits: number;
 } {
   const rawLines = diff.split("\n");
   // Drop single trailing empty element produced by a final newline.
@@ -232,6 +269,7 @@ function parseUnifiedDiff(diff: string): {
   let hunkCount = 0;
   let oldLine = 0;
   let newLine = 0;
+  let maxLine = 0;
   let hasOld = false;
   let hasNew = false;
 
@@ -265,6 +303,7 @@ function parseUnifiedDiff(diff: string): {
         sign: "+",
         text: line.slice(1),
       });
+      if (newLine > maxLine) maxLine = newLine;
       newLine += 1;
       hasNew = true;
     } else if (line.startsWith("-")) {
@@ -275,6 +314,7 @@ function parseUnifiedDiff(diff: string): {
         sign: "-",
         text: line.slice(1),
       });
+      if (oldLine > maxLine) maxLine = oldLine;
       oldLine += 1;
       hasOld = true;
     } else if (line.startsWith(" ")) {
@@ -285,6 +325,8 @@ function parseUnifiedDiff(diff: string): {
         sign: " ",
         text: line.slice(1),
       });
+      if (oldLine > maxLine) maxLine = oldLine;
+      if (newLine > maxLine) maxLine = newLine;
       oldLine += 1;
       newLine += 1;
       hasOld = true;
@@ -299,6 +341,8 @@ function parseUnifiedDiff(diff: string): {
         sign: " ",
         text: line,
       });
+      if (oldLine > maxLine) maxLine = oldLine;
+      if (newLine > maxLine) maxLine = newLine;
       oldLine += 1;
       newLine += 1;
       hasOld = true;
@@ -311,6 +355,7 @@ function parseUnifiedDiff(diff: string): {
     hasOld,
     hasNew,
     isStructured: hunkCount > 0,
+    maxLineDigits: Math.max(3, String(maxLine).length),
   };
 }
 
@@ -400,8 +445,9 @@ function renderDiffCode(
   );
 }
 
-export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
-  const { rows, hasOld, hasNew, isStructured } = parseUnifiedDiff(diff);
+export const UnifiedDiffBlock: React.FC<{ diff: string }> = React.memo(({ diff }) => {
+  const { rows, hasOld, hasNew, isStructured, maxLineDigits, inlineHighlights } =
+    getParsedDiff(diff);
 
   if (!isStructured) {
     return <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>{diff}</pre>;
@@ -409,61 +455,58 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
 
   const showOld = hasOld;
   const showNew = hasNew || !hasOld;
-  const totalCols = (showOld ? 1 : 0) + (showNew ? 1 : 0) + 2;
-  const inlineHighlights = computeInlineHighlights(rows);
+  const rowLayoutClass =
+    showOld && showNew ? styles.diffRowTwoLn : styles.diffRowOneLn;
 
   return (
     <div className={styles.unifiedDiff}>
-      <table className={styles.unifiedDiffTable}>
-        <tbody>
-          {rows.map((row, i) => {
-            if (row.kind === "gap") {
-              return (
-                <tr key={i}>
-                  <td colSpan={totalCols} className={styles.diffGapCell}>
-                    <span className={styles.diffGapDots}>···</span>
-                    {row.context && (
-                      <span className={styles.diffGapContext}>{row.context}</span>
-                    )}
-                  </td>
-                </tr>
-              );
-            }
-
-            if (row.kind === "meta") {
-              return (
-                <tr key={i}>
-                  <td colSpan={totalCols} className={styles.diffMetaCell}>
-                    {row.text}
-                  </td>
-                </tr>
-              );
-            }
-
-            const cls =
-              row.kind === "add"
-                ? styles.diffAdd
-                : row.kind === "del"
-                  ? styles.diffDel
-                  : styles.diffCtx;
-
+      <div
+        className={styles.unifiedDiffRows}
+        style={{ "--ln-ch": maxLineDigits } as React.CSSProperties}
+      >
+        {rows.map((row, i) => {
+          if (row.kind === "gap") {
             return (
-              <tr key={i} className={cls}>
-                {showOld && (
-                  <td className={styles.diffLn}>{row.oldNum ?? ""}</td>
+              <div key={i} className={styles.diffGapCell}>
+                <span className={styles.diffGapDots}>···</span>
+                {row.context && (
+                  <span className={styles.diffGapContext}>{row.context}</span>
                 )}
-                {showNew && (
-                  <td className={styles.diffLn}>{row.newNum ?? ""}</td>
-                )}
-                <td className={styles.diffSign}>{row.sign}</td>
-                <td className={styles.diffCode}>
-                  {renderDiffCode(row.text, inlineHighlights.get(i), row.kind)}
-                </td>
-              </tr>
+              </div>
             );
-          })}
-        </tbody>
-      </table>
+          }
+
+          if (row.kind === "meta") {
+            return (
+              <div key={i} className={styles.diffMetaCell}>
+                {row.text}
+              </div>
+            );
+          }
+
+          const cls =
+            row.kind === "add"
+              ? styles.diffAdd
+              : row.kind === "del"
+                ? styles.diffDel
+                : styles.diffCtx;
+
+          return (
+            <div key={i} className={`${styles.diffRow} ${rowLayoutClass} ${cls}`}>
+              {showOld && (
+                <span className={styles.diffLn}>{row.oldNum ?? ""}</span>
+              )}
+              {showNew && (
+                <span className={styles.diffLn}>{row.newNum ?? ""}</span>
+              )}
+              <span className={styles.diffSign}>{row.sign}</span>
+              <span className={styles.diffCode}>
+                {renderDiffCode(row.text, inlineHighlights.get(i), row.kind)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
-};
+});
