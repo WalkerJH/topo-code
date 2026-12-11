@@ -65,7 +65,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           className={`mode-tab ${mode === "flow" ? "active" : ""}`}
           onClick={() => onModeChange("flow")}
         >
-          By Flow
+          By Cluster
         </button>
         <button
           className={`mode-tab ${mode === "module" ? "active" : ""}`}
@@ -81,13 +81,13 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             className={`all-flows-btn ${focusedClusterId === null ? "active" : ""}`}
             onClick={() => onSelectFlow(null)}
           >
-            <span>All Flows</span>
+            <span>All Clusters</span>
             <span className="tier-count">{doc.totalChangedNodes} symbols</span>
           </button>
 
           {doc.flows.length > 0 && (
             <TierGroup
-              title="Flows"
+              title="Clusters"
               count={doc.flows.length}
               open={openTiers.flows}
               onToggle={() => toggleTier("flows")}
@@ -107,7 +107,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {doc.sharedNodes.length > 0 && (
             <TierGroup
-              title="Shared Across Flows"
+              title="Shared Across Clusters"
               count={doc.sharedNodes.length}
               open={openTiers.shared}
               onToggle={() => toggleTier("shared")}
@@ -136,7 +136,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {doc.standaloneGroups.length > 0 && (
             <TierGroup
-              title="Standalone (by file)"
+              title="Standalone"
               count={doc.standaloneGroups.reduce(
                 (sum, g) => sum + g.steps.length,
                 0,
@@ -173,7 +173,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {doc.importEdges.length > 0 && (
             <TierGroup
-              title="Topology Edges"
+              title="Imports"
               count={doc.importEdges.length}
               open={openTiers.topology}
               onToggle={() => toggleTier("topology")}
@@ -310,14 +310,14 @@ const FlowOutlineGroup: React.FC<{
         <button
           className="cluster-chevron-btn"
           onClick={() => setOpen((v) => !v)}
-          aria-label={open ? "Collapse flow" : "Expand flow"}
+          aria-label={open ? "Collapse cluster" : "Expand cluster"}
         >
           <span className="tier-chevron">{open ? "▾" : "▸"}</span>
         </button>
         <button
           className="cluster-header"
           onClick={onSelectFlow}
-          title={`${flow.cluster.title} — click to focus this flow`}
+          title={`${flow.cluster.title} — click to focus this cluster`}
         >
           <span className="cluster-title-stack">
             <span className="cluster-title-text">{primary}</span>
@@ -427,7 +427,7 @@ const NodeRow: React.FC<{
                 {relation}
               </span>
             )}
-            {hasWarning && <span className="node-warn-dot" title="Maintainability / impact signal" />}
+            {hasWarning && <span className="node-warn-dot" title="Change signal" />}
             <span className="node-op-tag">{shortOp(node.ops[0])}</span>
           </div>
           {showFile && file && (

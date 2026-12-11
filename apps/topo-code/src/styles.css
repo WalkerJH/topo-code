@@ -581,7 +581,6 @@ body,
 .code-block,
 .unified-diff {
   margin: 0;
-  padding: 10px 12px;
   border-radius: 6px;
   background: var(--bg-code);
   border: none;
@@ -591,8 +590,50 @@ body,
   overflow-x: auto;
 }
 
-.diff-line {
+.code-block,
+.unified-diff-plain {
+  padding: 10px 12px;
+}
+
+.unified-diff-plain {
+  color: var(--muted);
+}
+
+.unified-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  padding: 6px 0;
+}
+
+.diff-ln {
+  width: 1px;
+  min-width: 3ch;
+  padding: 0 8px 0 10px;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.55;
+  white-space: nowrap;
+  user-select: none;
+  vertical-align: top;
+}
+
+.diff-ln + .diff-ln {
+  padding-left: 2px;
+}
+
+.diff-sign {
+  width: 1px;
+  padding: 0 6px 0 4px;
   white-space: pre;
+  user-select: none;
+  vertical-align: top;
+  opacity: 0.75;
+}
+
+.diff-code {
+  padding: 0 12px 0 2px;
+  white-space: pre;
+  vertical-align: top;
 }
 
 .diff-add {
@@ -600,13 +641,46 @@ body,
   color: #aff5b4;
 }
 
+.diff-add .diff-ln,
+.diff-add .diff-sign {
+  color: var(--green);
+}
+
 .diff-del {
   background: var(--red-bg);
   color: #ffdcd7;
 }
 
-.diff-hunk {
-  color: var(--accent);
+.diff-del .diff-ln,
+.diff-del .diff-sign {
+  color: var(--red);
+}
+
+.diff-gap-cell {
+  padding: 4px 12px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.diff-gap-dots {
+  letter-spacing: 0.15em;
+  opacity: 0.7;
+}
+
+.diff-gap-context {
+  margin-left: 10px;
+  color: var(--muted);
+}
+
+.diff-meta-cell {
+  padding: 2px 12px;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 11px;
 }
 
 .topos-drawer {
@@ -629,10 +703,10 @@ body,
 }
 
 .neighbor-card {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px;
-  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -650,7 +724,7 @@ body,
   font-size: 12px;
 }
 
-/* --- Scrollable Flow Narrative --- */
+/* --- Cluster & Module Views --- */
 
 .all-flows-btn {
   width: 100%;
@@ -812,7 +886,7 @@ body,
   max-width: 1180px;
 }
 
-/* 1. Flow level: authoritative chapter header + continuous left spine */
+/* Chapters */
 .narrative-flow-section {
   scroll-margin-top: 56px;
 }
@@ -854,12 +928,33 @@ body,
   margin-left: 1px;
 }
 
+.flow-anchor-dot.anchor-shared {
+  background: #d2a8ff;
+  box-shadow: 0 0 0 3px rgba(210, 168, 255, 0.16);
+}
+
+.flow-anchor-dot.anchor-muted {
+  background: transparent;
+  border: 1.5px solid var(--muted);
+  box-shadow: none;
+}
+
 .narrative-flow-title {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
+  color: #f0f6fc;
+}
+
+.chapter-tone-muted .narrative-flow-title {
+  font-size: 16px;
+  color: #c9d1d9;
+}
+
+.chapter-tone-muted .narrative-flow-header:hover .narrative-flow-title {
+  color: #f0f6fc;
 }
 
 .flow-title-primary {
@@ -914,7 +1009,27 @@ body,
   background: rgba(88, 166, 255, 0.4);
 }
 
-/* 2. Shared Foundations: single left rail instead of 4-sided dashed box */
+.chapter-tone-shared > .narrative-flow-body {
+  border-left-color: rgba(210, 168, 255, 0.26);
+}
+
+.chapter-tone-shared > .narrative-flow-body::after {
+  background: rgba(210, 168, 255, 0.45);
+}
+
+.chapter-tone-muted > .narrative-flow-body {
+  border-left-color: var(--border);
+}
+
+.chapter-tone-muted > .narrative-flow-body::after {
+  background: rgba(240, 246, 252, 0.22);
+}
+
+.unmapped-diff-body {
+  padding: 8px;
+}
+
+/* Shared definitions rail */
 .shared-foundations-box {
   border: none;
   border-left: 2px solid rgba(210, 168, 255, 0.45);
@@ -935,7 +1050,7 @@ body,
   color: #d2a8ff;
 }
 
-/* 4. Symbol / Step rows & causal depth thread */
+/* Symbol rows & depth rail */
 .step-wrapper {
   position: relative;
   scroll-margin-top: 96px;
@@ -1006,7 +1121,7 @@ body,
   box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.24);
 }
 
-/* 3. File level: unboxed eyebrow on canvas + tonal surface for symbols */
+/* File blocks */
 .file-step-block {
   display: flex;
   flex-direction: column;
@@ -1320,6 +1435,17 @@ body,
 .signal-impact {
   background: var(--red-bg);
   color: var(--red);
+}
+
+.signal-btn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.signal-btn:hover {
+  background: rgba(248, 81, 73, 0.28);
+  color: #ffa198;
 }
 
 .narrative-group-section {

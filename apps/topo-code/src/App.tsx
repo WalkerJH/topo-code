@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  FlowNarrativePane,
+  ClusterView,
   ImpactOutline,
-  ModuleNarrativePane,
+  ModuleView,
   NeighborhoodDrawer,
   type NeighborhoodResponse,
   type ScrollTarget,
@@ -137,7 +137,6 @@ export const App: React.FC = () => {
       <header className="topos-topbar">
         <div className="topos-brand">
           <strong>Topo Code</strong>
-          <span className="topos-muted">System Delta Inspector</span>
         </div>
 
         <form
@@ -199,7 +198,7 @@ export const App: React.FC = () => {
               onSelectFlow={handleSelectFlow}
             />
             {mode === "flow" ? (
-              <FlowNarrativePane
+              <ClusterView
                 delta={delta}
                 focusedClusterId={focusedClusterId}
                 scrollTarget={scrollTarget}
@@ -208,7 +207,7 @@ export const App: React.FC = () => {
                 onOpenNeighborhood={handleOpenNeighborhood}
               />
             ) : (
-              <ModuleNarrativePane
+              <ModuleView
                 delta={delta}
                 scrollTarget={scrollTarget}
                 onJumpToNode={handleJumpToNode}
@@ -223,7 +222,7 @@ export const App: React.FC = () => {
           </>
         ) : (
           <div className="topos-empty">
-            {loading ? "Computing System Graph Delta…" : "No repository loaded."}
+            {loading ? "Analyzing changes…" : "No repository loaded."}
           </div>
         )}
       </div>

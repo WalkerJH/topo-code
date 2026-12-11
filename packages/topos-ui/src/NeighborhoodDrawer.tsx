@@ -14,33 +14,33 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
 }) => {
   if (!neighborhood && !loading) return null;
 
+  const callers =
+    neighborhood?.neighbors.filter((n) => n.direction === "caller") ?? [];
+
   return (
     <aside className="topos-drawer">
       <div className="drawer-header">
         <div>
-          <strong>Neighborhood</strong>
+          <strong>Callers</strong>
         </div>
-        <button className="btn btn-secondary" onClick={onClose}>
+        <button className="btn btn-ghost btn-xs" onClick={onClose}>
           Close
         </button>
       </div>
 
-      {loading && <div className="topos-muted">Loading neighbors…</div>}
+      {loading && <div className="topos-muted">Loading callers…</div>}
 
-      {!loading && neighborhood && neighborhood.neighbors.length === 0 && (
+      {!loading && neighborhood && callers.length === 0 && (
         <div className="topos-muted">
-          No static callers or callees found in delta or repo index.
+          No static callers found in delta or repo index.
         </div>
       )}
 
       {!loading &&
         neighborhood &&
-        neighborhood.neighbors.map((n, idx) => (
+        callers.map((n, idx) => (
           <div key={idx} className="neighbor-card">
             <div className="neighbor-meta">
-              <span className={`badge badge-${n.direction}`}>
-                {n.direction}
-              </span>
               <strong>{n.qualified_name}</strong>
               <span className="pill">{n.resolution}</span>
             </div>

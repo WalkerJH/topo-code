@@ -642,13 +642,77 @@ pub fn unified_diff(
     after_file: &str,
     before: &str,
     after: &str,
-    _before_start_line: usize,
-    _after_start_line: usize,
+    before_start_line: usize,
+    after_start_line: usize,
 ) -> String {
-    TextDiff::from_lines(before, after)
+    let raw = TextDiff::from_lines(before, after)
         .unified_diff()
         .header(&format!("a/{before_file}"), &format!("b/{after_file}"))
-        .to_string()
+        .to_string();
+
+    let before_offset = before_start_line.saturating_sub(1);
+    let after_offset = after_start_line.saturating_sub(1);
+    if before_offset == 0 && after_offset == 0 {
+        return raw;
+    }
+
+    let mut out = String::with_capacity(raw.len() + 16);
+    for segment in raw.split_inclusive('\n') {
+        let (line, ending) = match segment.strip_suffix('\n') {
+            Some(l) => (l, "\n"),
+            None => (segment, ""),
+        };
+        if let Some(shifted) = shift_hunk_header(
+            line,
+            before_offset,
+            after_offset,
+            before.is_empty(),
+            after.is_empty(),
+        ) {
+            out.push_str(&shifted);
+        } else {
+            out.push_str(line);
+        }
+        out.push_str(ending);
+    }
+    out
+}
+
+fn shift_hunk_header(
+    line: &str,
+    before_offset: usize,
+    after_offset: usize,
+    before_empty: bool,
+    after_empty: bool,
+) -> Option<String> {
+    let inner = line.strip_prefix("@@ ")?.strip_suffix(" @@")?;
+    let mut parts = inner.split_whitespace();
+    let old_part = parts.next()?;
+    let new_part = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let old_shifted = shift_hunk_range(old_part, '-', before_offset, before_empty)?;
+    let new_shifted = shift_hunk_range(new_part, '+', after_offset, after_empty)?;
+    Some(format!("@@ {old_shifted} {new_shifted} @@"))
+}
+
+fn shift_hunk_range(part: &str, prefix: char, offset: usize, is_empty: bool) -> Option<String> {
+    let rest = part.strip_prefix(prefix)?;
+    let (start_str, len_opt) = match rest.split_once(',') {
+        Some((s, l)) => (s, Some(l)),
+        None => (rest, None),
+    };
+    let start: usize = start_str.parse().ok()?;
+    let shifted = if start == 0 && len_opt == Some("0") {
+        if is_empty { 0 } else { offset }
+    } else {
+        start + offset
+    };
+    match len_opt {
+        Some(len) => Some(format!("{prefix}{shifted},{len}")),
+        None => Some(format!("{prefix}{shifted}")),
+    }
 }
 
 fn inline_text_diff(before: &str, after: &str) -> String {
@@ -661,4 +725,30 @@ fn inline_text_diff(before: &str, after: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unified_diff_applies_start_line_offsets() {
+        let added = unified_diff("a.ts", "a.ts", "", "line1\nline2\n", 1, 42);
+        assert!(
+            added.contains("@@ -0,0 +42,2 @@"),
+            "expected shifted added hunk header, got:\n{added}"
+        );
+
+        let deleted = unified_diff("a.ts", "a.ts", "line1\nline2\n", "", 105, 1);
+        assert!(
+            deleted.contains("@@ -105,2 +0,0 @@"),
+            "expected shifted deleted hunk header, got:\n{deleted}"
+        );
+
+        let modified = unified_diff("a.ts", "a.ts", "a\nb\nc\n", "a\nB\nc\n", 20, 30);
+        assert!(
+            modified.contains("@@ -20,3 +30,3 @@"),
+            "expected shifted modified hunk header, got:\n{modified}"
+        );
+    }
 }

@@ -57,7 +57,7 @@ export async function fetchNeighborhood(
       { repo, base, nodeId },
     );
   }
-  const q = new URLSearchParams({ repo, base, node_id: nodeId, direction: "both" });
+  const q = new URLSearchParams({ repo, base, node_id: nodeId, direction: "callers" });
   const res = await fetch(`/api/neighborhood?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();

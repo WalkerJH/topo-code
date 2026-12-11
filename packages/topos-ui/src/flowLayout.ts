@@ -7,7 +7,7 @@ import {
   type SystemDelta,
 } from "./types";
 
-export interface MaintainabilitySignal {
+export interface ChangeSignal {
   kind: "coupling" | "visibility" | "contract" | "bloat" | "impact";
   label: string;
   title?: string;
@@ -28,7 +28,7 @@ export interface FlowStep {
   isSharedHub?: boolean;
   hubCallerCount?: number;
   crossRefs: CrossRef[];
-  signals: MaintainabilitySignal[];
+  signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
 }
 
@@ -38,14 +38,14 @@ export interface FlowSection {
   fileSummary: string;
   sharedFoundations: FlowStep[];
   steps: FlowStep[];
-  signals: MaintainabilitySignal[];
+  signals: ChangeSignal[];
 }
 
 export interface StandaloneFileGroup {
   file: string;
   shortFile: string;
   steps: FlowStep[];
-  signals: MaintainabilitySignal[];
+  signals: ChangeSignal[];
 }
 
 export interface FileStepGroup {
@@ -61,7 +61,7 @@ export interface ModuleFileGroup {
   pkg: string;
   allCreated: boolean;
   steps: FlowStep[];
-  signals: MaintainabilitySignal[];
+  signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
 }
 
@@ -456,7 +456,7 @@ function buildFlowSection(
     }
   }
 
-  // Guardrail: in flows with >= 4 nodes, lift nodes called by >= 3 siblings into Shared Foundations
+  // In clusters with >= 4 nodes, lift nodes called by >= 3 siblings into sharedFoundations
   const sharedHubIds = new Set<string>();
   if (cluster.node_ids.length >= 4) {
     for (const [id, deg] of callInDegree.entries()) {
@@ -715,8 +715,8 @@ export function computeLineDelta(node: NodeDelta): {
 export function computeNodeSignals(
   node: NodeDelta,
   unchangedCallerCount: number,
-): MaintainabilitySignal[] {
-  const signals: MaintainabilitySignal[] = [];
+): ChangeSignal[] {
+  const signals: ChangeSignal[] = [];
 
   if (
     node.ops.includes("visibility_changed") &&
@@ -774,13 +774,13 @@ function aggregateSignals(
   steps: FlowStep[],
   addedImports: number,
   unchangedCallers: number,
-): MaintainabilitySignal[] {
-  const out: MaintainabilitySignal[] = [];
+): ChangeSignal[] {
+  const out: ChangeSignal[] = [];
   if (addedImports > 0) {
     out.push({
       kind: "coupling",
       label: `+${addedImports} ${addedImports === 1 ? "import" : "imports"}`,
-      title: `${addedImports} new module import edge(s) in files touched by this flow`,
+      title: `${addedImports} new module import edge(s) in files touched by this cluster`,
     });
   }
   const visCount = steps.filter((s) =>

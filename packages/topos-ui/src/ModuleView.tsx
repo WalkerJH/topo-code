@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChapterSection,
   FileStepBlock,
   UnmappedCard,
-  type NarrativeDensity,
   type ScrollTarget,
-} from "./FlowNarrativePane";
+  type ViewDensity,
+} from "./ClusterView";
 import {
   buildModuleNarrative,
   fileAnchorId,
@@ -13,20 +14,20 @@ import {
 } from "./flowLayout";
 import type { SystemDelta } from "./types";
 
-interface ModuleNarrativePaneProps {
+interface ModuleViewProps {
   delta: SystemDelta;
   scrollTarget: ScrollTarget | null;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
 }
 
-export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
+export const ModuleView: React.FC<ModuleViewProps> = ({
   delta,
   scrollTarget,
   onJumpToNode,
   onOpenNeighborhood,
 }) => {
-  const [density, setDensity] = useState<NarrativeDensity>("code");
+  const [density, setDensity] = useState<ViewDensity>("code");
   const [forceRaw, setForceRaw] = useState(false);
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -121,7 +122,7 @@ export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
                 setDensity("skim");
                 setExpandedNodes({});
               }}
-              title="Compact summary rows — scan files and signals fast"
+              title="Collapsed symbol list"
             >
               Skim
             </button>
@@ -131,7 +132,7 @@ export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
                 setDensity("code");
                 setExpandedNodes({});
               }}
-              title="Inline diffs grouped by file in source order"
+              title="Expanded diffs"
             >
               Code
             </button>
@@ -140,7 +141,7 @@ export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
           <button
             className={`btn btn-sm ${forceRaw ? "btn-active" : "btn-secondary"}`}
             onClick={() => setForceRaw((v) => !v)}
-            title="Toggle between structural AST view and raw unified diff"
+            title="Toggle structural vs. raw unified diff"
           >
             {forceRaw ? "Auto View" : "Raw Diff"}
           </button>
@@ -149,15 +150,12 @@ export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
 
       <div className="narrative-stream">
         {modDoc.packages.map((pkg) => (
-          <section key={pkg.name} className="narrative-group-section">
-            <div className="narrative-group-heading">
-              <span>{pkg.name}</span>
-              <span className="narrative-group-hint">
-                {pkg.files.length} {pkg.files.length === 1 ? "file" : "files"} ·{" "}
-                {pkg.files.reduce((sum, f) => sum + f.steps.length, 0)} symbols
-              </span>
-            </div>
-
+          <ChapterSection
+            key={pkg.name}
+            tone="primary"
+            title={<span className="flow-title-primary">{pkg.name}</span>}
+            meta={`${pkg.files.length} ${pkg.files.length === 1 ? "file" : "files"} · ${pkg.files.reduce((sum, f) => sum + f.steps.length, 0)} symbols`}
+          >
             {pkg.files.map((fileGroup) => (
               <FileStepBlock
                 key={fileGroup.file}
@@ -178,17 +176,15 @@ export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
                 onOpenNeighborhood={onOpenNeighborhood}
               />
             ))}
-          </section>
+          </ChapterSection>
         ))}
 
         {delta.unmapped_hunks.length > 0 && (
-          <section className="narrative-group-section">
-            <div className="narrative-group-heading">
-              <span>Unmapped Files</span>
-              <span className="narrative-group-hint">
-                non-code, config, or top-level changes
-              </span>
-            </div>
+          <ChapterSection
+            tone="muted"
+            title="Unmapped Files"
+            meta={`${delta.unmapped_hunks.length} ${delta.unmapped_hunks.length === 1 ? "file" : "files"}`}
+          >
             {delta.unmapped_hunks.map((raw) => (
               <UnmappedCard
                 key={`${raw.file}:${raw.reason}`}
@@ -196,7 +192,7 @@ export const ModuleNarrativePane: React.FC<ModuleNarrativePaneProps> = ({
                 defaultCollapsed={density === "skim"}
               />
             ))}
-          </section>
+          </ChapterSection>
         )}
       </div>
     </main>

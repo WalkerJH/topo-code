@@ -36,7 +36,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   if (!node) {
     return (
       <main className="topos-main topos-empty">
-        <p>Select a node from the Impact Outline to inspect its System Delta.</p>
+        <p>Select a symbol from the sidebar to inspect its diff.</p>
       </main>
     );
   }
@@ -64,12 +64,6 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                 {op}
               </span>
             ))}
-            {node.preservation_ratio !== undefined && (
-              <span className="pill pill-metric">
-                Preserved {Math.round(node.preservation_ratio * 100)}% ·{" "}
-                {node.recommended_view}
-              </span>
-            )}
           </div>
         </div>
 
@@ -170,22 +164,185 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
   }
 };
 
+type ParsedDiffRow =
+  | {
+      kind: "add" | "del" | "ctx";
+      oldNum: number | null;
+      newNum: number | null;
+      sign: "+" | "-" | " ";
+      text: string;
+    }
+  | {
+      kind: "meta";
+      text: string;
+    }
+  | {
+      kind: "gap";
+      context: string;
+    };
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+
+function parseUnifiedDiff(diff: string): {
+  rows: ParsedDiffRow[];
+  hasOld: boolean;
+  hasNew: boolean;
+  isStructured: boolean;
+} {
+  const rawLines = diff.split("\n");
+  // Drop single trailing empty element produced by a final newline.
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+
+  const rows: ParsedDiffRow[] = [];
+  let inHunk = false;
+  let hunkCount = 0;
+  let oldLine = 0;
+  let newLine = 0;
+  let hasOld = false;
+  let hasNew = false;
+
+  for (const line of rawLines) {
+    if (!inHunk && (line.startsWith("--- ") || line.startsWith("+++ "))) {
+      continue;
+    }
+
+    const match = HUNK_HEADER_RE.exec(line);
+    if (match) {
+      oldLine = parseInt(match[1], 10);
+      newLine = parseInt(match[3], 10);
+      const trailingContext = match[5]?.trim() ?? "";
+      if (hunkCount > 0) {
+        rows.push({ kind: "gap", context: trailingContext });
+      }
+      hunkCount += 1;
+      inHunk = true;
+      continue;
+    }
+
+    if (!inHunk) {
+      continue;
+    }
+
+    if (line.startsWith("+")) {
+      rows.push({
+        kind: "add",
+        oldNum: null,
+        newNum: newLine,
+        sign: "+",
+        text: line.slice(1),
+      });
+      newLine += 1;
+      hasNew = true;
+    } else if (line.startsWith("-")) {
+      rows.push({
+        kind: "del",
+        oldNum: oldLine,
+        newNum: null,
+        sign: "-",
+        text: line.slice(1),
+      });
+      oldLine += 1;
+      hasOld = true;
+    } else if (line.startsWith(" ")) {
+      rows.push({
+        kind: "ctx",
+        oldNum: oldLine,
+        newNum: newLine,
+        sign: " ",
+        text: line.slice(1),
+      });
+      oldLine += 1;
+      newLine += 1;
+      hasOld = true;
+      hasNew = true;
+    } else if (line.startsWith("\\")) {
+      rows.push({ kind: "meta", text: line });
+    } else {
+      rows.push({
+        kind: "ctx",
+        oldNum: oldLine,
+        newNum: newLine,
+        sign: " ",
+        text: line,
+      });
+      oldLine += 1;
+      newLine += 1;
+      hasOld = true;
+      hasNew = true;
+    }
+  }
+
+  return {
+    rows,
+    hasOld,
+    hasNew,
+    isStructured: hunkCount > 0,
+  };
+}
+
 export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
-  const lines = diff.split("\n");
+  const { rows, hasOld, hasNew, isStructured } = parseUnifiedDiff(diff);
+
+  if (!isStructured) {
+    return <pre className="unified-diff unified-diff-plain">{diff}</pre>;
+  }
+
+  const showOld = hasOld;
+  const showNew = hasNew || !hasOld;
+  const totalCols = (showOld ? 1 : 0) + (showNew ? 1 : 0) + 2;
+
   return (
-    <pre className="unified-diff">
-      {lines.map((line, i) => {
-        let cls = "diff-ctx";
-        if (line.startsWith("+") && !line.startsWith("+++")) cls = "diff-add";
-        else if (line.startsWith("-") && !line.startsWith("---"))
-          cls = "diff-del";
-        else if (line.startsWith("@@")) cls = "diff-hunk";
-        return (
-          <div key={i} className={`diff-line ${cls}`}>
-            {line || " "}
-          </div>
-        );
-      })}
-    </pre>
+    <div className="unified-diff">
+      <table className="unified-diff-table">
+        <tbody>
+          {rows.map((row, i) => {
+            if (row.kind === "gap") {
+              return (
+                <tr key={i} className="diff-line diff-gap">
+                  <td colSpan={totalCols} className="diff-gap-cell">
+                    <span className="diff-gap-dots">···</span>
+                    {row.context && (
+                      <span className="diff-gap-context">{row.context}</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            }
+
+            if (row.kind === "meta") {
+              return (
+                <tr key={i} className="diff-line diff-meta">
+                  <td colSpan={totalCols} className="diff-meta-cell">
+                    {row.text}
+                  </td>
+                </tr>
+              );
+            }
+
+            const cls =
+              row.kind === "add"
+                ? "diff-add"
+                : row.kind === "del"
+                  ? "diff-del"
+                  : "diff-ctx";
+
+            return (
+              <tr key={i} className={`diff-line ${cls}`}>
+                {showOld && (
+                  <td className="diff-ln">{row.oldNum ?? ""}</td>
+                )}
+                {showNew && (
+                  <td className="diff-ln">{row.newNum ?? ""}</td>
+                )}
+                <td className="diff-sign">{row.sign}</td>
+                <td className="diff-code">{row.text || " "}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 };

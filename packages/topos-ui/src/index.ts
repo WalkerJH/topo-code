@@ -4,11 +4,12 @@ export { ImpactOutline } from "./ImpactOutline";
 export type { Selection, SidebarMode } from "./ImpactOutline";
 export { DiffPane, StructuralHunkCard, UnifiedDiffBlock } from "./DiffPane";
 export {
+  ChapterSection,
+  ClusterView,
   FileStepBlock,
-  FlowNarrativePane,
   SignalPill,
   UnmappedCard,
-} from "./FlowNarrativePane";
-export type { NarrativeDensity, ScrollTarget } from "./FlowNarrativePane";
-export { ModuleNarrativePane } from "./ModuleNarrativePane";
+} from "./ClusterView";
+export type { ChapterTone, ScrollTarget, ViewDensity } from "./ClusterView";
+export { ModuleView } from "./ModuleView";
 export { NeighborhoodDrawer } from "./NeighborhoodDrawer";
