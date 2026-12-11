@@ -90,6 +90,13 @@ pub struct ExtractedCall {
     pub enclosing_symbol: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExtractedTypeRef {
+    pub type_name: String,
+    pub byte_offset: usize,
+    pub enclosing_symbol: Option<String>,
+}
+
 pub struct ParsedFile {
     pub path: String,
     pub lang: LanguageId,
@@ -99,6 +106,7 @@ pub struct ParsedFile {
     pub symbols: Vec<ExtractedSymbol>,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
+    pub type_refs: Vec<ExtractedTypeRef>,
 }
 
 pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFile> {
@@ -113,12 +121,13 @@ pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFi
         .ok_or_else(|| anyhow!("tree-sitter failed to parse {path}"))?;
 
     let root = tree.root_node();
-    let has_errors = root.has_error();
     let (symbols_scm, imports_scm, calls_scm) = lang.queries();
 
     let symbols = extract_symbols(path, lang, source, &ts_lang, root, symbols_scm)?;
+    let has_errors = has_fatal_parse_errors(lang, root, &symbols);
     let imports = extract_imports(path, lang, source, &ts_lang, root, imports_scm)?;
     let calls = extract_calls(lang, source, &ts_lang, root, calls_scm, &symbols)?;
+    let type_refs = extract_type_refs(source, root, &symbols);
 
     Ok(ParsedFile {
         path: path.to_string(),
@@ -129,7 +138,37 @@ pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFi
         symbols,
         imports,
         calls,
+        type_refs,
     })
+}
+
+/// Returns true if the syntax tree has unrecoverable parse errors.
+/// Tolerates benign leaf errors inside JSX text (e.g. bare `&` in TSX) when symbols parsed cleanly.
+fn has_fatal_parse_errors(lang: LanguageId, root: Node, symbols: &[ExtractedSymbol]) -> bool {
+    if !root.has_error() {
+        return false;
+    }
+    if symbols.is_empty() {
+        return true;
+    }
+    if lang != LanguageId::Tsx {
+        return true;
+    }
+    fn has_non_jsx_error(node: Node, inside_jsx: bool) -> bool {
+        if node.is_error() || node.is_missing() {
+            return !inside_jsx;
+        }
+        let next_jsx = inside_jsx
+            || matches!(node.kind(), "jsx_element" | "jsx_fragment");
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if has_non_jsx_error(child, next_jsx) {
+                return true;
+            }
+        }
+        false
+    }
+    has_non_jsx_error(root, false)
 }
 
 fn extract_symbols(
@@ -176,6 +215,16 @@ fn extract_symbols(
                 if parent.kind() == "export_statement" {
                     exported_ts = true;
                     node = parent;
+                }
+            }
+            // Skip nested local functions/closures (e.g. event handlers inside React components)
+            // so they don't fragment the enclosing component into sibling symbols.
+            if sym_capture == "symbol.function" {
+                let is_top_level = node.parent().is_some_and(|p| {
+                    matches!(p.kind(), "program" | "module" | "internal_module")
+                });
+                if !is_top_level {
+                    continue;
                 }
             }
         }
@@ -335,7 +384,107 @@ fn extract_calls(
         collect_rust_macro_calls(root, source, symbols, &mut calls);
     }
 
+    // In TSX, React components compose via JSX elements (`<Child />`) rather than call expressions.
+    if lang == LanguageId::Tsx {
+        collect_tsx_jsx_calls(root, source, symbols, &mut calls);
+    }
+
     Ok(calls)
+}
+
+fn extract_type_refs(
+    source: &str,
+    root: Node,
+    symbols: &[ExtractedSymbol],
+) -> Vec<ExtractedTypeRef> {
+    let mut refs = Vec::new();
+    collect_type_refs(root, source, symbols, &mut refs);
+    refs
+}
+
+fn is_type_declaration_name(node: Node) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let pk = parent.kind();
+    if matches!(
+        pk,
+        "type_parameter" | "constrained_type_parameter" | "optional_type_parameter"
+    ) {
+        return true;
+    }
+    if matches!(
+        pk,
+        "interface_declaration"
+            | "type_alias_declaration"
+            | "class_declaration"
+            | "enum_declaration"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "type_item"
+            | "union_item"
+    ) {
+        if let Some(name_node) = parent.child_by_field_name("name") {
+            return name_node.id() == node.id();
+        }
+    }
+    false
+}
+
+fn collect_type_refs(
+    node: Node,
+    source: &str,
+    symbols: &[ExtractedSymbol],
+    out: &mut Vec<ExtractedTypeRef>,
+) {
+    if node.kind() == "type_identifier" && !is_type_declaration_name(node) {
+        let type_name = node_text(node, source).trim();
+        if !type_name.is_empty() {
+            let byte_offset = node.start_byte();
+            let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
+            out.push(ExtractedTypeRef {
+                type_name: type_name.to_string(),
+                byte_offset,
+                enclosing_symbol,
+            });
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_type_refs(child, source, symbols, out);
+    }
+}
+
+fn collect_tsx_jsx_calls(
+    node: Node,
+    source: &str,
+    symbols: &[ExtractedSymbol],
+    out: &mut Vec<ExtractedCall>,
+) {
+    let kind = node.kind();
+    if kind == "jsx_opening_element" || kind == "jsx_self_closing_element" {
+        if let Some(name_node) = node.child_by_field_name("name") {
+            let raw = node_text(name_node, source).trim();
+            // Only treat capitalized JSX tags (components, not intrinsic HTML tags like `div`).
+            let callee = raw.rsplit('.').next().unwrap_or(raw);
+            if callee.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                let byte_offset = name_node.start_byte();
+                let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
+                out.push(ExtractedCall {
+                    callee: callee.to_string(),
+                    byte_offset,
+                    enclosing_symbol,
+                });
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_tsx_jsx_calls(child, source, symbols, out);
+    }
 }
 
 fn collect_rust_macro_calls(
@@ -598,8 +747,13 @@ pub fn file_matches_imports(target_file: &str, callee: &str, imports: &[&str]) -
     };
 
     imports.iter().any(|imp| {
+        let norm_imp = imp.trim_start_matches('@').replace(['/', '-'], "_");
         (!stem.is_empty() && stem != "lib" && stem != "mod" && stem != "index" && imp.contains(stem))
-            || crate_ident.as_deref().is_some_and(|c| imp.contains(c))
+            || crate_ident.as_deref().is_some_and(|c| {
+                imp.contains(c)
+                    || norm_imp == c
+                    || norm_imp.starts_with(&format!("{c}_"))
+            })
             || imp.contains(callee)
     })
 }

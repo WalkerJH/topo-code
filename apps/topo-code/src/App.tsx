@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  DiffPane,
+  FlowNarrativePane,
   ImpactOutline,
+  ModuleNarrativePane,
   NeighborhoodDrawer,
   type NeighborhoodResponse,
+  type ScrollTarget,
   type Selection,
+  type SidebarMode,
   type SystemDelta,
 } from "@topos/ui";
 import {
@@ -19,7 +22,11 @@ export const App: React.FC = () => {
   const [branches, setBranches] = useState<string[]>(["HEAD"]);
   const [base, setBase] = useState("HEAD");
   const [delta, setDelta] = useState<SystemDelta | null>(null);
+  const [mode, setMode] = useState<SidebarMode>("flow");
   const [selection, setSelection] = useState<Selection>(null);
+  const [focusedClusterId, setFocusedClusterId] = useState<string | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
+  const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,10 +35,17 @@ export const App: React.FC = () => {
   );
   const [neighborLoading, setNeighborLoading] = useState(false);
 
+  const nextSeq = () => {
+    scrollSeqRef.current += 1;
+    return scrollSeqRef.current;
+  };
+
   const loadDelta = useCallback(async (targetRepo: string, targetBase: string) => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
+    setFocusedClusterId(null);
+    setScrollTarget(null);
     try {
       const [br, d] = await Promise.all([
         fetchBranches(targetRepo),
@@ -64,22 +78,47 @@ export const App: React.FC = () => {
       .catch(() => loadDelta(".", "HEAD"));
   }, [loadDelta]);
 
-  const selectedNode = useMemo(() => {
-    if (!delta || selection?.type !== "node") return null;
-    return delta.nodes.find((n) => n.id === selection.id) ?? null;
-  }, [delta, selection]);
+  const handleSelect = (sel: Selection) => {
+    setSelection(sel);
+    setNeighborhood(null);
+    if (!sel) return;
+    if (sel.type === "node") {
+      // If focused on a single flow that doesn't contain this node, clear focus so we can scroll to it
+      if (mode === "flow" && focusedClusterId && delta) {
+        const cluster = delta.clusters.find((c) => c.id === focusedClusterId);
+        if (cluster && !cluster.node_ids.includes(sel.id)) {
+          setFocusedClusterId(null);
+        }
+      }
+      setScrollTarget({ type: "node", id: sel.id, seq: nextSeq() });
+    } else if (sel.type === "file") {
+      setScrollTarget({ type: "file", file: sel.file, seq: nextSeq() });
+    } else if (sel.type === "unmapped") {
+      if (mode === "flow") setFocusedClusterId(null);
+      setScrollTarget({ type: "unmapped", file: sel.file, seq: nextSeq() });
+    }
+  };
 
-  const selectedUnmapped = useMemo(() => {
-    if (!delta || selection?.type !== "unmapped") return null;
-    return delta.unmapped_hunks.find((u) => u.file === selection.file) ?? null;
-  }, [delta, selection]);
+  const handleSelectFlow = (clusterId: string | null) => {
+    setFocusedClusterId(clusterId);
+    setNeighborhood(null);
+    if (clusterId === null) {
+      setScrollTarget({ type: "top", seq: nextSeq() });
+    } else {
+      setScrollTarget({ type: "flow", clusterId, seq: nextSeq() });
+    }
+  };
 
-  const impactedCallerCount = useMemo(() => {
-    if (!delta || !selectedNode) return 0;
-    return delta.edges.filter(
-      (e) => e.to === selectedNode.id && e.change === "unchanged_impacted",
-    ).length;
-  }, [delta, selectedNode]);
+  const handleJumpToNode = (nodeId: string) => {
+    setSelection({ type: "node", id: nodeId });
+    if (focusedClusterId && delta) {
+      const cluster = delta.clusters.find((c) => c.id === focusedClusterId);
+      if (cluster && !cluster.node_ids.includes(nodeId)) {
+        setFocusedClusterId(null);
+      }
+    }
+    setScrollTarget({ type: "node", id: nodeId, seq: nextSeq() });
+  };
 
   const handleOpenNeighborhood = async (nodeId: string) => {
     setNeighborLoading(true);
@@ -149,18 +188,33 @@ export const App: React.FC = () => {
           <>
             <ImpactOutline
               delta={delta}
-              selection={selection}
-              onSelect={(sel) => {
-                setSelection(sel);
+              mode={mode}
+              onModeChange={(nextMode) => {
+                setMode(nextMode);
                 setNeighborhood(null);
               }}
+              selection={selection}
+              focusedClusterId={focusedClusterId}
+              onSelect={handleSelect}
+              onSelectFlow={handleSelectFlow}
             />
-            <DiffPane
-              node={selectedNode}
-              unmapped={selectedUnmapped}
-              impactedCallerCount={impactedCallerCount}
-              onOpenNeighborhood={handleOpenNeighborhood}
-            />
+            {mode === "flow" ? (
+              <FlowNarrativePane
+                delta={delta}
+                focusedClusterId={focusedClusterId}
+                scrollTarget={scrollTarget}
+                onClearFocus={() => handleSelectFlow(null)}
+                onJumpToNode={handleJumpToNode}
+                onOpenNeighborhood={handleOpenNeighborhood}
+              />
+            ) : (
+              <ModuleNarrativePane
+                delta={delta}
+                scrollTarget={scrollTarget}
+                onJumpToNode={handleJumpToNode}
+                onOpenNeighborhood={handleOpenNeighborhood}
+              />
+            )}
             <NeighborhoodDrawer
               neighborhood={neighborhood}
               loading={neighborLoading}

@@ -456,8 +456,95 @@ fn compute_edges(
             }
         }
     }
+    // Preserved call edges between two changed nodes keep existing call chains intact in flows.
+    for (from, to) in after_call_edges.intersection(&before_call_edges) {
+        if changed_ids.contains(from.as_str()) && changed_ids.contains(to.as_str()) {
+            let key = (
+                from.clone(),
+                to.clone(),
+                EdgeKind::Calls,
+                EdgeChange::UnchangedImpacted,
+            );
+            if seen_edges.insert(key.clone()) {
+                edges.push(EdgeDelta {
+                    from: key.0,
+                    to: key.1,
+                    kind: EdgeKind::Calls,
+                    change: EdgeChange::UnchangedImpacted,
+                    resolution: Resolution::Approximate,
+                });
+            }
+        }
+    }
 
-    // 3. `member_of` edges for changed methods (e.g. Rust impl methods or TS class methods)
+    // 3. Intra-file & import-scoped cross-file type-reference edges
+    let after_types_by_name = index_type_symbols_by_name(after_parsed);
+    let before_types_by_name = index_type_symbols_by_name(before_parsed);
+
+    let before_type_edges =
+        collect_scoped_type_ref_edges(before_parsed, &before_types_by_name, renamed_files);
+    let after_type_edges =
+        collect_scoped_type_ref_edges(after_parsed, &after_types_by_name, &HashMap::new());
+
+    for (from, to) in after_type_edges.difference(&before_type_edges) {
+        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
+            let key = (
+                from.clone(),
+                to.clone(),
+                EdgeKind::ReferencesType,
+                EdgeChange::Added,
+            );
+            if seen_edges.insert(key.clone()) {
+                edges.push(EdgeDelta {
+                    from: key.0,
+                    to: key.1,
+                    kind: EdgeKind::ReferencesType,
+                    change: EdgeChange::Added,
+                    resolution: Resolution::Approximate,
+                });
+            }
+        }
+    }
+    for (from, to) in before_type_edges.difference(&after_type_edges) {
+        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
+            let key = (
+                from.clone(),
+                to.clone(),
+                EdgeKind::ReferencesType,
+                EdgeChange::Removed,
+            );
+            if seen_edges.insert(key.clone()) {
+                edges.push(EdgeDelta {
+                    from: key.0,
+                    to: key.1,
+                    kind: EdgeKind::ReferencesType,
+                    change: EdgeChange::Removed,
+                    resolution: Resolution::Approximate,
+                });
+            }
+        }
+    }
+    for (from, to) in after_type_edges.intersection(&before_type_edges) {
+        if changed_ids.contains(from.as_str()) && changed_ids.contains(to.as_str()) {
+            let key = (
+                from.clone(),
+                to.clone(),
+                EdgeKind::ReferencesType,
+                EdgeChange::UnchangedImpacted,
+            );
+            if seen_edges.insert(key.clone()) {
+                edges.push(EdgeDelta {
+                    from: key.0,
+                    to: key.1,
+                    kind: EdgeKind::ReferencesType,
+                    change: EdgeChange::UnchangedImpacted,
+                    resolution: Resolution::Approximate,
+                });
+            }
+        }
+    }
+
+    // 4. `member_of` edges for changed methods (e.g. Rust impl methods or TS class methods)
     for file in all_after_files {
         if let Some(pf) = after_parsed.get(file) {
             for sym in &pf.symbols {
@@ -494,6 +581,69 @@ fn index_symbols_by_name(parsed: &HashMap<String, ParsedFile>) -> HashMap<String
         }
     }
     map
+}
+
+fn index_type_symbols_by_name(
+    parsed: &HashMap<String, ParsedFile>,
+) -> HashMap<String, Vec<(String, String)>> {
+    let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for (file, pf) in parsed {
+        for sym in &pf.symbols {
+            if matches!(sym.kind, topos_protocol::NodeKind::Type | topos_protocol::NodeKind::Class)
+            {
+                map.entry(sym.name.clone())
+                    .or_default()
+                    .push((file.clone(), sym.canonical_id()));
+            }
+        }
+    }
+    map
+}
+
+/// Resolves type references strictly within the same file OR to files explicitly referenced by imports.
+fn collect_scoped_type_ref_edges(
+    parsed: &HashMap<String, ParsedFile>,
+    type_sym_by_name: &HashMap<String, Vec<(String, String)>>,
+    renamed_files: &HashMap<String, String>,
+) -> BTreeSet<(String, String)> {
+    let mut edges = BTreeSet::new();
+
+    for (file, pf) in parsed {
+        let import_strings: Vec<&str> = pf.imports.iter().map(|i| i.source.as_str()).collect();
+        for tref in &pf.type_refs {
+            let Some(consumer_id) = &tref.enclosing_symbol else {
+                continue;
+            };
+            let Some(targets) = type_sym_by_name.get(&tref.type_name) else {
+                continue;
+            };
+
+            let consumer_id = if let Some(new_file) = renamed_files.get(file) {
+                consumer_id.replacen(file, new_file, 1)
+            } else {
+                consumer_id.clone()
+            };
+
+            for (target_file, target_id) in targets {
+                if *target_id == consumer_id {
+                    continue;
+                }
+                let same_file = target_file == file;
+                let imported = !same_file
+                    && file_matches_imports(target_file, &tref.type_name, &import_strings);
+                if same_file || imported {
+                    let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
+                        target_id.replacen(target_file, new_file, 1)
+                    } else {
+                        target_id.clone()
+                    };
+                    edges.insert((consumer_id.clone(), norm_target));
+                }
+            }
+        }
+    }
+
+    edges
 }
 
 /// Resolves calls strictly within the same file OR to files explicitly referenced by imports.
@@ -566,11 +716,35 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
         }
     }
 
-    // Build undirected adjacency among substantive changed nodes (from edges AND related_ids)
+    // Build undirected adjacency among substantive changed nodes (from edges AND related_ids).
+    // Guardrail: high fan-in hubs (called by >= 4 substantive changed nodes) don't bridge
+    // unrelated flows into one mega-cluster; they remain focused core clusters while callers
+    // still retain directed edges to them.
     let subst_set: HashSet<&str> = substantive_ids.iter().map(|s| s.as_str()).collect();
+    let mut in_degree: HashMap<&str, usize> = HashMap::new();
+    for edge in edges {
+        if subst_set.contains(edge.from.as_str())
+            && subst_set.contains(edge.to.as_str())
+            && edge.from != edge.to
+            && matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
+        {
+            *in_degree.entry(edge.to.as_str()).or_insert(0) += 1;
+        }
+    }
+    let hub_nodes: HashSet<&str> = in_degree
+        .into_iter()
+        .filter(|(_, deg)| *deg >= 4)
+        .map(|(id, _)| id)
+        .collect();
+
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in edges {
         if subst_set.contains(edge.from.as_str()) && subst_set.contains(edge.to.as_str()) {
+            if hub_nodes.contains(edge.to.as_str())
+                && matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
+            {
+                continue;
+            }
             adj.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
             adj.entry(edge.to.as_str()).or_default().push(edge.from.as_str());
         }
@@ -587,9 +761,18 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
         }
     }
 
-    // BFS connected components
+    // Index added import edges per file so each cluster reports new cross-module dependencies.
+    let mut added_imports_by_file: HashMap<&str, usize> = HashMap::new();
+    for edge in edges {
+        if edge.kind == EdgeKind::Imports && edge.change == EdgeChange::Added {
+            let file = edge.from.strip_prefix("mod:").unwrap_or(&edge.from);
+            *added_imports_by_file.entry(file).or_insert(0) += 1;
+        }
+    }
+
+    // BFS connected components (initially excluding incoming edges to high fan-in hubs)
     let mut visited: HashSet<&str> = HashSet::new();
-    let mut clusters: Vec<Cluster> = Vec::new();
+    let mut raw_comps: Vec<Vec<String>> = Vec::new();
 
     for id in &substantive_ids {
         if visited.contains(id.as_str()) {
@@ -609,6 +792,54 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
                     }
                 }
             }
+        }
+        raw_comps.push(comp);
+    }
+
+    // Re-attach single-node hubs whose consumers all live inside ONE multi-node flow
+    // (they don't bridge unrelated flows, so they belong in that flow's Shared Foundations).
+    let mut comp_of: HashMap<String, usize> = HashMap::new();
+    for (idx, comp) in raw_comps.iter().enumerate() {
+        for nid in comp {
+            comp_of.insert(nid.clone(), idx);
+        }
+    }
+
+    for &hub_id in &hub_nodes {
+        let Some(&hub_comp_idx) = comp_of.get(hub_id) else {
+            continue;
+        };
+        if raw_comps[hub_comp_idx].len() != 1 {
+            continue;
+        }
+        let mut consumer_comps: HashSet<usize> = HashSet::new();
+        for edge in edges {
+            if edge.to == hub_id
+                && edge.from != hub_id
+                && subst_set.contains(edge.from.as_str())
+                && matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
+            {
+                if let Some(&c_idx) = comp_of.get(edge.from.as_str()) {
+                    if c_idx != hub_comp_idx {
+                        consumer_comps.insert(c_idx);
+                    }
+                }
+            }
+        }
+        if consumer_comps.len() == 1 {
+            let target_idx = *consumer_comps.iter().next().unwrap();
+            if raw_comps[target_idx].len() >= 2 {
+                raw_comps[hub_comp_idx].clear();
+                raw_comps[target_idx].push(hub_id.to_string());
+                comp_of.insert(hub_id.to_string(), target_idx);
+            }
+        }
+    }
+
+    let mut clusters: Vec<Cluster> = Vec::new();
+    for mut comp in raw_comps {
+        if comp.is_empty() {
+            continue;
         }
         comp.sort();
 
@@ -636,7 +867,18 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
             ClusterCategory::Logic
         };
 
-        let title = derive_cluster_title(&comp, &node_map);
+        let cluster_files: HashSet<&str> = comp
+            .iter()
+            .filter_map(|nid| node_map.get(nid.as_str()))
+            .filter_map(|n| n.after_span.as_ref().or(n.before_span.as_ref()))
+            .map(|sp| sp.file.as_str())
+            .collect();
+        let added_cross_module_edges: usize = cluster_files
+            .iter()
+            .filter_map(|f| added_imports_by_file.get(f))
+            .sum();
+
+        let title = derive_cluster_title(&comp, &node_map, edges);
 
         clusters.push(Cluster {
             id: String::new(),
@@ -646,7 +888,7 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
                 changed_nodes: comp.len(),
                 boundary_changes,
                 impacted_unchanged_callers: 0,
-                added_cross_module_edges: 0,
+                added_cross_module_edges,
             },
             node_ids: comp,
         });
@@ -680,28 +922,210 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
     clusters
 }
 
-fn derive_cluster_title(comp: &[String], node_map: &HashMap<&str, &NodeDelta>) -> String {
-    // Prefer a public created/moved/signature-changed symbol as the anchor, else first symbol.
-    let anchor = comp
+fn derive_cluster_title(
+    comp: &[String],
+    node_map: &HashMap<&str, &NodeDelta>,
+    edges: &[EdgeDelta],
+) -> String {
+    if comp.is_empty() {
+        return "Changed group".to_string();
+    }
+    if comp.len() == 1 {
+        return node_map
+            .get(comp[0].as_str())
+            .map(|n| n.qualified_name.clone())
+            .unwrap_or_else(|| "Changed group".to_string());
+    }
+
+    let comp_set: HashSet<&str> = comp.iter().map(|s| s.as_str()).collect();
+    let mut in_deg: HashMap<&str, usize> = HashMap::new();
+    let mut out_deg: HashMap<&str, usize> = HashMap::new();
+    let mut directed_edges: Vec<(&str, &str)> = Vec::new();
+
+    for e in edges {
+        if !comp_set.contains(e.from.as_str()) || !comp_set.contains(e.to.as_str()) || e.from == e.to {
+            continue;
+        }
+        if matches!(e.kind, EdgeKind::Calls | EdgeKind::ReferencesType) {
+            *out_deg.entry(e.from.as_str()).or_insert(0) += 1;
+            *in_deg.entry(e.to.as_str()).or_insert(0) += 1;
+            directed_edges.push((e.from.as_str(), e.to.as_str()));
+        } else if e.kind == EdgeKind::MemberOf {
+            *out_deg.entry(e.to.as_str()).or_insert(0) += 1;
+            *in_deg.entry(e.from.as_str()).or_insert(0) += 1;
+            directed_edges.push((e.to.as_str(), e.from.as_str()));
+        }
+    }
+
+    // Shape 1: Tiny 2-symbol flow -> `caller → callee`
+    if comp.len() == 2 {
+        if let Some(&(from, to)) = directed_edges.first() {
+            if let (Some(a), Some(b)) = (node_map.get(from), node_map.get(to)) {
+                return format!("{} → {}", a.qualified_name, b.qualified_name);
+            }
+        }
+        let names: Vec<&str> = comp
+            .iter()
+            .filter_map(|id| node_map.get(id.as_str()).map(|n| n.qualified_name.as_str()))
+            .collect();
+        return names.join(", ");
+    }
+
+    let node_churn = |n: &NodeDelta| -> usize {
+        if let Some(diff) = &n.text_diff {
+            diff.lines()
+                .filter(|l| {
+                    (l.starts_with('+') && !l.starts_with("+++"))
+                        || (l.starts_with('-') && !l.starts_with("---"))
+                })
+                .count()
+        } else {
+            n.after_span
+                .as_ref()
+                .map(|s| s.end_line.saturating_sub(s.start_line) + 1)
+                .unwrap_or(1)
+        }
+    };
+
+    let nodes: Vec<&NodeDelta> = comp
         .iter()
         .filter_map(|id| node_map.get(id.as_str()).copied())
+        .collect();
+
+    let mut roots: Vec<&NodeDelta> = nodes
+        .iter()
+        .copied()
+        .filter(|n| in_deg.get(n.id.as_str()).copied().unwrap_or(0) == 0)
+        .collect();
+    roots.sort_by(|a, b| {
+        let score = |n: &NodeDelta| {
+            let out = out_deg.get(n.id.as_str()).copied().unwrap_or(0);
+            let pub_bonus = if n.visibility == Visibility::Public { 3 } else { 0 };
+            (out * 4 + pub_bonus, node_churn(n))
+        };
+        score(b)
+            .cmp(&score(a))
+            .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+    });
+
+    let mut outgoing: HashMap<&str, Vec<&str>> = HashMap::new();
+    for &(from, to) in &directed_edges {
+        outgoing.entry(from).or_default().push(to);
+    }
+
+    fn reachable_from<'a>(
+        start: &'a str,
+        outgoing: &HashMap<&'a str, Vec<&'a str>>,
+    ) -> HashSet<&'a str> {
+        let mut seen = HashSet::new();
+        let mut q = VecDeque::new();
+        seen.insert(start);
+        q.push_back(start);
+        while let Some(cur) = q.pop_front() {
+            if let Some(nexts) = outgoing.get(cur) {
+                for &nxt in nexts {
+                    if seen.insert(nxt) {
+                        q.push_back(nxt);
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    // Shape 2: Fan-in flow (2+ independent roots converging on a shared hub) -> `hub ← root1, root2 (+N)`
+    let top_hub = nodes
+        .iter()
+        .copied()
+        .filter(|n| in_deg.get(n.id.as_str()).copied().unwrap_or(0) >= 2)
         .max_by_key(|n| {
-            let pub_score = if n.visibility == Visibility::Public { 4 } else { 0 };
-            let op_score = if n.ops.contains(&EditOp::Moved) {
-                3
-            } else if n.ops.contains(&EditOp::Created) || n.ops.contains(&EditOp::SignatureChanged)
-            {
-                2
-            } else {
-                1
-            };
-            pub_score + op_score
+            let deg = in_deg.get(n.id.as_str()).copied().unwrap_or(0);
+            (deg, node_churn(n), n.qualified_name.as_str())
         });
 
-    match anchor {
-        Some(a) if comp.len() == 1 => a.qualified_name.clone(),
-        Some(a) => format!("{} (+{} related)", a.qualified_name, comp.len() - 1),
-        None => "Changed group".to_string(),
+    let primary_root_reach = roots
+        .first()
+        .map(|r| reachable_from(r.id.as_str(), &outgoing).len())
+        .unwrap_or(0);
+    let is_convergent_fan_in = roots.len() >= 2
+        && top_hub.is_some_and(|hub| {
+            let hub_deg = in_deg.get(hub.id.as_str()).copied().unwrap_or(0);
+            // Trigger for 3+ roots on a 3+ fan-in hub, OR 2+ roots when the top root doesn't dominate the cluster
+            (roots.len() >= 3 && hub_deg >= 3)
+                || (hub_deg >= 2 && primary_root_reach * 2 <= nodes.len())
+        });
+
+    if is_convergent_fan_in {
+        if let Some(hub) = top_hub {
+            let shown: Vec<&str> = roots
+                .iter()
+                .take(2)
+                .map(|n| n.qualified_name.as_str())
+                .collect();
+            let extra = roots.len().saturating_sub(shown.len());
+            return if extra > 0 {
+                format!("{} ← {} (+{})", hub.qualified_name, shown.join(", "), extra)
+            } else {
+                format!("{} ← {}", hub.qualified_name, shown.join(", "))
+            };
+        }
+    }
+
+    // Shape 3: Top-down flow -> `entry → center1, center2` (only actual descendants of `entry`)
+    let entry = roots.first().copied().or_else(|| {
+        nodes.iter().copied().max_by_key(|n| {
+            let out = out_deg.get(n.id.as_str()).copied().unwrap_or(0);
+            let pub_bonus = if n.visibility == Visibility::Public { 3 } else { 0 };
+            (out * 4 + pub_bonus, node_churn(n))
+        })
+    });
+
+    let Some(entry) = entry else {
+        return "Changed group".to_string();
+    };
+
+    let reachable = reachable_from(entry.id.as_str(), &outgoing);
+    let mut centers: Vec<&NodeDelta> = nodes
+        .iter()
+        .copied()
+        .filter(|n| n.id != entry.id && reachable.contains(n.id.as_str()))
+        .collect();
+    if centers.is_empty() {
+        centers = nodes
+            .iter()
+            .copied()
+            .filter(|n| n.id != entry.id)
+            .collect();
+    }
+    centers.sort_by(|a, b| {
+        let gravity = |n: &NodeDelta| -> usize {
+            let out = out_deg.get(n.id.as_str()).copied().unwrap_or(0);
+            let churn = node_churn(n).min(120);
+            let pub_bonus = if n.visibility == Visibility::Public { 15 } else { 0 };
+            let op_bonus = if n.ops.contains(&EditOp::Created)
+                || n.ops.contains(&EditOp::BodyRewritten)
+            {
+                20
+            } else {
+                0
+            };
+            churn + out * 18 + pub_bonus + op_bonus
+        };
+        gravity(b)
+            .cmp(&gravity(a))
+            .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+    });
+
+    let top_centers: Vec<&str> = centers
+        .iter()
+        .take(2)
+        .map(|n| n.qualified_name.as_str())
+        .collect();
+
+    if top_centers.is_empty() {
+        entry.qualified_name.clone()
+    } else {
+        format!("{} → {}", entry.qualified_name, top_centers.join(", "))
     }
 }
 

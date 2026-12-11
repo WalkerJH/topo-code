@@ -1,0 +1,799 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { StructuralHunkCard, UnifiedDiffBlock } from "./DiffPane";
+import {
+  buildFlowDocument,
+  compactFileLabel,
+  fileAnchorId,
+  flowAnchorId,
+  groupConsecutiveStepsByFile,
+  nodeAnchorId,
+  shortOp,
+  unmappedAnchorId,
+  type FlowSection,
+  type FlowStep,
+  type MaintainabilitySignal,
+  type StandaloneFileGroup,
+} from "./flowLayout";
+import { nodeFile, type NodeDelta, type RawFileDiff, type SystemDelta } from "./types";
+
+export type NarrativeDensity = "code" | "skim";
+
+export type ScrollTarget =
+  | { type: "node"; id: string; seq: number }
+  | { type: "flow"; clusterId: string; seq: number }
+  | { type: "file"; file: string; seq: number }
+  | { type: "unmapped"; file: string; seq: number }
+  | { type: "top"; seq: number };
+
+interface FlowNarrativePaneProps {
+  delta: SystemDelta;
+  focusedClusterId: string | null;
+  scrollTarget: ScrollTarget | null;
+  onClearFocus: () => void;
+  onJumpToNode: (nodeId: string) => void;
+  onOpenNeighborhood: (nodeId: string) => void;
+}
+
+export const FlowNarrativePane: React.FC<FlowNarrativePaneProps> = ({
+  delta,
+  focusedClusterId,
+  scrollTarget,
+  onClearFocus,
+  onJumpToNode,
+  onOpenNeighborhood,
+}) => {
+  const [density, setDensity] = useState<NarrativeDensity>("code");
+  const [forceRaw, setForceRaw] = useState(false);
+  const [collapsedFlows, setCollapsedFlows] = useState<Record<string, boolean>>({});
+  const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
+  const [showMechanical, setShowMechanical] = useState(false);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const containerRef = useRef<HTMLElement | null>(null);
+
+  const doc = useMemo(() => buildFlowDocument(delta), [delta]);
+
+  // Reset local overrides when delta changes
+  useEffect(() => {
+    setCollapsedFlows({});
+    setExpandedNodes({});
+    setShowMechanical(false);
+  }, [delta]);
+
+  // Smooth scroll + brief highlight when sidebar or jump chip requests a target
+  useEffect(() => {
+    if (!scrollTarget) return;
+
+    if (scrollTarget.type === "top") {
+      containerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
+    let anchorId: string;
+    if (scrollTarget.type === "node") {
+      anchorId = nodeAnchorId(scrollTarget.id);
+      // If the user jumped to a node in Skim mode or a collapsed node, auto-expand it
+      setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
+      setHighlightedId(scrollTarget.id);
+    } else if (scrollTarget.type === "flow") {
+      anchorId = flowAnchorId(scrollTarget.clusterId);
+      setCollapsedFlows((prev) => ({ ...prev, [scrollTarget.clusterId]: false }));
+      setHighlightedId(null);
+    } else if (scrollTarget.type === "file") {
+      anchorId = fileAnchorId(scrollTarget.file);
+      setHighlightedId(null);
+    } else {
+      anchorId = unmappedAnchorId(scrollTarget.file);
+      setHighlightedId(null);
+    }
+
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(anchorId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 20);
+
+    const clearHighlight = window.setTimeout(() => {
+      setHighlightedId(null);
+    }, 1600);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clearHighlight);
+    };
+  }, [scrollTarget]);
+
+  const visibleFlows = useMemo(() => {
+    if (!focusedClusterId) return doc.flows;
+    return doc.flows.filter((f) => f.cluster.id === focusedClusterId);
+  }, [doc.flows, focusedClusterId]);
+
+  const focusedFlow = focusedClusterId
+    ? doc.flows.find((f) => f.cluster.id === focusedClusterId) ?? null
+    : null;
+
+  const toggleFlow = (id: string) =>
+    setCollapsedFlows((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  const toggleNode = (id: string, currentlyExpanded: boolean) =>
+    setExpandedNodes((prev) => ({ ...prev, [id]: !currentlyExpanded }));
+
+  const isEmpty =
+    doc.flows.length === 0 &&
+    doc.sharedNodes.length === 0 &&
+    doc.standaloneGroups.length === 0 &&
+    doc.mechanicalNodes.length === 0 &&
+    doc.unmappedHunks.length === 0;
+
+  if (isEmpty) {
+    return (
+      <main className="topos-main topos-empty">
+        <p>No changes detected between {delta.base_ref} and {delta.head_ref}.</p>
+      </main>
+    );
+  }
+
+  return (
+    <main className="topos-main narrative-main" ref={containerRef}>
+      <div className="narrative-toolbar">
+        <div className="narrative-toolbar-left">
+          {focusedFlow ? (
+            <>
+              <span className="narrative-scope-title">
+                Flow: <strong>{focusedFlow.cluster.title}</strong>
+              </span>
+              <button className="btn btn-secondary btn-sm" onClick={onClearFocus}>
+                Show All Flows
+              </button>
+            </>
+          ) : (
+            <span className="narrative-scope-title">
+              <strong>Flow Narrative</strong>
+              <span className="narrative-stats">
+                {doc.flows.length > 0 && `${doc.flows.length} flows · `}
+                {doc.totalChangedNodes} symbols · {doc.totalFiles} files
+              </span>
+            </span>
+          )}
+        </div>
+
+        <div className="narrative-toolbar-right">
+          <div className="segmented-control" role="group" aria-label="Reading density">
+            <button
+              className={`seg-btn ${density === "skim" ? "active" : ""}`}
+              onClick={() => {
+                setDensity("skim");
+                setExpandedNodes({});
+              }}
+              title="Compact summary cards — scan intent and maintainability signals fast"
+            >
+              Skim
+            </button>
+            <button
+              className={`seg-btn ${density === "code" ? "active" : ""}`}
+              onClick={() => {
+                setDensity("code");
+                setExpandedNodes({});
+              }}
+              title="Inline diffs in causal flow order"
+            >
+              Code
+            </button>
+          </div>
+
+          <button
+            className={`btn btn-sm ${forceRaw ? "btn-active" : "btn-secondary"}`}
+            onClick={() => setForceRaw((v) => !v)}
+            title="Toggle between structural AST view and raw unified diff"
+          >
+            {forceRaw ? "Auto View" : "Raw Diff"}
+          </button>
+        </div>
+      </div>
+
+      <div className="narrative-stream">
+        {/* 1. Connected Flows */}
+        {visibleFlows.map((flow) => (
+          <FlowSectionBlock
+            key={flow.cluster.id}
+            flow={flow}
+            collapsed={Boolean(collapsedFlows[flow.cluster.id])}
+            density={density}
+            forceRaw={forceRaw}
+            expandedNodes={expandedNodes}
+            highlightedId={highlightedId}
+            contextCallerCountByNode={doc.contextCallerCountByNode}
+            onToggleFlow={() => toggleFlow(flow.cluster.id)}
+            onToggleNode={toggleNode}
+            onJumpToNode={onJumpToNode}
+            onOpenNeighborhood={onOpenNeighborhood}
+          />
+        ))}
+
+        {/* 2. Shared Across Flows (high fan-in contracts/hubs bridging multiple flows) */}
+        {!focusedClusterId && doc.sharedNodes.length > 0 && (
+          <section className="narrative-group-section">
+            <div className="narrative-group-heading">
+              <span>Shared Across Flows</span>
+              <span className="narrative-group-hint">
+                referenced by multiple flows
+              </span>
+            </div>
+            <div className="narrative-flow-body">
+              {groupConsecutiveStepsByFile(doc.sharedNodes).map((fg, idx) => (
+                <FileStepBlock
+                  key={`${fg.file}:${idx}`}
+                  file={fg.file}
+                  shortFile={fg.shortFile}
+                  allCreated={fg.allCreated}
+                  steps={fg.steps}
+                  density={density}
+                  forceRaw={forceRaw}
+                  expandedNodes={expandedNodes}
+                  highlightedId={highlightedId}
+                  contextCallerCountByNode={doc.contextCallerCountByNode}
+                  onToggleNode={toggleNode}
+                  onJumpToNode={onJumpToNode}
+                  onOpenNeighborhood={onOpenNeighborhood}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* 3. Standalone Changes (grouped by file — graceful fallback when edges are sparse) */}
+        {!focusedClusterId && doc.standaloneGroups.length > 0 && (
+          <section className="narrative-group-section">
+            <div className="narrative-group-heading">
+              <span>Standalone Changes</span>
+              <span className="narrative-group-hint">
+                grouped by file (no intra-diff call or type edges)
+              </span>
+            </div>
+            {doc.standaloneGroups.map((group) => (
+              <StandaloneFileBlock
+                key={group.file}
+                group={group}
+                density={density}
+                forceRaw={forceRaw}
+                expandedNodes={expandedNodes}
+                highlightedId={highlightedId}
+                contextCallerCountByNode={doc.contextCallerCountByNode}
+                onToggleNode={toggleNode}
+                onJumpToNode={onJumpToNode}
+                onOpenNeighborhood={onOpenNeighborhood}
+              />
+            ))}
+          </section>
+        )}
+
+        {/* 3. Mechanical & Cosmetic (collapsed by default) */}
+        {!focusedClusterId && doc.mechanicalNodes.length > 0 && (
+          <section className="narrative-group-section">
+            <button
+              className="narrative-collapse-bar"
+              onClick={() => setShowMechanical((v) => !v)}
+            >
+              <span>{showMechanical ? "▾" : "▸"} Mechanical & Cosmetic</span>
+              <span className="tier-count">{doc.mechanicalNodes.length} symbols</span>
+            </button>
+            {showMechanical && (
+              <div className="narrative-flow-body">
+                {doc.mechanicalNodes.map((node) => {
+                  const step: FlowStep = {
+                    node,
+                    depth: 0,
+                    crossRefs: [],
+                    signals: [],
+                    lineDelta: { added: 0, removed: 0 },
+                  };
+                  return (
+                    <FlowStepCard
+                      key={node.id}
+                      step={step}
+                      density="skim"
+                      forceRaw={forceRaw}
+                      expandedOverride={expandedNodes[node.id]}
+                      highlighted={highlightedId === node.id}
+                      unchangedCallerCount={
+                        doc.contextCallerCountByNode.get(node.id) ?? 0
+                      }
+                      onToggle={(cur) => toggleNode(node.id, cur)}
+                      onJumpToNode={onJumpToNode}
+                      onOpenNeighborhood={onOpenNeighborhood}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 4. Unmapped Files */}
+        {!focusedClusterId && doc.unmappedHunks.length > 0 && (
+          <section className="narrative-group-section">
+            <div className="narrative-group-heading">
+              <span>Unmapped Files</span>
+              <span className="narrative-group-hint">
+                non-code, config, or top-level changes
+              </span>
+            </div>
+            {doc.unmappedHunks.map((raw) => (
+              <UnmappedCard
+                key={`${raw.file}:${raw.reason}`}
+                raw={raw}
+                defaultCollapsed={density === "skim"}
+              />
+            ))}
+          </section>
+        )}
+      </div>
+    </main>
+  );
+};
+
+const FlowSectionBlock: React.FC<{
+  flow: FlowSection;
+  collapsed: boolean;
+  density: NarrativeDensity;
+  forceRaw: boolean;
+  expandedNodes: Record<string, boolean>;
+  highlightedId: string | null;
+  contextCallerCountByNode: Map<string, number>;
+  onToggleFlow: () => void;
+  onToggleNode: (id: string, currentlyExpanded: boolean) => void;
+  onJumpToNode: (nodeId: string) => void;
+  onOpenNeighborhood: (nodeId: string) => void;
+}> = ({
+  flow,
+  collapsed,
+  density,
+  forceRaw,
+  expandedNodes,
+  highlightedId,
+  contextCallerCountByNode,
+  onToggleFlow,
+  onToggleNode,
+  onJumpToNode,
+  onOpenNeighborhood,
+}) => {
+  return (
+    <section
+      id={flowAnchorId(flow.cluster.id)}
+      className="narrative-flow-section"
+    >
+      <div className="narrative-flow-header" onClick={onToggleFlow}>
+        <div className="narrative-flow-title-row">
+          <span className="tier-chevron">{collapsed ? "▸" : "▾"}</span>
+          <h3 className="narrative-flow-title">{flow.cluster.title}</h3>
+          <span className="narrative-flow-meta" title={flow.files.join("\n")}>
+            {flow.cluster.node_ids.length} symbols
+            {flow.fileSummary ? ` · ${flow.fileSummary}` : ""}
+          </span>
+        </div>
+
+        {flow.signals.length > 0 && (
+          <div className="signal-row">
+            {flow.signals.map((sig, i) => (
+              <SignalPill key={i} signal={sig} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {!collapsed && (
+        <div className="narrative-flow-body">
+          {flow.sharedFoundations.length > 0 && (
+            <div className="shared-foundations-box">
+              <div className="shared-foundations-label">
+                Shared Foundations · referenced by multiple steps below
+              </div>
+              {groupConsecutiveStepsByFile(flow.sharedFoundations).map(
+                (fg, idx) => (
+                  <FileStepBlock
+                    key={`shared:${fg.file}:${idx}`}
+                    file={fg.file}
+                    shortFile={fg.shortFile}
+                    allCreated={fg.allCreated}
+                    steps={fg.steps}
+                    density={density}
+                    forceRaw={forceRaw}
+                    expandedNodes={expandedNodes}
+                    highlightedId={highlightedId}
+                    contextCallerCountByNode={contextCallerCountByNode}
+                    onToggleNode={onToggleNode}
+                    onJumpToNode={onJumpToNode}
+                    onOpenNeighborhood={onOpenNeighborhood}
+                  />
+                ),
+              )}
+            </div>
+          )}
+
+          {groupConsecutiveStepsByFile(flow.steps).map((fg, idx) => (
+            <FileStepBlock
+              key={`${fg.file}:${idx}`}
+              file={fg.file}
+              shortFile={fg.shortFile}
+              allCreated={fg.allCreated}
+              steps={fg.steps}
+              density={density}
+              forceRaw={forceRaw}
+              expandedNodes={expandedNodes}
+              highlightedId={highlightedId}
+              contextCallerCountByNode={contextCallerCountByNode}
+              onToggleNode={onToggleNode}
+              onJumpToNode={onJumpToNode}
+              onOpenNeighborhood={onOpenNeighborhood}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+};
+
+const StandaloneFileBlock: React.FC<{
+  group: StandaloneFileGroup;
+  density: NarrativeDensity;
+  forceRaw: boolean;
+  expandedNodes: Record<string, boolean>;
+  highlightedId: string | null;
+  contextCallerCountByNode: Map<string, number>;
+  onToggleNode: (id: string, currentlyExpanded: boolean) => void;
+  onJumpToNode: (nodeId: string) => void;
+  onOpenNeighborhood: (nodeId: string) => void;
+}> = ({
+  group,
+  density,
+  forceRaw,
+  expandedNodes,
+  highlightedId,
+  contextCallerCountByNode,
+  onToggleNode,
+  onJumpToNode,
+  onOpenNeighborhood,
+}) => {
+  const allCreated =
+    group.steps.length > 0 &&
+    group.steps.every(
+      (s) => s.node.ops.length === 1 && s.node.ops[0] === "created",
+    );
+
+  return (
+    <FileStepBlock
+      file={group.file}
+      shortFile={group.shortFile}
+      allCreated={allCreated}
+      steps={group.steps}
+      signals={group.signals}
+      density={density}
+      forceRaw={forceRaw}
+      expandedNodes={expandedNodes}
+      highlightedId={highlightedId}
+      contextCallerCountByNode={contextCallerCountByNode}
+      onToggleNode={onToggleNode}
+      onJumpToNode={onJumpToNode}
+      onOpenNeighborhood={onOpenNeighborhood}
+    />
+  );
+};
+
+export const FileStepBlock: React.FC<{
+  id?: string;
+  file: string;
+  shortFile: string;
+  allCreated: boolean;
+  steps: FlowStep[];
+  signals?: MaintainabilitySignal[];
+  lineDelta?: { added: number; removed: number };
+  density: NarrativeDensity;
+  forceRaw: boolean;
+  expandedNodes: Record<string, boolean>;
+  highlightedId: string | null;
+  contextCallerCountByNode: Map<string, number>;
+  onToggleNode: (id: string, currentlyExpanded: boolean) => void;
+  onJumpToNode: (nodeId: string) => void;
+  onOpenNeighborhood: (nodeId: string) => void;
+}> = ({
+  id,
+  file,
+  shortFile,
+  allCreated,
+  steps,
+  signals,
+  lineDelta,
+  density,
+  forceRaw,
+  expandedNodes,
+  highlightedId,
+  contextCallerCountByNode,
+  onToggleNode,
+  onJumpToNode,
+  onOpenNeighborhood,
+}) => {
+  const [collapsed, setCollapsed] = useState(false);
+  const showNewFileBadge = allCreated && steps.length >= 2;
+
+  return (
+    <div id={id} className="file-step-block">
+      <div
+        className="file-step-block-header"
+        onClick={() => setCollapsed((v) => !v)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setCollapsed((v) => !v);
+          }
+        }}
+      >
+        <div className="file-step-block-title-row">
+          <span className="tier-chevron">{collapsed ? "▸" : "▾"}</span>
+          <span className="file-step-block-name" title={file}>
+            {shortFile}
+          </span>
+          {showNewFileBadge && (
+            <span className="pill pill-op-sm op-created">new</span>
+          )}
+          <span className="file-step-block-count">
+            {steps.length} {steps.length === 1 ? "symbol" : "symbols"}
+          </span>
+          {lineDelta && (lineDelta.added > 0 || lineDelta.removed > 0) && (
+            <span className="step-line-delta">
+              {lineDelta.added > 0 && (
+                <span className="delta-add">+{lineDelta.added}</span>
+              )}
+              {lineDelta.removed > 0 && (
+                <span className="delta-del">-{lineDelta.removed}</span>
+              )}
+            </span>
+          )}
+        </div>
+        {signals && signals.length > 0 && (
+          <div className="signal-row">
+            {signals.map((sig, i) => (
+              <SignalPill key={i} signal={sig} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {!collapsed && (
+        <div className="file-step-block-body">
+          {steps.map((step) => (
+            <FlowStepCard
+              key={step.node.id}
+              step={step}
+              density={density}
+              forceRaw={forceRaw}
+              embedded
+              hideRedundantNew={showNewFileBadge}
+              expandedOverride={expandedNodes[step.node.id]}
+              highlighted={highlightedId === step.node.id}
+              unchangedCallerCount={
+                contextCallerCountByNode.get(step.node.id) ?? 0
+              }
+              onToggle={(cur) => onToggleNode(step.node.id, cur)}
+              onJumpToNode={onJumpToNode}
+              onOpenNeighborhood={onOpenNeighborhood}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const FlowStepCard: React.FC<{
+  step: FlowStep;
+  density: NarrativeDensity;
+  forceRaw: boolean;
+  embedded?: boolean;
+  hideRedundantNew?: boolean;
+  expandedOverride?: boolean;
+  highlighted: boolean;
+  unchangedCallerCount: number;
+  onToggle: (currentlyExpanded: boolean) => void;
+  onJumpToNode: (nodeId: string) => void;
+  onOpenNeighborhood: (nodeId: string) => void;
+}> = ({
+  step,
+  density,
+  forceRaw,
+  embedded = false,
+  hideRedundantNew = false,
+  expandedOverride,
+  highlighted,
+  unchangedCallerCount,
+  onToggle,
+  onJumpToNode,
+  onOpenNeighborhood,
+}) => {
+  const { node, depth, relation, edgeChange, isSharedHub, hubCallerCount, crossRefs, signals, lineDelta } = step;
+  const [localRaw, setLocalRaw] = useState(false);
+
+  const isCollapsedByDefault =
+    density === "skim" || node.recommended_view === "collapsed";
+  const isExpanded =
+    expandedOverride !== undefined ? expandedOverride : !isCollapsedByDefault;
+
+  const useRaw = forceRaw || localRaw;
+  const hasStructural =
+    !useRaw &&
+    node.recommended_view === "structural" &&
+    (node.structural_hunks?.length ?? 0) > 0;
+
+  const file = nodeFile(node);
+  const visibleOps =
+    hideRedundantNew && node.ops.length === 1 && node.ops[0] === "created"
+      ? []
+      : node.ops;
+
+  return (
+    <div
+      id={nodeAnchorId(node.id)}
+      className={`step-wrapper ${embedded ? "step-wrapper-embedded" : ""} depth-${depth} ${highlighted ? "step-highlighted" : ""}`}
+      style={{ marginLeft: depth > 0 ? `${depth * 20}px` : undefined }}
+    >
+      {relation && (
+        <div className={`step-edge-connector edge-rel-${edgeChange ?? "neutral"}`}>
+          <span className="step-edge-arrow">↳</span>
+          <span>{relation}</span>
+        </div>
+      )}
+
+      <article
+        className={`step-card ${embedded ? "step-card-embedded" : ""} ${isSharedHub ? "step-card-hub" : ""} ${!isExpanded ? "step-card-compact" : ""}`}
+      >
+        <div
+          className="step-card-header"
+          onClick={() => onToggle(isExpanded)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onToggle(isExpanded);
+            }
+          }}
+        >
+          <div className="step-header-left">
+            <span className="tier-chevron">{isExpanded ? "▾" : "▸"}</span>
+            <span className="step-symbol-name">{node.qualified_name}</span>
+            {isSharedHub && hubCallerCount && (
+              <span className="pill pill-hub">shared · {hubCallerCount} callers</span>
+            )}
+            {!embedded && (
+              <span className="step-file-chip" title={file}>
+                {compactFileLabel(file)}
+              </span>
+            )}
+            {visibleOps.map((op) => (
+              <span key={op} className={`pill pill-op-sm op-${op}`}>
+                {shortOp(op)}
+              </span>
+            ))}
+            {(lineDelta.added > 0 || lineDelta.removed > 0) && (
+              <span className="step-line-delta">
+                {lineDelta.added > 0 && (
+                  <span className="delta-add">+{lineDelta.added}</span>
+                )}
+                {lineDelta.removed > 0 && (
+                  <span className="delta-del">-{lineDelta.removed}</span>
+                )}
+              </span>
+            )}
+          </div>
+
+          <div
+            className="step-header-right"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {signals.map((sig, i) => (
+              <SignalPill key={i} signal={sig} />
+            ))}
+            <button
+              className="btn btn-secondary btn-xs"
+              onClick={() => onOpenNeighborhood(node.id)}
+              title="Inspect callers and callees across the repository"
+            >
+              Neighbors{unchangedCallerCount > 0 ? ` (${unchangedCallerCount})` : ""}
+            </button>
+            {isExpanded && node.recommended_view === "structural" && (
+              <button
+                className={`btn btn-xs ${useRaw ? "btn-active" : "btn-secondary"}`}
+                onClick={() => setLocalRaw((v) => !v)}
+              >
+                {useRaw ? "Auto" : "Raw"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {crossRefs.length > 0 && (
+          <div className="step-crossrefs">
+            {crossRefs.map((ref) => (
+              <button
+                key={ref.targetId}
+                className={`crossref-chip crossref-${ref.scope}`}
+                onClick={() => onJumpToNode(ref.targetId)}
+                title={`Jump to ${ref.name}`}
+              >
+                <span>
+                  → {ref.relation} <strong>{ref.name}</strong>
+                </span>
+                <span className="crossref-arrow">
+                  {ref.scope === "shared" ? "↑" : "↗"}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {isExpanded && (
+          <div className="step-card-body">
+            {hasStructural ? (
+              <div className="topos-structural-list">
+                {node.structural_hunks!.map((hunk, i) => (
+                  <StructuralHunkCard key={i} hunk={hunk} />
+                ))}
+              </div>
+            ) : (
+              <UnifiedDiffBlock diff={node.text_diff ?? "(no text diff available)"} />
+            )}
+          </div>
+        )}
+      </article>
+    </div>
+  );
+};
+
+export const UnmappedCard: React.FC<{
+  raw: RawFileDiff;
+  defaultCollapsed: boolean;
+}> = ({ raw, defaultCollapsed }) => {
+  const [expanded, setExpanded] = useState(!defaultCollapsed);
+
+  useEffect(() => {
+    setExpanded(!defaultCollapsed);
+  }, [defaultCollapsed]);
+
+  return (
+    <article id={unmappedAnchorId(raw.file)} className="step-card unmapped-card">
+      <div
+        className="step-card-header"
+        onClick={() => setExpanded((v) => !v)}
+        role="button"
+        tabIndex={0}
+      >
+        <div className="step-header-left">
+          <span className="tier-chevron">{expanded ? "▾" : "▸"}</span>
+          <span className="step-symbol-name mono-title">{raw.file}</span>
+          <span className="pill">{raw.reason}</span>
+          <span className="step-line-delta">
+            <span className="delta-add">+{raw.added_lines}</span>
+            <span className="delta-del">-{raw.removed_lines}</span>
+          </span>
+        </div>
+      </div>
+      {expanded && (
+        <div className="step-card-body">
+          <UnifiedDiffBlock diff={raw.unified_diff} />
+        </div>
+      )}
+    </article>
+  );
+};
+
+export const SignalPill: React.FC<{ signal: MaintainabilitySignal }> = ({
+  signal,
+}) => (
+  <span
+    className={`signal-pill signal-${signal.kind}`}
+    title={signal.title ?? signal.label}
+  >
+    {signal.label}
+  </span>
+);

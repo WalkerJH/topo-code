@@ -369,3 +369,138 @@ fn enriches_delta_with_unchanged_repo_callers() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn connects_changed_nodes_along_preserved_call_edge() {
+    let before = r#"export function handleRequest(id: string) {
+  return loadUser(id);
+}
+
+function loadUser(id: string) {
+  return { id, role: "guest" };
+}
+"#;
+    let after = r#"export function handleRequest(id: string, strict: boolean) {
+  const user = loadUser(id);
+  return strict ? user.role : user.id;
+}
+
+function loadUser(id: string) {
+  return { id, role: "member" };
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/users.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.clusters.len(), 1, "expected both functions in one flow cluster");
+    assert_eq!(delta.clusters[0].node_ids.len(), 2);
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.change == EdgeChange::UnchangedImpacted
+            && e.from.contains("handleRequest")
+            && e.to.contains("loadUser")
+    }));
+}
+
+#[test]
+fn extracts_tsx_jsx_component_composition_as_flow_edges() {
+    let before = r#"export const App = () => {
+  return <div><Child label="a" /></div>;
+};
+
+const Child = ({ label }: { label: string }) => {
+  return <span>{label}</span>;
+};
+"#;
+    let after = r#"export const App = () => {
+  return <main><Child label="b" /></main>;
+};
+
+const Child = ({ label }: { label: string }) => {
+  return <strong>{label}</strong>;
+};
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/App.tsx".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.clusters.len(), 1, "expected App and Child in one flow cluster");
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.from.contains("App")
+            && e.to.contains("Child")
+    }));
+}
+
+#[test]
+fn ignores_nested_ts_closures_and_tolerates_jsx_ampersand_and_scoped_pkg_imports() {
+    let before_app = r#"import { Panel } from "@acme/ui";
+
+export const App = () => {
+  const onClick = () => console.log("old");
+  return <div onClick={onClick}><Panel /></div>;
+};
+"#;
+    let after_app = r#"import { Panel } from "@acme/ui";
+
+export const App = () => {
+  const onClick = () => console.log("new");
+  return <main onClick={onClick}><Panel /></main>;
+};
+"#;
+    let after_panel = r#"export const Panel = () => {
+  return <span>Mechanical & Cosmetic</span>;
+};
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "apps/web/src/App.tsx".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(before_app.into()),
+                after_content: Some(after_app.into()),
+            },
+            ChangedFile {
+                path: "packages/acme-ui/src/Panel.tsx".into(),
+                before_path: None,
+                status: FileStatus::Added,
+                before_content: None,
+                after_content: Some(after_panel.into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    // Nested `onClick` closure must NOT be extracted as a sibling symbol
+    assert!(delta.nodes.iter().all(|n| n.name != "onClick"));
+    // Panel.tsx with bare `&` in JSX must parse cleanly (not unmapped)
+    assert!(delta.unmapped_hunks.is_empty(), "unmapped: {:?}", delta.unmapped_hunks);
+    // `@acme/ui` import must link App -> Panel into one flow titled `App → Panel`
+    assert_eq!(delta.clusters.len(), 1);
+    assert_eq!(delta.clusters[0].title, "App → Panel");
+}

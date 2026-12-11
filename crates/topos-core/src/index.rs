@@ -1,5 +1,6 @@
 use crate::lang::{
-    ExtractedCall, ExtractedImport, ExtractedSymbol, LanguageId, file_matches_imports, parse_file,
+    ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId,
+    file_matches_imports, parse_file,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -7,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 use topos_protocol::{
-    EdgeChange, EdgeDelta, EdgeKind, NodeDelta, NodeRole, RecommendedView, Resolution, SystemDelta,
+    EdgeChange, EdgeDelta, EdgeKind, NodeDelta, NodeKind, NodeRole, RecommendedView, Resolution,
+    SystemDelta,
 };
 
 #[derive(Debug, Clone)]
@@ -16,6 +18,7 @@ pub struct IndexedFile {
     pub symbols: Vec<ExtractedSymbol>,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
+    pub type_refs: Vec<ExtractedTypeRef>,
 }
 
 /// Lightweight repo-wide index of unchanged files (no ASTs retained in memory).
@@ -49,6 +52,7 @@ impl RepoIndex {
                     symbols: pf.symbols,
                     imports: pf.imports,
                     calls: pf.calls,
+                    type_refs: pf.type_refs,
                 })
             })
             .collect();
@@ -59,8 +63,9 @@ impl RepoIndex {
     /// Enriches a `SystemDelta` with `role: Context` unchanged callers and
     /// `EdgeChange::UnchangedImpacted` edges, using our v1 import-scoped rule.
     pub fn enrich_delta(&self, delta: &mut SystemDelta) {
-        let changed_by_name = index_changed_nodes_by_name(&delta.nodes);
-        if changed_by_name.is_empty() {
+        let changed_by_name = index_changed_nodes_by_name(&delta.nodes, false);
+        let changed_types_by_name = index_changed_nodes_by_name(&delta.nodes, true);
+        if changed_by_name.is_empty() && changed_types_by_name.is_empty() {
             return;
         }
 
@@ -151,6 +156,73 @@ impl RepoIndex {
                         .insert(caller_id.clone());
                 }
             }
+
+            for tref in &file.type_refs {
+                let Some(targets) = changed_types_by_name.get(&tref.type_name) else {
+                    continue;
+                };
+                let Some(consumer_id) = &tref.enclosing_symbol else {
+                    continue;
+                };
+                let Some(consumer_sym) = sym_by_id.get(consumer_id) else {
+                    continue;
+                };
+
+                for (target_file, target_id) in targets {
+                    if *target_id == *consumer_id {
+                        continue;
+                    }
+                    let same_file = target_file == &file.path;
+                    let imported = !same_file
+                        && file_matches_imports(target_file, &tref.type_name, &import_strings);
+                    if !same_file && !imported {
+                        continue;
+                    }
+
+                    if existing_node_ids.insert(consumer_id.clone()) {
+                        context_nodes.push(NodeDelta {
+                            handle: String::new(),
+                            id: consumer_id.clone(),
+                            kind: consumer_sym.kind,
+                            subkind: consumer_sym.subkind.clone(),
+                            name: consumer_sym.name.clone(),
+                            qualified_name: consumer_sym.qualified_name.clone(),
+                            visibility: consumer_sym.visibility,
+                            role: NodeRole::Context,
+                            ops: Vec::new(),
+                            related_ids: BTreeMap::new(),
+                            preservation_ratio: None,
+                            fragmentation: None,
+                            recommended_view: RecommendedView::Collapsed,
+                            before_span: Some(consumer_sym.span.clone()),
+                            after_span: Some(consumer_sym.span.clone()),
+                            structural_hunks: Vec::new(),
+                            text_diff: None,
+                        });
+                    }
+
+                    let edge_key = (
+                        consumer_id.clone(),
+                        target_id.clone(),
+                        EdgeKind::ReferencesType,
+                        EdgeChange::UnchangedImpacted,
+                    );
+                    if existing_edges.insert(edge_key) {
+                        new_edges.push(EdgeDelta {
+                            from: consumer_id.clone(),
+                            to: target_id.clone(),
+                            kind: EdgeKind::ReferencesType,
+                            change: EdgeChange::UnchangedImpacted,
+                            resolution: Resolution::Approximate,
+                        });
+                    }
+
+                    callers_per_changed
+                        .entry(target_id.clone())
+                        .or_default()
+                        .insert(consumer_id.clone());
+                }
+            }
         }
 
         // Assign stable handles (`ctx1`, `ctx2`, ...) to context nodes
@@ -175,10 +247,16 @@ impl RepoIndex {
     }
 }
 
-fn index_changed_nodes_by_name(nodes: &[NodeDelta]) -> HashMap<String, Vec<(String, String)>> {
+fn index_changed_nodes_by_name(
+    nodes: &[NodeDelta],
+    types_only: bool,
+) -> HashMap<String, Vec<(String, String)>> {
     let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for n in nodes {
         if n.role != NodeRole::Changed {
+            continue;
+        }
+        if types_only && !matches!(n.kind, NodeKind::Type | NodeKind::Class) {
             continue;
         }
         let file = n

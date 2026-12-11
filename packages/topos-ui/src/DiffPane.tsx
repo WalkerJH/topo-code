@@ -66,7 +66,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
             ))}
             {node.preservation_ratio !== undefined && (
               <span className="pill pill-metric">
-                P={Math.round(node.preservation_ratio * 100)}% · view=
+                Preserved {Math.round(node.preservation_ratio * 100)}% ·{" "}
                 {node.recommended_view}
               </span>
             )}
@@ -103,7 +103,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   );
 };
 
-const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk }) => {
+export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk }) => {
   switch (hunk.op) {
     case "wrapper":
       return (
@@ -170,7 +170,7 @@ const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk }) => {
   }
 };
 
-const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
+export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
   const lines = diff.split("\n");
   return (
     <pre className="unified-diff">
