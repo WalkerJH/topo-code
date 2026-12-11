@@ -8,6 +8,7 @@ import {
   groupConsecutiveStepsByFile,
   nodeAnchorId,
   shortOp,
+  splitFlowTitle,
   unmappedAnchorId,
   type FlowSection,
   type FlowStep,
@@ -357,6 +358,8 @@ const FlowSectionBlock: React.FC<{
   onJumpToNode,
   onOpenNeighborhood,
 }) => {
+  const { primary, secondary } = splitFlowTitle(flow.cluster.title);
+
   return (
     <section
       id={flowAnchorId(flow.cluster.id)}
@@ -364,11 +367,19 @@ const FlowSectionBlock: React.FC<{
     >
       <div className="narrative-flow-header" onClick={onToggleFlow}>
         <div className="narrative-flow-title-row">
-          <span className="tier-chevron">{collapsed ? "▸" : "▾"}</span>
-          <h3 className="narrative-flow-title">{flow.cluster.title}</h3>
+          <span className="flow-anchor-dot" aria-hidden="true" />
+          <h3 className="narrative-flow-title">
+            <span className="flow-title-primary">{primary}</span>
+            {secondary && (
+              <span className="flow-title-secondary"> {secondary}</span>
+            )}
+          </h3>
           <span className="narrative-flow-meta" title={flow.files.join("\n")}>
             {flow.cluster.node_ids.length} symbols
             {flow.fileSummary ? ` · ${flow.fileSummary}` : ""}
+          </span>
+          <span className="tier-chevron flow-chevron">
+            {collapsed ? "▸" : "▾"}
           </span>
         </div>
 
@@ -514,6 +525,9 @@ export const FileStepBlock: React.FC<{
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const showNewFileBadge = allCreated && steps.length >= 2;
+  const lastSlash = shortFile.lastIndexOf("/");
+  const dirPrefix = lastSlash >= 0 ? shortFile.slice(0, lastSlash + 1) : "";
+  const fileName = lastSlash >= 0 ? shortFile.slice(lastSlash + 1) : shortFile;
 
   return (
     <div id={id} className="file-step-block">
@@ -532,7 +546,8 @@ export const FileStepBlock: React.FC<{
         <div className="file-step-block-title-row">
           <span className="tier-chevron">{collapsed ? "▸" : "▾"}</span>
           <span className="file-step-block-name" title={file}>
-            {shortFile}
+            {dirPrefix && <span className="file-step-dir">{dirPrefix}</span>}
+            <span className="file-step-basename">{fileName}</span>
           </span>
           {showNewFileBadge && (
             <span className="pill pill-op-sm op-created">new</span>
@@ -635,15 +650,12 @@ const FlowStepCard: React.FC<{
     <div
       id={nodeAnchorId(node.id)}
       className={`step-wrapper ${embedded ? "step-wrapper-embedded" : ""} depth-${depth} ${highlighted ? "step-highlighted" : ""}`}
-      style={{ marginLeft: depth > 0 ? `${depth * 20}px` : undefined }}
+      style={
+        depth > 0
+          ? ({ "--step-depth": depth } as React.CSSProperties)
+          : undefined
+      }
     >
-      {relation && (
-        <div className={`step-edge-connector edge-rel-${edgeChange ?? "neutral"}`}>
-          <span className="step-edge-arrow">↳</span>
-          <span>{relation}</span>
-        </div>
-      )}
-
       <article
         className={`step-card ${embedded ? "step-card-embedded" : ""} ${isSharedHub ? "step-card-hub" : ""} ${!isExpanded ? "step-card-compact" : ""}`}
       >
@@ -661,6 +673,13 @@ const FlowStepCard: React.FC<{
         >
           <div className="step-header-left">
             <span className="tier-chevron">{isExpanded ? "▾" : "▸"}</span>
+            {relation && (
+              <span
+                className={`step-rel-inline edge-rel-${edgeChange ?? "neutral"}`}
+              >
+                <span className="step-edge-arrow">↳</span> {relation}
+              </span>
+            )}
             <span className="step-symbol-name">{node.qualified_name}</span>
             {isSharedHub && hubCallerCount && (
               <span className="pill pill-hub">shared · {hubCallerCount} callers</span>
@@ -695,7 +714,7 @@ const FlowStepCard: React.FC<{
               <SignalPill key={i} signal={sig} />
             ))}
             <button
-              className="btn btn-secondary btn-xs"
+              className="btn btn-ghost btn-xs"
               onClick={() => onOpenNeighborhood(node.id)}
               title="Inspect callers and callees across the repository"
             >
@@ -703,7 +722,7 @@ const FlowStepCard: React.FC<{
             </button>
             {isExpanded && node.recommended_view === "structural" && (
               <button
-                className={`btn btn-xs ${useRaw ? "btn-active" : "btn-secondary"}`}
+                className={`btn btn-xs ${useRaw ? "btn-active" : "btn-ghost"}`}
                 onClick={() => setLocalRaw((v) => !v)}
               >
                 {useRaw ? "Auto" : "Raw"}
