@@ -522,3 +522,72 @@ export const App = () => {
         "API Change · web/App.tsx, acme-ui/Panel.tsx"
     );
 }
+
+#[test]
+fn routes_localized_body_edits_and_signature_changes_to_text_diff() {
+    let before = r#"export function processOrders(orders: Order[]) {
+  const active = orders.filter((o) => !o.cancelled && o.total > 0);
+  const grouped = groupByCustomer(active);
+  const summary = buildSummary(grouped, { includeTax: false });
+  const normalized = normalizeTotals(summary);
+  auditLog("processed", normalized.length);
+  return normalized;
+}
+
+export function formatAmount(amount: number) {
+  const fixed = amount.toFixed(2);
+  return `$${fixed}`;
+}
+"#;
+    let after = r#"export function processOrders(orders: Order[]) {
+  const active = orders.filter((o) => !o.cancelled && o.total > 0);
+  const grouped = groupByCustomer(active);
+  const summary = buildSummary(grouped, { includeTax: true, currency: "USD" });
+  const normalized = normalizeTotals(summary);
+  auditLog("processed", normalized.length);
+  return normalized;
+}
+
+export function formatAmount(amount: number, currency = "USD"): string {
+  const fixed = amount.toFixed(2);
+  return `$${fixed}`;
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/orders.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    let process = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "processOrders")
+        .expect("processOrders node");
+    assert!(process.ops.contains(&EditOp::BodyEdited));
+    assert_eq!(process.recommended_view, RecommendedView::TextDiff);
+    assert!(process.structural_hunks.is_empty());
+    let process_diff = process.text_diff.as_deref().unwrap_or("");
+    assert!(process_diff.contains("-  const summary = buildSummary(grouped, { includeTax: false });"));
+    assert!(process_diff.contains("+  const summary = buildSummary(grouped, { includeTax: true, currency: \"USD\" });"));
+
+    let format = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "formatAmount")
+        .expect("formatAmount node");
+    assert!(format.ops.contains(&EditOp::SignatureChanged));
+    assert_eq!(format.recommended_view, RecommendedView::TextDiff);
+    assert!(format.structural_hunks.is_empty());
+    let format_diff = format.text_diff.as_deref().unwrap_or("");
+    assert!(format_diff.contains("-export function formatAmount(amount: number) {"));
+    assert!(format_diff.contains("+export function formatAmount(amount: number, currency = \"USD\"): string {"));
+}

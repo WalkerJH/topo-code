@@ -84,9 +84,7 @@ struct CompiledQueries {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ParseOptions {
-    /// Compute normalized AST hashes and body token vectors used for entity matching
-    /// and structural diffing. Can be disabled when indexing unchanged files for
-    /// graph/codebase exploration.
+    /// Whether to compute normalized AST hashes and body token vectors for matching and diffing.
     pub compute_diff_fingerprints: bool,
 }
 

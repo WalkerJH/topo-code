@@ -21,22 +21,20 @@ pub struct IndexedFile {
     pub type_refs: Vec<ExtractedTypeRef>,
 }
 
-/// Lightweight repo-wide index of unchanged files (no ASTs retained in memory).
+/// Repo-wide index of unchanged files.
 #[derive(Debug, Default)]
 pub struct RepoIndex {
     pub files: Vec<IndexedFile>,
 }
 
 impl RepoIndex {
-    /// Builds a parallel index of all supported files in `repo`, skipping `exclude_paths`
-    /// (which are already parsed as changed files). Retains full symbols, signatures,
-    /// imports, calls, and type references while skipping diff-only AST fingerprints.
+    /// Indexes all supported files in `repo`, skipping `exclude_paths`.
     pub fn build(repo: &Path, exclude_paths: &HashSet<String>) -> Result<Self> {
         Self::build_filtered(repo, exclude_paths, None)
     }
 
-    /// Builds a parallel index of unchanged files that mention at least one symbol name
-    /// in `candidate_names`. Avoids parsing unrelated files during delta caller enrichment.
+    /// Indexes unchanged files in `repo` that mention any name in `candidate_names`,
+    /// skipping `exclude_paths`.
     pub fn build_matching(
         repo: &Path,
         exclude_paths: &HashSet<String>,
@@ -91,8 +89,7 @@ impl RepoIndex {
         Ok(Self { files })
     }
 
-    /// Enriches a `SystemDelta` with `role: Context` unchanged callers and
-    /// `EdgeChange::UnchangedImpacted` edges, using our v1 import-scoped rule.
+    /// Enriches a `SystemDelta` with unchanged `Context` callers and `UnchangedImpacted` edges.
     pub fn enrich_delta(&self, delta: &mut SystemDelta) {
         let changed_by_name = index_changed_nodes_by_name(&delta.nodes, false);
         let changed_types_by_name = index_changed_nodes_by_name(&delta.nodes, true);

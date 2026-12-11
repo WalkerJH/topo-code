@@ -252,3 +252,54 @@
   font-style: italic;
   font-size: 11px;
 }
+
+.diffFoldBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 12px;
+  margin: 2px 0;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(88, 166, 255, 0.08);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+
+.diffFoldBtn:hover {
+  background: rgba(88, 166, 255, 0.14);
+}
+
+.diffFoldChevron {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.diffFoldCount {
+  font-weight: 600;
+}
+
+.diffFoldLabel {
+  color: var(--muted);
+}
+
+.diffReindent {
+  background: rgba(88, 166, 255, 0.05);
+  color: var(--muted);
+}
+
+.diffReindent .diffSign {
+  color: var(--accent);
+  opacity: 0.65;
+}
+
+.diffDimmed {
+  opacity: 0.55;
+}

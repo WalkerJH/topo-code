@@ -33,9 +33,7 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
       {loading && <div className={styles.muted}>Loading callers…</div>}
 
       {!loading && neighborhood && callers.length === 0 && (
-        <div className={styles.muted}>
-          No static callers found in delta or repo index.
-        </div>
+        <div className={styles.muted}>No callers found.</div>
       )}
 
       {!loading &&

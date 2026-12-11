@@ -23,7 +23,7 @@ pub fn compute_delta(
     let head_label = head_ref.unwrap_or("working-tree");
     let mut delta = compute_delta_from_files(base_ref, head_label, &changed_files)?;
 
-    // Enrich with whole-repo parallel index for unchanged_impacted callers
+    // Enrich with unchanged callers from the rest of the repository
     let changed_names: HashSet<String> = delta
         .nodes
         .iter()

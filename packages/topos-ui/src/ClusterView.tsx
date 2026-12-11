@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { StructuralHunkCard, UnifiedDiffBlock } from "./DiffPane";
+import { NodeDiffContent, UnifiedDiffBlock } from "./DiffPane";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
 import {
@@ -776,8 +776,7 @@ const FlowStepCard: React.FC<{
     expandedOverride !== undefined ? expandedOverride : !isCollapsedByDefault;
 
   const useRaw = forceRaw || localRaw;
-  const hasStructural =
-    !useRaw &&
+  const hasStructuralToggle =
     node.recommended_view === "structural" &&
     (node.structural_hunks?.length ?? 0) > 0;
 
@@ -871,7 +870,7 @@ const FlowStepCard: React.FC<{
                 {unchangedCallerCount === 1 ? "caller" : "callers"} ↗
               </button>
             )}
-            {isExpanded && node.recommended_view === "structural" && (
+            {isExpanded && hasStructuralToggle && (
               <button
                 className={`${shared.btn} ${shared.btnXs} ${styles.stepGhostBtn} ${useRaw ? shared.btnActive : shared.btnGhost}`}
                 onClick={() => setLocalRaw((v) => !v)}
@@ -904,15 +903,7 @@ const FlowStepCard: React.FC<{
 
         {isExpanded && (
           <div className={styles.stepCardBody}>
-            {hasStructural ? (
-              <div className={styles.structuralList}>
-                {node.structural_hunks!.map((hunk, i) => (
-                  <StructuralHunkCard key={i} hunk={hunk} />
-                ))}
-              </div>
-            ) : (
-              <UnifiedDiffBlock diff={node.text_diff ?? "(no text diff available)"} />
-            )}
+            <NodeDiffContent node={node} useRaw={useRaw} />
           </div>
         )}
       </article>

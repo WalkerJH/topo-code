@@ -10,9 +10,7 @@ use tree_sitter::{Node, Tree};
 /// meaningful preserved structural unit (prevents matching stray `return null`).
 pub const MIN_SUBTREE_MASS: usize = 6;
 
-const PRESERVATION_STRUCTURAL_MIN: f32 = 0.65;
 const PRESERVATION_REWRITE_MAX: f32 = 0.45;
-const MAX_STRUCTURAL_FRAGMENTATION: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct NodeDiffResult {
@@ -30,8 +28,6 @@ struct SubtreeEntry {
     mass: usize,
     start_byte: usize,
     end_byte: usize,
-    start_line: usize,
-    end_line: usize,
 }
 
 pub fn diff_symbol_nodes(
@@ -108,28 +104,28 @@ pub fn diff_symbol_nodes(
             ops,
             preservation_ratio: 1.0,
             fragmentation: 0,
-            recommended_view: RecommendedView::Structural,
-            structural_hunks: vec![StructuralHunk::UnchangedBlock {
-                before_lines: (b_span.start_line, b_span.end_line),
-                after_lines: (a_span.start_line, a_span.end_line),
-                line_count: a_span.end_line.saturating_sub(a_span.start_line) + 1,
-            }],
+            recommended_view: RecommendedView::TextDiff,
+            structural_hunks: Vec::new(),
             text_diff,
         };
     }
 
-    // 2. Check for leaf-literal-only edits (strings, regexes, templates)
-    if let Some(literal_hunks) = detect_literal_only_diffs(b_node, before_source, a_node, after_source)
-    {
-        ops.push(EditOp::BodyEdited);
-        return NodeDiffResult {
-            ops,
-            preservation_ratio: 0.95,
-            fragmentation: literal_hunks.len(),
-            recommended_view: RecommendedView::Structural,
-            structural_hunks: literal_hunks,
-            text_diff,
-        };
+    // 2. Check for leaf-literal-only edits (strings, regexes, templates).
+    // Skip structural literal-only view when the signature also changed so the signature diff isn't hidden.
+    if !ops.contains(&EditOp::SignatureChanged) {
+        if let Some(literal_hunks) =
+            detect_literal_only_diffs(b_node, before_source, a_node, after_source)
+        {
+            ops.push(EditOp::BodyEdited);
+            return NodeDiffResult {
+                ops,
+                preservation_ratio: 0.95,
+                fragmentation: literal_hunks.len(),
+                recommended_view: RecommendedView::Structural,
+                structural_hunks: literal_hunks,
+                text_diff,
+            };
+        }
     }
 
     // 3. Check for wrapper / unwrapper transforms
@@ -225,17 +221,11 @@ pub fn diff_symbol_nodes(
     let fragmentation =
         compute_fragmentation(after_source, a_node.start_byte(), a_node.end_byte(), &merged_blocks);
 
-    let (body_op, recommended_view, structural_hunks) =
-        if preservation_ratio >= PRESERVATION_STRUCTURAL_MIN
-            && fragmentation <= MAX_STRUCTURAL_FRAGMENTATION
-        {
-            let hunks = build_structural_hunks(a_node, after_source, &merged_blocks);
-            (EditOp::BodyEdited, RecommendedView::Structural, hunks)
-        } else if preservation_ratio < PRESERVATION_REWRITE_MAX {
-            (EditOp::BodyRewritten, RecommendedView::Replacement, Vec::new())
-        } else {
-            (EditOp::BodyEdited, RecommendedView::TextDiff, Vec::new())
-        };
+    let (body_op, recommended_view) = if preservation_ratio < PRESERVATION_REWRITE_MAX {
+        (EditOp::BodyRewritten, RecommendedView::Replacement)
+    } else {
+        (EditOp::BodyEdited, RecommendedView::TextDiff)
+    };
 
     ops.push(body_op);
 
@@ -244,7 +234,7 @@ pub fn diff_symbol_nodes(
         preservation_ratio,
         fragmentation,
         recommended_view,
-        structural_hunks,
+        structural_hunks: Vec::new(),
         text_diff,
     }
 }
@@ -409,12 +399,8 @@ fn compare_literals_only(
 
 #[derive(Debug, Clone)]
 struct MergedBlock {
-    before_start_line: usize,
-    before_end_line: usize,
     after_start_byte: usize,
     after_end_byte: usize,
-    after_start_line: usize,
-    after_end_line: usize,
 }
 
 fn is_trivial_gap(text: &str) -> bool {
@@ -430,72 +416,22 @@ fn merge_contiguous_matches(
     matched: &[(&SubtreeEntry, &SubtreeEntry)],
 ) -> Vec<MergedBlock> {
     let mut blocks: Vec<MergedBlock> = Vec::new();
-    for (b, a) in matched {
+    for (_b, a) in matched {
         if let Some(last) = blocks.last_mut() {
             if a.start_byte >= last.after_end_byte {
                 let between = &after_source[last.after_end_byte..a.start_byte];
                 if is_trivial_gap(between) {
-                    last.before_start_line = last.before_start_line.min(b.start_line);
-                    last.before_end_line = last.before_end_line.max(b.end_line);
                     last.after_end_byte = a.end_byte;
-                    last.after_end_line = last.after_end_line.max(a.end_line);
                     continue;
                 }
             }
         }
         blocks.push(MergedBlock {
-            before_start_line: b.start_line,
-            before_end_line: b.end_line,
             after_start_byte: a.start_byte,
             after_end_byte: a.end_byte,
-            after_start_line: a.start_line,
-            after_end_line: a.end_line,
         });
     }
     blocks
-}
-
-fn build_structural_hunks(
-    after_node: Node,
-    after_source: &str,
-    blocks: &[MergedBlock],
-) -> Vec<StructuralHunk> {
-    let mut hunks = Vec::new();
-    let mut cursor = after_node.start_byte();
-
-    for blk in blocks {
-        if blk.after_start_byte > cursor {
-            let gap = after_source[cursor..blk.after_start_byte].trim();
-            if !is_trivial_gap(gap) {
-                let start_line = line_at_byte(after_source, cursor);
-                let end_line = line_at_byte(after_source, blk.after_start_byte.saturating_sub(1));
-                hunks.push(StructuralHunk::Inserted {
-                    after_lines: (start_line, end_line),
-                    snippet: gap.to_string(),
-                });
-            }
-        }
-        hunks.push(StructuralHunk::UnchangedBlock {
-            before_lines: (blk.before_start_line, blk.before_end_line),
-            after_lines: (blk.after_start_line, blk.after_end_line),
-            line_count: blk.after_end_line.saturating_sub(blk.after_start_line) + 1,
-        });
-        cursor = blk.after_end_byte;
-    }
-
-    if after_node.end_byte() > cursor {
-        let gap = after_source[cursor..after_node.end_byte()].trim();
-        if !is_trivial_gap(gap) {
-            let start_line = line_at_byte(after_source, cursor);
-            let end_line = after_node.end_position().row + 1;
-            hunks.push(StructuralHunk::Inserted {
-                after_lines: (start_line, end_line),
-                snippet: gap.to_string(),
-            });
-        }
-    }
-
-    hunks
 }
 
 fn compute_fragmentation(
@@ -527,8 +463,7 @@ fn compute_fragmentation(
     gaps
 }
 
-/// Single-pass bottom-up traversal that computes each subtree's named-node mass
-/// and normalized structural hash in O(N) time without per-node heap allocations.
+/// Collects named subtrees meeting `MIN_SUBTREE_MASS`, returning `(mass, hash)` for `node`.
 fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (usize, u64) {
     if is_comment_kind(node.kind()) {
         return (0, 0);
@@ -574,8 +509,6 @@ fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (u
             mass,
             start_byte: node.start_byte(),
             end_byte: node.end_byte(),
-            start_line: node.start_position().row + 1,
-            end_line: node.end_position().row + 1,
         });
     }
 
@@ -663,11 +596,6 @@ fn find_subslice(haystack: &[u64], needle: &[u64]) -> Option<usize> {
 
 fn overlaps_any(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
     ranges.iter().any(|&(s, e)| start < e && end > s)
-}
-
-fn line_at_byte(source: &str, byte_offset: usize) -> usize {
-    let clamped = byte_offset.min(source.len());
-    source[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
 }
 
 pub fn slice_span<'a>(source: &'a str, span: &SourceSpan) -> &'a str {

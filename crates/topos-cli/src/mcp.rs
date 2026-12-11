@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use topos_protocol::RecommendedView;
 
-/// Runs a JSON-RPC 2.0 MCP server over stdio exposing the 4 Topos pull tools:
+/// Runs a JSON-RPC 2.0 MCP server over stdio exposing:
 /// - `get_manifest`
 /// - `get_node_diff`
 /// - `get_neighborhood`

@@ -5,7 +5,7 @@ use crate::{
 use std::collections::HashMap;
 use std::fmt::Write;
 
-/// Renders a self-describing, token-dense text manifest of a `SystemDelta`.
+/// Renders a compact text manifest of a `SystemDelta`.
 pub fn render_manifest(delta: &SystemDelta) -> String {
     let mut out = String::new();
 
