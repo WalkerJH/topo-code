@@ -1,6 +1,6 @@
 use crate::lang::{
-    ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId,
-    file_matches_imports, parse_file,
+    ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId, ParseOptions,
+    file_matches_imports, parse_file_with_options,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -29,8 +29,30 @@ pub struct RepoIndex {
 
 impl RepoIndex {
     /// Builds a parallel index of all supported files in `repo`, skipping `exclude_paths`
-    /// (which are already parsed as changed files).
+    /// (which are already parsed as changed files). Retains full symbols, signatures,
+    /// imports, calls, and type references while skipping diff-only AST fingerprints.
     pub fn build(repo: &Path, exclude_paths: &HashSet<String>) -> Result<Self> {
+        Self::build_filtered(repo, exclude_paths, None)
+    }
+
+    /// Builds a parallel index of unchanged files that mention at least one symbol name
+    /// in `candidate_names`. Avoids parsing unrelated files during delta caller enrichment.
+    pub fn build_matching(
+        repo: &Path,
+        exclude_paths: &HashSet<String>,
+        candidate_names: &HashSet<String>,
+    ) -> Result<Self> {
+        if candidate_names.is_empty() {
+            return Ok(Self::default());
+        }
+        Self::build_filtered(repo, exclude_paths, Some(candidate_names))
+    }
+
+    fn build_filtered(
+        repo: &Path,
+        exclude_paths: &HashSet<String>,
+        candidate_names: Option<&HashSet<String>>,
+    ) -> Result<Self> {
         let paths = list_repo_files(repo)?;
         let target_files: Vec<(String, LanguageId)> = paths
             .into_iter()
@@ -38,12 +60,21 @@ impl RepoIndex {
             .filter_map(|p| LanguageId::from_path(&p).map(|lang| (p, lang)))
             .collect();
 
+        let parse_opts = ParseOptions {
+            compute_diff_fingerprints: false,
+        };
+
         let files: Vec<IndexedFile> = target_files
             .par_iter()
             .filter_map(|(rel_path, lang)| {
                 let full_path = repo.join(rel_path);
                 let source = std::fs::read_to_string(&full_path).ok()?;
-                let pf = parse_file(rel_path, *lang, &source).ok()?;
+                if let Some(names) = candidate_names {
+                    if !names.iter().any(|name| source.contains(name.as_str())) {
+                        return None;
+                    }
+                }
+                let pf = parse_file_with_options(rel_path, *lang, &source, parse_opts).ok()?;
                 if pf.has_errors {
                     return None;
                 }

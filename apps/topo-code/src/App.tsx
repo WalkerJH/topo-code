@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import styles from "./App.module.css";
 import {
   ClusterView,
   ImpactOutline,
@@ -133,33 +134,33 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="topos-app">
-      <header className="topos-topbar">
-        <div className="topos-brand">
+    <div className={styles.app}>
+      <header className={styles.topbar}>
+        <div className={styles.brand}>
           <strong>Topo Code</strong>
         </div>
 
         <form
-          className="topos-controls"
+          className={styles.controls}
           onSubmit={(e) => {
             e.preventDefault();
             loadDelta(repo, base);
           }}
         >
-          <label className="control-label">
+          <label className={styles.controlLabel}>
             Repo
             <input
-              className="input repo-input"
+              className={`${styles.input} ${styles.repoInput}`}
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
               placeholder="/path/to/git/repo"
             />
           </label>
 
-          <label className="control-label">
+          <label className={styles.controlLabel}>
             Base
             <select
-              className="input"
+              className={styles.input}
               value={base}
               onChange={(e) => {
                 setBase(e.target.value);
@@ -174,15 +175,15 @@ export const App: React.FC = () => {
             </select>
           </label>
 
-          <button className="btn btn-primary" type="submit" disabled={loading}>
+          <button className={`${styles.btn} ${styles.btnPrimary}`} type="submit" disabled={loading}>
             {loading ? "Loading…" : "Refresh"}
           </button>
         </form>
       </header>
 
-      {error && <div className="topos-error">{error}</div>}
+      {error && <div className={styles.error}>{error}</div>}
 
-      <div className="topos-workspace">
+      <div className={styles.workspace}>
         {delta ? (
           <>
             <ImpactOutline
@@ -221,7 +222,7 @@ export const App: React.FC = () => {
             />
           </>
         ) : (
-          <div className="topos-empty">
+          <div className={styles.empty}>
             {loading ? "Analyzing changes…" : "No repository loaded."}
           </div>
         )}

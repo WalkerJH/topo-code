@@ -146,6 +146,9 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                     cluster.stats.impacted_unchanged_callers,
                     cluster.id
                 );
+                if let Some(summary) = cluster.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let _ = writeln!(out, "> {summary}");
+                }
 
                 for nid in &cluster.node_ids {
                     if let Some(node) = node_by_id.get(nid.as_str()) {

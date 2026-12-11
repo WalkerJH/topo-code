@@ -1,6 +1,8 @@
 use crate::lang::{hash_normalized_ast, is_comment_kind, node_text};
 use similar::TextDiff;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use topos_protocol::{EditOp, RecommendedView, SourceSpan, StructuralHunk};
 use tree_sitter::{Node, Tree};
 
@@ -173,13 +175,10 @@ pub fn diff_symbol_nodes(
     }
 
     // 4. General top-down subtree matching with Minimum Subtree Mass
-    let total_before = subtree_mass(b_node).max(1);
-    let total_after = subtree_mass(a_node).max(1);
-
     let mut before_entries = Vec::new();
-    collect_subtrees(b_node, before_source, &mut before_entries);
+    let total_before = collect_subtrees(b_node, before_source, &mut before_entries).0.max(1);
     let mut after_entries = Vec::new();
-    collect_subtrees(a_node, after_source, &mut after_entries);
+    let total_after = collect_subtrees(a_node, after_source, &mut after_entries).0.max(1);
 
     // Sort descending by mass so we greedily anchor on the largest intact blocks first.
     before_entries.sort_by(|x, y| y.mass.cmp(&x.mass));
@@ -528,17 +527,50 @@ fn compute_fragmentation(
     gaps
 }
 
-fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) {
+/// Single-pass bottom-up traversal that computes each subtree's named-node mass
+/// and normalized structural hash in O(N) time without per-node heap allocations.
+fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (usize, u64) {
     if is_comment_kind(node.kind()) {
-        return;
+        return (0, 0);
     }
-    let mass = subtree_mass(node);
-    if mass < MIN_SUBTREE_MASS {
-        return;
+
+    let mut hasher = DefaultHasher::new();
+    node.kind().hash(&mut hasher);
+
+    if node.child_count() == 0 {
+        node_text(node, source).hash(&mut hasher);
+        let mass = if node.is_named() { 1 } else { 0 };
+        return (mass, hasher.finish());
     }
-    if node.is_named() {
+
+    let mut mass = if node.is_named() { 1 } else { 0 };
+    let mut cursor = node.walk();
+    let mut prev: Option<Node> = None;
+
+    for child in node.children(&mut cursor) {
+        if is_comment_kind(child.kind()) {
+            continue;
+        }
+        if let Some(p) = prev {
+            // Ignore trailing commas before closing delimiters (purely cosmetic formatting)
+            if !(p.kind() == "," && matches!(child.kind(), ")" | "]" | "}" | ">")) {
+                let (c_mass, c_hash) = collect_subtrees(p, source, out);
+                mass += c_mass;
+                c_hash.hash(&mut hasher);
+            }
+        }
+        prev = Some(child);
+    }
+    if let Some(p) = prev {
+        let (c_mass, c_hash) = collect_subtrees(p, source, out);
+        mass += c_mass;
+        c_hash.hash(&mut hasher);
+    }
+
+    let hash = hasher.finish();
+    if node.is_named() && mass >= MIN_SUBTREE_MASS {
         out.push(SubtreeEntry {
-            hash: hash_normalized_ast(node, source),
+            hash,
             mass,
             start_byte: node.start_byte(),
             end_byte: node.end_byte(),
@@ -546,10 +578,8 @@ fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) {
             end_line: node.end_position().row + 1,
         });
     }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        collect_subtrees(child, source, out);
-    }
+
+    (mass, hash)
 }
 
 pub fn subtree_mass(node: Node) -> usize {

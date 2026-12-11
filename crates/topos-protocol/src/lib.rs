@@ -283,6 +283,34 @@ pub enum ClusterCategory {
     Unmapped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterArchetype {
+    ApiChange,
+    NewFeature,
+    Removal,
+    Refactor,
+    Wiring,
+    Tests,
+    LogicUpdate,
+    Mechanical,
+}
+
+impl ClusterArchetype {
+    pub fn label(self) -> &'static str {
+        match self {
+            ClusterArchetype::ApiChange => "API Change",
+            ClusterArchetype::NewFeature => "New Feature",
+            ClusterArchetype::Removal => "Removal",
+            ClusterArchetype::Refactor => "Refactor",
+            ClusterArchetype::Wiring => "Cross-Module Wiring",
+            ClusterArchetype::Tests => "Tests",
+            ClusterArchetype::LogicUpdate => "Logic Update",
+            ClusterArchetype::Mechanical => "Mechanical",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ClusterStats {
     pub changed_nodes: usize,
@@ -295,6 +323,10 @@ pub struct ClusterStats {
 pub struct Cluster {
     pub id: String,
     pub title: String,
+    pub archetype: ClusterArchetype,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub category: ClusterCategory,
     pub node_ids: Vec<String>,
     pub stats: ClusterStats,

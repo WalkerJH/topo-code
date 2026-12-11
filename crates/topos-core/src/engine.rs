@@ -9,9 +9,9 @@ use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use topos_protocol::{
-    Cluster, ClusterCategory, ClusterStats, EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity,
-    NodeDelta, NodeKind, NodeRole, PROTOCOL_VERSION, RawFileDiff, RecommendedView, Resolution,
-    SystemDelta, Visibility,
+    Cluster, ClusterArchetype, ClusterCategory, ClusterStats, EdgeChange, EdgeDelta, EdgeKind,
+    EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, PROTOCOL_VERSION, RawFileDiff,
+    RecommendedView, Resolution, SystemDelta, Visibility,
 };
 
 pub fn compute_delta(
@@ -24,9 +24,17 @@ pub fn compute_delta(
     let mut delta = compute_delta_from_files(base_ref, head_label, &changed_files)?;
 
     // Enrich with whole-repo parallel index for unchanged_impacted callers
-    let exclude: HashSet<String> = changed_files.iter().map(|f| f.path.clone()).collect();
-    if let Ok(index) = crate::index::RepoIndex::build(repo, &exclude) {
-        index.enrich_delta(&mut delta);
+    let changed_names: HashSet<String> = delta
+        .nodes
+        .iter()
+        .filter(|n| n.role == NodeRole::Changed)
+        .map(|n| n.name.clone())
+        .collect();
+    if !changed_names.is_empty() {
+        let exclude: HashSet<String> = changed_files.iter().map(|f| f.path.clone()).collect();
+        if let Ok(index) = crate::index::RepoIndex::build_matching(repo, &exclude, &changed_names) {
+            index.enrich_delta(&mut delta);
+        }
     }
 
     Ok(delta)
@@ -878,11 +886,20 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
             .filter_map(|f| added_imports_by_file.get(f))
             .sum();
 
-        let title = derive_cluster_title(&comp, &node_map, edges, category);
+        let (archetype, scope, title) = classify_cluster(
+            &comp,
+            &node_map,
+            edges,
+            category,
+            added_cross_module_edges,
+        );
 
         clusters.push(Cluster {
             id: String::new(),
             title,
+            archetype,
+            scope,
+            summary: None,
             category,
             stats: ClusterStats {
                 changed_nodes: comp.len(),
@@ -903,15 +920,19 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
 
     if !mechanical_ids.is_empty() {
         mechanical_ids.sort();
-        let title = derive_cluster_title(
+        let (archetype, scope, title) = classify_cluster(
             &mechanical_ids,
             &node_map,
             edges,
             ClusterCategory::Mechanical,
+            0,
         );
         clusters.push(Cluster {
             id: String::new(),
             title,
+            archetype,
+            scope,
+            summary: None,
             category: ClusterCategory::Mechanical,
             stats: ClusterStats {
                 changed_nodes: mechanical_ids.len(),
@@ -928,18 +949,20 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
     clusters
 }
 
-fn derive_cluster_title(
+fn classify_cluster(
     comp: &[String],
     node_map: &HashMap<&str, &NodeDelta>,
     edges: &[EdgeDelta],
     category: ClusterCategory,
-) -> String {
+    added_cross_module_edges: usize,
+) -> (ClusterArchetype, String, String) {
     let nodes: Vec<&NodeDelta> = comp
         .iter()
         .filter_map(|id| node_map.get(id.as_str()).copied())
         .collect();
     if nodes.is_empty() {
-        return "Update changes".to_string();
+        let archetype = ClusterArchetype::LogicUpdate;
+        return (archetype, String::new(), archetype.label().to_string());
     }
 
     let comp_set: HashSet<&str> = comp.iter().map(|s| s.as_str()).collect();
@@ -988,38 +1011,38 @@ fn derive_cluster_title(
         })
         .collect();
 
-    let verb = derive_cluster_verb(&nodes, &roots, category);
     let all_tests = nodes.iter().all(|n| is_test_node(n, &test_mod_spans));
 
-    let mut noun_tokens = extract_cluster_noun_tokens(&nodes, &roots, all_tests);
-    if noun_tokens.is_empty() {
-        noun_tokens = fallback_file_tokens(&nodes);
-    }
+    let files: BTreeSet<&str> = nodes
+        .iter()
+        .filter_map(|n| node_file_path(n))
+        .collect();
+    let buckets: BTreeSet<String> = files.iter().map(|f| scope_bucket(f)).collect();
 
-    if all_tests {
-        if !noun_tokens.last().is_some_and(|t| t == "test" || t == "tests") {
-            if noun_tokens.len() >= 3 {
-                noun_tokens.truncate(2);
-            }
-            noun_tokens.push("tests".to_string());
-        }
-    } else if category == ClusterCategory::Boundary
-        && verb == "Update"
-        && nodes.iter().any(|n| {
-            matches!(n.kind, NodeKind::Function | NodeKind::Method)
-                && n.ops.contains(&EditOp::SignatureChanged)
-        })
-        && !noun_tokens.iter().any(|t| t == "signature" || t == "api")
-        && noun_tokens.len() <= 2
-    {
-        noun_tokens.push("signature".to_string());
-    }
-
-    if noun_tokens.is_empty() {
-        format!("{verb} code")
+    let archetype = derive_cluster_archetype(
+        &nodes,
+        &roots,
+        category,
+        all_tests,
+        added_cross_module_edges,
+        files.len(),
+        buckets.len(),
+    );
+    let scope = derive_cluster_scope(&nodes, &comp_set, edges);
+    let title = if scope.is_empty() {
+        archetype.label().to_string()
     } else {
-        format!("{verb} {}", noun_tokens.join(" "))
-    }
+        format!("{} · {}", archetype.label(), scope)
+    };
+
+    (archetype, scope, title)
+}
+
+fn node_file_path(n: &NodeDelta) -> Option<&str> {
+    n.after_span
+        .as_ref()
+        .or(n.before_span.as_ref())
+        .map(|s| s.file.as_str())
 }
 
 fn is_modified_existing(n: &NodeDelta) -> bool {
@@ -1034,31 +1057,20 @@ fn is_modified_existing(n: &NodeDelta) -> bool {
     })
 }
 
-fn derive_cluster_verb(
+fn derive_cluster_archetype(
     nodes: &[&NodeDelta],
     roots: &HashSet<&str>,
     category: ClusterCategory,
-) -> &'static str {
+    all_tests: bool,
+    added_cross_module_edges: usize,
+    distinct_files: usize,
+    distinct_buckets: usize,
+) -> ClusterArchetype {
     let total = nodes.len();
     let has_op = |op: EditOp| nodes.iter().any(|n| n.ops.contains(&op));
     let all_have_op = |op: EditOp| nodes.iter().all(|n| n.ops.contains(&op));
     let count_op = |op: EditOp| nodes.iter().filter(|n| n.ops.contains(&op)).count();
 
-    if has_op(EditOp::ExtractedFrom) {
-        return "Extract";
-    }
-    if has_op(EditOp::Wrapped) {
-        return "Wrap";
-    }
-    if has_op(EditOp::Unwrapped) {
-        return "Unwrap";
-    }
-    if all_have_op(EditOp::Created) {
-        return "Add";
-    }
-    if all_have_op(EditOp::Deleted) {
-        return "Remove";
-    }
     if category == ClusterCategory::Mechanical
         || nodes.iter().all(|n| {
             n.ops
@@ -1066,28 +1078,57 @@ fn derive_cluster_verb(
                 .all(|op| matches!(op, EditOp::CosmeticOnly | EditOp::Moved | EditOp::Renamed))
         })
     {
-        if all_have_op(EditOp::CosmeticOnly) {
-            return "Format";
-        }
-        if count_op(EditOp::Renamed) >= count_op(EditOp::Moved) && has_op(EditOp::Renamed) {
-            return "Rename";
-        }
-        if has_op(EditOp::Moved) {
-            return "Move";
-        }
-        return "Format";
+        return ClusterArchetype::Mechanical;
     }
+
+    if all_tests {
+        return ClusterArchetype::Tests;
+    }
+
+    if all_have_op(EditOp::Created) {
+        return ClusterArchetype::NewFeature;
+    }
+
+    if all_have_op(EditOp::Deleted) {
+        return ClusterArchetype::Removal;
+    }
+
+    let has_public_contract_edit = nodes.iter().any(|n| {
+        n.visibility == Visibility::Public
+            && (n.ops.contains(&EditOp::SignatureChanged)
+                || n.ops.contains(&EditOp::VisibilityChanged)
+                || (matches!(n.kind, NodeKind::Type | NodeKind::Class)
+                    && is_modified_existing(n)))
+    });
+    if has_public_contract_edit || category == ClusterCategory::Boundary {
+        return ClusterArchetype::ApiChange;
+    }
+
+    if has_op(EditOp::ExtractedFrom)
+        || has_op(EditOp::Wrapped)
+        || has_op(EditOp::Unwrapped)
+        || has_op(EditOp::Moved)
+        || has_op(EditOp::Renamed)
+    {
+        return ClusterArchetype::Refactor;
+    }
+
     let has_modified_root = !roots.is_empty()
         && nodes
             .iter()
             .any(|n| roots.contains(n.id.as_str()) && is_modified_existing(n));
     if !has_modified_root && count_op(EditOp::Created) * 2 > total {
-        return "Add";
+        return ClusterArchetype::NewFeature;
     }
     if !has_modified_root && count_op(EditOp::Deleted) * 2 > total {
-        return "Remove";
+        return ClusterArchetype::Removal;
     }
-    "Update"
+
+    if distinct_buckets >= 2 || (added_cross_module_edges > 0 && distinct_files >= 2) {
+        return ClusterArchetype::Wiring;
+    }
+
+    ClusterArchetype::LogicUpdate
 }
 
 fn is_test_node(n: &NodeDelta, test_mod_spans: &[(&str, usize, usize)]) -> bool {
@@ -1095,12 +1136,7 @@ fn is_test_node(n: &NodeDelta, test_mod_spans: &[(&str, usize, usize)]) -> bool 
     if n.kind == NodeKind::Module && matches!(name_lower.as_str(), "test" | "tests") {
         return true;
     }
-    let file = n
-        .after_span
-        .as_ref()
-        .or(n.before_span.as_ref())
-        .map(|s| s.file.as_str())
-        .unwrap_or("");
+    let file = node_file_path(n).unwrap_or("");
     let file_lower = file.to_ascii_lowercase();
     if file_lower.contains("/tests/")
         || file_lower.contains("/__tests__/")
@@ -1124,392 +1160,211 @@ fn is_test_node(n: &NodeDelta, test_mod_spans: &[(&str, usize, usize)]) -> bool 
         })
 }
 
-fn extract_cluster_noun_tokens(
+fn derive_cluster_scope(
     nodes: &[&NodeDelta],
-    roots: &HashSet<&str>,
-    all_tests: bool,
-) -> Vec<String> {
-    struct TokenScore {
-        node_hits: usize,
-        weighted_hits: usize,
-        first_node_idx: usize,
-        first_pos: usize,
-        rel_pos_sum: f64,
-        occurrences: usize,
-        surface_counts: BTreeMap<String, usize>,
+    comp_set: &HashSet<&str>,
+    edges: &[EdgeDelta],
+) -> String {
+    let files: Vec<&str> = nodes
+        .iter()
+        .filter_map(|n| node_file_path(n))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if files.is_empty() {
+        return String::new();
     }
 
-    impl TokenScore {
-        fn avg_rel_pos(&self) -> f64 {
-            if self.occurrences == 0 {
-                0.0
-            } else {
-                self.rel_pos_sum / self.occurrences as f64
+    let file_by_node: HashMap<&str, &str> = nodes
+        .iter()
+        .filter_map(|n| node_file_path(n).map(|f| (n.id.as_str(), f)))
+        .collect();
+
+    if files.len() == 1 {
+        let file = files[0];
+        let label = compact_file_label(file);
+        if let Some(owner) = common_type_owner(nodes) {
+            let stem = file_stem(file);
+            if !stem.eq_ignore_ascii_case(&owner) {
+                return format!("{label} ({owner})");
             }
         }
-
-        fn best_surface(&self, fallback: &str) -> String {
-            self.surface_counts
-                .iter()
-                .max_by(|(a_tok, a_cnt), (b_tok, b_cnt)| {
-                    a_cnt.cmp(b_cnt).then_with(|| b_tok.cmp(a_tok))
-                })
-                .map(|(tok, _)| tok.clone())
-                .unwrap_or_else(|| fallback.to_string())
-        }
+        return label;
     }
 
-    let has_created = nodes.iter().any(|n| n.ops.contains(&EditOp::Created));
-    let mut scores: HashMap<String, TokenScore> = HashMap::new();
-    let mut soft_scores: HashMap<String, TokenScore> = HashMap::new();
-
-    for (node_idx, n) in nodes.iter().enumerate() {
-        let raw_tokens = split_identifier_tokens(&n.qualified_name);
-        let token_len = raw_tokens.len();
-        let mut weight = match n.kind {
-            NodeKind::Type | NodeKind::Class => 3,
-            _ if n.visibility == Visibility::Public => 2,
-            _ => 1,
-        };
-        if roots.contains(n.id.as_str()) {
-            weight += 2;
-        }
-        if has_created && is_modified_existing(n) {
-            weight += 1;
-        }
-
-        let mut seen_hard = HashSet::new();
-        let mut seen_soft = HashSet::new();
-
-        for (pos, tok) in raw_tokens.into_iter().enumerate() {
-            let norm = normalize_token(&tok);
-            if is_hard_stopword(&norm) || (all_tests && norm == "test") {
-                continue;
-            }
-            let rel_pos = if token_len <= 1 {
-                0.0
-            } else {
-                pos as f64 / (token_len - 1) as f64
-            };
-            if is_soft_stopword(&norm) {
-                let entry = soft_scores.entry(norm.clone()).or_insert(TokenScore {
-                    node_hits: 0,
-                    weighted_hits: 0,
-                    first_node_idx: node_idx,
-                    first_pos: pos,
-                    rel_pos_sum: 0.0,
-                    occurrences: 0,
-                    surface_counts: BTreeMap::new(),
-                });
-                if seen_soft.insert(norm) {
-                    entry.node_hits += 1;
-                }
-                entry.weighted_hits += weight;
-                entry.rel_pos_sum += rel_pos;
-                entry.occurrences += 1;
-                *entry.surface_counts.entry(tok).or_insert(0) += 1;
-                continue;
-            }
-
-            let entry = scores.entry(norm.clone()).or_insert(TokenScore {
-                node_hits: 0,
-                weighted_hits: 0,
-                first_node_idx: node_idx,
-                first_pos: pos,
-                rel_pos_sum: 0.0,
-                occurrences: 0,
-                surface_counts: BTreeMap::new(),
-            });
-            if seen_hard.insert(norm) {
-                entry.node_hits += 1;
-            }
-            entry.weighted_hits += weight;
-            entry.rel_pos_sum += rel_pos;
-            entry.occurrences += 1;
-            *entry.surface_counts.entry(tok).or_insert(0) += 1;
-        }
-    }
-
-    let chosen_map = if scores.is_empty() {
-        soft_scores
-    } else {
-        scores
-    };
-    if chosen_map.is_empty() {
-        return Vec::new();
-    }
-
-    let mut ranked: Vec<(String, TokenScore)> = chosen_map.into_iter().collect();
-    ranked.sort_by(|a, b| {
-        b.1.node_hits
-            .cmp(&a.1.node_hits)
-            .then_with(|| b.1.weighted_hits.cmp(&a.1.weighted_hits))
-            .then_with(|| a.1.first_node_idx.cmp(&b.1.first_node_idx))
-            .then_with(|| a.1.first_pos.cmp(&b.1.first_pos))
-    });
-
-    let mut top: Vec<(String, TokenScore)> = ranked.into_iter().take(2).collect();
-    // Order top 2 tokens by natural modifier -> head position across identifiers
-    if top.len() == 2 {
-        top.sort_by(|a, b| {
-            a.1.avg_rel_pos()
-                .total_cmp(&b.1.avg_rel_pos())
-                .then_with(|| a.1.first_node_idx.cmp(&b.1.first_node_idx))
-                .then_with(|| a.1.first_pos.cmp(&b.1.first_pos))
+    if files.len() == 2 {
+        let f_a = files[0];
+        let f_b = files[1];
+        let b_a = scope_bucket(f_a);
+        let b_b = scope_bucket(f_b);
+        let directed = dominant_direction(f_a, f_b, comp_set, edges, |nid| {
+            file_by_node.get(nid).map(|s| s.to_string())
         });
-    }
-    top.into_iter()
-        .map(|(norm, score)| score.best_surface(&norm))
-        .collect()
-}
 
-fn normalize_token(tok: &str) -> String {
-    if tok.len() >= 5 && tok.ends_with("ies") {
-        let mut s = tok[..tok.len() - 3].to_string();
-        s.push('y');
-        return s;
-    }
-    if tok.len() >= 5
-        && (tok.ends_with("ches")
-            || tok.ends_with("shes")
-            || tok.ends_with("xes")
-            || tok.ends_with("zes")
-            || tok.ends_with("sses"))
-    {
-        return tok[..tok.len() - 2].to_string();
-    }
-    if tok.len() >= 4
-        && tok.ends_with('s')
-        && !tok.ends_with("ss")
-        && !tok.ends_with("us")
-        && !tok.ends_with("is")
-    {
-        return tok[..tok.len() - 1].to_string();
-    }
-    tok.to_string()
-}
-
-fn fallback_file_tokens(nodes: &[&NodeDelta]) -> Vec<String> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut first_order: HashMap<String, usize> = HashMap::new();
-    let mut seq = 0usize;
-
-    for n in nodes {
-        let Some(span) = n.after_span.as_ref().or(n.before_span.as_ref()) else {
-            continue;
-        };
-        let parts: Vec<&str> = span.file.split('/').collect();
-        let stem = parts
-            .last()
-            .and_then(|f| f.split('.').next())
-            .unwrap_or("");
-        let candidate = if matches!(stem, "index" | "mod" | "lib" | "main" | "") && parts.len() >= 2 {
-            parts[parts.len() - 2]
-        } else {
-            stem
-        };
-        for tok in split_identifier_tokens(candidate) {
-            let norm = normalize_token(&tok);
-            if is_hard_stopword(&norm) {
-                continue;
+        let same_bucket = b_a == b_b && b_a != f_a && b_a != "src";
+        if same_bucket {
+            let n_a = short_file_name(f_a);
+            let n_b = short_file_name(f_b);
+            if n_a != n_b {
+                return match directed {
+                    Some((first, _)) if first == f_a => format!("{b_a} · {n_a}, {n_b}"),
+                    Some(_) => format!("{b_a} · {n_b}, {n_a}"),
+                    None => format!("{b_a} · {n_a}, {n_b}"),
+                };
             }
-            *counts.entry(tok.clone()).or_insert(0) += 1;
-            first_order.entry(tok).or_insert_with(|| {
-                let s = seq;
-                seq += 1;
-                s
+        }
+
+        let c_a = compact_file_label(f_a);
+        let c_b = compact_file_label(f_b);
+        return match directed {
+            Some((first, _)) if first == f_a => format!("{c_a}, {c_b}"),
+            Some(_) => format!("{c_b}, {c_a}"),
+            None => format!("{c_a}, {c_b}"),
+        };
+    }
+
+    let buckets: Vec<String> = files
+        .iter()
+        .map(|f| scope_bucket(f))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    match buckets.len() {
+        1 => {
+            let bucket = &buckets[0];
+            if files.len() == 3 {
+                let names: Vec<&str> = files.iter().map(|f| short_file_name(f)).collect();
+                let candidate = format!("{bucket} · {}", names.join(", "));
+                if candidate.len() <= 44 {
+                    return candidate;
+                }
+            }
+            format!("{bucket} ({} files)", files.len())
+        }
+        2 => {
+            let b_a = &buckets[0];
+            let b_b = &buckets[1];
+            let directed = dominant_direction(b_a, b_b, comp_set, edges, |nid| {
+                file_by_node.get(nid).map(|f| scope_bucket(f))
             });
-        }
-    }
-
-    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
-    ranked.sort_by(|a, b| {
-        b.1.cmp(&a.1)
-            .then_with(|| first_order.get(&a.0).cmp(&first_order.get(&b.0)))
-    });
-    ranked.into_iter().take(2).map(|(t, _)| t).collect()
-}
-
-fn split_identifier_tokens(ident: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for seg in ident.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if seg.is_empty() {
-            continue;
-        }
-        let chars: Vec<char> = seg.chars().collect();
-        let mut start = 0usize;
-        for i in 1..chars.len() {
-            let prev = chars[i - 1];
-            let cur = chars[i];
-            let next = chars.get(i + 1).copied();
-            let camel_boundary = (prev.is_ascii_lowercase() || prev.is_ascii_digit())
-                && cur.is_ascii_uppercase();
-            let acronym_boundary = prev.is_ascii_uppercase()
-                && cur.is_ascii_uppercase()
-                && next.is_some_and(|n| n.is_ascii_lowercase());
-            if camel_boundary || acronym_boundary {
-                let piece: String = chars[start..i].iter().collect();
-                push_clean_token(&piece, &mut out);
-                start = i;
+            match directed {
+                Some((first, second)) => format!("{first}, {second}"),
+                None => format!("{b_a}, {b_b}"),
             }
         }
-        let tail: String = chars[start..].iter().collect();
-        push_clean_token(&tail, &mut out);
+        _ => format!("{}, {} +{}", buckets[0], buckets[1], buckets.len() - 2),
     }
-    out
 }
 
-fn push_clean_token(raw: &str, out: &mut Vec<String>) {
-    let lower = raw.to_ascii_lowercase();
-    if lower.len() < 2 || lower.chars().all(|c| c.is_ascii_digit()) {
-        return;
+fn dominant_direction<F>(
+    a: &str,
+    b: &str,
+    comp_set: &HashSet<&str>,
+    edges: &[EdgeDelta],
+    bucket_of: F,
+) -> Option<(String, String)>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut a_to_b = 0usize;
+    let mut b_to_a = 0usize;
+    for e in edges {
+        if !comp_set.contains(e.from.as_str()) || !comp_set.contains(e.to.as_str()) {
+            continue;
+        }
+        if !matches!(
+            e.kind,
+            EdgeKind::Calls | EdgeKind::ReferencesType | EdgeKind::Imports
+        ) {
+            continue;
+        }
+        let Some(from_b) = bucket_of(e.from.as_str()) else {
+            continue;
+        };
+        let Some(to_b) = bucket_of(e.to.as_str()) else {
+            continue;
+        };
+        if from_b == a && to_b == b {
+            a_to_b += 1;
+        } else if from_b == b && to_b == a {
+            b_to_a += 1;
+        }
     }
-    out.push(lower);
+    if a_to_b > b_to_a {
+        Some((a.to_string(), b.to_string()))
+    } else if b_to_a > a_to_b {
+        Some((b.to_string(), a.to_string()))
+    } else {
+        None
+    }
 }
 
-fn is_hard_stopword(tok: &str) -> bool {
-    matches!(
-        tok,
-        "get"
-            | "set"
-            | "new"
-            | "init"
-            | "from"
-            | "into"
-            | "with"
-            | "for"
-            | "the"
-            | "and"
-            | "or"
-            | "to"
-            | "of"
-            | "in"
-            | "on"
-            | "by"
-            | "is"
-            | "has"
-            | "can"
-            | "do"
-            | "impl"
-            | "fn"
-            | "func"
-            | "def"
-            | "mod"
-            | "pub"
-            | "type"
-            | "struct"
-            | "class"
-            | "interface"
-            | "enum"
-            | "trait"
-            | "prop"
-            | "arg"
-            | "param"
-            | "self"
-            | "this"
-            | "super"
-            | "add"
-            | "remove"
-            | "delete"
-            | "update"
-            | "create"
-            | "extract"
-            | "rename"
-            | "move"
-            | "format"
-            | "wrap"
-            | "unwrap"
-    )
+fn common_type_owner(nodes: &[&NodeDelta]) -> Option<String> {
+    let mut owner: Option<&str> = None;
+    for n in nodes {
+        let cur = match n.kind {
+            NodeKind::Class | NodeKind::Type => Some(n.name.as_str()),
+            NodeKind::Method => n
+                .qualified_name
+                .rsplit_once("::")
+                .or_else(|| n.qualified_name.rsplit_once('.'))
+                .map(|(prefix, _)| prefix),
+            _ => None,
+        }?;
+        if cur.is_empty() {
+            return None;
+        }
+        match owner {
+            None => owner = Some(cur),
+            Some(prev) if prev == cur => {}
+            Some(_) => return None,
+        }
+    }
+    owner.map(|s| s.to_string())
 }
 
-fn is_soft_stopword(tok: &str) -> bool {
-    matches!(
-        tok,
-        "handle"
-            | "render"
-            | "run"
-            | "exec"
-            | "make"
-            | "build"
-            | "helper"
-            | "util"
-            | "data"
-            | "info"
-            | "item"
-            | "list"
-            | "val"
-            | "value"
-            | "res"
-            | "result"
-            | "err"
-            | "error"
-            | "ctx"
-            | "context"
-            | "cfg"
-            | "config"
-            | "opt"
-            | "option"
-            | "state"
-            | "index"
-            | "main"
-            | "default"
-            | "derive"
-            | "split"
-            | "compute"
-            | "detect"
-            | "ignore"
-            | "check"
-            | "verify"
-            | "validate"
-            | "ensure"
-            | "should"
-            | "must"
-            | "allow"
-            | "support"
-            | "preserve"
-            | "tolerate"
-            | "parse"
-            | "compare"
-            | "match"
-            | "find"
-            | "search"
-            | "filter"
-            | "sort"
-            | "merge"
-            | "slice"
-            | "push"
-            | "pop"
-            | "load"
-            | "save"
-            | "fetch"
-            | "send"
-            | "read"
-            | "write"
-            | "return"
-            | "emit"
-            | "throw"
-            | "raise"
-            | "fail"
-            | "pass"
-            | "skip"
-            | "use"
-            | "apply"
-            | "resolve"
-            | "convert"
-            | "transform"
-            | "process"
-            | "collect"
-            | "map"
-            | "reduce"
-            | "visit"
-            | "walk"
-            | "traverse"
-            | "inspect"
-            | "print"
-            | "warn"
-            | "assert"
-            | "expect"
-    )
+fn compact_file_label(file: &str) -> String {
+    let parts: Vec<&str> = file.split('/').collect();
+    if parts.len() >= 4
+        && matches!(parts[0], "crates" | "packages" | "apps")
+        && parts[2] == "src"
+    {
+        return format!("{}/{}", parts[1], parts[3..].join("/"));
+    }
+    if parts.len() >= 3 && matches!(parts[0], "crates" | "packages" | "apps") {
+        return format!("{}/{}", parts[1], parts[2..].join("/"));
+    }
+    if parts.len() >= 3 && parts[0] == "src" {
+        return parts[1..].join("/");
+    }
+    if parts.len() > 2 {
+        return parts[parts.len() - 2..].join("/");
+    }
+    file.to_string()
+}
+
+fn scope_bucket(file: &str) -> String {
+    let parts: Vec<&str> = file.split('/').collect();
+    if parts.len() >= 2 && matches!(parts[0], "crates" | "packages" | "apps") {
+        return parts[1].to_string();
+    }
+    if parts.len() >= 3 && parts[0] == "src" {
+        return format!("src/{}", parts[1]);
+    }
+    if parts.len() >= 2 {
+        return parts[0].to_string();
+    }
+    file.to_string()
+}
+
+fn short_file_name(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
+fn file_stem(file: &str) -> &str {
+    let name = short_file_name(file);
+    name.split('.').next().unwrap_or(name)
 }
 
 fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
@@ -1652,7 +1507,8 @@ mod tests {
     }
 
     #[test]
-    fn derives_verb_noun_titles_across_shapes() {
+    fn classifies_archetypes_and_bounding_scopes() {
+        // Two files in same src/ dir -> Logic Update with file pair
         let n1 = make_node(
             "n1",
             "derive_cluster_title",
@@ -1674,17 +1530,61 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("n1", &n1);
         map.insert("n2", &n2);
-        let title = derive_cluster_title(
+        let (arch, scope, title) = classify_cluster(
             &["n1".into(), "n2".into()],
             &map,
             &[],
             ClusterCategory::Logic,
+            0,
         );
-        assert_eq!(title, "Update flow title");
+        assert_eq!(arch, ClusterArchetype::LogicUpdate);
+        assert_eq!(scope, "src/engine.rs, src/flowLayout.ts");
+        assert_eq!(title, "Logic Update · src/engine.rs, src/flowLayout.ts");
+
+        // Directed cross-package wiring (2 packages, private/non-boundary edits)
+        let w1 = make_node(
+            "w1",
+            "renderApp",
+            "renderApp",
+            NodeKind::Function,
+            Visibility::Private,
+            vec![EditOp::BodyEdited],
+            "apps/web/src/App.tsx",
+        );
+        let w2 = make_node(
+            "w2",
+            "formatLabel",
+            "formatLabel",
+            NodeKind::Function,
+            Visibility::Private,
+            vec![EditOp::BodyEdited],
+            "packages/ui/src/label.ts",
+        );
+        let mut wmap = HashMap::new();
+        wmap.insert("w1", &w1);
+        wmap.insert("w2", &w2);
+        let wedges = vec![EdgeDelta {
+            from: "w1".into(),
+            to: "w2".into(),
+            kind: EdgeKind::Calls,
+            change: EdgeChange::Added,
+            resolution: Resolution::Exact,
+        }];
+        let (arch, scope, title) = classify_cluster(
+            &["w1".into(), "w2".into()],
+            &wmap,
+            &wedges,
+            ClusterCategory::Logic,
+            1,
+        );
+        assert_eq!(arch, ClusterArchetype::Wiring);
+        assert_eq!(scope, "web/App.tsx, ui/label.ts");
+        assert_eq!(title, "Cross-Module Wiring · web/App.tsx, ui/label.ts");
     }
 
     #[test]
-    fn derives_extract_add_remove_and_test_titles() {
+    fn classifies_refactor_new_feature_removal_api_and_tests() {
+        // Refactor (ExtractedFrom) in a single file
         let ext = make_node(
             "e1",
             "logEvent",
@@ -1706,16 +1606,17 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("e1", &ext);
         map.insert("e2", &caller);
-        assert_eq!(
-            derive_cluster_title(
-                &["e1".into(), "e2".into()],
-                &map,
-                &[],
-                ClusterCategory::Logic,
-            ),
-            "Extract log event"
+        let (arch, scope, _) = classify_cluster(
+            &["e1".into(), "e2".into()],
+            &map,
+            &[],
+            ClusterCategory::Logic,
+            0,
         );
+        assert_eq!(arch, ClusterArchetype::Refactor);
+        assert_eq!(scope, "src/logger.ts");
 
+        // Tests
         let t1 = make_node(
             "t1",
             "test_login_success",
@@ -1727,11 +1628,29 @@ mod tests {
         );
         let mut tmap = HashMap::new();
         tmap.insert("t1", &t1);
-        assert_eq!(
-            derive_cluster_title(&["t1".into()], &tmap, &[], ClusterCategory::Logic),
-            "Add login success tests"
-        );
+        let (arch, scope, _) =
+            classify_cluster(&["t1".into()], &tmap, &[], ClusterCategory::Logic, 0);
+        assert_eq!(arch, ClusterArchetype::Tests);
+        assert_eq!(scope, "tests/auth_tests.rs");
 
+        // All Created (even public) -> New Feature
+        let nf = make_node(
+            "nf1",
+            "createSession",
+            "createSession",
+            NodeKind::Function,
+            Visibility::Public,
+            vec![EditOp::Created],
+            "crates/topos-core/src/session.rs",
+        );
+        let mut nfmap = HashMap::new();
+        nfmap.insert("nf1", &nf);
+        let (arch, scope, _) =
+            classify_cluster(&["nf1".into()], &nfmap, &[], ClusterCategory::Boundary, 0);
+        assert_eq!(arch, ClusterArchetype::NewFeature);
+        assert_eq!(scope, "topos-core/session.rs");
+
+        // Public signature change -> API Change
         let sig = make_node(
             "s1",
             "verifyToken",
@@ -1743,30 +1662,46 @@ mod tests {
         );
         let mut smap = HashMap::new();
         smap.insert("s1", &sig);
-        assert_eq!(
-            derive_cluster_title(&["s1".into()], &smap, &[], ClusterCategory::Boundary),
-            "Update token signature"
-        );
+        let (arch, scope, _) =
+            classify_cluster(&["s1".into()], &smap, &[], ClusterCategory::Boundary, 0);
+        assert_eq!(arch, ClusterArchetype::ApiChange);
+        assert_eq!(scope, "src/auth.ts");
 
-        let enum_change = make_node(
-            "ty1",
-            "StructuralHunk",
-            "StructuralHunk",
-            NodeKind::Type,
+        // Single-owner class/type scope
+        let m1 = make_node(
+            "m1",
+            "validate",
+            "AuthSession::validate",
+            NodeKind::Method,
             Visibility::Public,
-            vec![EditOp::SignatureChanged, EditOp::BodyEdited],
-            "src/lib.rs",
+            vec![EditOp::SignatureChanged],
+            "crates/auth/src/session.rs",
         );
-        let mut tymap = HashMap::new();
-        tymap.insert("ty1", &enum_change);
-        assert_eq!(
-            derive_cluster_title(&["ty1".into()], &tymap, &[], ClusterCategory::Boundary),
-            "Update structural hunk"
+        let m2 = make_node(
+            "m2",
+            "refresh",
+            "AuthSession::refresh",
+            NodeKind::Method,
+            Visibility::Private,
+            vec![EditOp::BodyEdited],
+            "crates/auth/src/session.rs",
         );
+        let mut mmap = HashMap::new();
+        mmap.insert("m1", &m1);
+        mmap.insert("m2", &m2);
+        let (arch, scope, _) = classify_cluster(
+            &["m1".into(), "m2".into()],
+            &mmap,
+            &[],
+            ClusterCategory::Boundary,
+            0,
+        );
+        assert_eq!(arch, ClusterArchetype::ApiChange);
+        assert_eq!(scope, "auth/session.rs (AuthSession)");
     }
 
     #[test]
-    fn derives_mechanical_and_fallback_file_titles() {
+    fn classifies_mechanical_and_multi_file_scopes() {
         let fmt = make_node(
             "m1",
             "get",
@@ -1778,10 +1713,44 @@ mod tests {
         );
         let mut map = HashMap::new();
         map.insert("m1", &fmt);
-        assert_eq!(
-            derive_cluster_title(&["m1".into()], &map, &[], ClusterCategory::Mechanical),
-            "Format session store"
+        let (arch, scope, title) = classify_cluster(
+            &["m1".into()],
+            &map,
+            &[],
+            ClusterCategory::Mechanical,
+            0,
         );
+        assert_eq!(arch, ClusterArchetype::Mechanical);
+        assert_eq!(scope, "src/session_store.ts");
+        assert_eq!(title, "Mechanical · src/session_store.ts");
+
+        // 4 files in one package -> "<pkg> (4 files)"
+        let files = [
+            ("f1", "crates/topos-core/src/a.rs"),
+            ("f2", "crates/topos-core/src/b.rs"),
+            ("f3", "crates/topos-core/src/c.rs"),
+            ("f4", "crates/topos-core/src/d.rs"),
+        ];
+        let owned: Vec<NodeDelta> = files
+            .iter()
+            .map(|(id, f)| {
+                make_node(
+                    id,
+                    id,
+                    id,
+                    NodeKind::Function,
+                    Visibility::Private,
+                    vec![EditOp::BodyEdited],
+                    f,
+                )
+            })
+            .collect();
+        let fmap: HashMap<&str, &NodeDelta> =
+            owned.iter().map(|n| (n.id.as_str(), n)).collect();
+        let ids: Vec<String> = owned.iter().map(|n| n.id.clone()).collect();
+        let (_, scope, _) =
+            classify_cluster(&ids, &fmap, &[], ClusterCategory::Logic, 0);
+        assert_eq!(scope, "topos-core (4 files)");
     }
 
     #[test]
@@ -1814,19 +1783,18 @@ mod tests {
         map.insert("tm", &test_mod);
         map.insert("it1", &inner_test);
 
-        assert_eq!(
-            derive_cluster_title(&["tm".into()], &map, &[], ClusterCategory::Logic),
-            "Add engine tests"
-        );
-        assert_eq!(
-            derive_cluster_title(&["it1".into()], &map, &[], ClusterCategory::Logic),
-            "Add cluster titles tests"
-        );
+        let (arch, _, _) =
+            classify_cluster(&["tm".into()], &map, &[], ClusterCategory::Logic, 0);
+        assert_eq!(arch, ClusterArchetype::Tests);
+        let (arch, _, _) =
+            classify_cluster(&["it1".into()], &map, &[], ClusterCategory::Logic, 0);
+        assert_eq!(arch, ClusterArchetype::Tests);
 
+        // Modified root with 2 created helpers -> LogicUpdate (not NewFeature)
         let root = make_node(
             "r1",
-            "derive_cluster_title",
-            "derive_cluster_title",
+            "classify_cluster",
+            "classify_cluster",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::BodyRewritten],
@@ -1834,8 +1802,8 @@ mod tests {
         );
         let h1 = make_node(
             "h1",
-            "extract_noun_tokens",
-            "extract_noun_tokens",
+            "derive_cluster_archetype",
+            "derive_cluster_archetype",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::Created],
@@ -1843,8 +1811,8 @@ mod tests {
         );
         let h2 = make_node(
             "h2",
-            "normalize_token",
-            "normalize_token",
+            "derive_cluster_scope",
+            "derive_cluster_scope",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::Created],
@@ -1870,15 +1838,14 @@ mod tests {
                 resolution: Resolution::Exact,
             },
         ];
-        let title = derive_cluster_title(
+        let (arch, scope, _) = classify_cluster(
             &["r1".into(), "h1".into(), "h2".into()],
             &rmap,
             &edges,
             ClusterCategory::Logic,
+            0,
         );
-        assert!(
-            title.starts_with("Update "),
-            "expected modified root to keep Update verb, got: {title}"
-        );
+        assert_eq!(arch, ClusterArchetype::LogicUpdate);
+        assert_eq!(scope, "src/engine.rs");
     }
 }

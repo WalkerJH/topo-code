@@ -120,6 +120,44 @@ export interface EdgeDelta {
 
 export type ClusterCategory = "boundary" | "logic" | "mechanical" | "unmapped";
 
+export type ClusterArchetype =
+  | "api_change"
+  | "new_feature"
+  | "removal"
+  | "refactor"
+  | "wiring"
+  | "tests"
+  | "logic_update"
+  | "mechanical";
+
+export interface ClusterSummaryState {
+  text?: string;
+  loading?: boolean;
+}
+
+export function archetypeLabel(archetype?: ClusterArchetype): string {
+  switch (archetype) {
+    case "api_change":
+      return "API Change";
+    case "new_feature":
+      return "New Feature";
+    case "removal":
+      return "Removal";
+    case "refactor":
+      return "Refactor";
+    case "wiring":
+      return "Cross-Module Wiring";
+    case "tests":
+      return "Tests";
+    case "logic_update":
+      return "Logic Update";
+    case "mechanical":
+      return "Mechanical";
+    default:
+      return "Change";
+  }
+}
+
 export interface ClusterStats {
   changed_nodes: number;
   boundary_changes: number;
@@ -130,6 +168,9 @@ export interface ClusterStats {
 export interface Cluster {
   id: string;
   title: string;
+  archetype: ClusterArchetype;
+  scope: string;
+  summary?: string;
   category: ClusterCategory;
   node_ids: string[];
   stats: ClusterStats;

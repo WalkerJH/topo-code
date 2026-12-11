@@ -1,0 +1,381 @@
+.sidebar {
+  width: 330px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+}
+
+.modeBar {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modeTab {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.modeTabActive {
+  background: rgba(88, 166, 255, 0.16);
+  border-color: rgba(88, 166, 255, 0.45);
+  color: var(--text);
+}
+
+.sidebarBody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+
+.allFlowsBtn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.allFlowsBtn:hover {
+  background: var(--bg-hover);
+}
+
+.allFlowsBtnActive {
+  background: rgba(88, 166, 255, 0.14);
+  border-color: rgba(88, 166, 255, 0.45);
+}
+
+.tierGroup {
+  margin-bottom: 10px;
+}
+
+.tierHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tierHeader:hover {
+  color: #fff;
+}
+
+.tierTitle {
+  flex: 1;
+}
+
+.tierCount {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.tierContent {
+  padding-left: 8px;
+  margin-top: 2px;
+  border-left: 1px solid var(--border);
+  margin-left: 7px;
+}
+
+.clusterGroup {
+  margin-bottom: 8px;
+}
+
+.clusterHeaderRow {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+  transition: background 0.12s ease;
+}
+
+.clusterHeaderRow:hover {
+  background: var(--bg-hover);
+}
+
+.clusterHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px 5px 2px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.clusterHeader:hover {
+  color: #fff;
+}
+
+.clusterFocused > .clusterHeaderRow {
+  background: rgba(88, 166, 255, 0.14);
+}
+
+.clusterFocused > .clusterHeaderRow .clusterHeader {
+  color: #fff;
+}
+
+.clusterChevronBtn {
+  background: transparent;
+  border: none;
+  padding: 4px 2px 4px 4px;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.clusterTitleStack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.clusterTitleText {
+  flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clusterMetaLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.clusterArchetypeTag {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.archetypeApi {
+  color: #ffa657;
+}
+
+.archetypeFeature {
+  color: #7ee787;
+}
+
+.archetypeRemoval {
+  color: #ff7b72;
+}
+
+.archetypeRefactor {
+  color: #d2a8ff;
+}
+
+.archetypeWiring {
+  color: #79c0ff;
+}
+
+.archetypeTests {
+  color: #56d4dd;
+}
+
+.archetypeLogic {
+  color: var(--muted);
+}
+
+.archetypeMechanical {
+  color: var(--muted);
+}
+
+.clusterTitleSub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clusterSignalDot,
+.nodeWarnDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex-shrink: 0;
+}
+
+.nodeList,
+.edgeList {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.treeBranch {
+  padding-left: 8px;
+  margin-left: 6px;
+  border-left: 1px solid rgba(42, 49, 60, 0.8);
+}
+
+.treeConnector {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.moduleFileGroup {
+  margin-bottom: 8px;
+}
+
+.moduleFileLabel {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 3px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moduleFileLabelBtn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.moduleFileLabelBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.moduleFileLabelBtnActive {
+  background: rgba(88, 166, 255, 0.16);
+  color: #fff;
+}
+
+.nodeBtn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nodeBtn:hover {
+  background: var(--bg-hover);
+}
+
+.nodeBtnActive {
+  background: rgba(88, 166, 255, 0.16);
+  color: #fff;
+}
+
+.nodeRowContent {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nodeRowMain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nodeRowFile {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--muted);
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nodeName {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nodeRelTag {
+  font-size: 10px;
+  color: var(--accent);
+  opacity: 0.8;
+}
+
+.relShared {
+  color: #d2a8ff;
+}
+
+.nodeOpTag {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.edgeItem {
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 2px 4px;
+  overflow: hidden;
+}
+
+.edgeAdded .edgeSign {
+  color: var(--green);
+}
+
+.edgeRemoved .edgeSign {
+  color: var(--red);
+}
+
+.edgeText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

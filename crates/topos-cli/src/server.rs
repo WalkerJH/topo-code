@@ -3,6 +3,13 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
+use topos_protocol::SystemDelta;
+
+#[derive(Default)]
+struct DeltaCache {
+    key: Option<(PathBuf, String, Option<String>)>,
+    delta: Option<SystemDelta>,
+}
 
 /// Runs a local HTTP API server for the Topo Code Inspector UI (with CORS enabled).
 /// Optionally serves built static UI assets if `dist_dir` is provided.
@@ -14,6 +21,7 @@ pub fn run_http_server(
     let addr = format!("127.0.0.1:{port}");
     let server = Server::http(&addr).map_err(|e| anyhow::anyhow!("failed to bind {addr}: {e}"))?;
     eprintln!("topos server listening on http://{addr}");
+    let mut cache = DeltaCache::default();
 
     for req in server.incoming_requests() {
         if *req.method() == Method::Options {
@@ -28,7 +36,7 @@ pub fn run_http_server(
         let params = parse_query(query_str);
 
         if path.starts_with("/api/") {
-            let result = handle_api(path, &params, &default_repo);
+            let result = handle_api(path, &params, &default_repo, &mut cache);
             let mut resp = match result {
                 Ok(body) => Response::from_string(body)
                     .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
@@ -60,6 +68,7 @@ fn handle_api(
     path: &str,
     params: &HashMap<String, String>,
     default_repo: &Path,
+    cache: &mut DeltaCache,
 ) -> Result<String> {
     let repo = params
         .get("repo")
@@ -84,7 +93,10 @@ fn handle_api(
                 .map(|s| s.as_str())
                 .filter(|s| !s.is_empty());
             let delta = topos_core::compute_delta(&repo, base, head)?;
-            Ok(serde_json::to_string(&delta)?)
+            let body = serde_json::to_string(&delta)?;
+            cache.key = Some((repo, base.to_string(), head.map(str::to_string)));
+            cache.delta = Some(delta);
+            Ok(body)
         }
         "/api/neighborhood" => {
             let base = params.get("base").map(|s| s.as_str()).unwrap_or("HEAD");
@@ -99,8 +111,24 @@ fn handle_api(
                 .get("direction")
                 .map(|s| s.as_str())
                 .unwrap_or("both");
-            let delta = topos_core::compute_delta(&repo, base, head)?;
-            let res = topos_core::get_neighborhood(&delta, &repo, node_id, direction)?;
+            let req_key = (repo.clone(), base.to_string(), head.map(str::to_string));
+            let res = if cache.key.as_ref() == Some(&req_key) {
+                if let Some(delta) = cache.delta.as_ref() {
+                    topos_core::get_neighborhood(delta, &repo, node_id, direction)?
+                } else {
+                    let delta = topos_core::compute_delta(&repo, base, head)?;
+                    let r = topos_core::get_neighborhood(&delta, &repo, node_id, direction)?;
+                    cache.key = Some(req_key);
+                    cache.delta = Some(delta);
+                    r
+                }
+            } else {
+                let delta = topos_core::compute_delta(&repo, base, head)?;
+                let r = topos_core::get_neighborhood(&delta, &repo, node_id, direction)?;
+                cache.key = Some(req_key);
+                cache.delta = Some(delta);
+                r
+            };
             Ok(serde_json::to_string(&res)?)
         }
         _ => anyhow::bail!("unknown endpoint: {path}"),

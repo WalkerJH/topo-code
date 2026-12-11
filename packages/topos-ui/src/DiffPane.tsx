@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import styles from "./DiffPane.module.css";
+import shared from "./shared.module.css";
 import { nodeFile, type NodeDelta, type RawFileDiff, type StructuralHunk } from "./types";
 
 interface DiffPaneProps {
@@ -18,12 +20,12 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
 
   if (unmapped) {
     return (
-      <main className="topos-main">
-        <div className="topos-node-header">
+      <main className={shared.main}>
+        <div className={styles.nodeHeader}>
           <div>
             <h2>{unmapped.file}</h2>
-            <span className="pill">unmapped: {unmapped.reason}</span>
-            <span className="pill">
+            <span className={shared.pill}>unmapped: {unmapped.reason}</span>
+            <span className={shared.pill}>
               +{unmapped.added_lines} / -{unmapped.removed_lines}
             </span>
           </div>
@@ -35,7 +37,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
 
   if (!node) {
     return (
-      <main className="topos-main topos-empty">
+      <main className={`${shared.main} ${shared.empty}`}>
         <p>Select a symbol from the sidebar to inspect its diff.</p>
       </main>
     );
@@ -49,34 +51,34 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   const file = nodeFile(node);
 
   return (
-    <main className="topos-main">
-      <div className="topos-node-header">
+    <main className={shared.main}>
+      <div className={styles.nodeHeader}>
         <div>
-          <div className="topos-node-title-row">
+          <div className={styles.nodeTitleRow}>
             <h2>{node.qualified_name}</h2>
-            <span className="pill">{node.visibility}</span>
-            <span className="pill">{node.subkind ?? node.kind}</span>
+            <span className={shared.pill}>{node.visibility}</span>
+            <span className={shared.pill}>{node.subkind ?? node.kind}</span>
           </div>
-          <div className="topos-meta-row">
-            <span className="topos-filepath">{file}</span>
+          <div className={styles.metaRow}>
+            <span className={shared.filepath}>{file}</span>
             {node.ops.map((op) => (
-              <span key={op} className="pill pill-op">
+              <span key={op} className={`${shared.pill} ${shared.pillOp}`}>
                 {op}
               </span>
             ))}
           </div>
         </div>
 
-        <div className="topos-header-actions">
+        <div className={styles.headerActions}>
           <button
-            className="btn btn-secondary"
+            className={`${shared.btn} ${shared.btnSecondary}`}
             onClick={() => onOpenNeighborhood(node.id)}
           >
             Neighbors{" "}
             {impactedCallerCount > 0 ? `(${impactedCallerCount} callers)` : ""}
           </button>
           <button
-            className={`btn ${forceRaw ? "btn-active" : "btn-secondary"}`}
+            className={`${shared.btn} ${forceRaw ? shared.btnActive : shared.btnSecondary}`}
             onClick={() => setForceRaw((v) => !v)}
           >
             {forceRaw ? "Auto View" : "Raw Diff"}
@@ -85,7 +87,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
       </div>
 
       {hasStructural ? (
-        <div className="topos-structural-list">
+        <div className={styles.structuralList}>
           {node.structural_hunks!.map((hunk, i) => (
             <StructuralHunkCard key={i} hunk={hunk} />
           ))}
@@ -101,14 +103,14 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
   switch (hunk.op) {
     case "wrapper":
       return (
-        <div className="hunk-card hunk-wrapper">
-          <div className="hunk-label">
-            <span className="hunk-badge hunk-badge-wrapper">Wrapped</span>
-            <span className="hunk-meta">
+        <div className={`${styles.hunkCard} ${styles.hunkWrapper}`}>
+          <div className={styles.hunkLabel}>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeWrapper}`}>Wrapped</span>
+            <span className={styles.hunkMeta}>
               <code>{hunk.wrapper_kind}</code> · {formatLineRange(hunk.outer_lines)}
             </span>
           </div>
-          <div className="hunk-unchanged-pill">
+          <div className={styles.hunkUnchangedPill}>
             Preserved {hunk.preserved_line_count} unchanged lines (before{" "}
             {hunk.preserved_before_lines[0]}–{hunk.preserved_before_lines[1]} →
             after {hunk.preserved_after_lines[0]}–
@@ -118,21 +120,21 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       );
     case "unwrapper":
       return (
-        <div className="hunk-card hunk-wrapper">
-          <div className="hunk-label">
-            <span className="hunk-badge hunk-badge-wrapper">Unwrapped</span>
-            <span className="hunk-meta">
+        <div className={`${styles.hunkCard} ${styles.hunkWrapper}`}>
+          <div className={styles.hunkLabel}>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeWrapper}`}>Unwrapped</span>
+            <span className={styles.hunkMeta}>
               <code>{hunk.removed_wrapper_kind}</code>
             </span>
           </div>
-          <div className="hunk-unchanged-pill">
+          <div className={styles.hunkUnchangedPill}>
             Preserved {hunk.preserved_line_count} unchanged lines
           </div>
         </div>
       );
     case "unchanged_block":
       return (
-        <div className="hunk-card hunk-unchanged">
+        <div className={`${styles.hunkCard} ${styles.hunkUnchanged}`}>
           Unchanged block · {hunk.line_count} lines (before{" "}
           {hunk.before_lines[0]}–{hunk.before_lines[1]} → after{" "}
           {hunk.after_lines[0]}–{hunk.after_lines[1]})
@@ -140,37 +142,37 @@ export const StructuralHunkCard: React.FC<{ hunk: StructuralHunk }> = ({ hunk })
       );
     case "inserted":
       return (
-        <div className="hunk-card hunk-inserted">
-          <div className="hunk-label">
-            <span className="hunk-badge hunk-badge-inserted">Inserted</span>
-            <span className="hunk-meta">{formatLineRange(hunk.after_lines)}</span>
+        <div className={`${styles.hunkCard} ${styles.hunkInserted}`}>
+          <div className={styles.hunkLabel}>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeInserted}`}>Inserted</span>
+            <span className={styles.hunkMeta}>{formatLineRange(hunk.after_lines)}</span>
           </div>
-          <pre className="code-block">{hunk.snippet}</pre>
+          <pre className={shared.codeBlock}>{hunk.snippet}</pre>
         </div>
       );
     case "deleted":
       return (
-        <div className="hunk-card hunk-deleted">
-          <div className="hunk-label">
-            <span className="hunk-badge hunk-badge-deleted">Deleted</span>
-            <span className="hunk-meta">{formatLineRange(hunk.before_lines)}</span>
+        <div className={`${styles.hunkCard} ${styles.hunkDeleted}`}>
+          <div className={styles.hunkLabel}>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeDeleted}`}>Deleted</span>
+            <span className={styles.hunkMeta}>{formatLineRange(hunk.before_lines)}</span>
           </div>
-          <pre className="code-block">{hunk.snippet}</pre>
+          <pre className={shared.codeBlock}>{hunk.snippet}</pre>
         </div>
       );
     case "literal_diff":
       return (
-        <div className="hunk-card hunk-literal">
-          <div className="hunk-label">
-            <span className="hunk-badge hunk-badge-literal">Literal diff</span>
-            <span className="hunk-meta">
+        <div className={`${styles.hunkCard} ${styles.hunkLiteral}`}>
+          <div className={styles.hunkLabel}>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeLiteral}`}>Literal diff</span>
+            <span className={styles.hunkMeta}>
               {formatLiteralKind(hunk.node_kind)} · {formatLineRange(hunk.after_lines)}
             </span>
           </div>
           {hunk.context_diff ? (
             <UnifiedDiffBlock diff={hunk.context_diff} />
           ) : (
-            <pre className="code-block">{hunk.diff}</pre>
+            <pre className={shared.codeBlock}>{hunk.diff}</pre>
           )}
         </div>
       );
@@ -388,7 +390,7 @@ function renderDiffCode(
   if (!highlight || kind === "ctx") return text;
 
   const [start, end] = highlight;
-  const cls = kind === "add" ? "diff-inline-add" : "diff-inline-del";
+  const cls = kind === "add" ? styles.diffInlineAdd : styles.diffInlineDel;
   return (
     <>
       {text.slice(0, start)}
@@ -402,7 +404,7 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
   const { rows, hasOld, hasNew, isStructured } = parseUnifiedDiff(diff);
 
   if (!isStructured) {
-    return <pre className="unified-diff unified-diff-plain">{diff}</pre>;
+    return <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>{diff}</pre>;
   }
 
   const showOld = hasOld;
@@ -411,17 +413,17 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
   const inlineHighlights = computeInlineHighlights(rows);
 
   return (
-    <div className="unified-diff">
-      <table className="unified-diff-table">
+    <div className={styles.unifiedDiff}>
+      <table className={styles.unifiedDiffTable}>
         <tbody>
           {rows.map((row, i) => {
             if (row.kind === "gap") {
               return (
-                <tr key={i} className="diff-line diff-gap">
-                  <td colSpan={totalCols} className="diff-gap-cell">
-                    <span className="diff-gap-dots">···</span>
+                <tr key={i}>
+                  <td colSpan={totalCols} className={styles.diffGapCell}>
+                    <span className={styles.diffGapDots}>···</span>
                     {row.context && (
-                      <span className="diff-gap-context">{row.context}</span>
+                      <span className={styles.diffGapContext}>{row.context}</span>
                     )}
                   </td>
                 </tr>
@@ -430,8 +432,8 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
 
             if (row.kind === "meta") {
               return (
-                <tr key={i} className="diff-line diff-meta">
-                  <td colSpan={totalCols} className="diff-meta-cell">
+                <tr key={i}>
+                  <td colSpan={totalCols} className={styles.diffMetaCell}>
                     {row.text}
                   </td>
                 </tr>
@@ -440,21 +442,21 @@ export const UnifiedDiffBlock: React.FC<{ diff: string }> = ({ diff }) => {
 
             const cls =
               row.kind === "add"
-                ? "diff-add"
+                ? styles.diffAdd
                 : row.kind === "del"
-                  ? "diff-del"
-                  : "diff-ctx";
+                  ? styles.diffDel
+                  : styles.diffCtx;
 
             return (
-              <tr key={i} className={`diff-line ${cls}`}>
+              <tr key={i} className={cls}>
                 {showOld && (
-                  <td className="diff-ln">{row.oldNum ?? ""}</td>
+                  <td className={styles.diffLn}>{row.oldNum ?? ""}</td>
                 )}
                 {showNew && (
-                  <td className="diff-ln">{row.newNum ?? ""}</td>
+                  <td className={styles.diffLn}>{row.newNum ?? ""}</td>
                 )}
-                <td className="diff-sign">{row.sign}</td>
-                <td className="diff-code">
+                <td className={styles.diffSign}>{row.sign}</td>
+                <td className={styles.diffCode}>
                   {renderDiffCode(row.text, inlineHighlights.get(i), row.kind)}
                 </td>
               </tr>

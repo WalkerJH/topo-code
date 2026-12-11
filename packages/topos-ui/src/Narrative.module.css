@@ -1,0 +1,733 @@
+.narrativeMain {
+  --toolbar-h: 46px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: var(--toolbar-h);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 24px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbarLeft,
+.toolbarRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scopeTitle {
+  font-size: 13px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.stats {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.segmentedControl {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+.segBtn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.segBtn:hover {
+  color: var(--text);
+}
+
+.segBtnActive {
+  background: rgba(88, 166, 255, 0.2);
+  color: #fff;
+  font-weight: 600;
+}
+
+.stream {
+  padding: 24px 28px 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 52px;
+  max-width: 1180px;
+}
+
+/* Chapters */
+.flowSection {
+  scroll-margin-top: 56px;
+}
+
+.flowHeader {
+  position: sticky;
+  top: calc(var(--toolbar-h) - 1px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.flowTitlePrimary {
+  color: #f0f6fc;
+  transition: color 0.15s ease;
+}
+
+.flowTitleSecondary {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 16px;
+}
+
+.flowChevron {
+  margin-left: 2px;
+  text-align: center;
+}
+
+.flowHeader:hover .flowTitlePrimary {
+  color: #fff;
+}
+
+.flowHeader:hover .flowChevron {
+  color: var(--text);
+}
+
+.flowTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.flowAnchorDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.16);
+  flex-shrink: 0;
+  margin-left: 1px;
+}
+
+.anchorPrimary {
+  /* default primary dot */
+}
+
+.anchorShared {
+  background: #d2a8ff;
+  box-shadow: 0 0 0 3px rgba(210, 168, 255, 0.16);
+}
+
+.anchorMuted {
+  background: transparent;
+  border: 1.5px solid var(--muted);
+  box-shadow: none;
+}
+
+.flowTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: #f0f6fc;
+}
+
+.flowTitleComposite {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.archetypeBadge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.archetypeApi {
+  color: #ffa657;
+  background: rgba(255, 166, 87, 0.12);
+  border-color: rgba(255, 166, 87, 0.3);
+}
+
+.archetypeFeature {
+  color: #7ee787;
+  background: rgba(126, 231, 135, 0.12);
+  border-color: rgba(126, 231, 135, 0.3);
+}
+
+.archetypeRemoval {
+  color: #ff7b72;
+  background: rgba(255, 123, 114, 0.12);
+  border-color: rgba(255, 123, 114, 0.3);
+}
+
+.archetypeRefactor {
+  color: #d2a8ff;
+  background: rgba(210, 168, 255, 0.12);
+  border-color: rgba(210, 168, 255, 0.3);
+}
+
+.archetypeWiring {
+  color: #79c0ff;
+  background: rgba(121, 192, 255, 0.12);
+  border-color: rgba(121, 192, 255, 0.3);
+}
+
+.archetypeTests {
+  color: #56d4dd;
+  background: rgba(86, 212, 221, 0.12);
+  border-color: rgba(86, 212, 221, 0.3);
+}
+
+.archetypeLogic {
+  color: #c9d1d9;
+  background: rgba(201, 209, 217, 0.1);
+  border-color: rgba(201, 209, 217, 0.22);
+}
+
+.archetypeMechanical {
+  color: var(--muted);
+  background: rgba(139, 148, 158, 0.1);
+  border-color: rgba(139, 148, 158, 0.22);
+}
+
+.flowScopeText {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.flowIntentSubtitle {
+  margin: 0 0 0 20px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: #b1bac4;
+}
+
+.flowIntentShimmer {
+  margin: 2px 0 0 20px;
+  height: 14px;
+  width: min(360px, 60%);
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    rgba(139, 148, 158, 0.1) 25%,
+    rgba(139, 148, 158, 0.2) 50%,
+    rgba(139, 148, 158, 0.1) 75%
+  );
+  background-size: 200% 100%;
+  animation: toposShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes toposShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.chapterTonePrimary {
+  /* default chapter tone */
+}
+
+.chapterToneShared {
+  /* shared chapter tone */
+}
+
+.chapterToneMuted .flowTitle {
+  font-size: 16px;
+  color: #c9d1d9;
+}
+
+.chapterToneMuted .flowHeader:hover .flowTitle {
+  color: #f0f6fc;
+}
+
+.flowMeta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: auto;
+}
+
+.flowBody {
+  padding: 16px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.flowSection > .flowBody {
+  position: relative;
+  margin-left: 5px;
+  padding: 16px 0 12px 22px;
+  border-left: 2px solid rgba(88, 166, 255, 0.24);
+}
+
+.flowSection > .flowBody::after {
+  content: "";
+  position: absolute;
+  left: -4px;
+  bottom: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(88, 166, 255, 0.4);
+}
+
+.chapterToneShared > .flowBody {
+  border-left-color: rgba(210, 168, 255, 0.26);
+}
+
+.chapterToneShared > .flowBody::after {
+  background: rgba(210, 168, 255, 0.45);
+}
+
+.chapterToneMuted > .flowBody {
+  border-left-color: var(--border);
+}
+
+.chapterToneMuted > .flowBody::after {
+  background: rgba(240, 246, 252, 0.22);
+}
+
+.unmappedDiffBody {
+  padding: 8px;
+}
+
+/* Shared definitions rail */
+.sharedFoundationsBox {
+  border: none;
+  border-left: 2px solid rgba(210, 168, 255, 0.45);
+  border-radius: 0;
+  padding: 2px 0 2px 14px;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.sharedFoundationsLabel {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #d2a8ff;
+}
+
+/* Symbol rows & depth rail */
+.stepWrapper {
+  position: relative;
+  scroll-margin-top: 96px;
+}
+
+.stepWrapper:not(.stepWrapperEmbedded).depthNested {
+  padding-left: calc(var(--step-depth, 1) * 18px);
+}
+
+.stepWrapper:not(.stepWrapperEmbedded).depthNested::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--step-depth, 1) * 18px - 9px);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(88, 166, 255, 0.28);
+}
+
+.stepRelInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted);
+}
+
+.stepEdgeArrow {
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+.edgeRelNeutral {
+  /* default relation color */
+}
+
+.edgeRelAdded {
+  color: var(--green);
+}
+
+.edgeRelAdded .stepEdgeArrow {
+  color: var(--green);
+}
+
+.edgeRelRemoved {
+  color: var(--red);
+}
+
+.edgeRelRemoved .stepEdgeArrow {
+  color: var(--red);
+}
+
+.stepCard {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.15s ease;
+}
+
+.stepCardHub:not(.stepCardEmbedded) {
+  border-left: 2px solid rgba(210, 168, 255, 0.45);
+}
+
+.stepHighlighted .stepCard {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.24);
+}
+
+/* File blocks */
+.fileStepBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  scroll-margin-top: 96px;
+}
+
+.fileStepBlockHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 4px;
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fileStepBasename {
+  color: #c9d1d9;
+  font-weight: 600;
+  transition: color 0.15s ease;
+}
+
+.fileStepBlockHeader:hover .fileStepBasename {
+  color: #f0f6fc;
+}
+
+.fileStepBlockTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fileStepBlockName {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  letter-spacing: -0.01em;
+}
+
+.fileStepDir {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.fileStepBlockCount {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.85;
+  margin-left: auto;
+}
+
+.fileStepBlockBody {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.stepWrapperEmbedded {
+  border-top: 1px solid var(--border-faint);
+}
+
+.stepWrapperEmbedded:first-child {
+  border-top: none;
+}
+
+.stepWrapperEmbedded.depthNested {
+  padding-left: calc(var(--step-depth, 1) * 18px);
+}
+
+.stepWrapperEmbedded.depthNested::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--step-depth, 1) * 18px + 6px);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(88, 166, 255, 0.25);
+}
+
+.stepCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: transparent;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.stepCardCompact .stepCardHeader {
+  background: transparent;
+}
+
+.stepCardHeader:hover {
+  background: var(--bg-hover);
+}
+
+.stepCardEmbedded {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.stepCardEmbedded .stepCardHeader {
+  background: transparent;
+  padding: 8px 14px;
+}
+
+.stepCardEmbedded.stepCardCompact .stepCardHeader {
+  background: transparent;
+}
+
+.stepCardEmbedded .stepCardHeader:hover {
+  background: var(--bg-hover);
+}
+
+.stepHighlighted .stepCardEmbedded {
+  box-shadow: inset 3px 0 0 var(--accent);
+  background: rgba(88, 166, 255, 0.08);
+}
+
+.stepHeaderLeft,
+.stepHeaderRight {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stepGhostBtn {
+  opacity: 0.65;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.stepCardHeader:hover .stepGhostBtn,
+.stepCardHeader:focus-within .stepGhostBtn {
+  opacity: 1;
+}
+
+.stepSymbolName {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f0f6fc;
+}
+
+.stepFileChip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pillHub {
+  color: #d2a8ff;
+  background: rgba(210, 168, 255, 0.12);
+}
+
+.pillOpSm {
+  font-size: 10px;
+  padding: 1px 6px;
+  color: var(--accent);
+  background: rgba(88, 166, 255, 0.12);
+}
+
+.opCreated {
+  color: var(--green);
+  background: var(--green-bg);
+}
+
+.opDeleted {
+  color: var(--red);
+  background: var(--red-bg);
+}
+
+.opWarn {
+  color: var(--amber);
+  background: var(--amber-bg);
+}
+
+.stepLineDelta {
+  display: inline-flex;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.deltaAdd {
+  color: var(--green);
+}
+
+.deltaDel {
+  color: var(--red);
+}
+
+.stepCrossrefs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0 14px 6px 32px;
+  border-top: none;
+  background: transparent;
+}
+
+.crossrefChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.crossrefChip strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.crossrefChip:hover {
+  background: rgba(88, 166, 255, 0.12);
+  color: var(--accent);
+}
+
+.crossrefChip:hover strong {
+  color: var(--accent);
+}
+
+.crossrefShared {
+  color: rgba(210, 168, 255, 0.85);
+}
+
+.crossrefShared strong {
+  color: #d2a8ff;
+}
+
+.crossrefShared:hover {
+  background: rgba(210, 168, 255, 0.12);
+  color: #d2a8ff;
+}
+
+.crossrefArrow {
+  opacity: 0.7;
+}
+
+.stepCardBody {
+  padding: 2px 14px 12px 14px;
+  border-top: none;
+}
+
+.signalRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 20px;
+}
+
+.signalPill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: none;
+}
+
+.signalWarn {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.signalContract {
+  background: rgba(88, 166, 255, 0.14);
+  color: var(--accent);
+}
+
+.signalImpact {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.signalBtn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.signalBtn:hover {
+  background: rgba(248, 81, 73, 0.28);
+  color: #ffa198;
+}
+
+.structuralList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.unmappedCard {
+  scroll-margin-top: 96px;
+}

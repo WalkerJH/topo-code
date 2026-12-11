@@ -196,17 +196,17 @@ fn symbol_similarity(b: &ExtractedSymbol, a: &ExtractedSymbol) -> f32 {
     token_dice(&b.body_tokens, &a.body_tokens)
 }
 
-fn token_dice(a: &[String], b: &[String]) -> f32 {
+fn token_dice(a: &[u64], b: &[u64]) -> f32 {
     if a.len() < 4 || b.len() < 4 {
         return 0.0;
     }
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for t in a {
-        *counts.entry(t.as_str()).or_default() += 1;
+    let mut counts: HashMap<u64, usize> = HashMap::with_capacity(a.len());
+    for &t in a {
+        *counts.entry(t).or_default() += 1;
     }
     let mut overlap = 0usize;
-    for t in b {
-        if let Some(c) = counts.get_mut(t.as_str()) {
+    for &t in b {
+        if let Some(c) = counts.get_mut(&t) {
             if *c > 0 {
                 *c -= 1;
                 overlap += 1;

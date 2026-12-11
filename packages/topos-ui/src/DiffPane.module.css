@@ -1,0 +1,238 @@
+.nodeHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.nodeTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nodeTitleRow h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.headerActions {
+  display: flex;
+  gap: 8px;
+}
+
+.structuralList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hunkCard {
+  border: none;
+  border-left: 2px solid var(--border);
+  border-radius: 0;
+  padding: 4px 0 4px 12px;
+  background: transparent;
+}
+
+.hunkWrapper {
+  border-left-color: rgba(88, 166, 255, 0.55);
+}
+
+.hunkInserted {
+  border-left-color: rgba(63, 185, 80, 0.55);
+}
+
+.hunkDeleted {
+  border-left-color: rgba(248, 81, 73, 0.55);
+}
+
+.hunkLiteral {
+  border-left-color: rgba(210, 153, 34, 0.55);
+}
+
+.hunkUnchanged {
+  border-left-color: var(--border-subtle);
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+}
+
+.hunkUnchangedPill {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hunkLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.hunkBadge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.hunkBadgeWrapper {
+  background: rgba(88, 166, 255, 0.16);
+  color: var(--accent);
+}
+
+.hunkBadgeInserted {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.hunkBadgeDeleted {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.hunkBadgeLiteral {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.hunkMeta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.hunkMeta code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.unifiedDiff {
+  margin: 0;
+  border-radius: 6px;
+  background: var(--bg-code);
+  border: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+.unifiedDiffPlain {
+  padding: 10px 12px;
+  color: var(--muted);
+}
+
+.unifiedDiffTable {
+  width: 100%;
+  border-collapse: collapse;
+  padding: 6px 0;
+}
+
+.diffLn {
+  width: 1px;
+  min-width: 3ch;
+  padding: 0 8px 0 10px;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.55;
+  white-space: nowrap;
+  user-select: none;
+  vertical-align: top;
+}
+
+.diffLn + .diffLn {
+  padding-left: 2px;
+}
+
+.diffSign {
+  width: 1px;
+  padding: 0 6px 0 4px;
+  white-space: pre;
+  user-select: none;
+  vertical-align: top;
+  opacity: 0.75;
+}
+
+.diffCode {
+  padding: 0 12px 0 2px;
+  white-space: pre;
+  vertical-align: top;
+}
+
+.diffCtx {
+  /* context line */
+}
+
+.diffAdd {
+  background: var(--green-bg);
+  color: #aff5b4;
+}
+
+.diffAdd .diffLn,
+.diffAdd .diffSign {
+  color: var(--green);
+}
+
+.diffDel {
+  background: var(--red-bg);
+  color: #ffdcd7;
+}
+
+.diffDel .diffLn,
+.diffDel .diffSign {
+  color: var(--red);
+}
+
+.diffInlineAdd {
+  background: rgba(46, 160, 67, 0.42);
+  border-radius: 3px;
+}
+
+.diffInlineDel {
+  background: rgba(248, 81, 73, 0.42);
+  border-radius: 3px;
+}
+
+.diffGapCell {
+  padding: 4px 12px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+
+.diffGapDots {
+  letter-spacing: 0.15em;
+  opacity: 0.7;
+}
+
+.diffGapContext {
+  margin-left: 10px;
+  color: var(--muted);
+}
+
+.diffMetaCell {
+  padding: 2px 12px;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 11px;
+}

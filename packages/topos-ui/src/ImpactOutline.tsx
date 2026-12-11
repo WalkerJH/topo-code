@@ -1,16 +1,20 @@
 import React, { useMemo, useState } from "react";
+import styles from "./ImpactOutline.module.css";
+import shared from "./shared.module.css";
 import {
   buildFlowDocument,
   compactFileLabel,
   shortOp,
   shortPath,
-  splitFlowTitle,
   stripPrefix,
   type FlowSection,
   type FlowStep,
 } from "./flowLayout";
 import {
+  archetypeLabel,
   nodeFile,
+  type ClusterArchetype,
+  type ClusterSummaryState,
   type NodeDelta,
   type RawFileDiff,
   type SystemDelta,
@@ -30,6 +34,7 @@ interface ImpactOutlineProps {
   onModeChange: (mode: SidebarMode) => void;
   selection: Selection;
   focusedClusterId: string | null;
+  clusterSummaries?: Record<string, ClusterSummaryState>;
   onSelect: (sel: Selection) => void;
   onSelectFlow: (clusterId: string | null) => void;
 }
@@ -40,6 +45,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
   onModeChange,
   selection,
   focusedClusterId,
+  clusterSummaries,
   onSelect,
   onSelectFlow,
 }) => {
@@ -59,16 +65,16 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
   const moduleTree = useMemo(() => buildModuleTree(delta.nodes), [delta.nodes]);
 
   return (
-    <aside className="topos-sidebar">
-      <div className="sidebar-mode-bar">
+    <aside className={styles.sidebar}>
+      <div className={styles.modeBar}>
         <button
-          className={`mode-tab ${mode === "flow" ? "active" : ""}`}
+          className={`${styles.modeTab} ${mode === "flow" ? styles.modeTabActive : ""}`}
           onClick={() => onModeChange("flow")}
         >
           By Cluster
         </button>
         <button
-          className={`mode-tab ${mode === "module" ? "active" : ""}`}
+          className={`${styles.modeTab} ${mode === "module" ? styles.modeTabActive : ""}`}
           onClick={() => onModeChange("module")}
         >
           By Module
@@ -76,34 +82,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
       </div>
 
       {mode === "flow" ? (
-        <div className="sidebar-body">
+        <div className={styles.sidebarBody}>
           <button
-            className={`all-flows-btn ${focusedClusterId === null ? "active" : ""}`}
+            className={`${styles.allFlowsBtn} ${focusedClusterId === null ? styles.allFlowsBtnActive : ""}`}
             onClick={() => onSelectFlow(null)}
           >
             <span>All Clusters</span>
-            <span className="tier-count">{doc.totalChangedNodes} symbols</span>
+            <span className={styles.tierCount}>{doc.totalChangedNodes} symbols</span>
           </button>
-
-          {doc.flows.length > 0 && (
-            <TierGroup
-              title="Clusters"
-              count={doc.flows.length}
-              open={openTiers.flows}
-              onToggle={() => toggleTier("flows")}
-            >
-              {doc.flows.map((flow) => (
-                <FlowOutlineGroup
-                  key={flow.cluster.id}
-                  flow={flow}
-                  focused={focusedClusterId === flow.cluster.id}
-                  selection={selection}
-                  onSelectFlow={() => onSelectFlow(flow.cluster.id)}
-                  onSelectNode={(id) => onSelect({ type: "node", id })}
-                />
-              ))}
-            </TierGroup>
-          )}
 
           {doc.sharedNodes.length > 0 && (
             <TierGroup
@@ -112,7 +98,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               open={openTiers.shared}
               onToggle={() => toggleTier("shared")}
             >
-              <ul className="topos-node-list">
+              <ul className={styles.nodeList}>
                 {doc.sharedNodes.map((step) => (
                   <NodeRow
                     key={step.node.id}
@@ -134,6 +120,27 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             </TierGroup>
           )}
 
+          {doc.flows.length > 0 && (
+            <TierGroup
+              title="Clusters"
+              count={doc.flows.length}
+              open={openTiers.flows}
+              onToggle={() => toggleTier("flows")}
+            >
+              {doc.flows.map((flow) => (
+                <FlowOutlineGroup
+                  key={flow.cluster.id}
+                  flow={flow}
+                  summaryState={clusterSummaries?.[flow.cluster.id]}
+                  focused={focusedClusterId === flow.cluster.id}
+                  selection={selection}
+                  onSelectFlow={() => onSelectFlow(flow.cluster.id)}
+                  onSelectNode={(id) => onSelect({ type: "node", id })}
+                />
+              ))}
+            </TierGroup>
+          )}
+
           {doc.standaloneGroups.length > 0 && (
             <TierGroup
               title="Standalone"
@@ -145,11 +152,11 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               onToggle={() => toggleTier("standalone")}
             >
               {doc.standaloneGroups.map((group) => (
-                <div key={group.file} className="module-file-group">
-                  <div className="module-file-label" title={group.file}>
+                <div key={group.file} className={styles.moduleFileGroup}>
+                  <div className={styles.moduleFileLabel} title={group.file}>
                     {group.shortFile}
                   </div>
-                  <ul className="topos-node-list tree-branch">
+                  <ul className={`${styles.nodeList} ${styles.treeBranch}`}>
                     {group.steps.map((step) => (
                       <NodeRow
                         key={step.node.id}
@@ -178,13 +185,18 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               open={openTiers.topology}
               onToggle={() => toggleTier("topology")}
             >
-              <ul className="topos-edge-list">
+              <ul className={styles.edgeList}>
                 {doc.importEdges.map((e, idx) => (
-                  <li key={idx} className={`topos-edge-item edge-${e.change}`}>
-                    <span className="edge-sign">
+                  <li
+                    key={idx}
+                    className={`${styles.edgeItem} ${
+                      e.change === "added" ? styles.edgeAdded : styles.edgeRemoved
+                    }`}
+                  >
+                    <span className={styles.edgeSign}>
                       {e.change === "added" ? "+" : "-"}
                     </span>
-                    <span className="edge-text" title={`${e.from} -> ${e.to}`}>
+                    <span className={styles.edgeText} title={`${e.from} -> ${e.to}`}>
                       {shortPath(stripPrefix(e.from))} → {stripPrefix(e.to)}
                     </span>
                   </li>
@@ -200,7 +212,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               open={openTiers.mechanical}
               onToggle={() => toggleTier("mechanical")}
             >
-              <ul className="topos-node-list">
+              <ul className={styles.nodeList}>
                 {doc.mechanicalNodes.map((node) => (
                   <NodeRow
                     key={node.id}
@@ -233,7 +245,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           )}
         </div>
       ) : (
-        <div className="sidebar-body">
+        <div className={styles.sidebarBody}>
           {moduleTree.map((pkg) => (
             <PackageGroup
               key={pkg.name}
@@ -270,23 +282,35 @@ const TierGroup: React.FC<{
   onToggle: () => void;
   children: React.ReactNode;
 }> = ({ title, count, open, onToggle, children }) => (
-  <section className="tier-group">
-    <button className="tier-header" onClick={onToggle}>
-      <span className="tier-chevron">{open ? "▾" : "▸"}</span>
-      <span className="tier-title">{title}</span>
-      <span className="tier-count">{count}</span>
+  <section className={styles.tierGroup}>
+    <button className={styles.tierHeader} onClick={onToggle}>
+      <span className={shared.tierChevron}>{open ? "▾" : "▸"}</span>
+      <span className={styles.tierTitle}>{title}</span>
+      <span className={styles.tierCount}>{count}</span>
     </button>
-    {open && <div className="tier-content">{children}</div>}
+    {open && <div className={styles.tierContent}>{children}</div>}
   </section>
 );
 
+const outlineArchetypeClass: Record<ClusterArchetype, string> = {
+  api_change: styles.archetypeApi,
+  new_feature: styles.archetypeFeature,
+  removal: styles.archetypeRemoval,
+  refactor: styles.archetypeRefactor,
+  wiring: styles.archetypeWiring,
+  tests: styles.archetypeTests,
+  logic_update: styles.archetypeLogic,
+  mechanical: styles.archetypeMechanical,
+};
+
 const FlowOutlineGroup: React.FC<{
   flow: FlowSection;
+  summaryState?: ClusterSummaryState;
   focused: boolean;
   selection: Selection;
   onSelectFlow: () => void;
   onSelectNode: (id: string) => void;
-}> = ({ flow, focused, selection, onSelectFlow, onSelectNode }) => {
+}> = ({ flow, summaryState, focused, selection, onSelectFlow, onSelectNode }) => {
   const [open, setOpen] = useState(true);
 
   const renderStepRow = (step: FlowStep) => (
@@ -302,39 +326,49 @@ const FlowOutlineGroup: React.FC<{
     />
   );
 
-  const { primary, secondary } = splitFlowTitle(flow.cluster.title);
+  const scopeText = flow.cluster.scope || flow.cluster.title;
+  const archetypeText = archetypeLabel(flow.cluster.archetype);
+  const summaryText = summaryState?.text ?? flow.cluster.summary;
+  const archetypeClass =
+    outlineArchetypeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
+  const tooltip = summaryText
+    ? `${flow.cluster.title}\n${summaryText} — click to focus this cluster`
+    : `${flow.cluster.title} — click to focus this cluster`;
 
   return (
-    <div className={`cluster-group ${focused ? "cluster-focused" : ""}`}>
-      <div className="cluster-header-row">
+    <div className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}>
+      <div className={styles.clusterHeaderRow}>
         <button
-          className="cluster-chevron-btn"
+          className={styles.clusterChevronBtn}
           onClick={() => setOpen((v) => !v)}
           aria-label={open ? "Collapse cluster" : "Expand cluster"}
         >
-          <span className="tier-chevron">{open ? "▾" : "▸"}</span>
+          <span className={shared.tierChevron}>{open ? "▾" : "▸"}</span>
         </button>
         <button
-          className="cluster-header"
+          className={styles.clusterHeader}
           onClick={onSelectFlow}
-          title={`${flow.cluster.title} — click to focus this cluster`}
+          title={tooltip}
         >
-          <span className="cluster-title-stack">
-            <span className="cluster-title-text">{primary}</span>
-            {secondary && (
-              <span className="cluster-title-sub">{secondary}</span>
+          <span className={styles.clusterTitleStack}>
+            <span className={`${styles.clusterArchetypeTag} ${archetypeClass}`}>
+              {archetypeText}
+            </span>
+            <span className={styles.clusterTitleText}>{scopeText}</span>
+            {summaryText && (
+              <span className={styles.clusterTitleSub}>{summaryText}</span>
             )}
           </span>
           {flow.signals.length > 0 && (
             <span
-              className="cluster-signal-dot"
+              className={styles.clusterSignalDot}
               title={flow.signals.map((s) => s.label).join(" · ")}
             />
           )}
         </button>
       </div>
       {open && (
-        <ul className="topos-node-list tree-branch">
+        <ul className={`${styles.nodeList} ${styles.treeBranch}`}>
           {flow.sharedFoundations.map(renderStepRow)}
           {flow.steps.map(renderStepRow)}
         </ul>
@@ -357,20 +391,20 @@ const PackageGroup: React.FC<{
   const total = pkg.files.reduce((s, f) => s + f.nodes.length, 0);
 
   return (
-    <section className="tier-group">
-      <button className="tier-header" onClick={() => setOpen((v) => !v)}>
-        <span className="tier-chevron">{open ? "▾" : "▸"}</span>
-        <span className="tier-title">{pkg.name}</span>
-        <span className="tier-count">{total}</span>
+    <section className={styles.tierGroup}>
+      <button className={styles.tierHeader} onClick={() => setOpen((v) => !v)}>
+        <span className={shared.tierChevron}>{open ? "▾" : "▸"}</span>
+        <span className={styles.tierTitle}>{pkg.name}</span>
+        <span className={styles.tierCount}>{total}</span>
       </button>
       {open && (
-        <div className="tier-content">
+        <div className={styles.tierContent}>
           {pkg.files.map((f) => (
-            <div key={f.file} className="module-file-group">
+            <div key={f.file} className={styles.moduleFileGroup}>
               <button
-                className={`module-file-label module-file-label-btn ${
+                className={`${styles.moduleFileLabel} ${styles.moduleFileLabelBtn} ${
                   selection?.type === "file" && selection.file === f.file
-                    ? "active"
+                    ? styles.moduleFileLabelBtnActive
                     : ""
                 }`}
                 title={f.file}
@@ -378,7 +412,7 @@ const PackageGroup: React.FC<{
               >
                 {f.shortFile}
               </button>
-              <ul className="topos-node-list tree-branch">
+              <ul className={`${styles.nodeList} ${styles.treeBranch}`}>
                 {f.nodes.map((node) => (
                   <NodeRow
                     key={node.id}
@@ -412,26 +446,26 @@ const NodeRow: React.FC<{
   return (
     <li style={{ paddingLeft: `${depth * 12}px` }}>
       <button
-        className={`topos-node-btn ${active ? "active" : ""}`}
+        className={`${styles.nodeBtn} ${active ? styles.nodeBtnActive : ""}`}
         onClick={onSelect}
         title={`${node.qualified_name} (${file})`}
       >
-        <div className="node-row-content">
-          <div className="node-row-main">
-            {depth > 0 && <span className="tree-connector">↳</span>}
-            <span className="node-name">{node.qualified_name}</span>
+        <div className={styles.nodeRowContent}>
+          <div className={styles.nodeRowMain}>
+            {depth > 0 && <span className={styles.treeConnector}>↳</span>}
+            <span className={styles.nodeName}>{node.qualified_name}</span>
             {relation && (
               <span
-                className={`node-rel-tag ${relation === "shared" ? "rel-shared" : ""}`}
+                className={`${styles.nodeRelTag} ${relation === "shared" ? styles.relShared : ""}`}
               >
                 {relation}
               </span>
             )}
-            {hasWarning && <span className="node-warn-dot" title="Change signal" />}
-            <span className="node-op-tag">{shortOp(node.ops[0])}</span>
+            {hasWarning && <span className={styles.nodeWarnDot} title="Change signal" />}
+            <span className={styles.nodeOpTag}>{shortOp(node.ops[0])}</span>
           </div>
           {showFile && file && (
-            <div className="node-row-file">{compactFileLabel(file)}</div>
+            <div className={styles.nodeRowFile}>{compactFileLabel(file)}</div>
           )}
         </div>
       </button>
@@ -444,18 +478,18 @@ const UnmappedList: React.FC<{
   selection: Selection;
   onSelect: (sel: Selection) => void;
 }> = ({ hunks, selection, onSelect }) => (
-  <ul className="topos-node-list">
+  <ul className={styles.nodeList}>
     {hunks.map((raw) => {
       const active =
         selection?.type === "unmapped" && selection.file === raw.file;
       return (
         <li key={`${raw.file}:${raw.reason}`}>
           <button
-            className={`topos-node-btn ${active ? "active" : ""}`}
+            className={`${styles.nodeBtn} ${active ? styles.nodeBtnActive : ""}`}
             onClick={() => onSelect({ type: "unmapped", file: raw.file })}
           >
-            <span className="node-name">{raw.file}</span>
-            <span className="node-op-tag">
+            <span className={styles.nodeName}>{raw.file}</span>
+            <span className={styles.nodeOpTag}>
               +{raw.added_lines}/-{raw.removed_lines}
             </span>
           </button>

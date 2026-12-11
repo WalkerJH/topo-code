@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 use streaming_iterator::StreamingIterator;
 use topos_protocol::{NodeKind, SourceSpan, Visibility};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
@@ -52,6 +53,49 @@ impl LanguageId {
             Self::Rust => (RUST_SYMBOLS_SCM, RUST_IMPORTS_SCM, RUST_CALLS_SCM),
         }
     }
+
+    fn compiled_queries(self) -> &'static CompiledQueries {
+        static TS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static TSX_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static RUST_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+
+        let cell = match self {
+            Self::TypeScript => &TS_QUERIES,
+            Self::Tsx => &TSX_QUERIES,
+            Self::Rust => &RUST_QUERIES,
+        };
+        cell.get_or_init(|| {
+            let ts_lang = self.ts_language();
+            let (symbols_scm, imports_scm, calls_scm) = self.queries();
+            CompiledQueries {
+                symbols: Query::new(&ts_lang, symbols_scm).expect("valid symbols.scm query"),
+                imports: Query::new(&ts_lang, imports_scm).expect("valid imports.scm query"),
+                calls: Query::new(&ts_lang, calls_scm).expect("valid calls.scm query"),
+            }
+        })
+    }
+}
+
+struct CompiledQueries {
+    symbols: Query,
+    imports: Query,
+    calls: Query,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParseOptions {
+    /// Compute normalized AST hashes and body token vectors used for entity matching
+    /// and structural diffing. Can be disabled when indexing unchanged files for
+    /// graph/codebase exploration.
+    pub compute_diff_fingerprints: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            compute_diff_fingerprints: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +112,7 @@ pub struct ExtractedSymbol {
     pub body_span: Option<SourceSpan>,
     pub normalized_ast_hash: u64,
     pub body_ast_hash: Option<u64>,
-    pub body_tokens: Vec<String>,
+    pub body_tokens: Vec<u64>,
 }
 
 impl ExtractedSymbol {
@@ -110,6 +154,15 @@ pub struct ParsedFile {
 }
 
 pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFile> {
+    parse_file_with_options(path, lang, source, ParseOptions::default())
+}
+
+pub fn parse_file_with_options(
+    path: &str,
+    lang: LanguageId,
+    source: &str,
+    options: ParseOptions,
+) -> Result<ParsedFile> {
     let ts_lang = lang.ts_language();
     let mut parser = Parser::new();
     parser
@@ -121,12 +174,19 @@ pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFi
         .ok_or_else(|| anyhow!("tree-sitter failed to parse {path}"))?;
 
     let root = tree.root_node();
-    let (symbols_scm, imports_scm, calls_scm) = lang.queries();
+    let queries = lang.compiled_queries();
 
-    let symbols = extract_symbols(path, lang, source, &ts_lang, root, symbols_scm)?;
+    let symbols = extract_symbols(
+        path,
+        lang,
+        source,
+        root,
+        &queries.symbols,
+        options.compute_diff_fingerprints,
+    );
     let has_errors = has_fatal_parse_errors(lang, root, &symbols);
-    let imports = extract_imports(path, lang, source, &ts_lang, root, imports_scm)?;
-    let calls = extract_calls(lang, source, &ts_lang, root, calls_scm, &symbols)?;
+    let imports = extract_imports(path, lang, source, root, &queries.imports);
+    let calls = extract_calls(lang, source, root, &queries.calls, &symbols);
     let type_refs = extract_type_refs(source, root, &symbols);
 
     Ok(ParsedFile {
@@ -175,13 +235,12 @@ fn extract_symbols(
     path: &str,
     lang: LanguageId,
     source: &str,
-    ts_lang: &Language,
     root: Node,
-    scm: &str,
-) -> Result<Vec<ExtractedSymbol>> {
-    let query = Query::new(ts_lang, scm)?;
+    query: &Query,
+    compute_diff_fingerprints: bool,
+) -> Vec<ExtractedSymbol> {
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, root, source.as_bytes());
+    let mut matches = cursor.matches(query, root, source.as_bytes());
 
     let mut symbols = Vec::new();
     let mut seen_ranges = std::collections::HashSet::new();
@@ -273,9 +332,15 @@ fn extract_symbols(
             _ => normalize_ws(node_text(node, source)),
         };
 
-        let normalized_ast_hash = hash_normalized_ast(node, source);
-        let body_ast_hash = body_node.map(|b| hash_normalized_ast(b, source));
-        let body_tokens = collect_ast_tokens(body_node.unwrap_or(node), source);
+        let (normalized_ast_hash, body_ast_hash, body_tokens) = if compute_diff_fingerprints {
+            (
+                hash_normalized_ast(node, source),
+                body_node.map(|b| hash_normalized_ast(b, source)),
+                collect_ast_tokens(body_node.unwrap_or(node), source),
+            )
+        } else {
+            (0, None, Vec::new())
+        };
 
         symbols.push(ExtractedSymbol {
             file: path.to_string(),
@@ -295,20 +360,18 @@ fn extract_symbols(
     }
 
     symbols.sort_by_key(|s| (s.span.start_byte, std::cmp::Reverse(s.span.end_byte)));
-    Ok(symbols)
+    symbols
 }
 
 fn extract_imports(
     path: &str,
     lang: LanguageId,
     source: &str,
-    ts_lang: &Language,
     root: Node,
-    scm: &str,
-) -> Result<Vec<ExtractedImport>> {
-    let query = Query::new(ts_lang, scm)?;
+    query: &Query,
+) -> Vec<ExtractedImport> {
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, root, source.as_bytes());
+    let mut matches = cursor.matches(query, root, source.as_bytes());
 
     let mut imports = Vec::new();
     while let Some(m) = matches.next() {
@@ -346,20 +409,18 @@ fn extract_imports(
             }
         }
     }
-    Ok(imports)
+    imports
 }
 
 fn extract_calls(
     lang: LanguageId,
     source: &str,
-    ts_lang: &Language,
     root: Node,
-    scm: &str,
+    query: &Query,
     symbols: &[ExtractedSymbol],
-) -> Result<Vec<ExtractedCall>> {
-    let query = Query::new(ts_lang, scm)?;
+) -> Vec<ExtractedCall> {
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, root, source.as_bytes());
+    let mut matches = cursor.matches(query, root, source.as_bytes());
 
     let mut calls = Vec::new();
     while let Some(m) = matches.next() {
@@ -389,7 +450,7 @@ fn extract_calls(
         collect_tsx_jsx_calls(root, source, symbols, &mut calls);
     }
 
-    Ok(calls)
+    calls
 }
 
 fn extract_type_refs(
@@ -635,20 +696,21 @@ fn hash_node_rec(node: Node, source: &str, hasher: &mut DefaultHasher) {
         return;
     }
     let mut cursor = node.walk();
-    let children: Vec<Node> = node
-        .children(&mut cursor)
-        .filter(|c| !is_comment_kind(c.kind()))
-        .collect();
-    for (i, child) in children.iter().enumerate() {
-        // Ignore trailing commas before closing delimiters (purely cosmetic formatting)
-        if child.kind() == "," {
-            if let Some(next) = children.get(i + 1) {
-                if matches!(next.kind(), ")" | "]" | "}" | ">") {
-                    continue;
-                }
+    let mut prev: Option<Node> = None;
+    for child in node.children(&mut cursor) {
+        if is_comment_kind(child.kind()) {
+            continue;
+        }
+        if let Some(p) = prev {
+            // Ignore trailing commas before closing delimiters (purely cosmetic formatting)
+            if !(p.kind() == "," && matches!(child.kind(), ")" | "]" | "}" | ">")) {
+                hash_node_rec(p, source, hasher);
             }
         }
-        hash_node_rec(*child, source, hasher);
+        prev = Some(child);
+    }
+    if let Some(p) = prev {
+        hash_node_rec(p, source, hasher);
     }
 }
 
@@ -656,20 +718,23 @@ fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn collect_ast_tokens(node: Node, source: &str) -> Vec<String> {
+fn collect_ast_tokens(node: Node, source: &str) -> Vec<u64> {
     let mut tokens = Vec::new();
     collect_tokens_rec(node, source, &mut tokens);
     tokens
 }
 
-fn collect_tokens_rec(node: Node, source: &str, out: &mut Vec<String>) {
+fn collect_tokens_rec(node: Node, source: &str, out: &mut Vec<u64>) {
     if is_comment_kind(node.kind()) {
         return;
     }
     if node.child_count() == 0 {
         let txt = node_text(node, source).trim();
         if !txt.is_empty() && !matches!(txt, "{" | "}" | "(" | ")" | ";" | ",") {
-            out.push(format!("{}:{}", node.kind(), txt));
+            let mut hasher = DefaultHasher::new();
+            node.kind().hash(&mut hasher);
+            txt.hash(&mut hasher);
+            out.push(hasher.finish());
         }
         return;
     }

@@ -516,5 +516,9 @@ export const App = () => {
     assert!(delta.unmapped_hunks.is_empty(), "unmapped: {:?}", delta.unmapped_hunks);
     // `@acme/ui` import must link App -> Panel into one cluster
     assert_eq!(delta.clusters.len(), 1);
-    assert_eq!(delta.clusters[0].title, "Update app panel");
+    assert_eq!(delta.clusters[0].scope, "web/App.tsx, acme-ui/Panel.tsx");
+    assert_eq!(
+        delta.clusters[0].title,
+        "API Change · web/App.tsx, acme-ui/Panel.tsx"
+    );
 }

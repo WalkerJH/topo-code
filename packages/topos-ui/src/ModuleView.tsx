@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import styles from "./Narrative.module.css";
+import shared from "./shared.module.css";
 import {
   ChapterSection,
   FileStepBlock,
@@ -88,7 +90,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
 
   if (isEmpty) {
     return (
-      <main className="topos-main topos-empty">
+      <main className={`${shared.main} ${shared.empty}`}>
         <p>
           No changes detected between {delta.base_ref} and {delta.head_ref}.
         </p>
@@ -97,12 +99,12 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   }
 
   return (
-    <main className="topos-main narrative-main" ref={containerRef}>
-      <div className="narrative-toolbar">
-        <div className="narrative-toolbar-left">
-          <span className="narrative-scope-title">
+    <main className={`${shared.main} ${styles.narrativeMain}`} ref={containerRef}>
+      <div className={styles.toolbar}>
+        <div className={styles.toolbarLeft}>
+          <span className={styles.scopeTitle}>
             <strong>By Module</strong>
-            <span className="narrative-stats">
+            <span className={styles.stats}>
               {modDoc.packages.length}{" "}
               {modDoc.packages.length === 1 ? "package" : "packages"} ·{" "}
               {modDoc.totalChangedNodes} symbols · {modDoc.totalFiles} files
@@ -110,14 +112,14 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
           </span>
         </div>
 
-        <div className="narrative-toolbar-right">
+        <div className={styles.toolbarRight}>
           <div
-            className="segmented-control"
+            className={styles.segmentedControl}
             role="group"
             aria-label="Reading density"
           >
             <button
-              className={`seg-btn ${density === "skim" ? "active" : ""}`}
+              className={`${styles.segBtn} ${density === "skim" ? styles.segBtnActive : ""}`}
               onClick={() => {
                 setDensity("skim");
                 setExpandedNodes({});
@@ -127,7 +129,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
               Skim
             </button>
             <button
-              className={`seg-btn ${density === "code" ? "active" : ""}`}
+              className={`${styles.segBtn} ${density === "code" ? styles.segBtnActive : ""}`}
               onClick={() => {
                 setDensity("code");
                 setExpandedNodes({});
@@ -139,7 +141,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
           </div>
 
           <button
-            className={`btn btn-sm ${forceRaw ? "btn-active" : "btn-secondary"}`}
+            className={`${shared.btn} ${shared.btnSm} ${forceRaw ? shared.btnActive : shared.btnSecondary}`}
             onClick={() => setForceRaw((v) => !v)}
             title="Toggle structural vs. raw unified diff"
           >
@@ -148,12 +150,12 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
         </div>
       </div>
 
-      <div className="narrative-stream">
+      <div className={styles.stream}>
         {modDoc.packages.map((pkg) => (
           <ChapterSection
             key={pkg.name}
             tone="primary"
-            title={<span className="flow-title-primary">{pkg.name}</span>}
+            title={<span className={styles.flowTitlePrimary}>{pkg.name}</span>}
             meta={`${pkg.files.length} ${pkg.files.length === 1 ? "file" : "files"} · ${pkg.files.reduce((sum, f) => sum + f.steps.length, 0)} symbols`}
           >
             {pkg.files.map((fileGroup) => (
