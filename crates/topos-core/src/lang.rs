@@ -118,7 +118,7 @@ pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFi
 
     let symbols = extract_symbols(path, lang, source, &ts_lang, root, symbols_scm)?;
     let imports = extract_imports(path, lang, source, &ts_lang, root, imports_scm)?;
-    let calls = extract_calls(source, &ts_lang, root, calls_scm, &symbols)?;
+    let calls = extract_calls(lang, source, &ts_lang, root, calls_scm, &symbols)?;
 
     Ok(ParsedFile {
         path: path.to_string(),
@@ -301,6 +301,7 @@ fn extract_imports(
 }
 
 fn extract_calls(
+    lang: LanguageId,
     source: &str,
     ts_lang: &Language,
     root: Node,
@@ -327,7 +328,47 @@ fn extract_calls(
             }
         }
     }
+
+    // In Rust, calls inside macro invocations (e.g. `print!("{}", foo(x))`) live inside
+    // unexpanded `token_tree` nodes rather than `call_expression` nodes.
+    if lang == LanguageId::Rust {
+        collect_rust_macro_calls(root, source, symbols, &mut calls);
+    }
+
     Ok(calls)
+}
+
+fn collect_rust_macro_calls(
+    node: Node,
+    source: &str,
+    symbols: &[ExtractedSymbol],
+    out: &mut Vec<ExtractedCall>,
+) {
+    if node.kind() == "token_tree" {
+        let mut cursor = node.walk();
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        for pair in children.windows(2) {
+            let (curr, next) = (pair[0], pair[1]);
+            if curr.kind() == "identifier"
+                && next.kind() == "token_tree"
+                && node_text(next, source).starts_with('(')
+            {
+                let callee = node_text(curr, source).to_string();
+                let byte_offset = curr.start_byte();
+                let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
+                out.push(ExtractedCall {
+                    callee,
+                    byte_offset,
+                    enclosing_symbol,
+                });
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_rust_macro_calls(child, source, symbols, out);
+    }
 }
 
 fn find_enclosing_symbol(symbols: &[ExtractedSymbol], byte_offset: usize) -> Option<String> {

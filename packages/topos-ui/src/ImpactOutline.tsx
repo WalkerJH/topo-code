@@ -168,6 +168,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                         key={node.id}
                         node={node}
                         depth={0}
+                        showFile
                         active={
                           selection?.type === "node" && selection.id === node.id
                         }
@@ -266,6 +267,7 @@ const ClusterTreeGroup: React.FC<{
         <NodeRow
           node={item.node}
           depth={0}
+          showFile
           callerCount={cluster.stats.impacted_unchanged_callers}
           active={selection?.type === "node" && selection.id === item.node.id}
           onSelect={() => onSelect({ type: "node", id: item.node.id })}
@@ -295,6 +297,7 @@ const ClusterTreeGroup: React.FC<{
               node={item.node}
               depth={item.depth}
               relation={item.relation}
+              showFile
               active={
                 selection?.type === "node" && selection.id === item.node.id
               }
@@ -359,27 +362,38 @@ const NodeRow: React.FC<{
   node: NodeDelta;
   depth: number;
   relation?: string;
+  showFile?: boolean;
   callerCount?: number;
   active: boolean;
   onSelect: () => void;
-}> = ({ node, depth, relation, callerCount, active, onSelect }) => (
-  <li style={{ paddingLeft: `${depth * 14}px` }}>
-    <button
-      className={`topos-node-btn ${active ? "active" : ""}`}
-      onClick={onSelect}
-      title={`${node.qualified_name} (${node.after_span?.file ?? node.before_span?.file ?? ""})`}
-    >
-      {depth > 0 && <span className="tree-connector">↳</span>}
-      <span className="node-name">{node.qualified_name}</span>
-      {relation && <span className="node-rel-tag">{relation}</span>}
-      {callerCount && callerCount > 0 ? (
-        <span className="badge badge-impact">{callerCount}</span>
-      ) : (
-        <span className="node-op-tag">{shortOp(node.ops[0])}</span>
-      )}
-    </button>
-  </li>
-);
+}> = ({ node, depth, relation, showFile, callerCount, active, onSelect }) => {
+  const file = node.after_span?.file ?? node.before_span?.file ?? "";
+  return (
+    <li style={{ paddingLeft: `${depth * 14}px` }}>
+      <button
+        className={`topos-node-btn ${active ? "active" : ""}`}
+        onClick={onSelect}
+        title={`${node.qualified_name} (${file})`}
+      >
+        <div className="node-row-content">
+          <div className="node-row-main">
+            {depth > 0 && <span className="tree-connector">↳</span>}
+            <span className="node-name">{node.qualified_name}</span>
+            {relation && <span className="node-rel-tag">{relation}</span>}
+            {callerCount && callerCount > 0 ? (
+              <span className="badge badge-impact">{callerCount}</span>
+            ) : (
+              <span className="node-op-tag">{shortOp(node.ops[0])}</span>
+            )}
+          </div>
+          {showFile && file && (
+            <div className="node-row-file">{compactFileLabel(file)}</div>
+          )}
+        </div>
+      </button>
+    </li>
+  );
+};
 
 const UnmappedList: React.FC<{
   hunks: RawFileDiff[];
@@ -520,6 +534,19 @@ function stripPrefix(id: string): string {
 function shortPath(p: string): string {
   const parts = p.split("/");
   return parts.length > 2 ? parts.slice(-2).join("/") : p;
+}
+
+function compactFileLabel(file: string): string {
+  const parts = file.split("/");
+  // Turn `crates/topos-cli/src/main.rs` -> `topos-cli/main.rs`
+  if (
+    parts.length >= 4 &&
+    (parts[0] === "crates" || parts[0] === "packages" || parts[0] === "apps") &&
+    parts[2] === "src"
+  ) {
+    return `${parts[1]}/${parts.slice(3).join("/")}`;
+  }
+  return parts.length > 2 ? parts.slice(-2).join("/") : file;
 }
 
 function shortOp(op?: string): string {
