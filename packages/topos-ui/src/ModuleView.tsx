@@ -4,6 +4,7 @@ import shared from "./shared.module.css";
 import {
   ChapterSection,
   FileStepBlock,
+  LineDeltaBadge,
   UnmappedCard,
   type ScrollTarget,
   type ViewDensity,
@@ -12,6 +13,7 @@ import {
   buildModuleNarrative,
   fileAnchorId,
   nodeAnchorId,
+  sumLineDeltas,
   unmappedAnchorId,
 } from "./flowLayout";
 import type { LoadContextFn } from "./DiffPane";
@@ -33,7 +35,6 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   onLoadContext,
 }) => {
   const [density, setDensity] = useState<ViewDensity>("code");
-  const [forceRaw, setForceRaw] = useState(false);
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const containerRef = useRef<HTMLElement | null>(null);
@@ -110,7 +111,19 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
             <span className={styles.stats}>
               {modDoc.packages.length}{" "}
               {modDoc.packages.length === 1 ? "package" : "packages"} ·{" "}
-              {modDoc.totalChangedNodes} symbols · {modDoc.totalFiles} files
+              {modDoc.totalFiles} files · {modDoc.totalChangedNodes} symbols
+              {(modDoc.totalLineDelta.added > 0 ||
+                modDoc.totalLineDelta.removed > 0) && (
+                <>
+                  {" · "}
+                  <span className={styles.deltaAdd}>
+                    +{modDoc.totalLineDelta.added}
+                  </span>{" "}
+                  <span className={styles.deltaDel}>
+                    -{modDoc.totalLineDelta.removed}
+                  </span>
+                </>
+              )}
             </span>
           </span>
         </div>
@@ -142,14 +155,6 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
               Code
             </button>
           </div>
-
-          <button
-            className={`${shared.btn} ${shared.btnSm} ${forceRaw ? shared.btnActive : shared.btnSecondary}`}
-            onClick={() => setForceRaw((v) => !v)}
-            title="Toggle structural vs. raw unified diff"
-          >
-            {forceRaw ? "Auto View" : "Raw Diff"}
-          </button>
         </div>
       </div>
 
@@ -160,6 +165,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
             tone="primary"
             title={<span className={styles.flowTitlePrimary}>{pkg.name}</span>}
             meta={`${pkg.files.length} ${pkg.files.length === 1 ? "file" : "files"} · ${pkg.files.reduce((sum, f) => sum + f.steps.length, 0)} symbols`}
+            lineDelta={sumLineDeltas(pkg.files.map((f) => f.lineDelta))}
           >
             {pkg.files.map((fileGroup) => (
               <FileStepBlock
@@ -172,7 +178,6 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                 signals={fileGroup.signals}
                 lineDelta={fileGroup.lineDelta}
                 density={density}
-                forceRaw={forceRaw}
                 expandedNodes={expandedNodes}
                 highlightedId={highlightedId}
                 contextCallerCountByNode={modDoc.contextCallerCountByNode}

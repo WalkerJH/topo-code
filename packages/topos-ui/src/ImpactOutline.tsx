@@ -22,6 +22,7 @@ import {
 
 export type Selection =
   | { type: "node"; id: string }
+  | { type: "flow"; id: string }
   | { type: "file"; file: string }
   | { type: "unmapped"; file: string }
   | null;
@@ -33,10 +34,8 @@ interface ImpactOutlineProps {
   mode: SidebarMode;
   onModeChange: (mode: SidebarMode) => void;
   selection: Selection;
-  focusedClusterId: string | null;
   clusterSummaries?: Record<string, ClusterSummaryState>;
   onSelect: (sel: Selection) => void;
-  onSelectFlow: (clusterId: string | null) => void;
 }
 
 export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
@@ -44,10 +43,8 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
   mode,
   onModeChange,
   selection,
-  focusedClusterId,
   clusterSummaries,
   onSelect,
-  onSelectFlow,
 }) => {
   const [openTiers, setOpenTiers] = useState<Record<string, boolean>>({
     flows: true,
@@ -83,14 +80,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
       {mode === "flow" ? (
         <div className={styles.sidebarBody}>
-          <button
-            className={`${styles.allFlowsBtn} ${focusedClusterId === null ? styles.allFlowsBtnActive : ""}`}
-            onClick={() => onSelectFlow(null)}
-          >
-            <span>All Clusters</span>
-            <span className={styles.tierCount}>{doc.totalChangedNodes} symbols</span>
-          </button>
-
           {doc.sharedNodes.length > 0 && (
             <TierGroup
               title="Shared Across Clusters"
@@ -132,9 +121,9 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                   key={flow.cluster.id}
                   flow={flow}
                   summaryState={clusterSummaries?.[flow.cluster.id]}
-                  focused={focusedClusterId === flow.cluster.id}
+                  focused={selection?.type === "flow" && selection.id === flow.cluster.id}
                   selection={selection}
-                  onSelectFlow={() => onSelectFlow(flow.cluster.id)}
+                  onSelectFlow={() => onSelect({ type: "flow", id: flow.cluster.id })}
                   onSelectNode={(id) => onSelect({ type: "node", id })}
                 />
               ))}
@@ -332,8 +321,8 @@ const FlowOutlineGroup: React.FC<{
   const archetypeClass =
     outlineArchetypeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
   const tooltip = summaryText
-    ? `${flow.cluster.title}\n${summaryText} — click to focus this cluster`
-    : `${flow.cluster.title} — click to focus this cluster`;
+    ? `${flow.cluster.title}\n${summaryText} — click to scroll to this cluster`
+    : `${flow.cluster.title} — click to scroll to this cluster`;
 
   return (
     <div className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}>

@@ -37,31 +37,6 @@
   padding: 8px 10px;
 }
 
-.allFlowsBtn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px;
-  margin-bottom: 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.allFlowsBtn:hover {
-  background: var(--bg-hover);
-}
-
-.allFlowsBtnActive {
-  background: rgba(88, 166, 255, 0.14);
-  border-color: rgba(88, 166, 255, 0.45);
-}
-
 .tierGroup {
   margin-bottom: 10px;
 }

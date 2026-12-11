@@ -1056,7 +1056,7 @@ export const UnifiedDiffBlock: React.FC<{
               ? `Show ${count} ${noun} above`
               : direction === "down"
                 ? `Show ${count} ${noun} below`
-                : `Expand ${count} hidden ${noun}`;
+                : `Show ${count} ${noun}`;
           return (
             <div key={`${subKey}-${segIdx}`} className={styles.diffExpandBar}>
               <button
@@ -1087,6 +1087,13 @@ export const UnifiedDiffBlock: React.FC<{
             ? seg.end
             : Math.min(seg.end, seg.start + CONTEXT_EXPAND_CHUNK - 1);
 
+        const chunkLabel =
+          direction === "up"
+            ? `Show ${CONTEXT_EXPAND_CHUNK} lines above`
+            : direction === "down"
+              ? `Show ${CONTEXT_EXPAND_CHUNK} lines below`
+              : `Show ${CONTEXT_EXPAND_CHUNK} lines`;
+
         return (
           <div key={`${subKey}-${segIdx}`} className={styles.diffExpandBar}>
             <button
@@ -1096,9 +1103,7 @@ export const UnifiedDiffBlock: React.FC<{
               onClick={() => loadContextRange(subKey, chunkStart, chunkEnd)}
             >
               <span className={styles.diffExpandIcon}>{icon}</span>
-              <span>
-                {isLoading ? "Loading…" : `Show ${CONTEXT_EXPAND_CHUNK} lines`}
-              </span>
+              <span>{isLoading ? "Loading…" : chunkLabel}</span>
             </button>
             <button
               type="button"

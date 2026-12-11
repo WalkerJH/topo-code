@@ -286,6 +286,11 @@
   margin-left: auto;
 }
 
+.flowLineDelta {
+  margin-left: 10px;
+  font-size: 12px;
+}
+
 .flowBody {
   padding: 16px 0 0;
   display: flex;

@@ -39,6 +39,7 @@ export interface FlowSection {
   sharedFoundations: FlowStep[];
   steps: FlowStep[];
   signals: ChangeSignal[];
+  lineDelta: { added: number; removed: number };
 }
 
 export interface StandaloneFileGroup {
@@ -81,6 +82,7 @@ export interface FlowDocument {
   contextCallerCountByNode: Map<string, number>;
   totalChangedNodes: number;
   totalFiles: number;
+  totalLineDelta: { added: number; removed: number };
 }
 
 const MAX_VISUAL_DEPTH = 3;
@@ -93,6 +95,7 @@ const moduleNarrativeCache = new WeakMap<
     contextCallerCountByNode: Map<string, number>;
     totalChangedNodes: number;
     totalFiles: number;
+    totalLineDelta: { added: number; removed: number };
   }
 >();
 const edgesByFromCache = new WeakMap<SystemDelta, Map<string, EdgeDelta[]>>();
@@ -157,6 +160,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
   contextCallerCountByNode: Map<string, number>;
   totalChangedNodes: number;
   totalFiles: number;
+  totalLineDelta: { added: number; removed: number };
 } {
   const cached = moduleNarrativeCache.get(delta);
   if (cached) return cached;
@@ -257,6 +261,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
     contextCallerCountByNode: doc.contextCallerCountByNode,
     totalChangedNodes: doc.totalChangedNodes,
     totalFiles: doc.totalFiles,
+    totalLineDelta: doc.totalLineDelta,
   };
   moduleNarrativeCache.set(delta, result);
   return result;
@@ -467,6 +472,13 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     contextCallerCountByNode,
     totalChangedNodes: changedNodes.length,
     totalFiles: allFiles.size,
+    totalLineDelta: sumLineDeltas([
+      ...changedNodes.map((n) => computeLineDelta(n)),
+      ...delta.unmapped_hunks.map((u) => ({
+        added: u.added_lines,
+        removed: u.removed_lines,
+      })),
+    ]),
   };
   flowDocumentCache.set(delta, result);
   return result;
@@ -669,6 +681,7 @@ function buildFlowSection(
     addedImports,
     cluster.stats.impacted_unchanged_callers,
   );
+  const lineDelta = sumLineDeltas(allSteps.map((s) => s.lineDelta));
 
   return {
     cluster,
@@ -677,6 +690,7 @@ function buildFlowSection(
     sharedFoundations,
     steps,
     signals,
+    lineDelta,
   };
 }
 
@@ -731,10 +745,19 @@ function findExternalRefs(
   return refs;
 }
 
-export function computeLineDelta(node: NodeDelta): {
-  added: number;
-  removed: number;
-} {
+export type LineDelta = { added: number; removed: number };
+
+export function sumLineDeltas(deltas: LineDelta[]): LineDelta {
+  let added = 0;
+  let removed = 0;
+  for (const d of deltas) {
+    added += d.added;
+    removed += d.removed;
+  }
+  return { added, removed };
+}
+
+export function computeLineDelta(node: NodeDelta): LineDelta {
   if (!node.text_diff) {
     const beforeLines = node.before_span
       ? node.before_span.end_line - node.before_span.start_line + 1

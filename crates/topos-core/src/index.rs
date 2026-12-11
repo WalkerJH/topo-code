@@ -1,7 +1,8 @@
 use crate::lang::{
     ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId, ParseOptions,
-    file_matches_imports, parse_file_with_options,
+    parse_file_with_options,
 };
+use crate::workspace::discover_package_roots;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -15,6 +16,7 @@ use topos_protocol::{
 #[derive(Debug, Clone)]
 pub struct IndexedFile {
     pub path: String,
+    pub lang: LanguageId,
     pub symbols: Vec<ExtractedSymbol>,
     pub imports: Vec<ExtractedImport>,
     pub calls: Vec<ExtractedCall>,
@@ -25,6 +27,7 @@ pub struct IndexedFile {
 #[derive(Debug, Default)]
 pub struct RepoIndex {
     pub files: Vec<IndexedFile>,
+    pub package_roots: Vec<String>,
 }
 
 impl RepoIndex {
@@ -78,6 +81,7 @@ impl RepoIndex {
                 }
                 Some(IndexedFile {
                     path: rel_path.clone(),
+                    lang: *lang,
                     symbols: pf.symbols,
                     imports: pf.imports,
                     calls: pf.calls,
@@ -86,7 +90,13 @@ impl RepoIndex {
             })
             .collect();
 
-        Ok(Self { files })
+        let package_roots =
+            discover_package_roots(repo, files.iter().map(|f| f.path.as_str()));
+
+        Ok(Self {
+            files,
+            package_roots,
+        })
     }
 
     /// Enriches a `SystemDelta` with unchanged `Context` callers and `UnchangedImpacted` edges.
@@ -133,8 +143,13 @@ impl RepoIndex {
                         continue;
                     }
                     let same_file = target_file == &file.path;
-                    let imported =
-                        !same_file && file_matches_imports(target_file, &call.callee, &import_strings);
+                    let imported = !same_file
+                        && file.lang.adapter().import_matches_file(
+                            target_file,
+                            &call.callee,
+                            &import_strings,
+                            &self.package_roots,
+                        );
                     if !same_file && !imported {
                         continue;
                     }
@@ -202,7 +217,12 @@ impl RepoIndex {
                     }
                     let same_file = target_file == &file.path;
                     let imported = !same_file
-                        && file_matches_imports(target_file, &tref.type_name, &import_strings);
+                        && file.lang.adapter().import_matches_file(
+                            target_file,
+                            &tref.type_name,
+                            &import_strings,
+                            &self.package_roots,
+                        );
                     if !same_file && !imported {
                         continue;
                     }

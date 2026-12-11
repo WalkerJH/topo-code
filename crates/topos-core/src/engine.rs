@@ -1,9 +1,8 @@
 use crate::ast_diff::{diff_symbol_nodes, slice_span, unified_diff};
 use crate::git::{ChangedFile, read_changed_files};
-use crate::lang::{
-    ExtractedSymbol, LanguageId, ParsedFile, file_matches_imports, parse_file,
-};
+use crate::lang::{ExtractedSymbol, LanguageId, ParsedFile, parse_file};
 use crate::matcher::{MatchedEntity, match_entities};
+use crate::workspace::{compact_file_label, discover_package_roots, scope_bucket};
 use anyhow::Result;
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -21,7 +20,12 @@ pub fn compute_delta(
 ) -> Result<SystemDelta> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
-    let mut delta = compute_delta_from_files(base_ref, head_label, &changed_files)?;
+    let package_roots = discover_package_roots(
+        repo,
+        changed_files.iter().map(|f| f.path.as_str()),
+    );
+    let mut delta =
+        compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)?;
 
     // Enrich with unchanged callers from the rest of the repository
     let changed_names: HashSet<String> = delta
@@ -44,6 +48,15 @@ pub fn compute_delta_from_files(
     base_ref: &str,
     head_ref: &str,
     changed_files: &[ChangedFile],
+) -> Result<SystemDelta> {
+    compute_delta_from_files_with_roots(base_ref, head_ref, changed_files, &[])
+}
+
+pub fn compute_delta_from_files_with_roots(
+    base_ref: &str,
+    head_ref: &str,
+    changed_files: &[ChangedFile],
+    package_roots: &[String],
 ) -> Result<SystemDelta> {
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
     let mut before_parsed: HashMap<String, ParsedFile> = HashMap::new();
@@ -139,6 +152,7 @@ pub fn compute_delta_from_files(
                 }
 
                 let diff_res = diff_symbol_nodes(
+                    a_pf.lang.adapter(),
                     &b_pf.tree,
                     &b_pf.source,
                     &b.span,
@@ -305,7 +319,13 @@ pub fn compute_delta_from_files(
     }
 
     // Compute edges (imports + import-scoped / intra-file calls + member_of)
-    let edges = compute_edges(&before_parsed, &after_parsed, &renamed_files, &nodes);
+    let edges = compute_edges(
+        &before_parsed,
+        &after_parsed,
+        &renamed_files,
+        &nodes,
+        package_roots,
+    );
 
     // Conservation of diff: check if any parsed file has changed lines outside all symbols & imports
     for cf in changed_files {
@@ -339,7 +359,7 @@ pub fn compute_delta_from_files(
     }
 
     // Cluster changed nodes into connected components
-    let clusters = build_clusters(&nodes, &edges);
+    let clusters = build_clusters(&nodes, &edges, package_roots);
 
     Ok(SystemDelta {
         version: PROTOCOL_VERSION.to_string(),
@@ -358,6 +378,7 @@ fn compute_edges(
     after_parsed: &HashMap<String, ParsedFile>,
     renamed_files: &HashMap<String, String>,
     changed_nodes: &[NodeDelta],
+    package_roots: &[String],
 ) -> Vec<EdgeDelta> {
     let mut edges = Vec::new();
     let mut seen_edges = HashSet::new();
@@ -431,8 +452,18 @@ fn compute_edges(
     let after_sym_by_name = index_symbols_by_name(after_parsed);
     let before_sym_by_name = index_symbols_by_name(before_parsed);
 
-    let before_call_edges = collect_scoped_call_edges(before_parsed, &before_sym_by_name, renamed_files);
-    let after_call_edges = collect_scoped_call_edges(after_parsed, &after_sym_by_name, &HashMap::new());
+    let before_call_edges = collect_scoped_call_edges(
+        before_parsed,
+        &before_sym_by_name,
+        renamed_files,
+        package_roots,
+    );
+    let after_call_edges = collect_scoped_call_edges(
+        after_parsed,
+        &after_sym_by_name,
+        &HashMap::new(),
+        package_roots,
+    );
 
     let changed_ids: HashSet<&str> = changed_nodes.iter().map(|n| n.id.as_str()).collect();
 
@@ -489,10 +520,18 @@ fn compute_edges(
     let after_types_by_name = index_type_symbols_by_name(after_parsed);
     let before_types_by_name = index_type_symbols_by_name(before_parsed);
 
-    let before_type_edges =
-        collect_scoped_type_ref_edges(before_parsed, &before_types_by_name, renamed_files);
-    let after_type_edges =
-        collect_scoped_type_ref_edges(after_parsed, &after_types_by_name, &HashMap::new());
+    let before_type_edges = collect_scoped_type_ref_edges(
+        before_parsed,
+        &before_types_by_name,
+        renamed_files,
+        package_roots,
+    );
+    let after_type_edges = collect_scoped_type_ref_edges(
+        after_parsed,
+        &after_types_by_name,
+        &HashMap::new(),
+        package_roots,
+    );
 
     for (from, to) in after_type_edges.difference(&before_type_edges) {
         if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
@@ -613,6 +652,7 @@ fn collect_scoped_type_ref_edges(
     parsed: &HashMap<String, ParsedFile>,
     type_sym_by_name: &HashMap<String, Vec<(String, String)>>,
     renamed_files: &HashMap<String, String>,
+    package_roots: &[String],
 ) -> BTreeSet<(String, String)> {
     let mut edges = BTreeSet::new();
 
@@ -638,7 +678,12 @@ fn collect_scoped_type_ref_edges(
                 }
                 let same_file = target_file == file;
                 let imported = !same_file
-                    && file_matches_imports(target_file, &tref.type_name, &import_strings);
+                    && pf.lang.adapter().import_matches_file(
+                        target_file,
+                        &tref.type_name,
+                        &import_strings,
+                        package_roots,
+                    );
                 if same_file || imported {
                     let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
                         target_id.replacen(target_file, new_file, 1)
@@ -659,6 +704,7 @@ fn collect_scoped_call_edges(
     parsed: &HashMap<String, ParsedFile>,
     sym_by_name: &HashMap<String, Vec<(String, String)>>,
     renamed_files: &HashMap<String, String>,
+    package_roots: &[String],
 ) -> BTreeSet<(String, String)> {
     let mut edges = BTreeSet::new();
 
@@ -684,7 +730,13 @@ fn collect_scoped_call_edges(
                     continue;
                 }
                 let same_file = target_file == file;
-                let imported = !same_file && file_matches_imports(target_file, &call.callee, &import_strings);
+                let imported = !same_file
+                    && pf.lang.adapter().import_matches_file(
+                        target_file,
+                        &call.callee,
+                        &import_strings,
+                        package_roots,
+                    );
                 if same_file || imported {
                     let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
                         target_id.replacen(target_file, new_file, 1)
@@ -700,7 +752,11 @@ fn collect_scoped_call_edges(
     edges
 }
 
-fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
+fn build_clusters(
+    nodes: &[NodeDelta],
+    edges: &[EdgeDelta],
+    package_roots: &[String],
+) -> Vec<Cluster> {
     let changed: Vec<&NodeDelta> = nodes
         .iter()
         .filter(|n| n.role == NodeRole::Changed)
@@ -886,12 +942,13 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
             .filter_map(|f| added_imports_by_file.get(f))
             .sum();
 
-        let (archetype, scope, title) = classify_cluster(
+        let (archetype, scope, title) = classify_cluster_with_roots(
             &comp,
             &node_map,
             edges,
             category,
             added_cross_module_edges,
+            package_roots,
         );
 
         clusters.push(Cluster {
@@ -920,12 +977,13 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
 
     if !mechanical_ids.is_empty() {
         mechanical_ids.sort();
-        let (archetype, scope, title) = classify_cluster(
+        let (archetype, scope, title) = classify_cluster_with_roots(
             &mechanical_ids,
             &node_map,
             edges,
             ClusterCategory::Mechanical,
             0,
+            package_roots,
         );
         clusters.push(Cluster {
             id: String::new(),
@@ -949,12 +1007,31 @@ fn build_clusters(nodes: &[NodeDelta], edges: &[EdgeDelta]) -> Vec<Cluster> {
     clusters
 }
 
+#[cfg(test)]
 fn classify_cluster(
     comp: &[String],
     node_map: &HashMap<&str, &NodeDelta>,
     edges: &[EdgeDelta],
     category: ClusterCategory,
     added_cross_module_edges: usize,
+) -> (ClusterArchetype, String, String) {
+    classify_cluster_with_roots(
+        comp,
+        node_map,
+        edges,
+        category,
+        added_cross_module_edges,
+        &[],
+    )
+}
+
+fn classify_cluster_with_roots(
+    comp: &[String],
+    node_map: &HashMap<&str, &NodeDelta>,
+    edges: &[EdgeDelta],
+    category: ClusterCategory,
+    added_cross_module_edges: usize,
+    package_roots: &[String],
 ) -> (ClusterArchetype, String, String) {
     let nodes: Vec<&NodeDelta> = comp
         .iter()
@@ -1017,7 +1094,10 @@ fn classify_cluster(
         .iter()
         .filter_map(|n| node_file_path(n))
         .collect();
-    let buckets: BTreeSet<String> = files.iter().map(|f| scope_bucket(f)).collect();
+    let buckets: BTreeSet<String> = files
+        .iter()
+        .map(|f| scope_bucket(f, package_roots))
+        .collect();
 
     let archetype = derive_cluster_archetype(
         &nodes,
@@ -1028,7 +1108,7 @@ fn classify_cluster(
         files.len(),
         buckets.len(),
     );
-    let scope = derive_cluster_scope(&nodes, &comp_set, edges);
+    let scope = derive_cluster_scope(&nodes, &comp_set, edges, package_roots);
     let title = if scope.is_empty() {
         archetype.label().to_string()
     } else {
@@ -1164,6 +1244,7 @@ fn derive_cluster_scope(
     nodes: &[&NodeDelta],
     comp_set: &HashSet<&str>,
     edges: &[EdgeDelta],
+    package_roots: &[String],
 ) -> String {
     let files: Vec<&str> = nodes
         .iter()
@@ -1182,7 +1263,7 @@ fn derive_cluster_scope(
 
     if files.len() == 1 {
         let file = files[0];
-        let label = compact_file_label(file);
+        let label = compact_file_label(file, package_roots);
         if let Some(owner) = common_type_owner(nodes) {
             let stem = file_stem(file);
             if !stem.eq_ignore_ascii_case(&owner) {
@@ -1195,8 +1276,8 @@ fn derive_cluster_scope(
     if files.len() == 2 {
         let f_a = files[0];
         let f_b = files[1];
-        let b_a = scope_bucket(f_a);
-        let b_b = scope_bucket(f_b);
+        let b_a = scope_bucket(f_a, package_roots);
+        let b_b = scope_bucket(f_b, package_roots);
         let directed = dominant_direction(f_a, f_b, comp_set, edges, |nid| {
             file_by_node.get(nid).map(|s| s.to_string())
         });
@@ -1214,8 +1295,8 @@ fn derive_cluster_scope(
             }
         }
 
-        let c_a = compact_file_label(f_a);
-        let c_b = compact_file_label(f_b);
+        let c_a = compact_file_label(f_a, package_roots);
+        let c_b = compact_file_label(f_b, package_roots);
         return match directed {
             Some((first, _)) if first == f_a => format!("{c_a}, {c_b}"),
             Some(_) => format!("{c_b}, {c_a}"),
@@ -1225,7 +1306,7 @@ fn derive_cluster_scope(
 
     let buckets: Vec<String> = files
         .iter()
-        .map(|f| scope_bucket(f))
+        .map(|f| scope_bucket(f, package_roots))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -1246,7 +1327,7 @@ fn derive_cluster_scope(
             let b_a = &buckets[0];
             let b_b = &buckets[1];
             let directed = dominant_direction(b_a, b_b, comp_set, edges, |nid| {
-                file_by_node.get(nid).map(|f| scope_bucket(f))
+                file_by_node.get(nid).map(|f| scope_bucket(f, package_roots))
             });
             match directed {
                 Some((first, second)) => format!("{first}, {second}"),
@@ -1322,40 +1403,6 @@ fn common_type_owner(nodes: &[&NodeDelta]) -> Option<String> {
         }
     }
     owner.map(|s| s.to_string())
-}
-
-fn compact_file_label(file: &str) -> String {
-    let parts: Vec<&str> = file.split('/').collect();
-    if parts.len() >= 4
-        && matches!(parts[0], "crates" | "packages" | "apps")
-        && parts[2] == "src"
-    {
-        return format!("{}/{}", parts[1], parts[3..].join("/"));
-    }
-    if parts.len() >= 3 && matches!(parts[0], "crates" | "packages" | "apps") {
-        return format!("{}/{}", parts[1], parts[2..].join("/"));
-    }
-    if parts.len() >= 3 && parts[0] == "src" {
-        return parts[1..].join("/");
-    }
-    if parts.len() > 2 {
-        return parts[parts.len() - 2..].join("/");
-    }
-    file.to_string()
-}
-
-fn scope_bucket(file: &str) -> String {
-    let parts: Vec<&str> = file.split('/').collect();
-    if parts.len() >= 2 && matches!(parts[0], "crates" | "packages" | "apps") {
-        return parts[1].to_string();
-    }
-    if parts.len() >= 3 && parts[0] == "src" {
-        return format!("src/{}", parts[1]);
-    }
-    if parts.len() >= 2 {
-        return parts[0].to_string();
-    }
-    file.to_string()
 }
 
 fn short_file_name(file: &str) -> &str {

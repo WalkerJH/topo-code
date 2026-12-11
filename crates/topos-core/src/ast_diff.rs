@@ -1,4 +1,4 @@
-use crate::lang::{hash_normalized_ast, is_comment_kind, node_text};
+use crate::lang::{LanguageAdapter, hash_normalized_ast, is_comment_kind, node_text};
 use similar::TextDiff;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -31,6 +31,7 @@ struct SubtreeEntry {
 }
 
 pub fn diff_symbol_nodes(
+    adapter: &dyn LanguageAdapter,
     before_tree: &Tree,
     before_source: &str,
     before_span: &SourceSpan,
@@ -114,7 +115,7 @@ pub fn diff_symbol_nodes(
     // Skip structural literal-only view when the signature also changed so the signature diff isn't hidden.
     if !ops.contains(&EditOp::SignatureChanged) {
         if let Some(literal_hunks) =
-            detect_literal_only_diffs(b_node, before_source, a_node, after_source)
+            detect_literal_only_diffs(adapter, b_node, before_source, a_node, after_source)
         {
             ops.push(EditOp::BodyEdited);
             return NodeDiffResult {
@@ -129,7 +130,8 @@ pub fn diff_symbol_nodes(
     }
 
     // 3. Check for wrapper / unwrapper transforms
-    if let Some((wrapper_hunk, p_ratio)) = detect_wrapper(b_node, before_source, a_node, after_source)
+    if let Some((wrapper_hunk, p_ratio)) =
+        detect_wrapper(adapter, b_node, before_source, a_node, after_source)
     {
         ops.push(EditOp::Wrapped);
         return NodeDiffResult {
@@ -143,7 +145,7 @@ pub fn diff_symbol_nodes(
     }
 
     if let Some((unwrapper_hunk, p_ratio)) =
-        detect_wrapper(a_node, after_source, b_node, before_source)
+        detect_wrapper(adapter, a_node, after_source, b_node, before_source)
     {
         if let StructuralHunk::Wrapper {
             wrapper_kind,
@@ -170,11 +172,19 @@ pub fn diff_symbol_nodes(
         }
     }
 
-    // 4. General top-down subtree matching with Minimum Subtree Mass
+    // 4. General top-down subtree matching with Minimum Subtree Mass.
+    // Direct members of declaration bodies (interface properties, struct fields,
+    // enum variants, ...) are always eligible anchors even when they are smaller
+    // than MIN_SUBTREE_MASS, so adding/removing one member doesn't make the whole
+    // declaration look rewritten.
     let mut before_entries = Vec::new();
-    let total_before = collect_subtrees(b_node, before_source, &mut before_entries).0.max(1);
+    let (before_mass, _) =
+        collect_subtrees(adapter, b_node, before_source, false, &mut before_entries);
+    let total_before = before_mass.max(1);
     let mut after_entries = Vec::new();
-    let total_after = collect_subtrees(a_node, after_source, &mut after_entries).0.max(1);
+    let (after_mass, _) =
+        collect_subtrees(adapter, a_node, after_source, false, &mut after_entries);
+    let total_after = after_mass.max(1);
 
     // Sort descending by mass so we greedily anchor on the largest intact blocks first.
     before_entries.sort_by(|x, y| y.mass.cmp(&x.mass));
@@ -242,6 +252,7 @@ pub fn diff_symbol_nodes(
 /// Detects when a contiguous high-mass sequence of statements from `before_body`
 /// is preserved intact inside a wrapping control-flow node in `after_body`.
 fn detect_wrapper(
+    adapter: &dyn LanguageAdapter,
     before_body: Node,
     before_source: &str,
     after_body: Node,
@@ -271,7 +282,7 @@ fn detect_wrapper(
     }
 
     while let Some((node, wrapper_kind, wrapper_root)) = stack.pop() {
-        if is_block_kind(node.kind()) && node.start_byte() != after_body.start_byte() {
+        if adapter.is_block_kind(node.kind()) && node.start_byte() != after_body.start_byte() {
             let inner_stmts = named_non_comment_children(node);
             if inner_stmts.len() >= before_stmt_hashes.len() {
                 let inner_hashes: Vec<u64> = inner_stmts
@@ -315,7 +326,7 @@ fn detect_wrapper(
 
         let mut c = node.walk();
         for child in node.named_children(&mut c) {
-            let next_wrapper = if is_wrapper_kind(child.kind()) {
+            let next_wrapper = if adapter.is_wrapper_kind(child.kind()) {
                 (child.kind().to_string(), child)
             } else {
                 (wrapper_kind.clone(), wrapper_root)
@@ -330,19 +341,21 @@ fn detect_wrapper(
 /// Checks if two ASTs have identical structure except for literal leaf values
 /// (strings, template strings, regexes).
 fn detect_literal_only_diffs(
+    adapter: &dyn LanguageAdapter,
     b: Node,
     b_src: &str,
     a: Node,
     a_src: &str,
 ) -> Option<Vec<StructuralHunk>> {
     let mut hunks = Vec::new();
-    if !compare_literals_only(b, b_src, a, a_src, &mut hunks) || hunks.is_empty() {
+    if !compare_literals_only(adapter, b, b_src, a, a_src, &mut hunks) || hunks.is_empty() {
         return None;
     }
     Some(hunks)
 }
 
 fn compare_literals_only(
+    adapter: &dyn LanguageAdapter,
     b: Node,
     b_src: &str,
     a: Node,
@@ -352,7 +365,7 @@ fn compare_literals_only(
     if b.kind() != a.kind() {
         return false;
     }
-    if is_literal_kind(b.kind()) {
+    if adapter.is_literal_kind(b.kind()) {
         let bt = node_text(b, b_src);
         let at = node_text(a, a_src);
         if bt != at {
@@ -390,7 +403,7 @@ fn compare_literals_only(
     }
 
     for (bc, ac) in b_children.into_iter().zip(a_children.into_iter()) {
-        if !compare_literals_only(bc, b_src, ac, a_src, out) {
+        if !compare_literals_only(adapter, bc, b_src, ac, a_src, out) {
             return false;
         }
     }
@@ -464,7 +477,15 @@ fn compute_fragmentation(
 }
 
 /// Collects named subtrees meeting `MIN_SUBTREE_MASS`, returning `(mass, hash)` for `node`.
-fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (usize, u64) {
+/// Direct members of declaration bodies are eligible regardless of mass so that
+/// small members (e.g. interface properties) can anchor preservation.
+fn collect_subtrees(
+    adapter: &dyn LanguageAdapter,
+    node: Node,
+    source: &str,
+    is_direct_member: bool,
+    out: &mut Vec<SubtreeEntry>,
+) -> (usize, u64) {
     if is_comment_kind(node.kind()) {
         return (0, 0);
     }
@@ -481,6 +502,7 @@ fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (u
     let mut mass = if node.is_named() { 1 } else { 0 };
     let mut cursor = node.walk();
     let mut prev: Option<Node> = None;
+    let child_is_member = adapter.is_member_container_kind(node.kind());
 
     for child in node.children(&mut cursor) {
         if is_comment_kind(child.kind()) {
@@ -489,7 +511,7 @@ fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (u
         if let Some(p) = prev {
             // Ignore trailing commas before closing delimiters (purely cosmetic formatting)
             if !(p.kind() == "," && matches!(child.kind(), ")" | "]" | "}" | ">")) {
-                let (c_mass, c_hash) = collect_subtrees(p, source, out);
+                let (c_mass, c_hash) = collect_subtrees(adapter, p, source, child_is_member, out);
                 mass += c_mass;
                 c_hash.hash(&mut hasher);
             }
@@ -497,13 +519,13 @@ fn collect_subtrees(node: Node, source: &str, out: &mut Vec<SubtreeEntry>) -> (u
         prev = Some(child);
     }
     if let Some(p) = prev {
-        let (c_mass, c_hash) = collect_subtrees(p, source, out);
+        let (c_mass, c_hash) = collect_subtrees(adapter, p, source, child_is_member, out);
         mass += c_mass;
         c_hash.hash(&mut hasher);
     }
 
     let hash = hasher.finish();
-    if node.is_named() && mass >= MIN_SUBTREE_MASS {
+    if node.is_named() && (mass >= MIN_SUBTREE_MASS || is_direct_member) {
         out.push(SubtreeEntry {
             hash,
             mass,
@@ -551,40 +573,6 @@ fn non_comment_children(node: Node) -> Vec<Node> {
     node.children(&mut cursor)
         .filter(|c| !is_comment_kind(c.kind()))
         .collect()
-}
-
-fn is_block_kind(kind: &str) -> bool {
-    matches!(kind, "statement_block" | "block")
-}
-
-fn is_wrapper_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "try_statement"
-            | "if_statement"
-            | "if_expression"
-            | "for_statement"
-            | "for_in_statement"
-            | "for_expression"
-            | "while_statement"
-            | "while_expression"
-            | "loop_expression"
-            | "match_expression"
-            | "switch_statement"
-            | "closure_expression"
-            | "arrow_function"
-    )
-}
-
-fn is_literal_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "string"
-            | "template_string"
-            | "regex"
-            | "string_literal"
-            | "raw_string_literal"
-    )
 }
 
 fn find_subslice(haystack: &[u64], needle: &[u64]) -> Option<usize> {

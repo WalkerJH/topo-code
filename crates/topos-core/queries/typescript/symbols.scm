@@ -9,17 +9,21 @@
       body: (_) @body))) @symbol.function
 
 (class_declaration
-  name: (type_identifier) @name) @symbol.class
+  name: (type_identifier) @name
+  body: (class_body) @body) @symbol.class
 
 (method_definition
   name: (property_identifier) @name
   body: (statement_block) @body) @symbol.method
 
 (interface_declaration
-  name: (type_identifier) @name) @symbol.interface
+  name: (type_identifier) @name
+  body: (interface_body) @body) @symbol.interface
 
 (type_alias_declaration
-  name: (type_identifier) @name) @symbol.type_alias
+  name: (type_identifier) @name
+  value: (_) @body) @symbol.type_alias
 
 (enum_declaration
-  name: (identifier) @name) @symbol.enum
+  name: (identifier) @name
+  body: (enum_body) @body) @symbol.enum

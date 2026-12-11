@@ -3,25 +3,32 @@
   body: (block) @body) @symbol.function
 
 (struct_item
-  name: (type_identifier) @name) @symbol.struct
+  name: (type_identifier) @name
+  body: (_)? @body) @symbol.struct
 
 (enum_item
-  name: (type_identifier) @name) @symbol.enum
+  name: (type_identifier) @name
+  body: (enum_variant_list)? @body) @symbol.enum
 
 (trait_item
-  name: (type_identifier) @name) @symbol.trait
+  name: (type_identifier) @name
+  body: (declaration_list)? @body) @symbol.trait
 
 (type_item
-  name: (type_identifier) @name) @symbol.type_alias
+  name: (type_identifier) @name
+  type: (_)? @body) @symbol.type_alias
 
 (const_item
-  name: (identifier) @name) @symbol.const
+  name: (identifier) @name
+  value: (_)? @body) @symbol.const
 
 (static_item
-  name: (identifier) @name) @symbol.static
+  name: (identifier) @name
+  value: (_)? @body) @symbol.static
 
 (macro_definition
   name: (identifier) @name) @symbol.macro
 
 (mod_item
-  name: (identifier) @name) @symbol.module
+  name: (identifier) @name
+  body: (declaration_list)? @body) @symbol.module

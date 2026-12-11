@@ -27,7 +27,6 @@ export const App: React.FC = () => {
   const [mode, setMode] = useState<SidebarMode>("flow");
   const deferredMode = useDeferredValue(mode);
   const [selection, setSelection] = useState<Selection>(null);
-  const [focusedClusterId, setFocusedClusterId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -47,7 +46,6 @@ export const App: React.FC = () => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
-    setFocusedClusterId(null);
     setScrollTarget(null);
     try {
       const [br, d] = await Promise.all([
@@ -86,40 +84,18 @@ export const App: React.FC = () => {
     setNeighborhood(null);
     if (!sel) return;
     if (sel.type === "node") {
-      // If focused on a single flow that doesn't contain this node, clear focus so we can scroll to it
-      if (mode === "flow" && focusedClusterId && delta) {
-        const cluster = delta.clusters.find((c) => c.id === focusedClusterId);
-        if (cluster && !cluster.node_ids.includes(sel.id)) {
-          setFocusedClusterId(null);
-        }
-      }
       setScrollTarget({ type: "node", id: sel.id, seq: nextSeq() });
+    } else if (sel.type === "flow") {
+      setScrollTarget({ type: "flow", clusterId: sel.id, seq: nextSeq() });
     } else if (sel.type === "file") {
       setScrollTarget({ type: "file", file: sel.file, seq: nextSeq() });
     } else if (sel.type === "unmapped") {
-      if (mode === "flow") setFocusedClusterId(null);
       setScrollTarget({ type: "unmapped", file: sel.file, seq: nextSeq() });
-    }
-  };
-
-  const handleSelectFlow = (clusterId: string | null) => {
-    setFocusedClusterId(clusterId);
-    setNeighborhood(null);
-    if (clusterId === null) {
-      setScrollTarget({ type: "top", seq: nextSeq() });
-    } else {
-      setScrollTarget({ type: "flow", clusterId, seq: nextSeq() });
     }
   };
 
   const handleJumpToNode = (nodeId: string) => {
     setSelection({ type: "node", id: nodeId });
-    if (focusedClusterId && delta) {
-      const cluster = delta.clusters.find((c) => c.id === focusedClusterId);
-      if (cluster && !cluster.node_ids.includes(nodeId)) {
-        setFocusedClusterId(null);
-      }
-    }
     setScrollTarget({ type: "node", id: nodeId, seq: nextSeq() });
   };
 
@@ -206,16 +182,12 @@ export const App: React.FC = () => {
                 setNeighborhood(null);
               }}
               selection={selection}
-              focusedClusterId={focusedClusterId}
               onSelect={handleSelect}
-              onSelectFlow={handleSelectFlow}
             />
             {deferredMode === "flow" ? (
               <ClusterView
                 delta={delta}
-                focusedClusterId={focusedClusterId}
                 scrollTarget={scrollTarget}
-                onClearFocus={() => handleSelectFlow(null)}
                 onJumpToNode={handleJumpToNode}
                 onOpenNeighborhood={handleOpenNeighborhood}
                 onLoadContext={handleLoadContext}

@@ -1,3 +1,4 @@
+use topos_core::lang::{LanguageId, parse_file};
 use topos_core::{ChangedFile, FileStatus, compute_delta_from_files};
 use topos_protocol::{
     ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind, RecommendedView, StructuralHunk,
@@ -590,4 +591,141 @@ export function formatAmount(amount: number, currency = "USD"): string {
     let format_diff = format.text_diff.as_deref().unwrap_or("");
     assert!(format_diff.contains("-export function formatAmount(amount: number) {"));
     assert!(format_diff.contains("+export function formatAmount(amount: number, currency = \"USD\"): string {"));
+}
+
+#[test]
+fn treats_interface_member_addition_as_body_edit() {
+    let before = r#"export interface FlowSection {
+  cluster: Cluster;
+  files: string[];
+  fileSummary: string;
+  sharedFoundations: FlowStep[];
+  steps: FlowStep[];
+  signals: ChangeSignal[];
+}
+"#;
+    let after = r#"export interface FlowSection {
+  cluster: Cluster;
+  files: string[];
+  fileSummary: string;
+  sharedFoundations: FlowStep[];
+  steps: FlowStep[];
+  signals: ChangeSignal[];
+  lineDelta: { added: number; removed: number };
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/flowLayout.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert_eq!(node.name, "FlowSection");
+    assert_eq!(node.ops, vec![EditOp::BodyEdited], "ops: {:?}", node.ops);
+    assert_eq!(node.recommended_view, RecommendedView::TextDiff);
+    assert!(
+        node.preservation_ratio.unwrap() >= 0.75,
+        "preservation: {:?}",
+        node.preservation_ratio
+    );
+    let diff = node.text_diff.as_deref().unwrap_or("");
+    assert!(diff.contains("+  lineDelta: { added: number; removed: number };"));
+}
+
+#[test]
+fn still_flags_full_interface_member_replacement_as_rewrite() {
+    let before = r#"export interface Selection {
+  a: string;
+  b: number;
+}
+"#;
+    let after = r#"export interface Selection {
+  c: boolean;
+  d: Date;
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/selection.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(delta.nodes.len(), 1);
+    let node = &delta.nodes[0];
+    assert!(node.ops.contains(&EditOp::BodyRewritten), "ops: {:?}", node.ops);
+    assert_eq!(node.recommended_view, RecommendedView::Replacement);
+    assert!(node.preservation_ratio.unwrap() < 0.45);
+}
+
+#[test]
+fn treats_rust_struct_field_addition_as_body_edit() {
+    let before = r#"pub struct Order {
+    pub total: u64,
+}
+"#;
+    let after = r#"pub struct Order {
+    pub total: u64,
+    pub currency: Currency,
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/order.rs".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    let node = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "Order")
+        .expect("Order node");
+    assert_eq!(node.ops, vec![EditOp::BodyEdited], "ops: {:?}", node.ops);
+    assert_eq!(node.recommended_view, RecommendedView::TextDiff);
+    assert!(node.preservation_ratio.unwrap() >= 0.45);
+}
+
+#[test]
+fn keeps_rust_declarations_that_have_no_body() {
+    let source = "pub struct Unit;\npub mod external;\n";
+    let parsed = parse_file("src/lib.rs", LanguageId::Rust, source).unwrap();
+
+    let unit = parsed
+        .symbols
+        .iter()
+        .find(|s| s.name == "Unit")
+        .expect("unit struct");
+    assert!(unit.body_span.is_none());
+
+    let external = parsed
+        .symbols
+        .iter()
+        .find(|s| s.name == "external")
+        .expect("external module");
+    assert!(external.body_span.is_none());
 }

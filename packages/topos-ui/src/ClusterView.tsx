@@ -5,16 +5,19 @@ import shared from "./shared.module.css";
 import {
   buildFlowDocument,
   compactFileLabel,
+  computeLineDelta,
   fileAnchorId,
   flowAnchorId,
   groupConsecutiveStepsByFile,
   nodeAnchorId,
   shortOp,
   splitFlowTitle,
+  sumLineDeltas,
   unmappedAnchorId,
   type FlowSection,
   type FlowStep,
   type ChangeSignal,
+  type LineDelta,
   type StandaloneFileGroup,
 } from "./flowLayout";
 import {
@@ -38,10 +41,8 @@ export type ScrollTarget =
 
 interface ClusterViewProps {
   delta: SystemDelta;
-  focusedClusterId: string | null;
   scrollTarget: ScrollTarget | null;
   clusterSummaries?: Record<string, ClusterSummaryState>;
-  onClearFocus: () => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
@@ -49,16 +50,13 @@ interface ClusterViewProps {
 
 export const ClusterView: React.FC<ClusterViewProps> = ({
   delta,
-  focusedClusterId,
   scrollTarget,
   clusterSummaries,
-  onClearFocus,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
 }) => {
   const [density, setDensity] = useState<ViewDensity>("code");
-  const [forceRaw, setForceRaw] = useState(false);
   const [collapsedFlows, setCollapsedFlows] = useState<Record<string, boolean>>({});
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
   const [showMechanical, setShowMechanical] = useState(false);
@@ -66,6 +64,22 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
   const containerRef = useRef<HTMLElement | null>(null);
 
   const doc = useMemo(() => buildFlowDocument(delta), [delta]);
+
+  const sharedLineDelta = sumLineDeltas(
+    doc.sharedNodes.map((s) => s.lineDelta),
+  );
+  const standaloneLineDelta = sumLineDeltas(
+    doc.standaloneGroups.flatMap((g) => g.steps.map((s) => s.lineDelta)),
+  );
+  const mechanicalLineDelta = sumLineDeltas(
+    doc.mechanicalNodes.map((n) => computeLineDelta(n)),
+  );
+  const unmappedLineDelta = sumLineDeltas(
+    doc.unmappedHunks.map((u) => ({
+      added: u.added_lines,
+      removed: u.removed_lines,
+    })),
+  );
 
   // Reset local overrides when delta changes
   useEffect(() => {
@@ -118,15 +132,6 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
     };
   }, [scrollTarget]);
 
-  const visibleFlows = useMemo(() => {
-    if (!focusedClusterId) return doc.flows;
-    return doc.flows.filter((f) => f.cluster.id === focusedClusterId);
-  }, [doc.flows, focusedClusterId]);
-
-  const focusedFlow = focusedClusterId
-    ? doc.flows.find((f) => f.cluster.id === focusedClusterId) ?? null
-    : null;
-
   const toggleFlow = (id: string) =>
     setCollapsedFlows((prev) => ({ ...prev, [id]: !prev[id] }));
 
@@ -152,25 +157,26 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
     <main className={`${shared.main} ${styles.narrativeMain}`} ref={containerRef}>
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
-          {focusedFlow ? (
-            <>
-              <span className={styles.scopeTitle}>
-                Cluster: <strong>{focusedFlow.cluster.title}</strong>
-              </span>
-              <button className={`${shared.btn} ${shared.btnSecondary} ${shared.btnSm}`} onClick={onClearFocus}>
-                Show All Clusters
-              </button>
-            </>
-          ) : (
-            <span className={styles.scopeTitle}>
-              <strong>By Cluster</strong>
-              <span className={styles.stats}>
-                {doc.flows.length > 0 &&
-                  `${doc.flows.length} ${doc.flows.length === 1 ? "cluster" : "clusters"} · `}
-                {doc.totalChangedNodes} symbols · {doc.totalFiles} files
-              </span>
+          <span className={styles.scopeTitle}>
+            <strong>By Cluster</strong>
+            <span className={styles.stats}>
+              {doc.flows.length > 0 &&
+                `${doc.flows.length} ${doc.flows.length === 1 ? "cluster" : "clusters"} · `}
+              {doc.totalFiles} files · {doc.totalChangedNodes} symbols
+              {(doc.totalLineDelta.added > 0 ||
+                doc.totalLineDelta.removed > 0) && (
+                <>
+                  {" · "}
+                  <span className={styles.deltaAdd}>
+                    +{doc.totalLineDelta.added}
+                  </span>{" "}
+                  <span className={styles.deltaDel}>
+                    -{doc.totalLineDelta.removed}
+                  </span>
+                </>
+              )}
             </span>
-          )}
+          </span>
         </div>
 
         <div className={styles.toolbarRight}>
@@ -196,24 +202,17 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
               Code
             </button>
           </div>
-
-          <button
-            className={`${shared.btn} ${shared.btnSm} ${forceRaw ? shared.btnActive : shared.btnSecondary}`}
-            onClick={() => setForceRaw((v) => !v)}
-            title="Toggle structural vs. raw unified diff"
-          >
-            {forceRaw ? "Auto View" : "Raw Diff"}
-          </button>
         </div>
       </div>
 
       <div className={styles.stream}>
         {/* Shared Across Clusters */}
-        {!focusedClusterId && doc.sharedNodes.length > 0 && (
+        {doc.sharedNodes.length > 0 && (
           <ChapterSection
             tone="shared"
             title="Shared Across Clusters"
             meta={`${doc.sharedNodes.length} ${doc.sharedNodes.length === 1 ? "symbol" : "symbols"}`}
+            lineDelta={sharedLineDelta}
           >
             {groupConsecutiveStepsByFile(doc.sharedNodes).map((fg, idx) => (
               <FileStepBlock
@@ -223,7 +222,6 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
                 allCreated={fg.allCreated}
                 steps={fg.steps}
                 density={density}
-                forceRaw={forceRaw}
                 expandedNodes={expandedNodes}
                 highlightedId={highlightedId}
                 contextCallerCountByNode={doc.contextCallerCountByNode}
@@ -237,14 +235,14 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
         )}
 
         {/* Clusters */}
-        {visibleFlows.map((flow) => (
+        {doc.flows.map((flow) => (
           <FlowSectionBlock
             key={flow.cluster.id}
             flow={flow}
+            lineDelta={flow.lineDelta}
             summaryState={clusterSummaries?.[flow.cluster.id]}
             collapsed={Boolean(collapsedFlows[flow.cluster.id])}
             density={density}
-            forceRaw={forceRaw}
             expandedNodes={expandedNodes}
             highlightedId={highlightedId}
             contextCallerCountByNode={doc.contextCallerCountByNode}
@@ -257,18 +255,18 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
         ))}
 
         {/* Standalone Changes */}
-        {!focusedClusterId && doc.standaloneGroups.length > 0 && (
+        {doc.standaloneGroups.length > 0 && (
           <ChapterSection
             tone="muted"
             title="Standalone Changes"
             meta={`${doc.standaloneGroups.length} ${doc.standaloneGroups.length === 1 ? "file" : "files"}`}
+            lineDelta={standaloneLineDelta}
           >
             {doc.standaloneGroups.map((group) => (
               <StandaloneFileBlock
                 key={group.file}
                 group={group}
                 density={density}
-                forceRaw={forceRaw}
                 expandedNodes={expandedNodes}
                 highlightedId={highlightedId}
                 contextCallerCountByNode={doc.contextCallerCountByNode}
@@ -282,11 +280,12 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
         )}
 
         {/* Mechanical & Cosmetic */}
-        {!focusedClusterId && doc.mechanicalNodes.length > 0 && (
+        {doc.mechanicalNodes.length > 0 && (
           <ChapterSection
             tone="muted"
             title="Mechanical & Cosmetic"
             meta={`${doc.mechanicalNodes.length} ${doc.mechanicalNodes.length === 1 ? "symbol" : "symbols"}`}
+            lineDelta={mechanicalLineDelta}
             collapsed={!showMechanical}
             onToggle={() => setShowMechanical((v) => !v)}
           >
@@ -296,14 +295,13 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
                 depth: 0,
                 crossRefs: [],
                 signals: [],
-                lineDelta: { added: 0, removed: 0 },
+                lineDelta: computeLineDelta(node),
               };
               return (
                 <FlowStepCard
                   key={node.id}
                   step={step}
                   density="skim"
-                  forceRaw={forceRaw}
                   expandedOverride={expandedNodes[node.id]}
                   highlighted={highlightedId === node.id}
                   unchangedCallerCount={
@@ -320,11 +318,12 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
         )}
 
         {/* Unmapped Files */}
-        {!focusedClusterId && doc.unmappedHunks.length > 0 && (
+        {doc.unmappedHunks.length > 0 && (
           <ChapterSection
             tone="muted"
             title="Unmapped Files"
             meta={`${doc.unmappedHunks.length} ${doc.unmappedHunks.length === 1 ? "file" : "files"}`}
+            lineDelta={unmappedLineDelta}
           >
             {doc.unmappedHunks.map((raw) => (
               <UnmappedCard
@@ -354,6 +353,19 @@ const anchorToneClass: Record<ChapterTone, string> = {
   muted: styles.anchorMuted,
 };
 
+export const LineDeltaBadge: React.FC<{
+  lineDelta: LineDelta;
+  className?: string;
+}> = ({ lineDelta, className }) => {
+  if (lineDelta.added === 0 && lineDelta.removed === 0) return null;
+  return (
+    <span className={`${styles.stepLineDelta} ${className ?? ""}`}>
+      <span className={styles.deltaAdd}>+{lineDelta.added}</span>
+      <span className={styles.deltaDel}>-{lineDelta.removed}</span>
+    </span>
+  );
+};
+
 export const ChapterSection: React.FC<{
   id?: string;
   tone?: ChapterTone;
@@ -361,6 +373,7 @@ export const ChapterSection: React.FC<{
   subtitle?: React.ReactNode;
   meta?: React.ReactNode;
   metaTitle?: string;
+  lineDelta?: LineDelta;
   signals?: ChangeSignal[];
   collapsed?: boolean;
   defaultCollapsed?: boolean;
@@ -373,6 +386,7 @@ export const ChapterSection: React.FC<{
   subtitle,
   meta,
   metaTitle,
+  lineDelta,
   signals,
   collapsed: controlledCollapsed,
   defaultCollapsed = false,
@@ -412,6 +426,7 @@ export const ChapterSection: React.FC<{
               {meta}
             </span>
           )}
+          {lineDelta && <LineDeltaBadge lineDelta={lineDelta} className={styles.flowLineDelta} />}
           <span className={`${shared.tierChevron} ${styles.flowChevron}`}>
             {isCollapsed ? "▸" : "▾"}
           </span>
@@ -446,10 +461,10 @@ const archetypeBadgeClass: Record<ClusterArchetype, string> = {
 
 const FlowSectionBlock: React.FC<{
   flow: FlowSection;
+  lineDelta: LineDelta;
   summaryState?: ClusterSummaryState;
   collapsed: boolean;
   density: ViewDensity;
-  forceRaw: boolean;
   expandedNodes: Record<string, boolean>;
   highlightedId: string | null;
   contextCallerCountByNode: Map<string, number>;
@@ -460,10 +475,10 @@ const FlowSectionBlock: React.FC<{
   onLoadContext?: LoadContextFn;
 }> = ({
   flow,
+  lineDelta,
   summaryState,
   collapsed,
   density,
-  forceRaw,
   expandedNodes,
   highlightedId,
   contextCallerCountByNode,
@@ -514,6 +529,7 @@ const FlowSectionBlock: React.FC<{
         </>
       }
       metaTitle={flow.files.join("\n")}
+      lineDelta={lineDelta}
       signals={flow.signals}
       collapsed={collapsed}
       onToggle={onToggleFlow}
@@ -529,7 +545,6 @@ const FlowSectionBlock: React.FC<{
               allCreated={fg.allCreated}
               steps={fg.steps}
               density={density}
-              forceRaw={forceRaw}
               expandedNodes={expandedNodes}
               highlightedId={highlightedId}
               contextCallerCountByNode={contextCallerCountByNode}
@@ -550,7 +565,6 @@ const FlowSectionBlock: React.FC<{
           allCreated={fg.allCreated}
           steps={fg.steps}
           density={density}
-          forceRaw={forceRaw}
           expandedNodes={expandedNodes}
           highlightedId={highlightedId}
           contextCallerCountByNode={contextCallerCountByNode}
@@ -567,7 +581,6 @@ const FlowSectionBlock: React.FC<{
 const StandaloneFileBlock: React.FC<{
   group: StandaloneFileGroup;
   density: ViewDensity;
-  forceRaw: boolean;
   expandedNodes: Record<string, boolean>;
   highlightedId: string | null;
   contextCallerCountByNode: Map<string, number>;
@@ -578,7 +591,6 @@ const StandaloneFileBlock: React.FC<{
 }> = ({
   group,
   density,
-  forceRaw,
   expandedNodes,
   highlightedId,
   contextCallerCountByNode,
@@ -601,7 +613,6 @@ const StandaloneFileBlock: React.FC<{
       steps={group.steps}
       signals={group.signals}
       density={density}
-      forceRaw={forceRaw}
       expandedNodes={expandedNodes}
       highlightedId={highlightedId}
       contextCallerCountByNode={contextCallerCountByNode}
@@ -622,7 +633,6 @@ export const FileStepBlock: React.FC<{
   signals?: ChangeSignal[];
   lineDelta?: { added: number; removed: number };
   density: ViewDensity;
-  forceRaw: boolean;
   expandedNodes: Record<string, boolean>;
   highlightedId: string | null;
   contextCallerCountByNode: Map<string, number>;
@@ -639,7 +649,6 @@ export const FileStepBlock: React.FC<{
   signals,
   lineDelta,
   density,
-  forceRaw,
   expandedNodes,
   highlightedId,
   contextCallerCountByNode,
@@ -725,7 +734,6 @@ export const FileStepBlock: React.FC<{
               key={step.node.id}
               step={step}
               density={density}
-              forceRaw={forceRaw}
               embedded
               hideRedundantNew={showNewFileBadge}
               expandedOverride={expandedNodes[step.node.id]}
@@ -761,7 +769,6 @@ const opClass: Record<string, string> = {
 const FlowStepCard: React.FC<{
   step: FlowStep;
   density: ViewDensity;
-  forceRaw: boolean;
   embedded?: boolean;
   hideRedundantNew?: boolean;
   expandedOverride?: boolean;
@@ -774,7 +781,6 @@ const FlowStepCard: React.FC<{
 }> = ({
   step,
   density,
-  forceRaw,
   embedded = false,
   hideRedundantNew = false,
   expandedOverride,
@@ -793,7 +799,7 @@ const FlowStepCard: React.FC<{
   const isExpanded =
     expandedOverride !== undefined ? expandedOverride : !isCollapsedByDefault;
 
-  const useRaw = forceRaw || localRaw;
+  const useRaw = localRaw;
   const isReplacement = node.recommended_view === "replacement";
   const hasViewToggle =
     isReplacement ||

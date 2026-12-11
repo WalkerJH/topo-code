@@ -1,0 +1,243 @@
+use super::{
+    ExtractedCall, ExtractedSymbol, LanguageAdapter, LanguageId, find_enclosing_symbol, node_text,
+};
+use crate::workspace::package_ident_for_file;
+use topos_protocol::Visibility;
+use tree_sitter::{Language, Node};
+
+const TS_SYMBOLS_SCM: &str = include_str!("../../queries/typescript/symbols.scm");
+const TS_IMPORTS_SCM: &str = include_str!("../../queries/typescript/imports.scm");
+const TS_CALLS_SCM: &str = include_str!("../../queries/typescript/calls.scm");
+
+pub struct TypeScriptAdapter {
+    pub is_tsx: bool,
+}
+
+impl LanguageAdapter for TypeScriptAdapter {
+    fn id(&self) -> LanguageId {
+        if self.is_tsx {
+            LanguageId::Tsx
+        } else {
+            LanguageId::TypeScript
+        }
+    }
+
+    fn ts_language(&self) -> Language {
+        if self.is_tsx {
+            tree_sitter_typescript::LANGUAGE_TSX.into()
+        } else {
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+        }
+    }
+
+    fn queries(&self) -> (&'static str, &'static str, &'static str) {
+        (TS_SYMBOLS_SCM, TS_IMPORTS_SCM, TS_CALLS_SCM)
+    }
+
+    fn unwrap_symbol_node<'a>(
+        &self,
+        mut node: Node<'a>,
+        sym_capture: &str,
+    ) -> Option<(Node<'a>, bool)> {
+        let mut exported = false;
+        if let Some(parent) = node.parent() {
+            if parent.kind() == "export_statement" {
+                exported = true;
+                node = parent;
+            }
+        }
+        // Skip nested local functions/closures (e.g. event handlers inside React components)
+        // so they don't fragment the enclosing component into sibling symbols.
+        if sym_capture == "symbol.function" {
+            let is_top_level = node.parent().is_some_and(|p| {
+                matches!(p.kind(), "program" | "module" | "internal_module")
+            });
+            if !is_top_level {
+                return None;
+            }
+        }
+        Some((node, exported))
+    }
+
+    fn find_owner_name(&self, node: Node, source: &str) -> Option<String> {
+        let mut cur = node.parent();
+        while let Some(parent) = cur {
+            if parent.kind() == "class_declaration" {
+                if let Some(name_n) = parent.child_by_field_name("name") {
+                    return Some(node_text(name_n, source).to_string());
+                }
+            }
+            cur = parent.parent();
+        }
+        None
+    }
+
+    fn detect_visibility(&self, node: Node, source: &str, exported: bool) -> Visibility {
+        if exported {
+            return Visibility::Public;
+        }
+        let text = node_text(node, source).trim_start();
+        if text.starts_with("public ") {
+            Visibility::Public
+        } else if text.starts_with("protected ") {
+            Visibility::Internal
+        } else if text.starts_with("private ") {
+            Visibility::Private
+        } else if node.kind() == "method_definition" {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        }
+    }
+
+    fn has_fatal_parse_errors(&self, root: Node, symbols: &[ExtractedSymbol]) -> bool {
+        if !root.has_error() {
+            return false;
+        }
+        if symbols.is_empty() || !self.is_tsx {
+            return true;
+        }
+        fn has_non_jsx_error(node: Node, inside_jsx: bool) -> bool {
+            if node.is_error() || node.is_missing() {
+                return !inside_jsx;
+            }
+            let next_jsx =
+                inside_jsx || matches!(node.kind(), "jsx_element" | "jsx_fragment");
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if has_non_jsx_error(child, next_jsx) {
+                    return true;
+                }
+            }
+            false
+        }
+        has_non_jsx_error(root, false)
+    }
+
+    fn normalize_import(&self, raw: &str) -> Vec<String> {
+        let cleaned = raw
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+            .to_string();
+        vec![cleaned]
+    }
+
+    fn collect_extra_calls(
+        &self,
+        root: Node,
+        source: &str,
+        symbols: &[ExtractedSymbol],
+        out: &mut Vec<ExtractedCall>,
+    ) {
+        if self.is_tsx {
+            // React components compose via JSX elements (`<Child />`) rather than call expressions.
+            collect_tsx_jsx_calls(root, source, symbols, out);
+        }
+    }
+
+    fn is_type_declaration_name(&self, node: Node) -> bool {
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        let pk = parent.kind();
+        if matches!(
+            pk,
+            "type_parameter" | "constrained_type_parameter" | "optional_type_parameter"
+        ) {
+            return true;
+        }
+        if matches!(
+            pk,
+            "interface_declaration"
+                | "type_alias_declaration"
+                | "class_declaration"
+                | "enum_declaration"
+        ) {
+            if let Some(name_node) = parent.child_by_field_name("name") {
+                return name_node.id() == node.id();
+            }
+        }
+        false
+    }
+
+    fn import_matches_file(
+        &self,
+        target_file: &str,
+        symbol_name: &str,
+        imports: &[&str],
+        package_roots: &[String],
+    ) -> bool {
+        let path = std::path::Path::new(target_file);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let pkg_ident = package_ident_for_file(target_file, package_roots);
+
+        imports.iter().any(|imp| {
+            let norm_imp = imp.trim_start_matches('@').replace(['/', '-'], "_");
+            (!stem.is_empty() && stem != "index" && imp.contains(stem))
+                || pkg_ident.as_deref().is_some_and(|c| {
+                    imp.contains(c)
+                        || norm_imp == c
+                        || norm_imp.starts_with(&format!("{c}_"))
+                })
+                || imp.contains(symbol_name)
+        })
+    }
+
+    fn is_member_container_kind(&self, kind: &str) -> bool {
+        matches!(
+            kind,
+            "interface_body" | "class_body" | "enum_body" | "object_type"
+        )
+    }
+
+    fn is_block_kind(&self, kind: &str) -> bool {
+        kind == "statement_block"
+    }
+
+    fn is_wrapper_kind(&self, kind: &str) -> bool {
+        matches!(
+            kind,
+            "try_statement"
+                | "if_statement"
+                | "for_statement"
+                | "for_in_statement"
+                | "while_statement"
+                | "switch_statement"
+                | "arrow_function"
+        )
+    }
+
+    fn is_literal_kind(&self, kind: &str) -> bool {
+        matches!(kind, "string" | "template_string" | "regex")
+    }
+}
+
+fn collect_tsx_jsx_calls(
+    node: Node,
+    source: &str,
+    symbols: &[ExtractedSymbol],
+    out: &mut Vec<ExtractedCall>,
+) {
+    let kind = node.kind();
+    if kind == "jsx_opening_element" || kind == "jsx_self_closing_element" {
+        if let Some(name_node) = node.child_by_field_name("name") {
+            let raw = node_text(name_node, source).trim();
+            // Only treat capitalized JSX tags (components, not intrinsic HTML tags like `div`).
+            let callee = raw.rsplit('.').next().unwrap_or(raw);
+            if callee.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                let byte_offset = name_node.start_byte();
+                let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
+                out.push(ExtractedCall {
+                    callee: callee.to_string(),
+                    byte_offset,
+                    enclosing_symbol,
+                });
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_tsx_jsx_calls(child, source, symbols, out);
+    }
+}
