@@ -10,6 +10,21 @@ pub mod workspace;
 
 pub use engine::{compute_delta, compute_delta_from_files};
 pub use git::{ChangedFile, FileStatus, read_file_lines};
-pub use index::RepoIndex;
+pub use index::{IndexRefreshStats, RepoIndex, RepoIndexCache};
 pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood, list_branches};
 pub use topos_protocol as protocol;
+
+/// Caps `rayon`'s global thread pool so indexing does not saturate all CPU cores.
+/// Respects `RAYON_NUM_THREADS` if explicitly set by the caller.
+pub fn init_thread_pool(max_threads: Option<usize>) {
+    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return;
+    }
+    let default_cap = std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4))
+        .unwrap_or(2);
+    let threads = max_threads.unwrap_or(default_cap).max(1);
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global();
+}

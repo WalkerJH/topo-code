@@ -186,7 +186,7 @@ pub struct ExtractedSymbol {
 
 impl ExtractedSymbol {
     pub fn canonical_id(&self) -> String {
-        format!("sym:{}#{}", self.file, self.qualified_name)
+        format!("sym:{}:{}", self.file, self.qualified_name)
     }
 }
 
@@ -567,17 +567,27 @@ fn collect_ast_tokens(node: Node, source: &str) -> Vec<u64> {
     tokens
 }
 
+pub(crate) fn token_hash(node: Node, source: &str) -> Option<u64> {
+    if node.child_count() != 0 || is_comment_kind(node.kind()) {
+        return None;
+    }
+    let txt = node_text(node, source).trim();
+    if txt.is_empty() || matches!(txt, "{" | "}" | "(" | ")" | ";" | ",") {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    node.kind().hash(&mut hasher);
+    txt.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 fn collect_tokens_rec(node: Node, source: &str, out: &mut Vec<u64>) {
     if is_comment_kind(node.kind()) {
         return;
     }
     if node.child_count() == 0 {
-        let txt = node_text(node, source).trim();
-        if !txt.is_empty() && !matches!(txt, "{" | "}" | "(" | ")" | ";" | ",") {
-            let mut hasher = DefaultHasher::new();
-            node.kind().hash(&mut hasher);
-            txt.hash(&mut hasher);
-            out.push(hasher.finish());
+        if let Some(h) = token_hash(node, source) {
+            out.push(h);
         }
         return;
     }

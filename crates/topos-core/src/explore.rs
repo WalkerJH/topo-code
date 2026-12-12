@@ -58,9 +58,19 @@ fn matches_kind_filter(sym: &ExtractedSymbol, filter: &str) -> bool {
 impl RepoIndex {
     /// Generates a compact structural outline of the repository grouped by package/crate root.
     pub fn repo_outline(&self, max_symbols_per_file: Option<usize>) -> String {
+        self.repo_outline_with_options(max_symbols_per_file, None, None)
+    }
+
+    /// Generates a structural outline with optional line budget (using graph-centrality ranking
+    /// when the full outline exceeds `max_lines`) and optional package root filter.
+    pub fn repo_outline_with_options(
+        &self,
+        max_symbols_per_file: Option<usize>,
+        max_lines: Option<usize>,
+        package_filter: Option<&str>,
+    ) -> String {
         let max_syms = max_symbols_per_file.unwrap_or(10);
-        let total_files = self.files.len();
-        let total_symbols: usize = self.files.iter().map(|f| f.symbols.len()).sum();
+        let pkg_filter = package_filter.map(str::trim).filter(|s| !s.is_empty());
 
         // Group files by package root, using "." for files outside any discovered package.
         let mut by_pkg: BTreeMap<String, Vec<&IndexedFile>> = BTreeMap::new();
@@ -68,9 +78,39 @@ impl RepoIndex {
             let pkg = match_package_root(&file.path, &self.package_roots)
                 .map(|(root, _, _)| root.to_string())
                 .unwrap_or_else(|| ".".to_string());
+            if let Some(filter) = pkg_filter
+                && pkg != filter
+                && !pkg.starts_with(&format!("{filter}/"))
+            {
+                continue;
+            }
             by_pkg.entry(pkg).or_default().push(file);
         }
 
+        let total_files: usize = by_pkg.values().map(|v| v.len()).sum();
+        let total_symbols: usize = by_pkg
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|f| f.symbols.len())
+            .sum();
+
+        let flat = Self::render_flat_outline(&by_pkg, total_files, total_symbols, max_syms);
+        let Some(budget) = max_lines else {
+            return flat;
+        };
+        if flat.lines().count() <= budget {
+            return flat;
+        }
+
+        self.render_ranked_outline(&by_pkg, total_files, total_symbols, max_syms, budget)
+    }
+
+    fn render_flat_outline(
+        by_pkg: &BTreeMap<String, Vec<&IndexedFile>>,
+        total_files: usize,
+        total_symbols: usize,
+        max_syms: usize,
+    ) -> String {
         let mut out = String::new();
         let _ = writeln!(
             out,
@@ -78,10 +118,11 @@ impl RepoIndex {
             by_pkg.len()
         );
 
-        for (pkg, mut files) in by_pkg {
-            files.sort_by(|a, b| a.path.cmp(&b.path));
+        for (pkg, files) in by_pkg {
+            let mut sorted_files = files.clone();
+            sorted_files.sort_by(|a, b| a.path.cmp(&b.path));
             let _ = writeln!(out, "\n## {pkg}");
-            for file in files {
+            for file in sorted_files {
                 let _ = writeln!(out, "- {} ({} syms)", file.path, file.symbols.len());
                 if file.symbols.is_empty() || max_syms == 0 {
                     continue;
@@ -114,6 +155,204 @@ impl RepoIndex {
                     let _ = writeln!(out, "    ... (+{} more)", prioritized.len() - shown);
                 }
             }
+        }
+
+        out
+    }
+
+    fn render_ranked_outline(
+        &self,
+        by_pkg: &BTreeMap<String, Vec<&IndexedFile>>,
+        total_files: usize,
+        total_symbols: usize,
+        max_syms: usize,
+        budget: usize,
+    ) -> String {
+        // Build symbol-name -> defining file indices for fast PageRank + reference scoring.
+        let mut file_idx_by_path: HashMap<&str, usize> = HashMap::with_capacity(self.files.len());
+        let mut name_to_files: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (idx, f) in self.files.iter().enumerate() {
+            file_idx_by_path.insert(f.path.as_str(), idx);
+            for s in &f.symbols {
+                if matches!(s.visibility, Visibility::Public | Visibility::Internal) {
+                    name_to_files.entry(s.name.as_str()).or_default().push(idx);
+                }
+            }
+        }
+
+        // Count per-symbol incoming references and file-to-file adjacency for PageRank.
+        let n = self.files.len().max(1);
+        let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut sym_refs: HashMap<(&str, &str), usize> = HashMap::new();
+
+        for (src_idx, file) in self.files.iter().enumerate() {
+            let mut targets: HashSet<usize> = HashSet::new();
+            for call in &file.calls {
+                sym_refs
+                    .entry((call.callee.as_str(), ""))
+                    .and_modify(|c| *c += 1)
+                    .or_insert(1);
+                if let Some(defs) = name_to_files.get(call.callee.as_str())
+                    && defs.len() <= 5
+                {
+                    for &dst_idx in defs {
+                        if dst_idx != src_idx {
+                            targets.insert(dst_idx);
+                        }
+                    }
+                }
+            }
+            for tref in &file.type_refs {
+                sym_refs
+                    .entry((tref.type_name.as_str(), ""))
+                    .and_modify(|c| *c += 1)
+                    .or_insert(1);
+                if let Some(defs) = name_to_files.get(tref.type_name.as_str())
+                    && defs.len() <= 5
+                {
+                    for &dst_idx in defs {
+                        if dst_idx != src_idx {
+                            targets.insert(dst_idx);
+                        }
+                    }
+                }
+            }
+            out_edges[src_idx] = targets.into_iter().collect();
+        }
+
+        // 5-iteration PageRank (d = 0.85)
+        let mut rank = vec![1.0_f64 / n as f64; n];
+        let damping = 0.85_f64;
+        for _ in 0..5 {
+            let mut next = vec![(1.0 - damping) / n as f64; n];
+            for (src, edges) in out_edges.iter().enumerate() {
+                if edges.is_empty() {
+                    continue;
+                }
+                let share = damping * rank[src] / edges.len() as f64;
+                for &dst in edges {
+                    next[dst] += share;
+                }
+            }
+            rank = next;
+        }
+
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "# Repo Outline ({total_files} files, {total_symbols} symbols, {} packages, budget={budget} lines)",
+            by_pkg.len()
+        );
+        let mut lines_used = 1usize;
+
+        // 1. Package summary map (always emitted so the agent sees the full monorepo layout)
+        let _ = writeln!(out, "\n## Packages");
+        lines_used += 2;
+        let mut pkg_rows: Vec<(&str, usize, usize)> = by_pkg
+            .iter()
+            .map(|(pkg, files)| {
+                let syms: usize = files.iter().map(|f| f.symbols.len()).sum();
+                (pkg.as_str(), files.len(), syms)
+            })
+            .collect();
+        pkg_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
+
+        let pkg_budget = (budget / 2).max(15);
+        for (idx, (pkg, fcount, scount)) in pkg_rows.iter().enumerate() {
+            if idx >= pkg_budget {
+                let _ = writeln!(out, "- ... (+{} more packages)", pkg_rows.len() - idx);
+                lines_used += 1;
+                break;
+            }
+            let _ = writeln!(out, "- {pkg} ({fcount} files, {scount} syms)");
+            lines_used += 1;
+        }
+
+        // 2. Rank candidate files in the filtered set by PageRank + public symbol count
+        let mut ranked_files: Vec<(f64, &IndexedFile)> = Vec::new();
+        for files in by_pkg.values() {
+            for &file in files {
+                if file.symbols.is_empty() {
+                    continue;
+                }
+                let idx = file_idx_by_path.get(file.path.as_str()).copied().unwrap_or(0);
+                let pub_bonus = file
+                    .symbols
+                    .iter()
+                    .filter(|s| matches!(s.visibility, Visibility::Public))
+                    .count() as f64
+                    * 1e-4;
+                ranked_files.push((rank[idx] + pub_bonus, file));
+            }
+        }
+        ranked_files.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.path.cmp(&b.1.path))
+        });
+
+        let _ = writeln!(out, "\n## Top Central Files & Symbols");
+        lines_used += 2;
+
+        let mut shown_files = 0usize;
+        for (_, file) in &ranked_files {
+            if lines_used + 2 > budget.saturating_sub(1) {
+                break;
+            }
+            let _ = writeln!(out, "- {} ({} syms)", file.path, file.symbols.len());
+            lines_used += 1;
+            shown_files += 1;
+
+            if max_syms == 0 {
+                continue;
+            }
+
+            let mut prioritized: Vec<(usize, u8, usize, &ExtractedSymbol)> = file
+                .symbols
+                .iter()
+                .map(|s| {
+                    let refs = sym_refs.get(&(s.name.as_str(), "")).copied().unwrap_or(0);
+                    let vis_rank = match s.visibility {
+                        Visibility::Public => 0,
+                        Visibility::Internal => 1,
+                        Visibility::Private => 2,
+                    };
+                    (refs, vis_rank, s.span.start_line, s)
+                })
+                .collect();
+            prioritized.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+
+            let available = budget.saturating_sub(1).saturating_sub(lines_used);
+            let shown = prioritized.len().min(max_syms).min(available);
+            for (refs, _, _, sym) in &prioritized[..shown] {
+                let vis = vis_label(sym.visibility);
+                let ref_tag = if *refs > 0 {
+                    format!(" (refs: {refs})")
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(
+                    out,
+                    "    {vis} {} {} [L{}-{}]{ref_tag}",
+                    kind_label(sym.kind, sym.subkind.as_deref()),
+                    sym.qualified_name,
+                    sym.span.start_line,
+                    sym.span.end_line
+                );
+                lines_used += 1;
+            }
+        }
+
+        if shown_files < ranked_files.len() {
+            let _ = writeln!(
+                out,
+                "... (showing {shown_files} of {} non-empty files; use package filter to drill into a specific package)",
+                ranked_files.len()
+            );
         }
 
         out
@@ -232,6 +471,20 @@ impl RepoIndex {
             sym.qualified_name,
             sym.canonical_id()
         );
+        if let Some(file_entry) = self.files.iter().find(|f| f.path == sym.file)
+            && !file_entry.imports.is_empty()
+        {
+            let imports: Vec<&str> = file_entry
+                .imports
+                .iter()
+                .map(|i| i.source.trim())
+                .filter(|s| !s.is_empty())
+                .take(25)
+                .collect();
+            if !imports.is_empty() {
+                let _ = writeln!(out, "// Imports: {}", imports.join(", "));
+            }
+        }
         for (idx, line) in snippet.lines().enumerate() {
             let line_no = sym.span.start_line + idx;
             let _ = writeln!(out, "{line_no:>4}: {line}");
@@ -416,6 +669,11 @@ impl RepoIndex {
                         s.span.end_line,
                         s.canonical_id()
                     );
+                    let sig = s.signature_text.trim();
+                    if !sig.is_empty() {
+                        let first_line = sig.lines().next().unwrap_or(sig);
+                        let _ = writeln!(out, "    {first_line}");
+                    }
                 }
             }
         }
@@ -436,6 +694,11 @@ impl RepoIndex {
                         s.span.end_line,
                         s.canonical_id()
                     );
+                    let sig = s.signature_text.trim();
+                    if !sig.is_empty() {
+                        let first_line = sig.lines().next().unwrap_or(sig);
+                        let _ = writeln!(out, "    {first_line}");
+                    }
                 }
             }
         }
@@ -444,10 +707,18 @@ impl RepoIndex {
     }
 
     fn resolve_symbol(&self, target: &str) -> Result<&ExtractedSymbol> {
-        // 1. Exact canonical ID match.
+        let normalized_target: std::borrow::Cow<'_, str> = if let Some(rest) = target.strip_prefix("sym:")
+            && let Some((file, sym)) = rest.split_once('#')
+        {
+            std::borrow::Cow::Owned(format!("sym:{file}:{sym}"))
+        } else {
+            std::borrow::Cow::Borrowed(target)
+        };
+
+        // 1. Exact canonical ID match (accepts both `sym:file:name` and legacy `sym:file#name`).
         for file in &self.files {
             for sym in &file.symbols {
-                if sym.canonical_id() == target {
+                if sym.canonical_id() == normalized_target.as_ref() {
                     return Ok(sym);
                 }
             }
@@ -554,7 +825,7 @@ mod tests {
                     calls: vec![ExtractedCall {
                         callee: "helper".to_string(),
                         byte_offset: 10,
-                        enclosing_symbol: Some("sym:crates/app/src/main.rs#run".to_string()),
+                        enclosing_symbol: Some("sym:crates/app/src/main.rs:run".to_string()),
                     }],
                     type_refs: Vec::new(),
                 },
@@ -578,6 +849,16 @@ mod tests {
 
         let hood = idx.symbol_neighborhood("helper", "both").unwrap();
         assert!(hood.contains("[calls] fn run"));
+        assert!(idx.symbol_neighborhood("sym:crates/app/src/util.rs:helper", "both").is_ok());
+        assert!(idx.symbol_neighborhood("sym:crates/app/src/util.rs#helper", "both").is_ok());
+
+        // Ranked/budgeted outline & package filter
+        let ranked = idx.repo_outline_with_options(Some(5), Some(5), None);
+        assert!(ranked.contains("## Packages"));
+        assert!(ranked.contains("## Top Central Files & Symbols"));
+
+        let filtered = idx.repo_outline_with_options(Some(5), None, Some("crates/app"));
+        assert!(filtered.contains("crates/app/src/util.rs"));
     }
 }
 

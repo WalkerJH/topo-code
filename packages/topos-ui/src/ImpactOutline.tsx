@@ -451,7 +451,13 @@ const NodeRow: React.FC<{
               </span>
             )}
             {hasWarning && <span className={styles.nodeWarnDot} title="Change signal" />}
-            <span className={styles.nodeOpTag}>{shortOp(node.ops[0])}</span>
+            <span className={styles.nodeOpTag}>
+              {shortOp(
+                node.ops.includes("extracted_from")
+                  ? "extracted_from"
+                  : node.ops[0],
+              )}
+            </span>
           </div>
           {showFile && file && (
             <div className={styles.nodeRowFile}>{compactFileLabel(file)}</div>

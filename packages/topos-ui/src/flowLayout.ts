@@ -584,8 +584,13 @@ function buildFlowSection(
     const node = nodeById.get(id);
     const srcId = node?.related_ids?.extracted_from;
     if (srcId && treeMemberSet.has(srcId) && srcId !== id) {
-      children.get(srcId)!.push({ id, rel: "extracted" });
-      inDegree.set(id, (inDegree.get(id) ?? 0) + 1);
+      const existing = children.get(srcId)!.find((c) => c.id === id);
+      if (existing) {
+        existing.rel = "extracted";
+      } else {
+        children.get(srcId)!.push({ id, rel: "extracted" });
+        inDegree.set(id, (inDegree.get(id) ?? 0) + 1);
+      }
     }
   }
 

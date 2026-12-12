@@ -11,9 +11,10 @@ pub enum MatchedEntity {
         moved: bool,
         renamed: bool,
     },
-    /// Brand-new symbol (optionally detected as extracted from an existing symbol).
+    /// Brand-new symbol (optionally detected as extracted from a modified caller in `after`).
     Created {
         after_idx: usize,
+        /// Index into `after_symbols` of the modified caller this symbol was extracted from.
         extracted_from: Option<usize>,
     },
     /// Deleted symbol (optionally consolidated into an existing/moved symbol).

@@ -19,7 +19,7 @@ Upgrade `fidelity` from `syntax` to `semantic` incrementally without changing th
 - Gracefully degrade back to Tree-sitter `syntax` fidelity on WIP/uncompilable branches (never block review on a compile error).
 
 ## Pillar 3: Topo Code Desktop App & Agentic Workflow
-- **Native Tauri v2 packaging:** finalize desktop builds (Linux/macOS/Windows), native folder picker dialog, and keyboard-first navigation (`j`/`k` across nodes, `n` for Neighbors drawer, `r` for Raw Diff toggle).
+- **Native Tauri v2 packaging:** finalize desktop builds (Linux/macOS/Windows) and native folder picker dialog.
 - **In-app Diff & Review Ergonomics:**
   - Side-by-side view for `RecommendedView::Replacement`.
   - Expandable inline unchanged blocks inside `Structural` view (click *"45 unchanged lines"* to expand in place).

@@ -237,6 +237,14 @@ pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>
     let _ = writeln!(out, "Node: {} ({})", node.qualified_name, node.handle);
     let _ = writeln!(out, "  id: {}", node.id);
     let _ = writeln!(out, "  ops: {:?}", node.ops);
+    if !node.related_ids.is_empty() {
+        let rels: Vec<String> = node
+            .related_ids
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", short_id(v)))
+            .collect();
+        let _ = writeln!(out, "  related: {}", rels.join(", "));
+    }
     if let Some(p) = node.preservation_ratio {
         let _ = writeln!(
             out,

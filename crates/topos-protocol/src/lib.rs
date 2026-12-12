@@ -113,7 +113,7 @@ pub struct SourceSpan {
 pub struct NodeDelta {
     /// Short session-scoped handle (e.g. `n1`, `n2`) for compact manifests and pull queries.
     pub handle: String,
-    /// Stable canonical identifier (e.g. `sym:src/orders/sync.ts#syncOrders`).
+    /// Stable canonical identifier (e.g. `sym:src/orders/sync.ts:syncOrders`).
     pub id: String,
     pub kind: NodeKind,
     /// Language-native refinement (e.g. `trait`, `struct`, `enum`, `interface`).

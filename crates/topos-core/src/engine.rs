@@ -1,4 +1,7 @@
-use crate::ast_diff::{diff_symbol_nodes, slice_span, unified_diff};
+use crate::ast_diff::{
+    DeletedCallerData, compute_deleted_caller_data, diff_symbol_nodes, score_extracted_body,
+    slice_span, unified_diff,
+};
 use crate::git::{ChangedFile, read_changed_files};
 use crate::lang::{ExtractedSymbol, LanguageId, ParsedFile, parse_file};
 use crate::matcher::{MatchedEntity, match_entities};
@@ -123,7 +126,15 @@ pub fn compute_delta_from_files_with_roots(
     }
 
     // Deterministic entity matching
-    let matched = match_entities(&before_symbols, &after_symbols, &renamed_files);
+    let mut matched = match_entities(&before_symbols, &after_symbols, &renamed_files);
+    detect_extracted_functions(
+        &mut matched,
+        &before_symbols,
+        &after_symbols,
+        &before_parsed,
+        &after_parsed,
+        package_roots,
+    );
 
     let mut nodes: Vec<NodeDelta> = Vec::new();
     // Track which lines in each after/before file are covered by changed nodes (for conservation of diff)
@@ -244,7 +255,7 @@ pub fn compute_delta_from_files_with_roots(
                     ops.push(EditOp::ExtractedFrom);
                     related_ids.insert(
                         "extracted_from".to_string(),
-                        before_symbols[src_idx].canonical_id(),
+                        after_symbols[src_idx].canonical_id(),
                     );
                 }
 
@@ -371,6 +382,184 @@ pub fn compute_delta_from_files_with_roots(
         clusters,
         unmapped_hunks,
     })
+}
+
+/// Detects newly created functions or methods whose body matches a substantial
+/// deleted subtree (or ordered deleted token sequence) from a modified caller
+/// that now calls them, populating `MatchedEntity::Created.extracted_from`.
+fn detect_extracted_functions(
+    matched: &mut [MatchedEntity],
+    before_symbols: &[ExtractedSymbol],
+    after_symbols: &[ExtractedSymbol],
+    before_parsed: &HashMap<String, ParsedFile>,
+    after_parsed: &HashMap<String, ParsedFile>,
+    package_roots: &[String],
+) {
+    let candidate_helpers: HashSet<String> = matched
+        .iter()
+        .filter_map(|entry| match entry {
+            MatchedEntity::Created { after_idx, .. } => {
+                let sym = &after_symbols[*after_idx];
+                if matches!(sym.kind, NodeKind::Function | NodeKind::Method)
+                    && sym.body_span.is_some()
+                {
+                    Some(sym.canonical_id())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+
+    if candidate_helpers.is_empty() {
+        return;
+    }
+
+    // Index modified matched callers by their `after` canonical id
+    let mut modified_callers: HashMap<String, (usize, usize)> = HashMap::new();
+    for entry in matched.iter() {
+        if let MatchedEntity::Matched {
+            before_idx,
+            after_idx,
+            ..
+        } = *entry
+        {
+            let b = &before_symbols[before_idx];
+            let a = &after_symbols[after_idx];
+            if b.body_span.is_none() || a.body_span.is_none() {
+                continue;
+            }
+            if b.normalized_ast_hash == a.normalized_ast_hash {
+                continue;
+            }
+            if let (Some(bh), Some(ah)) = (b.body_ast_hash, a.body_ast_hash)
+                && bh == ah
+            {
+                continue;
+            }
+            modified_callers.insert(a.canonical_id(), (before_idx, after_idx));
+        }
+    }
+
+    if modified_callers.is_empty() {
+        return;
+    }
+
+    let after_sym_by_name = index_symbols_by_name(after_parsed);
+    let after_call_edges = collect_scoped_call_edges(
+        after_parsed,
+        &after_sym_by_name,
+        &HashMap::new(),
+        package_roots,
+    );
+
+    // Map each candidate helper id to the modified callers that now call it
+    let mut callers_for_helper: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    for (caller_id, callee_id) in &after_call_edges {
+        if !candidate_helpers.contains(callee_id) {
+            continue;
+        }
+        if let Some(&pair) = modified_callers.get(caller_id) {
+            callers_for_helper
+                .entry(callee_id.clone())
+                .or_default()
+                .push(pair);
+        }
+    }
+
+    if callers_for_helper.is_empty() {
+        return;
+    }
+
+    let mut deleted_cache: HashMap<(usize, usize), Option<DeletedCallerData>> = HashMap::new();
+
+    for entry in matched.iter_mut() {
+        let MatchedEntity::Created {
+            after_idx,
+            extracted_from,
+        } = entry
+        else {
+            continue;
+        };
+
+        let helper = &after_symbols[*after_idx];
+        if !matches!(helper.kind, NodeKind::Function | NodeKind::Method)
+            || helper.body_span.is_none()
+        {
+            continue;
+        }
+        let helper_id = helper.canonical_id();
+        let Some(caller_pairs) = callers_for_helper.get(&helper_id) else {
+            continue;
+        };
+        let Some(h_pf) = after_parsed.get(&helper.file) else {
+            continue;
+        };
+
+        let mut best: Option<(f32, bool, bool, String, usize)> = None;
+        for &(caller_b_idx, caller_a_idx) in caller_pairs {
+            let deleted_opt = deleted_cache
+                .entry((caller_b_idx, caller_a_idx))
+                .or_insert_with(|| {
+                    let b = &before_symbols[caller_b_idx];
+                    let a = &after_symbols[caller_a_idx];
+                    let b_pf = before_parsed.get(&b.file)?;
+                    let a_pf = after_parsed.get(&a.file)?;
+                    compute_deleted_caller_data(
+                        a_pf.lang.adapter(),
+                        &b_pf.tree,
+                        &b_pf.source,
+                        &b.span,
+                        b.body_span.as_ref(),
+                        &a_pf.tree,
+                        &a_pf.source,
+                        &a.span,
+                        a.body_span.as_ref(),
+                    )
+                });
+            let Some(deleted) = deleted_opt.as_ref() else {
+                continue;
+            };
+
+            let Some(score) = score_extracted_body(
+                h_pf.lang.adapter(),
+                deleted,
+                &h_pf.tree,
+                &h_pf.source,
+                &helper.span,
+                helper.body_span.as_ref(),
+                &helper.body_tokens,
+            ) else {
+                continue;
+            };
+
+            let a_caller = &after_symbols[caller_a_idx];
+            let same_file = a_caller.file == helper.file;
+            let same_owner =
+                a_caller.owner_name.is_some() && a_caller.owner_name == helper.owner_name;
+            let caller_cid = a_caller.canonical_id();
+
+            let is_better = match &best {
+                None => true,
+                Some((best_score, best_sf, best_so, best_cid, _)) => {
+                    if (score - best_score).abs() > 1e-4 {
+                        score > *best_score
+                    } else {
+                        (same_file, same_owner, std::cmp::Reverse(&caller_cid))
+                            > (*best_sf, *best_so, std::cmp::Reverse(best_cid))
+                    }
+                }
+            };
+            if is_better {
+                best = Some((score, same_file, same_owner, caller_cid, caller_a_idx));
+            }
+        }
+
+        if let Some((_, _, _, _, caller_a_idx)) = best {
+            *extracted_from = Some(caller_a_idx);
+        }
+    }
 }
 
 fn compute_edges(
@@ -598,7 +787,7 @@ fn compute_edges(
                 if let Some(owner) = &sym.owner_name {
                     let sym_id = sym.canonical_id();
                     if changed_ids.contains(sym_id.as_str()) {
-                        let owner_id = format!("sym:{file}#{owner}");
+                        let owner_id = format!("sym:{file}:{owner}");
                         let key = (sym_id, owner_id, EdgeKind::MemberOf, EdgeChange::UnchangedImpacted);
                         if seen_edges.insert(key.clone()) {
                             edges.push(EdgeDelta {

@@ -1,8 +1,8 @@
 use topos_core::lang::{LanguageId, parse_file};
 use topos_core::{ChangedFile, FileStatus, compute_delta_from_files};
 use topos_protocol::{
-    ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind, RecommendedView, StructuralHunk,
-    Visibility,
+    ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind, RecommendedView,
+    StructuralHunk, Visibility,
 };
 
 #[test]
@@ -227,7 +227,7 @@ fn detects_cross_file_move_and_rename() {
     assert!(node.ops.contains(&EditOp::Renamed));
     assert_eq!(
         node.related_ids.get("before_id").map(|s| s.as_str()),
-        Some("sym:src/old_tax.ts#calcTax")
+        Some("sym:src/old_tax.ts:calcTax")
     );
 }
 
@@ -728,4 +728,295 @@ fn keeps_rust_declarations_that_have_no_body() {
         .find(|s| s.name == "external")
         .expect("external module");
     assert!(external.body_span.is_none());
+}
+
+#[test]
+fn detects_extracted_function_within_same_file_ts() {
+    let before = r#"export function processOrders(orders: Order[]) {
+  const header = buildHeader(orders);
+  const valid = orders.filter((o) => !o.cancelled && o.total > 0);
+  const grouped = valid.map((o) => ({ id: o.id, amount: o.total }));
+  const subtotal = grouped.reduce((acc, g) => acc + g.amount, 0);
+  return { header, subtotal };
+}
+"#;
+    let after = r#"function computeSubtotal(orders: Order[]) {
+  const valid = orders.filter((o) => !o.cancelled && o.total > 0);
+  const grouped = valid.map((o) => ({ id: o.id, amount: o.total }));
+  const subtotal = grouped.reduce((acc, g) => acc + g.amount, 0);
+  return subtotal;
+}
+
+export function processOrders(orders: Order[]) {
+  const header = buildHeader(orders);
+  const subtotal = computeSubtotal(orders);
+  return { header, subtotal };
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/orders.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    let helper = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "computeSubtotal")
+        .expect("computeSubtotal node");
+    assert!(helper.ops.contains(&EditOp::Created), "ops: {:?}", helper.ops);
+    assert!(
+        helper.ops.contains(&EditOp::ExtractedFrom),
+        "expected ExtractedFrom in ops: {:?}",
+        helper.ops
+    );
+    assert_eq!(
+        helper.related_ids.get("extracted_from").map(|s| s.as_str()),
+        Some("sym:src/orders.ts:processOrders")
+    );
+
+    assert_eq!(delta.clusters.len(), 1);
+    assert_eq!(delta.clusters[0].archetype, ClusterArchetype::Refactor);
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.change == EdgeChange::Added
+            && e.from == "sym:src/orders.ts:processOrders"
+            && e.to == "sym:src/orders.ts:computeSubtotal"
+    }));
+
+    let manifest = delta.to_manifest();
+    assert!(manifest.contains("extracted_from"), "manifest:\n{manifest}");
+    assert!(
+        manifest.contains("related: extracted_from: src/orders.ts:processOrders"),
+        "manifest:\n{manifest}"
+    );
+}
+
+#[test]
+fn detects_extracted_function_cross_file_with_renamed_param() {
+    let before_checkout = r#"export function checkout(order: Order) {
+  const traceId = nextTraceId();
+  if (order.items.length === 0) {
+    throw new Error("empty cart");
+  }
+  const invalid = order.items.filter((item) => item.qty <= 0 || item.price < 0);
+  if (invalid.length > 0) {
+    throw new Error("invalid items");
+  }
+  return submitOrder(order, traceId);
+}
+"#;
+    let after_checkout = r#"import { validateItems } from "./validate";
+
+export function checkout(order: Order) {
+  const traceId = nextTraceId();
+  validateItems(order.items);
+  return submitOrder(order, traceId);
+}
+"#;
+    let after_validate = r#"export function validateItems(items: OrderItem[]) {
+  if (items.length === 0) {
+    throw new Error("empty cart");
+  }
+  const invalid = items.filter((item) => item.qty <= 0 || item.price < 0);
+  if (invalid.length > 0) {
+    throw new Error("invalid items");
+  }
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "src/checkout.ts".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(before_checkout.into()),
+                after_content: Some(after_checkout.into()),
+            },
+            ChangedFile {
+                path: "src/validate.ts".into(),
+                before_path: None,
+                status: FileStatus::Added,
+                before_content: None,
+                after_content: Some(after_validate.into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    let validate = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "validateItems")
+        .expect("validateItems node");
+    assert!(
+        validate.ops.contains(&EditOp::ExtractedFrom),
+        "expected ExtractedFrom, got {:?}",
+        validate.ops
+    );
+    assert_eq!(
+        validate.related_ids.get("extracted_from").map(|s| s.as_str()),
+        Some("sym:src/checkout.ts:checkout")
+    );
+    assert_eq!(delta.clusters.len(), 1);
+}
+
+#[test]
+fn detects_extracted_rust_method_on_impl() {
+    let before = r#"pub struct Order {
+    pub items: Vec<Item>,
+}
+
+impl Order {
+    pub fn checkout(&self) -> u64 {
+        let mut total = 0;
+        for item in &self.items {
+            if item.active && item.qty > 0 {
+                total += item.price * item.qty;
+            }
+        }
+        finalize_charge(total)
+    }
+}
+"#;
+    let after = r#"pub struct Order {
+    pub items: Vec<Item>,
+}
+
+impl Order {
+    fn subtotal(&self) -> u64 {
+        let mut total = 0;
+        for item in &self.items {
+            if item.active && item.qty > 0 {
+                total += item.price * item.qty;
+            }
+        }
+        total
+    }
+
+    pub fn checkout(&self) -> u64 {
+        let total = self.subtotal();
+        finalize_charge(total)
+    }
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/order.rs".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    let subtotal = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "subtotal")
+        .expect("Order.subtotal node");
+    assert_eq!(subtotal.kind, NodeKind::Method);
+    assert!(subtotal.ops.contains(&EditOp::Created));
+    assert!(
+        subtotal.ops.contains(&EditOp::ExtractedFrom),
+        "ops: {:?}",
+        subtotal.ops
+    );
+    assert_eq!(
+        subtotal.related_ids.get("extracted_from").map(|s| s.as_str()),
+        Some("sym:src/order.rs:Order.checkout")
+    );
+    assert_eq!(delta.clusters.len(), 1);
+    assert_eq!(delta.clusters[0].archetype, ClusterArchetype::Refactor);
+}
+
+#[test]
+fn does_not_emit_extracted_from_for_unrelated_or_uncalled_or_trivial_helpers() {
+    let before = r#"export function parseInput(raw: string) {
+  const parts = raw.split(",");
+  const trimmed = parts.map((p) => p.trim());
+  const nonEmpty = trimmed.filter((p) => p.length > 0);
+  if (nonEmpty.length === 0) {
+    return null;
+  }
+  return nonEmpty.join(":");
+}
+
+export function cleanText(input: string) {
+  const stripped = input.replace(/\s+/g, " ");
+  const lowered = stripped.trim().toLowerCase();
+  return lowered.split(" ").filter(Boolean);
+}
+"#;
+    let after = r#"function brandNewJsonParse(raw: string) {
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed.value !== "string") {
+    return null;
+  }
+  return parsed.value.toUpperCase();
+}
+
+function uncalledDuplicate(input: string) {
+  const stripped = input.replace(/\s+/g, " ");
+  const lowered = stripped.trim().toLowerCase();
+  return lowered.split(" ").filter(Boolean);
+}
+
+function isTiny(x: number) {
+  return x > 0;
+}
+
+export function parseInput(raw: string) {
+  if (isTiny(raw.length)) {
+    return brandNewJsonParse(raw);
+  }
+  return null;
+}
+
+export function cleanText(input: string) {
+  return input.trim();
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/parser.ts".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    for name in ["brandNewJsonParse", "uncalledDuplicate", "isTiny"] {
+        let node = delta
+            .nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            !node.ops.contains(&EditOp::ExtractedFrom),
+            "{name} should NOT have ExtractedFrom: ops={:?}, related={:?}",
+            node.ops,
+            node.related_ids
+        );
+    }
 }

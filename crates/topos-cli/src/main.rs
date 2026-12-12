@@ -65,6 +65,14 @@ enum Commands {
         /// Maximum symbols shown per file (0 = files only).
         #[arg(long, default_value_t = 10)]
         max_symbols: usize,
+
+        /// Optional max line budget; when exceeded, switches to graph-ranked package + hub outline.
+        #[arg(long)]
+        max_lines: Option<usize>,
+
+        /// Optional package root filter (e.g. "apps/studio" or "crates/topos-core").
+        #[arg(long)]
+        package: Option<String>,
     },
 
     /// Print the canonical JSON Schema for SystemDelta v0.1.
@@ -107,6 +115,7 @@ enum ViewOverride {
 }
 
 fn main() -> Result<()> {
+    topos_core::init_thread_pool(None);
     let cli = Cli::parse();
 
     match cli.command {
@@ -142,9 +151,21 @@ fn main() -> Result<()> {
 
             print!("{}", topos_protocol::manifest::format_node_diff(node, view_override));
         }
-        Commands::Outline { repo, max_symbols } => {
+        Commands::Outline {
+            repo,
+            max_symbols,
+            max_lines,
+            package,
+        } => {
             let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
-            print!("{}", index.repo_outline(Some(max_symbols)));
+            print!(
+                "{}",
+                index.repo_outline_with_options(
+                    Some(max_symbols),
+                    max_lines,
+                    package.as_deref(),
+                )
+            );
         }
         Commands::Schema => {
             let schema = SystemDelta::json_schema();

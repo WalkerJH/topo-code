@@ -1,4 +1,4 @@
-use crate::lang::{LanguageAdapter, hash_normalized_ast, is_comment_kind, node_text};
+use crate::lang::{LanguageAdapter, hash_normalized_ast, is_comment_kind, node_text, token_hash};
 use similar::TextDiff;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -23,11 +23,274 @@ pub struct NodeDiffResult {
 }
 
 #[derive(Debug, Clone)]
-struct SubtreeEntry {
-    hash: u64,
-    mass: usize,
-    start_byte: usize,
-    end_byte: usize,
+pub(crate) struct SubtreeEntry {
+    pub hash: u64,
+    pub mass: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeletedCallerData {
+    pub deleted_subtrees: Vec<SubtreeEntry>,
+    pub deleted_tokens: Vec<u64>,
+}
+
+/// Computes the substantial subtrees and leaf tokens deleted from a modified caller's
+/// `before` body (i.e. not preserved in its `after` body).
+pub(crate) fn compute_deleted_caller_data(
+    adapter: &dyn LanguageAdapter,
+    before_tree: &Tree,
+    before_source: &str,
+    before_span: &SourceSpan,
+    before_body_span: Option<&SourceSpan>,
+    after_tree: &Tree,
+    after_source: &str,
+    after_span: &SourceSpan,
+    after_body_span: Option<&SourceSpan>,
+) -> Option<DeletedCallerData> {
+    let b_span = before_body_span.unwrap_or(before_span);
+    let a_span = after_body_span.unwrap_or(after_span);
+    let b_node = find_node_for_span(before_tree.root_node(), b_span)?;
+    let a_node = find_node_for_span(after_tree.root_node(), a_span)?;
+
+    let mut before_entries = Vec::new();
+    collect_subtrees(adapter, b_node, before_source, false, &mut before_entries);
+    let mut after_entries = Vec::new();
+    collect_subtrees(adapter, a_node, after_source, false, &mut after_entries);
+
+    before_entries.sort_by_key(|x| std::cmp::Reverse(x.mass));
+    after_entries.sort_by_key(|x| std::cmp::Reverse(x.mass));
+
+    let mut after_by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (idx, e) in after_entries.iter().enumerate() {
+        after_by_hash.entry(e.hash).or_default().push(idx);
+    }
+
+    let mut matched_before_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut matched_after_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut matched_before_entries: Vec<(usize, usize, usize)> = Vec::new();
+
+    for b_entry in &before_entries {
+        if overlaps_any(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
+            continue;
+        }
+        if let Some(candidates) = after_by_hash.get(&b_entry.hash) {
+            for &a_idx in candidates {
+                let a_entry = &after_entries[a_idx];
+                if overlaps_any(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
+                    continue;
+                }
+                matched_before_ranges.push((b_entry.start_byte, b_entry.end_byte));
+                matched_after_ranges.push((a_entry.start_byte, a_entry.end_byte));
+                matched_before_entries.push((b_entry.start_byte, b_entry.end_byte, b_entry.mass));
+                break;
+            }
+        }
+    }
+
+    // Also mark small preserved direct-child statements (e.g. `return total;`) so they
+    // don't pollute `deleted_tokens`.
+    let b_stmts = named_non_comment_children(b_node);
+    let a_stmts = named_non_comment_children(a_node);
+    let mut a_stmt_hashes: HashMap<u64, usize> = HashMap::new();
+    for &a_s in &a_stmts {
+        if !overlaps_any(&matched_after_ranges, a_s.start_byte(), a_s.end_byte()) {
+            *a_stmt_hashes
+                .entry(hash_normalized_ast(a_s, after_source))
+                .or_default() += 1;
+        }
+    }
+    for &b_s in &b_stmts {
+        if overlaps_any(&matched_before_ranges, b_s.start_byte(), b_s.end_byte()) {
+            continue;
+        }
+        let h = hash_normalized_ast(b_s, before_source);
+        if let Some(cnt) = a_stmt_hashes.get_mut(&h)
+            && *cnt > 0
+        {
+            *cnt -= 1;
+            matched_before_ranges.push((b_s.start_byte(), b_s.end_byte()));
+        }
+    }
+
+    let mut deleted_subtrees = Vec::new();
+    for b_entry in before_entries {
+        if is_contained_in_any(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
+            continue;
+        }
+        let matched_inside: usize = matched_before_entries
+            .iter()
+            .filter(|&&(ms, me, _)| ms >= b_entry.start_byte && me <= b_entry.end_byte)
+            .map(|&(_, _, m)| m)
+            .sum();
+        let unmatched_mass = b_entry.mass.saturating_sub(matched_inside);
+        if unmatched_mass >= MIN_SUBTREE_MASS && unmatched_mass * 2 > b_entry.mass {
+            deleted_subtrees.push(b_entry);
+        }
+    }
+
+    let mut deleted_tokens = Vec::new();
+    collect_tokens_outside_ranges(
+        b_node,
+        before_source,
+        &matched_before_ranges,
+        &mut deleted_tokens,
+    );
+
+    if deleted_subtrees.is_empty() && deleted_tokens.len() < 8 {
+        return None;
+    }
+
+    Some(DeletedCallerData {
+        deleted_subtrees,
+        deleted_tokens,
+    })
+}
+
+/// Scores how strongly a newly added function/method's body matches substantial
+/// deleted subtrees (or ordered deleted token sequences) from a modified caller.
+pub(crate) fn score_extracted_body(
+    adapter: &dyn LanguageAdapter,
+    deleted: &DeletedCallerData,
+    helper_tree: &Tree,
+    helper_source: &str,
+    helper_span: &SourceSpan,
+    helper_body_span: Option<&SourceSpan>,
+    helper_tokens: &[u64],
+) -> Option<f32> {
+    let h_span = helper_body_span.unwrap_or(helper_span);
+    let h_node = find_node_for_span(helper_tree.root_node(), h_span)?;
+
+    let mut helper_entries = Vec::new();
+    let (helper_mass, _) =
+        collect_subtrees(adapter, h_node, helper_source, false, &mut helper_entries);
+    if helper_mass < MIN_SUBTREE_MASS {
+        return None;
+    }
+
+    // 1. Exact deleted-subtree matching (highest confidence)
+    if !deleted.deleted_subtrees.is_empty() {
+        helper_entries.sort_by_key(|x| std::cmp::Reverse(x.mass));
+        let mut deleted_by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (idx, d) in deleted.deleted_subtrees.iter().enumerate() {
+            deleted_by_hash.entry(d.hash).or_default().push(idx);
+        }
+
+        let mut matched_helper_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut used_deleted_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut matched_mass = 0usize;
+
+        for h_entry in &helper_entries {
+            if overlaps_any(&matched_helper_ranges, h_entry.start_byte, h_entry.end_byte) {
+                continue;
+            }
+            if let Some(candidates) = deleted_by_hash.get(&h_entry.hash) {
+                for &d_idx in candidates {
+                    let d_entry = &deleted.deleted_subtrees[d_idx];
+                    if overlaps_any(&used_deleted_ranges, d_entry.start_byte, d_entry.end_byte) {
+                        continue;
+                    }
+                    matched_helper_ranges.push((h_entry.start_byte, h_entry.end_byte));
+                    used_deleted_ranges.push((d_entry.start_byte, d_entry.end_byte));
+                    matched_mass += h_entry.mass;
+                    break;
+                }
+            }
+        }
+
+        let effective_mass = if adapter.is_block_kind(h_node.kind()) {
+            helper_mass.saturating_sub(1).max(1)
+        } else {
+            helper_mass.max(1)
+        };
+        let subtree_ratio = (matched_mass as f32 / effective_mass as f32).clamp(0.0, 1.0);
+        if matched_mass >= MIN_SUBTREE_MASS && subtree_ratio >= 0.50 {
+            return Some(subtree_ratio);
+        }
+    }
+
+    // 2. Ordered deleted-token LCS fallback (handles parameter / receiver renames on extraction)
+    if helper_tokens.len() >= 8 && deleted.deleted_tokens.len() >= 8 {
+        let overlap = multiset_overlap(&deleted.deleted_tokens, helper_tokens);
+        let overlap_ratio = overlap as f32 / helper_tokens.len() as f32;
+        if overlap >= 7
+            && overlap_ratio >= 0.70
+            && deleted.deleted_tokens.len() <= 2000
+            && helper_tokens.len() <= 2000
+        {
+            let lcs = lcs_len(&deleted.deleted_tokens, helper_tokens);
+            let lcs_ratio = lcs as f32 / helper_tokens.len() as f32;
+            if lcs >= 7 && lcs_ratio >= 0.70 {
+                return Some(lcs_ratio * 0.9);
+            }
+        }
+    }
+
+    None
+}
+
+fn is_contained_in_any(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
+    ranges.iter().any(|&(s, e)| s <= start && end <= e)
+}
+
+fn collect_tokens_outside_ranges(
+    node: Node,
+    source: &str,
+    excluded_ranges: &[(usize, usize)],
+    out: &mut Vec<u64>,
+) {
+    if is_comment_kind(node.kind()) {
+        return;
+    }
+    if is_contained_in_any(excluded_ranges, node.start_byte(), node.end_byte()) {
+        return;
+    }
+    if node.child_count() == 0 {
+        if let Some(h) = token_hash(node, source) {
+            out.push(h);
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_tokens_outside_ranges(child, source, excluded_ranges, out);
+    }
+}
+
+fn multiset_overlap(a: &[u64], b: &[u64]) -> usize {
+    let mut counts: HashMap<u64, usize> = HashMap::with_capacity(a.len());
+    for &t in a {
+        *counts.entry(t).or_default() += 1;
+    }
+    let mut overlap = 0usize;
+    for &t in b {
+        if let Some(c) = counts.get_mut(&t)
+            && *c > 0
+        {
+            *c -= 1;
+            overlap += 1;
+        }
+    }
+    overlap
+}
+
+fn lcs_len(a: &[u64], b: &[u64]) -> usize {
+    let (shorter, longer) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let m = shorter.len();
+    let mut prev = vec![0usize; m + 1];
+    let mut curr = vec![0usize; m + 1];
+    for &x in longer {
+        for (j, &y) in shorter.iter().enumerate() {
+            curr[j + 1] = if x == y {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(curr[j])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[m]
 }
 
 pub fn diff_symbol_nodes(
@@ -187,8 +450,8 @@ pub fn diff_symbol_nodes(
     let total_after = after_mass.max(1);
 
     // Sort descending by mass so we greedily anchor on the largest intact blocks first.
-    before_entries.sort_by(|x, y| y.mass.cmp(&x.mass));
-    after_entries.sort_by(|x, y| y.mass.cmp(&x.mass));
+    before_entries.sort_by_key(|x| std::cmp::Reverse(x.mass));
+    after_entries.sort_by_key(|x| std::cmp::Reverse(x.mass));
 
     let mut after_by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
     for (idx, e) in after_entries.iter().enumerate() {

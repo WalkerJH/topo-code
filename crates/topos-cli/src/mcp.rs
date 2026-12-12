@@ -1,13 +1,14 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use topos_protocol::RecommendedView;
 
 /// Runs a JSON-RPC 2.0 MCP server over stdio exposing delta inspection and repository exploration tools.
 pub fn run_mcp_server(default_repo: PathBuf) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let mut index_cache = topos_core::RepoIndexCache::new();
 
     for line in stdin.lock().lines() {
         let line = line?;
@@ -65,7 +66,7 @@ pub fn run_mcp_server(default_repo: PathBuf) -> Result<()> {
                 let params = req.get("params").cloned().unwrap_or(json!({}));
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                match dispatch_tool(&default_repo, name, &args) {
+                match dispatch_tool(&default_repo, &mut index_cache, name, &args) {
                     Ok(text) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -157,32 +158,20 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "repo_outline",
-            "description": "Returns a compact structural outline of the repository grouped by package/crate, listing files and key symbols with line ranges.",
+            "description": "Returns a compact structural outline of the repository grouped by package/crate, listing files and key symbols with line ranges. On large repos, pass max_lines or package to keep output compact.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo": { "type": "string", "description": "Optional repository path (defaults to server repo)" },
-                    "max_symbols_per_file": { "type": "integer", "description": "Max symbols shown per file (default: 10)" }
-                }
-            }
-        },
-        {
-            "name": "find_symbol",
-            "description": "Searches symbols across the repository by name, qualified name, or file path, returning file:line-range, signature, and canonical id.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string", "description": "Symbol name, qualified name, or path substring" },
-                    "kind": { "type": "string", "description": "Optional kind filter (fn, method, struct, class, interface, trait, enum, type, const, mod, component)" },
-                    "limit": { "type": "integer", "description": "Max results (default: 25)" },
-                    "repo": { "type": "string" }
+                    "max_symbols_per_file": { "type": "integer", "description": "Max symbols shown per file (default: 10)" },
+                    "max_lines": { "type": "integer", "description": "Optional line budget; when exceeded, ranks files and symbols by reference centrality" },
+                    "package": { "type": "string", "description": "Optional package root filter (e.g. apps/studio)" }
                 }
             }
         },
         {
             "name": "read_symbol",
-            "description": "Reads the exact source span of a symbol (by canonical id, qualified_name, or unique name) without reading the entire file.",
+            "description": "Reads the exact source span of a symbol (plus the file's imports) by canonical id, qualified_name, or unique symbol name. Use this to inspect reference functions/types in files you are NOT editing, avoiding full-file reads.",
             "inputSchema": {
                 "type": "object",
                 "required": ["symbol"],
@@ -194,7 +183,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "symbol_neighborhood",
-            "description": "Returns repo-wide callers/referencers and/or callees/referenced types for any symbol in the codebase.",
+            "description": "Returns import-scoped callers, type references, and outgoing callees for a symbol in one call, filtering out unrelated same-named symbols and comments. Useful for impact analysis before modifying a shared or commonly named function/type.",
             "inputSchema": {
                 "type": "object",
                 "required": ["symbol"],
@@ -208,12 +197,17 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<String> {
+fn dispatch_tool(
+    default_repo: &Path,
+    index_cache: &mut topos_core::RepoIndexCache,
+    name: &str,
+    args: &Value,
+) -> Result<String> {
     let repo = args
         .get("repo")
         .and_then(|v| v.as_str())
         .map(PathBuf::from)
-        .unwrap_or_else(|| default_repo.clone());
+        .unwrap_or_else(|| default_repo.to_path_buf());
 
     match name {
         "repo_outline" => {
@@ -221,28 +215,20 @@ fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<Str
                 .get("max_symbols_per_file")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize);
-            let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
-            return Ok(index.repo_outline(max_syms));
-        }
-        "find_symbol" => {
-            let query = args
-                .get("query")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing required argument: query"))?;
-            let kind = args.get("kind").and_then(|v| v.as_str());
-            let limit = args
-                .get("limit")
+            let max_lines = args
+                .get("max_lines")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize);
-            let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
-            return Ok(index.find_symbol(query, kind, limit));
+            let package = args.get("package").and_then(|v| v.as_str());
+            let index = index_cache.get_or_refresh(&repo)?;
+            return Ok(index.repo_outline_with_options(max_syms, max_lines, package));
         }
         "read_symbol" => {
             let symbol = args
                 .get("symbol")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("missing required argument: symbol"))?;
-            let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
+            let index = index_cache.get_or_refresh(&repo)?;
             return index.read_symbol(&repo, symbol);
         }
         "symbol_neighborhood" => {
@@ -254,7 +240,7 @@ fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<Str
                 .get("direction")
                 .and_then(|v| v.as_str())
                 .unwrap_or("both");
-            let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
+            let index = index_cache.get_or_refresh(&repo)?;
             return index.symbol_neighborhood(symbol, direction);
         }
         _ => {}
@@ -311,5 +297,88 @@ fn dispatch_tool(default_repo: &PathBuf, name: &str, args: &Value) -> Result<Str
             Ok(raw.unified_diff.clone())
         }
         _ => anyhow::bail!("unknown tool: {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    static MCP_TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
+
+    fn init_temp_repo() -> PathBuf {
+        let id = MCP_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "topos_mcp_cache_test_{}_{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+
+        assert!(Command::new("git").current_dir(&dir).args(["init"]).status().unwrap().success());
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["config", "user.email", "test@topos.dev"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["config", "user.name", "Topos Test"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        dir
+    }
+
+    fn write_and_bump_mtime(path: &Path, content: &str, bump_secs: u64) {
+        std::fs::write(path, content).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let meta = file.metadata().unwrap();
+        let next_mtime = meta
+            .modified()
+            .unwrap_or_else(|_| SystemTime::now())
+            + Duration::from_secs(bump_secs);
+        file.set_modified(next_mtime).unwrap();
+    }
+
+    #[test]
+    fn mcp_dispatch_reuses_and_incrementally_refreshes_repo_index_cache() {
+        let repo = init_temp_repo();
+        std::fs::write(repo.join("src/helper.rs"), "pub fn ping() -> i32 { 1 }\n").unwrap();
+        std::fs::write(
+            repo.join("src/main.rs"),
+            "mod helper;\nfn run() -> i32 { helper::ping() }\n",
+        )
+        .unwrap();
+
+        let mut cache = topos_core::RepoIndexCache::new();
+
+        let out1 = dispatch_tool(&repo, &mut cache, "repo_outline", &json!({})).unwrap();
+        assert!(out1.contains("pub fn ping"));
+
+        // Modified file is refreshed incrementally
+        write_and_bump_mtime(
+            &repo.join("src/helper.rs"),
+            "pub fn pong() -> i32 { 2 }\n",
+            5,
+        );
+        let out2 = dispatch_tool(&repo, &mut cache, "repo_outline", &json!({})).unwrap();
+        assert!(out2.contains("pub fn pong"));
+        assert!(!out2.contains("pub fn ping"));
+
+        // Deleted file is evicted
+        std::fs::remove_file(repo.join("src/helper.rs")).unwrap();
+        let out3 = dispatch_tool(&repo, &mut cache, "repo_outline", &json!({})).unwrap();
+        assert!(!out3.contains("src/helper.rs"));
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }
