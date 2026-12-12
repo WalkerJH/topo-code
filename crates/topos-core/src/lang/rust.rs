@@ -177,6 +177,7 @@ fn collect_rust_macro_calls(
                 let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
                 out.push(ExtractedCall {
                     callee,
+                    qualifier: None,
                     byte_offset,
                     enclosing_symbol,
                 });

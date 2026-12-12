@@ -91,6 +91,12 @@ impl RepoIndex {
 
     /// Enriches a `SystemDelta` with unchanged `Context` callers and `UnchangedImpacted` edges.
     pub fn enrich_delta(&self, delta: &mut SystemDelta) {
+        self.enrich_delta_excluding(delta, &HashSet::new());
+    }
+
+    /// Enriches a `SystemDelta` with unchanged `Context` callers and `UnchangedImpacted` edges,
+    /// skipping any paths in `exclude_paths` (e.g. files already processed in the delta).
+    pub fn enrich_delta_excluding(&self, delta: &mut SystemDelta, exclude_paths: &HashSet<String>) {
         let changed_by_name = index_changed_nodes_by_name(&delta.nodes, false);
         let changed_types_by_name = index_changed_nodes_by_name(&delta.nodes, true);
         if changed_by_name.is_empty() && changed_types_by_name.is_empty() {
@@ -110,6 +116,9 @@ impl RepoIndex {
         let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
 
         for file in &self.files {
+            if exclude_paths.contains(&file.path) {
+                continue;
+            }
             let import_strings: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
             let sym_by_id: HashMap<String, &ExtractedSymbol> = file
                 .symbols

@@ -229,6 +229,7 @@ fn collect_tsx_jsx_calls(
                 let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
                 out.push(ExtractedCall {
                     callee: callee.to_string(),
+                    qualifier: None,
                     byte_offset,
                     enclosing_symbol,
                 });

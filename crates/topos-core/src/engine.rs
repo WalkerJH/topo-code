@@ -47,6 +47,31 @@ pub fn compute_delta(
     Ok(delta)
 }
 
+/// Computes a `SystemDelta` using a pre-built/cached [`RepoIndex`] for unchanged caller enrichment,
+/// avoiding a full repository disk scan.
+pub fn compute_delta_with_index(
+    repo: &Path,
+    base_ref: &str,
+    head_ref: Option<&str>,
+    index: &crate::index::RepoIndex,
+) -> Result<SystemDelta> {
+    let changed_files = read_changed_files(repo, base_ref, head_ref)?;
+    let head_label = head_ref.unwrap_or("working-tree");
+    let package_roots = discover_package_roots(
+        repo,
+        changed_files.iter().map(|f| f.path.as_str()),
+    );
+    let mut delta =
+        compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)?;
+
+    if delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
+        let exclude: HashSet<String> = changed_files.iter().map(|f| f.path.clone()).collect();
+        index.enrich_delta_excluding(&mut delta, &exclude);
+    }
+
+    Ok(delta)
+}
+
 pub fn compute_delta_from_files(
     base_ref: &str,
     head_ref: &str,

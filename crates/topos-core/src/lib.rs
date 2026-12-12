@@ -8,7 +8,7 @@ pub mod matcher;
 pub mod query;
 pub mod workspace;
 
-pub use engine::{compute_delta, compute_delta_from_files};
+pub use engine::{compute_delta, compute_delta_from_files, compute_delta_with_index};
 pub use git::{ChangedFile, FileStatus, read_file_lines};
 pub use index::{IndexRefreshStats, RepoIndex, RepoIndexCache};
 pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood, list_branches};

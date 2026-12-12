@@ -19,6 +19,17 @@ pub enum LanguageId {
     Rust,
 }
 
+impl LanguageId {
+    /// Returns true if two languages share the same type/module ecosystem (e.g. TS and TSX).
+    pub fn is_compatible_with(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Rust, Self::Rust)
+                | (Self::TypeScript | Self::Tsx, Self::TypeScript | Self::Tsx)
+        )
+    }
+}
+
 pub trait LanguageAdapter: Sync {
     fn id(&self) -> LanguageId;
     fn ts_language(&self) -> Language;
@@ -199,6 +210,7 @@ pub struct ExtractedImport {
 #[derive(Debug, Clone)]
 pub struct ExtractedCall {
     pub callee: String,
+    pub qualifier: Option<String>,
     pub byte_offset: usize,
     pub enclosing_symbol: Option<String>,
 }
@@ -436,10 +448,21 @@ fn extract_calls(
             let cap_name = &query.capture_names()[cap.index as usize];
             if *cap_name == "callee" {
                 let callee = node_text(cap.node, source).to_string();
+                let qualifier = cap.node.parent().and_then(|parent| {
+                    if parent.kind() == "scoped_identifier" {
+                        parent
+                            .child_by_field_name("path")
+                            .map(|p| node_text(p, source).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    }
+                });
                 let byte_offset = cap.node.start_byte();
                 let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
                 calls.push(ExtractedCall {
                     callee,
+                    qualifier,
                     byte_offset,
                     enclosing_symbol,
                 });

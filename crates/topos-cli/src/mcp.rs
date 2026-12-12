@@ -2,7 +2,6 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use topos_protocol::RecommendedView;
 
 /// Runs a JSON-RPC 2.0 MCP server over stdio exposing delta inspection and repository exploration tools.
 pub fn run_mcp_server(default_repo: PathBuf) -> Result<()> {
@@ -101,62 +100,6 @@ pub fn run_mcp_server(default_repo: PathBuf) -> Result<()> {
 fn tool_definitions() -> Value {
     json!([
         {
-            "name": "get_manifest",
-            "description": "Returns a compact System Graph Delta manifest of code changes grouped by impact (boundary, logic, mechanical, unmapped), with short node handles (n1, n2, ...). Use get_node_diff or get_neighborhood to inspect specific nodes.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "repo": { "type": "string", "description": "Optional repository path (defaults to server repo)" },
-                    "base": { "type": "string", "description": "Base git ref (default: HEAD)" },
-                    "head": { "type": "string", "description": "Optional head git ref (omit for working tree incl. staged+unstaged+untracked)" }
-                }
-            }
-        },
-        {
-            "name": "get_node_diff",
-            "description": "Returns the structural or text diff for a specific node handle (e.g. n1) or canonical id from the System Graph Delta.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["node_id"],
-                "properties": {
-                    "node_id": { "type": "string", "description": "Node handle (e.g. n1) or canonical id" },
-                    "view": { "type": "string", "enum": ["auto", "structural", "text_diff"], "description": "View mode (default: auto)" },
-                    "repo": { "type": "string" },
-                    "base": { "type": "string" },
-                    "head": { "type": "string" }
-                }
-            }
-        },
-        {
-            "name": "get_neighborhood",
-            "description": "Returns callers and/or callees of a node (including unchanged repo-wide callers) along with their source code snippets.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["node_id"],
-                "properties": {
-                    "node_id": { "type": "string", "description": "Node handle (e.g. n1) or canonical id" },
-                    "direction": { "type": "string", "enum": ["callers", "callees", "both"], "description": "Traversal direction (default: both)" },
-                    "repo": { "type": "string" },
-                    "base": { "type": "string" },
-                    "head": { "type": "string" }
-                }
-            }
-        },
-        {
-            "name": "get_unmapped_diff",
-            "description": "Returns the raw unified diff for a file listed under Unmapped in the System Graph Delta.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["file"],
-                "properties": {
-                    "file": { "type": "string", "description": "Relative file path" },
-                    "repo": { "type": "string" },
-                    "base": { "type": "string" },
-                    "head": { "type": "string" }
-                }
-            }
-        },
-        {
             "name": "repo_outline",
             "description": "Returns a compact structural outline of the repository grouped by package/crate, listing files and key symbols with line ranges. On large repos, pass max_lines or package to keep output compact.",
             "inputSchema": {
@@ -171,14 +114,27 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "symbol_neighborhood",
-            "description": "Returns import-scoped callers, type references, and outgoing callees for a symbol in one call, filtering out unrelated same-named symbols and comments. Best when grep would return noisy or ambiguous matches (e.g. common names like parse, render, get, validate) or before changing a shared API.",
+            "description": "Returns import-scoped callers, type references, and outgoing callees for a symbol in one call, filtering out unrelated same-named symbols and comments. Best before changing a shared or public API.",
             "inputSchema": {
                 "type": "object",
                 "required": ["symbol"],
                 "properties": {
-                    "symbol": { "type": "string", "description": "Canonical id (sym:...), qualified_name, or unique symbol name" },
+                    "symbol": { "type": "string", "description": "Canonical id (sym:...), qualified_name, or symbol name" },
+                    "file": { "type": "string", "description": "Optional file path (or suffix) to disambiguate common symbol names" },
                     "direction": { "type": "string", "enum": ["callers", "callees", "both"], "description": "Traversal direction (default: both)" },
                     "repo": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "get_manifest",
+            "description": "Returns a compact System Graph Delta manifest of code changes grouped by impact (boundary, logic, mechanical, unmapped), surfacing changed public boundaries and unchanged repo-wide callers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": { "type": "string", "description": "Optional repository path (defaults to server repo)" },
+                    "base": { "type": "string", "description": "Base git ref (default: HEAD)" },
+                    "head": { "type": "string", "description": "Optional head git ref (omit for working tree incl. staged+unstaged+untracked)" }
                 }
             }
         }
@@ -220,61 +176,19 @@ fn dispatch_tool(
                 .get("direction")
                 .and_then(|v| v.as_str())
                 .unwrap_or("both");
+            let file = args.get("file").and_then(|v| v.as_str());
             let index = index_cache.get_or_refresh(&repo)?;
-            return index.symbol_neighborhood(symbol, direction);
+            return index.symbol_neighborhood_with_file(symbol, direction, file);
         }
-        _ => {}
-    }
-
-    let base = args
-        .get("base")
-        .and_then(|v| v.as_str())
-        .unwrap_or("HEAD");
-    let head = args.get("head").and_then(|v| v.as_str());
-
-    let delta = topos_core::compute_delta(&repo, base, head)?;
-
-    match name {
-        "get_manifest" => Ok(delta.to_manifest()),
-        "get_node_diff" => {
-            let node_id = args
-                .get("node_id")
+        "get_manifest" => {
+            let base = args
+                .get("base")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing required argument: node_id"))?;
-            let view = args.get("view").and_then(|v| v.as_str()).unwrap_or("auto");
-            let Some(node) = topos_core::find_node(&delta, node_id) else {
-                anyhow::bail!("node '{node_id}' not found in delta");
-            };
-
-            let view_override = match view {
-                "structural" => Some(RecommendedView::Structural),
-                "text_diff" => Some(RecommendedView::TextDiff),
-                _ => None,
-            };
-
-            Ok(topos_protocol::manifest::format_node_diff(node, view_override))
-        }
-        "get_neighborhood" => {
-            let node_id = args
-                .get("node_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing required argument: node_id"))?;
-            let direction = args
-                .get("direction")
-                .and_then(|v| v.as_str())
-                .unwrap_or("both");
-            let res = topos_core::get_neighborhood(&delta, &repo, node_id, direction)?;
-            Ok(serde_json::to_string_pretty(&res)?)
-        }
-        "get_unmapped_diff" => {
-            let file = args
-                .get("file")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing required argument: file"))?;
-            let Some(raw) = delta.unmapped_hunks.iter().find(|u| u.file == file) else {
-                anyhow::bail!("unmapped file '{file}' not found in delta");
-            };
-            Ok(raw.unified_diff.clone())
+                .unwrap_or("HEAD");
+            let head = args.get("head").and_then(|v| v.as_str());
+            let index = index_cache.get_or_refresh(&repo)?;
+            let delta = topos_core::compute_delta_with_index(&repo, base, head, index)?;
+            Ok(delta.to_manifest())
         }
         _ => anyhow::bail!("unknown tool: {name}"),
     }
