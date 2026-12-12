@@ -4,11 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use topos_protocol::RecommendedView;
 
-/// Runs a JSON-RPC 2.0 MCP server over stdio exposing:
-/// - `get_manifest`
-/// - `get_node_diff`
-/// - `get_neighborhood`
-/// - `get_unmapped_diff`
+/// Runs a JSON-RPC 2.0 MCP server over stdio exposing delta inspection and repository exploration tools.
 pub fn run_mcp_server(default_repo: PathBuf) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();

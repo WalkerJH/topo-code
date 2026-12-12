@@ -62,15 +62,17 @@ echo ""
 
 echo "--- Running Arm A: baseline ---"
 START_A=$(date +%s)
-(cd "$WT_BASE" && opencode run --agent baseline "$TASK_PROMPT") > "$OUT_DIR/baseline.out.txt" 2> "$OUT_DIR/baseline.err.txt" || true
+(cd "$WT_BASE" && opencode run --auto --archived --format json --agent baseline "$TASK_PROMPT") > "$OUT_DIR/baseline.jsonl" 2> "$OUT_DIR/baseline.err.txt" || true
 END_A=$(date +%s)
+git -C "$WT_BASE" diff > "$OUT_DIR/baseline.patch"
 git -C "$WT_BASE" diff --stat > "$OUT_DIR/baseline.diffstat.txt"
 echo "Arm A finished in $((END_A - START_A))s"
 
 echo "--- Running Arm B: topos-explorer (with spawn-time outline) ---"
 START_B=$(date +%s)
-(cd "$WT_TOPOS" && opencode run --agent topos-explorer "$SEEDED_PROMPT") > "$OUT_DIR/topos.out.txt" 2> "$OUT_DIR/topos.err.txt" || true
+(cd "$WT_TOPOS" && opencode run --auto --archived --format json --agent topos-explorer "$SEEDED_PROMPT") > "$OUT_DIR/topos.jsonl" 2> "$OUT_DIR/topos.err.txt" || true
 END_B=$(date +%s)
+git -C "$WT_TOPOS" diff > "$OUT_DIR/topos.patch"
 git -C "$WT_TOPOS" diff --stat > "$OUT_DIR/topos.diffstat.txt"
 echo "Arm B finished in $((END_B - START_B))s"
 

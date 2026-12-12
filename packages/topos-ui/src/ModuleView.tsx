@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
 import {
@@ -27,6 +27,8 @@ interface ModuleViewProps {
   onLoadContext?: LoadContextFn;
 }
 
+const ANCHOR_PREFIX = "module-";
+
 export const ModuleView: React.FC<ModuleViewProps> = ({
   delta,
   scrollTarget,
@@ -40,6 +42,12 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const containerRef = useRef<HTMLElement | null>(null);
 
   const modDoc = useMemo(() => buildModuleNarrative(delta), [delta]);
+
+  useLayoutEffect(() => {
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [delta]);
 
   useEffect(() => {
     setExpandedNodes({});
@@ -67,10 +75,16 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     }
 
     if (!anchorId) return;
-    const targetAnchor = anchorId;
+    const targetAnchor = `${ANCHOR_PREFIX}${anchorId}`;
 
     const timer = window.setTimeout(() => {
-      const el = document.getElementById(targetAnchor);
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(targetAnchor)
+          : targetAnchor.replace(/["\\]/g, "\\$&");
+      const el =
+        containerRef.current?.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
+        document.getElementById(targetAnchor);
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -170,7 +184,8 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
             {pkg.files.map((fileGroup) => (
               <FileStepBlock
                 key={fileGroup.file}
-                id={fileAnchorId(fileGroup.file)}
+                id={`${ANCHOR_PREFIX}${fileAnchorId(fileGroup.file)}`}
+                anchorPrefix={ANCHOR_PREFIX}
                 file={fileGroup.file}
                 shortFile={fileGroup.shortFile}
                 allCreated={fileGroup.allCreated}
@@ -201,6 +216,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                 key={`${raw.file}:${raw.reason}`}
                 raw={raw}
                 defaultCollapsed={density === "skim"}
+                anchorPrefix={ANCHOR_PREFIX}
               />
             ))}
           </ChapterSection>

@@ -56,14 +56,13 @@ fn matches_kind_filter(sym: &ExtractedSymbol, filter: &str) -> bool {
 }
 
 impl RepoIndex {
-    /// Generates a compact, token-efficient structural outline of the repository
-    /// grouped by package/crate root, suitable for spawn-time context injection.
+    /// Generates a compact structural outline of the repository grouped by package/crate root.
     pub fn repo_outline(&self, max_symbols_per_file: Option<usize>) -> String {
         let max_syms = max_symbols_per_file.unwrap_or(10);
         let total_files = self.files.len();
         let total_symbols: usize = self.files.iter().map(|f| f.symbols.len()).sum();
 
-        // Group files by package root (or "root" if not under a discovered package).
+        // Group files by package root, using "." for files outside any discovered package.
         let mut by_pkg: BTreeMap<String, Vec<&IndexedFile>> = BTreeMap::new();
         for file in &self.files {
             let pkg = match_package_root(&file.path, &self.package_roots)

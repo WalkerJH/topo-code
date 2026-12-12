@@ -26,8 +26,14 @@ export const App: React.FC = () => {
   const [delta, setDelta] = useState<SystemDelta | null>(null);
   const [mode, setMode] = useState<SidebarMode>("flow");
   const deferredMode = useDeferredValue(mode);
+  const [hasVisitedModule, setHasVisitedModule] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
-  const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
+  const [scrollTargets, setScrollTargets] = useState<
+    Record<SidebarMode, ScrollTarget | null>
+  >({
+    flow: null,
+    module: null,
+  });
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,11 +48,18 @@ export const App: React.FC = () => {
     return scrollSeqRef.current;
   };
 
+  useEffect(() => {
+    if (deferredMode === "module") {
+      setHasVisitedModule(true);
+    }
+  }, [deferredMode]);
+
   const loadDelta = useCallback(async (targetRepo: string, targetBase: string) => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
-    setScrollTarget(null);
+    setHasVisitedModule(false);
+    setScrollTargets({ flow: null, module: null });
     try {
       const [br, d] = await Promise.all([
         fetchBranches(targetRepo),
@@ -83,20 +96,25 @@ export const App: React.FC = () => {
     setSelection(sel);
     setNeighborhood(null);
     if (!sel) return;
+    let target: ScrollTarget | null = null;
     if (sel.type === "node") {
-      setScrollTarget({ type: "node", id: sel.id, seq: nextSeq() });
+      target = { type: "node", id: sel.id, seq: nextSeq() };
     } else if (sel.type === "flow") {
-      setScrollTarget({ type: "flow", clusterId: sel.id, seq: nextSeq() });
+      target = { type: "flow", clusterId: sel.id, seq: nextSeq() };
     } else if (sel.type === "file") {
-      setScrollTarget({ type: "file", file: sel.file, seq: nextSeq() });
+      target = { type: "file", file: sel.file, seq: nextSeq() };
     } else if (sel.type === "unmapped") {
-      setScrollTarget({ type: "unmapped", file: sel.file, seq: nextSeq() });
+      target = { type: "unmapped", file: sel.file, seq: nextSeq() };
+    }
+    if (target) {
+      setScrollTargets((prev) => ({ ...prev, [mode]: target }));
     }
   };
 
   const handleJumpToNode = (nodeId: string) => {
     setSelection({ type: "node", id: nodeId });
-    setScrollTarget({ type: "node", id: nodeId, seq: nextSeq() });
+    const target: ScrollTarget = { type: "node", id: nodeId, seq: nextSeq() };
+    setScrollTargets((prev) => ({ ...prev, [mode]: target }));
   };
 
   const handleOpenNeighborhood = async (nodeId: string) => {
@@ -120,6 +138,9 @@ export const App: React.FC = () => {
     },
     [repo, headRef],
   );
+
+  const activeMode = hasVisitedModule ? mode : deferredMode;
+  const showModule = hasVisitedModule || deferredMode === "module";
 
   return (
     <div className={styles.app}>
@@ -184,23 +205,36 @@ export const App: React.FC = () => {
               selection={selection}
               onSelect={handleSelect}
             />
-            {deferredMode === "flow" ? (
-              <ClusterView
-                delta={delta}
-                scrollTarget={scrollTarget}
-                onJumpToNode={handleJumpToNode}
-                onOpenNeighborhood={handleOpenNeighborhood}
-                onLoadContext={handleLoadContext}
-              />
-            ) : (
-              <ModuleView
-                delta={delta}
-                scrollTarget={scrollTarget}
-                onJumpToNode={handleJumpToNode}
-                onOpenNeighborhood={handleOpenNeighborhood}
-                onLoadContext={handleLoadContext}
-              />
-            )}
+            <div className={styles.viewStack}>
+              <div
+                className={`${styles.viewPane} ${activeMode !== "flow" ? styles.viewPaneHidden : ""}`}
+                aria-hidden={activeMode !== "flow"}
+                inert={activeMode !== "flow"}
+              >
+                <ClusterView
+                  delta={delta}
+                  scrollTarget={scrollTargets.flow}
+                  onJumpToNode={handleJumpToNode}
+                  onOpenNeighborhood={handleOpenNeighborhood}
+                  onLoadContext={handleLoadContext}
+                />
+              </div>
+              {showModule && (
+                <div
+                  className={`${styles.viewPane} ${activeMode !== "module" ? styles.viewPaneHidden : ""}`}
+                  aria-hidden={activeMode !== "module"}
+                  inert={activeMode !== "module"}
+                >
+                  <ModuleView
+                    delta={delta}
+                    scrollTarget={scrollTargets.module}
+                    onJumpToNode={handleJumpToNode}
+                    onOpenNeighborhood={handleOpenNeighborhood}
+                    onLoadContext={handleLoadContext}
+                  />
+                </div>
+              )}
+            </div>
             <NeighborhoodDrawer
               neighborhood={neighborhood}
               loading={neighborLoading}

@@ -56,7 +56,7 @@ enum Commands {
         view: Option<ViewOverride>,
     },
 
-    /// Print a compact structural outline of the repository (for spawn-time agent context).
+    /// Print a compact structural outline of the repository.
     Outline {
         /// Path to the git repository.
         #[arg(long, default_value = ".")]

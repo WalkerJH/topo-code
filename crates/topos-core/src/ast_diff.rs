@@ -112,7 +112,7 @@ pub fn diff_symbol_nodes(
     }
 
     // 2. Check for leaf-literal-only edits (strings, regexes, templates).
-    // Skip structural literal-only view when the signature also changed so the signature diff isn't hidden.
+    // Literal-only hunks capture body changes only; fall back to text diff when the signature also changed.
     if !ops.contains(&EditOp::SignatureChanged) {
         if let Some(literal_hunks) =
             detect_literal_only_diffs(adapter, b_node, before_source, a_node, after_source)

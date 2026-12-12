@@ -18,7 +18,7 @@ const PACKAGE_MARKERS: &[&str] = &[
 ];
 
 /// Well-known monorepo container directory names used as a structural fallback
-/// when no manifest file is present on disk (e.g. synthetic test paths).
+/// when no manifest file is present on disk.
 const CONTAINER_DIRS: &[&str] = &[
     "crates",
     "packages",

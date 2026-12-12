@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NodeDiffContent, UnifiedDiffBlock, type LoadContextFn } from "./DiffPane";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
@@ -81,7 +81,13 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
     })),
   );
 
-  // Reset local overrides when delta changes
+  // Reset local overrides and scroll position when delta changes
+  useLayoutEffect(() => {
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [delta]);
+
   useEffect(() => {
     setCollapsedFlows({});
     setExpandedNodes({});
@@ -116,7 +122,13 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
     }
 
     const timer = window.setTimeout(() => {
-      const el = document.getElementById(anchorId);
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(anchorId)
+          : anchorId.replace(/["\\]/g, "\\$&");
+      const el =
+        containerRef.current?.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
+        document.getElementById(anchorId);
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -626,6 +638,7 @@ const StandaloneFileBlock: React.FC<{
 
 export const FileStepBlock: React.FC<{
   id?: string;
+  anchorPrefix?: string;
   file: string;
   shortFile: string;
   allCreated: boolean;
@@ -642,6 +655,7 @@ export const FileStepBlock: React.FC<{
   onLoadContext?: LoadContextFn;
 }> = ({
   id,
+  anchorPrefix,
   file,
   shortFile,
   allCreated,
@@ -733,6 +747,7 @@ export const FileStepBlock: React.FC<{
             <FlowStepCard
               key={step.node.id}
               step={step}
+              anchorPrefix={anchorPrefix}
               density={density}
               embedded
               hideRedundantNew={showNewFileBadge}
@@ -768,6 +783,7 @@ const opClass: Record<string, string> = {
 
 const FlowStepCard: React.FC<{
   step: FlowStep;
+  anchorPrefix?: string;
   density: ViewDensity;
   embedded?: boolean;
   hideRedundantNew?: boolean;
@@ -780,6 +796,7 @@ const FlowStepCard: React.FC<{
   onLoadContext?: LoadContextFn;
 }> = ({
   step,
+  anchorPrefix,
   density,
   embedded = false,
   hideRedundantNew = false,
@@ -823,7 +840,7 @@ const FlowStepCard: React.FC<{
 
   return (
     <div
-      id={nodeAnchorId(node.id)}
+      id={`${anchorPrefix ?? ""}${nodeAnchorId(node.id)}`}
       className={`${styles.stepWrapper} ${embedded ? styles.stepWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""} ${highlighted ? styles.stepHighlighted : ""}`}
       style={wrapperStyle}
     >
@@ -950,7 +967,8 @@ const FlowStepCard: React.FC<{
 export const UnmappedCard: React.FC<{
   raw: RawFileDiff;
   defaultCollapsed: boolean;
-}> = ({ raw, defaultCollapsed }) => {
+  anchorPrefix?: string;
+}> = ({ raw, defaultCollapsed, anchorPrefix }) => {
   const [expanded, setExpanded] = useState(!defaultCollapsed);
 
   useEffect(() => {
@@ -967,7 +985,7 @@ export const UnmappedCard: React.FC<{
 
   return (
     <div
-      id={unmappedAnchorId(raw.file)}
+      id={`${anchorPrefix ?? ""}${unmappedAnchorId(raw.file)}`}
       className={`${styles.fileStepBlock} ${styles.unmappedCard}`}
       style={{ "--step-intrinsic-h": `${estimatedHeight}px` } as React.CSSProperties}
     >

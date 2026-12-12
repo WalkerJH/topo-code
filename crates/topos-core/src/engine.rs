@@ -860,8 +860,7 @@ fn build_clusters(
         raw_comps.push(comp);
     }
 
-    // Re-attach single-node hubs whose consumers all live inside ONE multi-node flow
-    // (they don't bridge unrelated flows, so they belong in that flow's Shared Foundations).
+    // Re-attach single-node hubs whose consumers all belong to a single multi-node cluster.
     let mut comp_of: HashMap<String, usize> = HashMap::new();
     for (idx, comp) in raw_comps.iter().enumerate() {
         for nid in comp {

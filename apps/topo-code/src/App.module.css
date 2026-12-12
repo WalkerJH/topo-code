@@ -83,6 +83,30 @@
   min-height: 0;
 }
 
+.viewStack {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  isolation: isolate;
+}
+
+.viewPane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.viewPaneHidden {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+
 .empty {
   display: flex;
   align-items: center;
