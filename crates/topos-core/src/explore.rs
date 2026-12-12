@@ -621,11 +621,20 @@ impl RepoIndex {
                     lines_used += 1;
                 }
                 if lines.next().is_some() && lines_used < budget {
-                    let _ = writeln!(out, "    ... (truncated; read {}:{}-{} for full body)", sym.file, sym.span.start_line, sym.span.end_line);
+                    let _ = writeln!(
+                        out,
+                        "    ... (truncated; read {}:{}-{} for full body, or call topos_symbol_neighborhood(\"{cid}\") for callers/callees)",
+                        sym.file, sym.span.start_line, sym.span.end_line
+                    );
                     lines_used += 1;
                 }
             }
         }
+
+        let _ = writeln!(
+            out,
+            "\nNext: use topos_symbol_neighborhood(\"sym:<file>:<name>\") for import-scoped callers of common names, or topos_repo_outline(package=\"<pkg>\", max_lines=150) to inspect a package."
+        );
 
         out
     }

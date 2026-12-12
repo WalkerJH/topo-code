@@ -125,13 +125,14 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         for (node, caller_count) in &boundary_warnings {
             let _ = writeln!(
                 out,
-                "- {} {}: {} [id: {}] has {} unchanged caller{}",
+                "- {} {}: {} [id: {}] has {} unchanged caller{} — call topos_get_neighborhood(\"{}\") to verify",
                 visibility_label(node.visibility),
                 kind_label(node.kind, node.subkind.as_deref()),
                 node.qualified_name,
                 node.handle,
                 caller_count,
-                if *caller_count == 1 { "" } else { "s" }
+                if *caller_count == 1 { "" } else { "s" },
+                node.handle
             );
         }
     }
@@ -607,7 +608,7 @@ mod tests {
             "manifest:\n{manifest}"
         );
         assert!(
-            manifest.contains("- public function: api.OrderConfig [id: n3] has 1 unchanged caller\n"),
+            manifest.contains("- public function: api.OrderConfig [id: n3] has 1 unchanged caller — call topos_get_neighborhood(\"n3\") to verify"),
             "manifest:\n{manifest}"
         );
     }

@@ -170,20 +170,8 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "read_symbol",
-            "description": "Reads the exact source span of a symbol (plus the file's imports) by canonical id, qualified_name, or unique symbol name. Use this to inspect reference functions/types in files you are NOT editing, avoiding full-file reads.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["symbol"],
-                "properties": {
-                    "symbol": { "type": "string", "description": "Canonical id (sym:...), qualified_name, or unique symbol name" },
-                    "repo": { "type": "string" }
-                }
-            }
-        },
-        {
             "name": "symbol_neighborhood",
-            "description": "Returns import-scoped callers, type references, and outgoing callees for a symbol in one call, filtering out unrelated same-named symbols and comments. Useful for impact analysis before modifying a shared or commonly named function/type.",
+            "description": "Returns import-scoped callers, type references, and outgoing callees for a symbol in one call, filtering out unrelated same-named symbols and comments. Best when grep would return noisy or ambiguous matches (e.g. common names like parse, render, get, validate) or before changing a shared API.",
             "inputSchema": {
                 "type": "object",
                 "required": ["symbol"],
@@ -222,14 +210,6 @@ fn dispatch_tool(
             let package = args.get("package").and_then(|v| v.as_str());
             let index = index_cache.get_or_refresh(&repo)?;
             return Ok(index.repo_outline_with_options(max_syms, max_lines, package));
-        }
-        "read_symbol" => {
-            let symbol = args
-                .get("symbol")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing required argument: symbol"))?;
-            let index = index_cache.get_or_refresh(&repo)?;
-            return index.read_symbol(&repo, symbol);
         }
         "symbol_neighborhood" => {
             let symbol = args
