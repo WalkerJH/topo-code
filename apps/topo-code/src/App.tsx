@@ -17,6 +17,7 @@ import {
   fetchFileLines,
   fetchHealth,
   fetchNeighborhood,
+  subscribeDeltaEvents,
 } from "./client";
 
 export const App: React.FC = () => {
@@ -36,6 +37,7 @@ export const App: React.FC = () => {
   });
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [neighborhood, setNeighborhood] = useState<NeighborhoodResponse | null>(
@@ -82,6 +84,30 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshDelta = useCallback(async (targetRepo: string, targetBase: string) => {
+    try {
+      const d = await fetchDelta(targetRepo, targetBase);
+      setDelta(d);
+      setError(null);
+      setSelection((prev) => {
+        if (prev?.type === "node" && d.nodes.some((n) => n.id === prev.id)) {
+          return prev;
+        }
+        if (prev?.type === "unmapped" && d.unmapped_hunks.some((u) => u.file === prev.file)) {
+          return prev;
+        }
+        const firstChanged = d.nodes.find((n) => n.role === "changed");
+        if (firstChanged) return { type: "node", id: firstChanged.id };
+        if (d.unmapped_hunks.length > 0) {
+          return { type: "unmapped", file: d.unmapped_hunks[0].file };
+        }
+        return null;
+      });
+    } catch {
+      // Keep existing view on transient background refresh errors (e.g. mid-save).
+    }
+  }, []);
+
   useEffect(() => {
     fetchHealth()
       .then((h) => {
@@ -91,6 +117,15 @@ export const App: React.FC = () => {
       })
       .catch(() => loadDelta(".", "HEAD"));
   }, [loadDelta]);
+
+  useEffect(() => {
+    return subscribeDeltaEvents(
+      () => {
+        refreshDelta(repo, base);
+      },
+      setLiveConnected,
+    );
+  }, [repo, base, refreshDelta]);
 
   const handleSelect = (sel: Selection) => {
     setSelection(sel);
@@ -147,6 +182,19 @@ export const App: React.FC = () => {
       <header className={styles.topbar}>
         <div className={styles.brand}>
           <strong>Topo Code</strong>
+          {liveConnected && (
+            <span
+              style={{
+                marginLeft: 8,
+                fontSize: 11,
+                fontWeight: 600,
+                color: "#16a34a",
+              }}
+              title="Live file-watcher SSE connected"
+            >
+              ● Live
+            </span>
+          )}
         </div>
 
         <form

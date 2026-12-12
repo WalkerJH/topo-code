@@ -93,6 +93,30 @@ export async function fetchFileLines(
   return data.lines;
 }
 
+export function subscribeDeltaEvents(
+  onDeltaUpdated: (repo: string) => void,
+  onStatus?: (connected: boolean) => void,
+): () => void {
+  if (isTauri() || typeof EventSource === "undefined") {
+    return () => {};
+  }
+  const es = new EventSource("/api/events");
+  es.onopen = () => onStatus?.(true);
+  es.onerror = () => onStatus?.(false);
+  es.addEventListener("delta_updated", (ev) => {
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as { repo?: string };
+      onDeltaUpdated(data.repo ?? ".");
+    } catch {
+      onDeltaUpdated(".");
+    }
+  });
+  return () => {
+    onStatus?.(false);
+    es.close();
+  };
+}
+
 async function extractErr(res: Response): Promise<string> {
   try {
     const body = await res.json();

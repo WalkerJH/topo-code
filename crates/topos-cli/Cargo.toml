@@ -10,9 +10,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
 clap.workspace = true
+notify-debouncer-mini.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tiny_http.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower-http.workspace = true
 topos-core = { path = "../topos-core" }
 topos-protocol = { path = "../topos-protocol" }
