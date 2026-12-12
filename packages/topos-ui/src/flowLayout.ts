@@ -20,6 +20,12 @@ export interface CrossRef {
   scope: "shared" | "other_flow";
 }
 
+export interface ExtractedFromRef {
+  targetId: string;
+  name: string;
+  inDelta: boolean;
+}
+
 export interface FlowStep {
   node: NodeDelta;
   depth: number;
@@ -27,6 +33,7 @@ export interface FlowStep {
   edgeChange?: EdgeDelta["change"];
   isSharedHub?: boolean;
   hubCallerCount?: number;
+  extractedFrom?: ExtractedFromRef;
   crossRefs: CrossRef[];
   signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
@@ -208,6 +215,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
           const steps: FlowStep[] = sortedNodes.map((node) => ({
             node,
             depth: 0,
+            extractedFrom: resolveExtractedFrom(node, doc.nodeById),
             crossRefs: findExternalRefs(
               node.id,
               fileMemberSet,
@@ -378,6 +386,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
         depth: 0,
         isSharedHub: true,
         hubCallerCount: callers,
+        extractedFrom: resolveExtractedFrom(node, nodeById),
         crossRefs: findExternalRefs(
           node.id,
           new Set([node.id]),
@@ -412,6 +421,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
       const steps: FlowStep[] = nodes.map((node) => ({
         node,
         depth: 0,
+        extractedFrom: resolveExtractedFrom(node, nodeById),
         crossRefs: findExternalRefs(
           node.id,
           new Set([node.id]),
@@ -530,6 +540,7 @@ function buildFlowSection(
       depth: 0,
       isSharedHub: true,
       hubCallerCount: callInDegree.get(node.id) ?? 0,
+      extractedFrom: resolveExtractedFrom(node, nodeById),
       crossRefs: findExternalRefs(node.id, memberSet, sharedHubIds, edgesByFrom, nodeById),
       signals: computeNodeSignals(node, contextCallerCountByNode.get(node.id) ?? 0),
       lineDelta: computeLineDelta(node),
@@ -646,6 +657,7 @@ function buildFlowSection(
       depth: Math.min(depth, MAX_VISUAL_DEPTH),
       relation,
       edgeChange,
+      extractedFrom: resolveExtractedFrom(node, nodeById),
       crossRefs: findExternalRefs(id, memberSet, sharedHubIds, edgesByFrom, nodeById),
       signals: computeNodeSignals(node, contextCallerCountByNode.get(id) ?? 0),
       lineDelta: computeLineDelta(node),
@@ -748,6 +760,31 @@ function findExternalRefs(
   }
 
   return refs;
+}
+
+export function resolveExtractedFrom(
+  node: NodeDelta,
+  nodeById?: Map<string, NodeDelta>,
+): ExtractedFromRef | undefined {
+  const targetId = node.related_ids?.extracted_from;
+  if (!targetId || targetId === node.id) return undefined;
+  const target = nodeById?.get(targetId);
+  if (target) {
+    return {
+      targetId: target.id,
+      name: target.qualified_name,
+      inDelta: true,
+    };
+  }
+  const stripped = stripPrefix(targetId);
+  const sepIdx = stripped.indexOf(":");
+  const fallbackName =
+    sepIdx !== -1 ? stripped.slice(sepIdx + 1) || stripped : stripped;
+  return {
+    targetId,
+    name: fallbackName,
+    inDelta: false,
+  };
 }
 
 export type LineDelta = { added: number; removed: number };

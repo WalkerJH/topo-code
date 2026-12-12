@@ -10,6 +10,7 @@ import {
   flowAnchorId,
   groupConsecutiveStepsByFile,
   nodeAnchorId,
+  resolveExtractedFrom,
   shortOp,
   splitFlowTitle,
   sumLineDeltas,
@@ -64,6 +65,8 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
   const containerRef = useRef<HTMLElement | null>(null);
 
   const doc = useMemo(() => buildFlowDocument(delta), [delta]);
+  const docRef = useRef(doc);
+  docRef.current = doc;
 
   const sharedLineDelta = sumLineDeltas(
     doc.sharedNodes.map((s) => s.lineDelta),
@@ -106,8 +109,22 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
     let anchorId: string;
     if (scrollTarget.type === "node") {
       anchorId = nodeAnchorId(scrollTarget.id);
-      // If the user jumped to a node in Skim mode or a collapsed node, auto-expand it
+      // If the user jumped to a node in Skim mode or a collapsed node/flow/section, auto-expand it
       setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
+      const currentDoc = docRef.current;
+      const parentFlow = currentDoc.flows.find((f) =>
+        f.cluster.node_ids.includes(scrollTarget.id),
+      );
+      if (parentFlow) {
+        setCollapsedFlows((prev) =>
+          prev[parentFlow.cluster.id]
+            ? { ...prev, [parentFlow.cluster.id]: false }
+            : prev,
+        );
+      }
+      if (currentDoc.mechanicalNodes.some((n) => n.id === scrollTarget.id)) {
+        setShowMechanical(true);
+      }
       setHighlightedId(scrollTarget.id);
     } else if (scrollTarget.type === "flow") {
       anchorId = flowAnchorId(scrollTarget.clusterId);
@@ -305,6 +322,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
               const step: FlowStep = {
                 node,
                 depth: 0,
+                extractedFrom: resolveExtractedFrom(node, doc.nodeById),
                 crossRefs: [],
                 signals: [],
                 lineDelta: computeLineDelta(node),
@@ -672,6 +690,13 @@ export const FileStepBlock: React.FC<{
   onLoadContext,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (highlightedId && steps.some((s) => s.node.id === highlightedId)) {
+      setCollapsed(false);
+    }
+  }, [highlightedId, steps]);
+
   const showNewFileBadge = allCreated && steps.length >= 2;
   const lastSlash = shortFile.lastIndexOf("/");
   const dirPrefix = lastSlash >= 0 ? shortFile.slice(0, lastSlash + 1) : "";
@@ -824,10 +849,16 @@ const FlowStepCard: React.FC<{
       (node.structural_hunks?.length ?? 0) > 0);
 
   const file = nodeFile(node);
-  const visibleOps =
-    hideRedundantNew && node.ops.length === 1 && node.ops[0] === "created"
-      ? []
-      : node.ops;
+  const extractedFrom = step.extractedFrom ?? resolveExtractedFrom(node);
+  const visibleOps = node.ops.filter((op) => {
+    if (hideRedundantNew && node.ops.length === 1 && op === "created") {
+      return false;
+    }
+    if (extractedFrom && op === "extracted_from") {
+      return false;
+    }
+    return true;
+  });
 
   const estimatedHeight = isExpanded
     ? 64 + (lineDelta.added + lineDelta.removed + 6) * 18
@@ -882,6 +913,37 @@ const FlowStepCard: React.FC<{
                 {shortOp(op)}
               </span>
             ))}
+            {extractedFrom &&
+              (extractedFrom.inDelta ? (
+                <button
+                  type="button"
+                  className={`${styles.extractedFromBadge} ${styles.extractedFromClickable}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToNode(extractedFrom.targetId);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.stopPropagation();
+                    }
+                  }}
+                  title={`Jump to ${extractedFrom.name}`}
+                >
+                  <span>
+                    Extracted from <strong>{extractedFrom.name}</strong>
+                  </span>
+                  <span className={styles.extractedFromArrow} aria-hidden="true">
+                    ↗
+                  </span>
+                </button>
+              ) : (
+                <span
+                  className={styles.extractedFromBadge}
+                  title={`Extracted from ${extractedFrom.name} (not in delta)`}
+                >
+                  Extracted from <strong>{extractedFrom.name}</strong>
+                </span>
+              ))}
             {(lineDelta.added > 0 || lineDelta.removed > 0) && (
               <span className={styles.stepLineDelta}>
                 {lineDelta.added > 0 && (

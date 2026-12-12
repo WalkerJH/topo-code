@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import styles from "./DiffPane.module.css";
 import shared from "./shared.module.css";
+import { resolveExtractedFrom } from "./flowLayout";
 import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
 import { nodeFile, type NodeDelta, type RawFileDiff, type StructuralHunk } from "./types";
 
@@ -20,6 +21,8 @@ interface DiffPaneProps {
   node: NodeDelta | null;
   unmapped: RawFileDiff | null;
   impactedCallerCount: number;
+  nodeById?: Map<string, NodeDelta>;
+  onJumpToNode?: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
 }
@@ -28,6 +31,8 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   node,
   unmapped,
   impactedCallerCount,
+  nodeById,
+  onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
 }) => {
@@ -65,6 +70,10 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
       (node.structural_hunks?.length ?? 0) > 0);
 
   const file = nodeFile(node);
+  const extractedFrom = resolveExtractedFrom(node, nodeById);
+  const visibleOps = extractedFrom
+    ? node.ops.filter((op) => op !== "extracted_from")
+    : node.ops;
 
   return (
     <main className={shared.main}>
@@ -77,11 +86,36 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
           </div>
           <div className={styles.metaRow}>
             <span className={shared.filepath}>{file}</span>
-            {node.ops.map((op) => (
+            {visibleOps.map((op) => (
               <span key={op} className={`${shared.pill} ${shared.pillOp}`}>
                 {op}
               </span>
             ))}
+            {extractedFrom &&
+              (extractedFrom.inDelta && onJumpToNode ? (
+                <button
+                  type="button"
+                  className={`${styles.extractedFromBadge} ${styles.extractedFromClickable}`}
+                  onClick={() => onJumpToNode(extractedFrom.targetId)}
+                  title={`Jump to ${extractedFrom.name}`}
+                >
+                  <span>
+                    Extracted from <strong>{extractedFrom.name}</strong>
+                  </span>
+                  <span aria-hidden="true">↗</span>
+                </button>
+              ) : (
+                <span
+                  className={styles.extractedFromBadge}
+                  title={
+                    extractedFrom.inDelta
+                      ? `Extracted from ${extractedFrom.name}`
+                      : `Extracted from ${extractedFrom.name} (not in delta)`
+                  }
+                >
+                  Extracted from <strong>{extractedFrom.name}</strong>
+                </span>
+              ))}
           </div>
         </div>
 
