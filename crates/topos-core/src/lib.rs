@@ -1,5 +1,6 @@
 pub mod ast_diff;
 pub mod engine;
+pub mod explore;
 pub mod git;
 pub mod index;
 pub mod lang;

@@ -56,6 +56,17 @@ enum Commands {
         view: Option<ViewOverride>,
     },
 
+    /// Print a compact structural outline of the repository (for spawn-time agent context).
+    Outline {
+        /// Path to the git repository.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+
+        /// Maximum symbols shown per file (0 = files only).
+        #[arg(long, default_value_t = 10)]
+        max_symbols: usize,
+    },
+
     /// Print the canonical JSON Schema for SystemDelta v0.1.
     Schema,
 
@@ -130,6 +141,10 @@ fn main() -> Result<()> {
             };
 
             print!("{}", topos_protocol::manifest::format_node_diff(node, view_override));
+        }
+        Commands::Outline { repo, max_symbols } => {
+            let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
+            print!("{}", index.repo_outline(Some(max_symbols)));
         }
         Commands::Schema => {
             let schema = SystemDelta::json_schema();
