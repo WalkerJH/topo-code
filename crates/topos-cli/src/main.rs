@@ -75,6 +75,20 @@ enum Commands {
         package: Option<String>,
     },
 
+    /// Generate a task-seeded cold-start context packet using Personalized PageRank.
+    Prime {
+        /// Task prompt or query used to seed Personalized PageRank.
+        task: String,
+
+        /// Path to the git repository.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+
+        /// Max line budget for the primed context packet.
+        #[arg(long, default_value_t = 220)]
+        max_lines: usize,
+    },
+
     /// Print the canonical JSON Schema for SystemDelta v0.1.
     Schema,
 
@@ -166,6 +180,14 @@ fn main() -> Result<()> {
                     package.as_deref(),
                 )
             );
+        }
+        Commands::Prime {
+            task,
+            repo,
+            max_lines,
+        } => {
+            let index = topos_core::RepoIndex::build(&repo, &std::collections::HashSet::new())?;
+            print!("{}", index.prime(&repo, &task, Some(max_lines)));
         }
         Commands::Schema => {
             let schema = SystemDelta::json_schema();

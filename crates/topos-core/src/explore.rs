@@ -32,6 +32,45 @@ fn vis_label(vis: Visibility) -> &'static str {
     }
 }
 
+fn extract_query_tokens(task: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "into", "when", "where", "what",
+        "how", "add", "fix", "implement", "update", "test", "tests", "using", "across", "only",
+        "file", "files", "code", "need", "should", "make", "work", "verify", "check",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for raw in task.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+        if raw.len() < 3 {
+            continue;
+        }
+        let lower = raw.to_ascii_lowercase();
+        if !STOP.contains(&lower.as_str()) && seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+        // Split snake_case / kebab-case / camelCase sub-tokens
+        for part in raw.split(['_', '-']) {
+            let mut start = 0;
+            let bytes = part.as_bytes();
+            for i in 1..bytes.len() {
+                if bytes[i].is_ascii_uppercase() && bytes[i - 1].is_ascii_lowercase() {
+                    let sub = part[start..i].to_ascii_lowercase();
+                    if sub.len() >= 3 && !STOP.contains(&sub.as_str()) && seen.insert(sub.clone()) {
+                        out.push(sub);
+                    }
+                    start = i;
+                }
+            }
+            let tail = part[start..].to_ascii_lowercase();
+            if tail.len() >= 3 && !STOP.contains(&tail.as_str()) && seen.insert(tail.clone()) {
+                out.push(tail);
+            }
+        }
+    }
+    out
+}
+
 fn matches_kind_filter(sym: &ExtractedSymbol, filter: &str) -> bool {
     let f = filter.trim().to_ascii_lowercase();
     if let Some(sk) = &sym.subkind {
@@ -353,6 +392,239 @@ impl RepoIndex {
                 "... (showing {shown_files} of {} non-empty files; use package filter to drill into a specific package)",
                 ranked_files.len()
             );
+        }
+
+        out
+    }
+
+    /// Generates a task-seeded cold-start context packet using Personalized PageRank over
+    /// the repo's reference graph, combining a compact package map with source snippets and
+    /// 1-hop neighborhood info for the most task-relevant symbols.
+    pub fn prime(&self, repo: &Path, task: &str, max_lines: Option<usize>) -> String {
+        let budget = max_lines.unwrap_or(220).max(40);
+        let query_tokens = extract_query_tokens(task);
+
+        let n = self.files.len();
+        if n == 0 {
+            return "# Topos Prime (empty repository)\n".to_string();
+        }
+
+        // Build file & symbol indices + adjacency list
+        let mut name_to_files: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (idx, f) in self.files.iter().enumerate() {
+            for s in &f.symbols {
+                if matches!(s.visibility, Visibility::Public | Visibility::Internal) {
+                    name_to_files.entry(s.name.as_str()).or_default().push(idx);
+                }
+            }
+        }
+
+        let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut sym_refs: HashMap<&str, usize> = HashMap::new();
+        for (src_idx, file) in self.files.iter().enumerate() {
+            let mut targets: HashSet<usize> = HashSet::new();
+            for call in &file.calls {
+                *sym_refs.entry(call.callee.as_str()).or_insert(0) += 1;
+                if let Some(defs) = name_to_files.get(call.callee.as_str())
+                    && defs.len() <= 5
+                {
+                    for &dst in defs {
+                        if dst != src_idx {
+                            targets.insert(dst);
+                        }
+                    }
+                }
+            }
+            for tref in &file.type_refs {
+                *sym_refs.entry(tref.type_name.as_str()).or_insert(0) += 1;
+                if let Some(defs) = name_to_files.get(tref.type_name.as_str())
+                    && defs.len() <= 5
+                {
+                    for &dst in defs {
+                        if dst != src_idx {
+                            targets.insert(dst);
+                        }
+                    }
+                }
+            }
+            out_edges[src_idx] = targets.into_iter().collect();
+        }
+
+        // Score seed relevance per symbol and per file from task tokens
+        let mut file_seed = vec![0.0_f64; n];
+        let mut sym_scores: Vec<(f64, usize, &ExtractedSymbol)> = Vec::new();
+        for (f_idx, file) in self.files.iter().enumerate() {
+            let path_lower = file.path.to_ascii_lowercase();
+            let mut path_bonus = 0.0;
+            for tok in &query_tokens {
+                if path_lower.contains(tok.as_str()) {
+                    path_bonus += 3.0;
+                }
+            }
+            file_seed[f_idx] += path_bonus;
+
+            for sym in &file.symbols {
+                let name_lower = sym.name.to_ascii_lowercase();
+                let qname_lower = sym.qualified_name.to_ascii_lowercase();
+                let mut score = path_bonus * 0.5;
+                for tok in &query_tokens {
+                    if name_lower == *tok {
+                        score += 12.0;
+                    } else if qname_lower.contains(tok.as_str()) {
+                        score += 5.0;
+                    }
+                }
+                let refs = sym_refs.get(sym.name.as_str()).copied().unwrap_or(0) as f64;
+                score += (refs + 1.0).ln() * 0.5;
+                file_seed[f_idx] += score;
+                sym_scores.push((score, f_idx, sym));
+            }
+        }
+
+        let seed_sum: f64 = file_seed.iter().sum();
+        let teleport: Vec<f64> = if seed_sum > 0.0 {
+            file_seed.iter().map(|s| s / seed_sum).collect()
+        } else {
+            vec![1.0 / n as f64; n]
+        };
+
+        // 6-iteration Personalized PageRank
+        let mut ppr = teleport.clone();
+        let damping = 0.85_f64;
+        for _ in 0..6 {
+            let mut next: Vec<f64> = teleport.iter().map(|t| (1.0 - damping) * t).collect();
+            for (src, edges) in out_edges.iter().enumerate() {
+                if edges.is_empty() {
+                    continue;
+                }
+                let share = damping * ppr[src] / edges.len() as f64;
+                for &dst in edges {
+                    next[dst] += share;
+                }
+            }
+            ppr = next;
+        }
+
+        // Re-rank symbols combining direct lexical match + file PPR
+        for (score, f_idx, _) in &mut sym_scores {
+            *score += ppr[*f_idx] * 50.0;
+        }
+        sym_scores.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.2.file.cmp(&b.2.file))
+                .then_with(|| a.2.span.start_line.cmp(&b.2.span.start_line))
+        });
+
+        let mut out = String::new();
+        let total_symbols: usize = self.files.iter().map(|f| f.symbols.len()).sum();
+        let _ = writeln!(
+            out,
+            "# Topos Prime ({n} files, {total_symbols} symbols, budget={budget} lines)"
+        );
+        let mut lines_used = 1usize;
+
+        // 1. Compact Package Map
+        let mut by_pkg: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for file in &self.files {
+            let pkg = match_package_root(&file.path, &self.package_roots)
+                .map(|(root, _, _)| root.to_string())
+                .unwrap_or_else(|| ".".to_string());
+            let entry = by_pkg.entry(pkg).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += file.symbols.len();
+        }
+        let _ = writeln!(out, "\n## Packages ({})", by_pkg.len());
+        lines_used += 2;
+        let mut pkg_rows: Vec<(String, usize, usize)> = by_pkg
+            .into_iter()
+            .map(|(p, (f, s))| (p, f, s))
+            .collect();
+        pkg_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        let pkg_cap = (budget / 5).max(8);
+        for (idx, (pkg, fc, sc)) in pkg_rows.iter().enumerate() {
+            if idx >= pkg_cap {
+                let _ = writeln!(out, "- ... (+{} more)", pkg_rows.len() - idx);
+                lines_used += 1;
+                break;
+            }
+            let _ = writeln!(out, "- {pkg} ({fc} files, {sc} syms)");
+            lines_used += 1;
+        }
+
+        // 2. Top Task-Relevant Files (by PPR)
+        let mut ranked_files: Vec<(f64, usize)> = ppr
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.files[*i].symbols.is_empty())
+            .map(|(i, &score)| (score, i))
+            .collect();
+        ranked_files.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let _ = writeln!(out, "\n## Top Relevant Files");
+        lines_used += 2;
+        for &(_, f_idx) in ranked_files.iter().take(8) {
+            if lines_used + 4 >= budget {
+                break;
+            }
+            let f = &self.files[f_idx];
+            let _ = writeln!(out, "- {} ({} syms)", f.path, f.symbols.len());
+            lines_used += 1;
+        }
+
+        // 3. Working Set Snippets (top task-relevant symbols with source slices)
+        let _ = writeln!(out, "\n## Task Working Set");
+        lines_used += 2;
+        let mut seen_sym_ids: HashSet<String> = HashSet::new();
+        for (_, f_idx, sym) in sym_scores.iter().take(12) {
+            if lines_used + 4 >= budget {
+                break;
+            }
+            let cid = sym.canonical_id();
+            if !seen_sym_ids.insert(cid.clone()) {
+                continue;
+            }
+            let _ = writeln!(
+                out,
+                "\n### {} {} ({}:{}-{}) id={}",
+                kind_label(sym.kind, sym.subkind.as_deref()),
+                sym.qualified_name,
+                sym.file,
+                sym.span.start_line,
+                sym.span.end_line,
+                cid
+            );
+            lines_used += 2;
+
+            let file_entry = &self.files[*f_idx];
+            if !file_entry.imports.is_empty() && lines_used + 2 < budget {
+                let imps: Vec<&str> = file_entry
+                    .imports
+                    .iter()
+                    .map(|i| i.source.trim())
+                    .filter(|s| !s.is_empty())
+                    .take(8)
+                    .collect();
+                if !imps.is_empty() {
+                    let _ = writeln!(out, "// Imports: {}", imps.join(", "));
+                    lines_used += 1;
+                }
+            }
+
+            if let Some(snippet) = read_span_snippet(repo, &sym.span) {
+                let remaining = budget.saturating_sub(lines_used);
+                let slice_cap = remaining.min(28);
+                let mut lines = snippet.lines().enumerate();
+                for (offset, line) in (&mut lines).take(slice_cap) {
+                    let line_no = sym.span.start_line + offset;
+                    let _ = writeln!(out, "{line_no:>4}: {line}");
+                    lines_used += 1;
+                }
+                if lines.next().is_some() && lines_used < budget {
+                    let _ = writeln!(out, "    ... (truncated; read {}:{}-{} for full body)", sym.file, sym.span.start_line, sym.span.end_line);
+                    lines_used += 1;
+                }
+            }
         }
 
         out

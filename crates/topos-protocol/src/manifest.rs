@@ -2,7 +2,7 @@ use crate::{
     ClusterCategory, EdgeChange, EdgeKind, EditOp, Fidelity, NodeDelta, NodeKind, NodeRole,
     RecommendedView, Resolution, SystemDelta, Visibility,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 /// Renders a compact text manifest of a `SystemDelta`.
@@ -87,6 +87,51 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                 node.qualified_name,
                 ops,
                 node.handle
+            );
+        }
+    }
+
+    // Section 1b: Warnings (Boundary nodes with unchanged Context callers)
+    let context_caller_ids: HashSet<&str> = delta
+        .nodes
+        .iter()
+        .filter(|n| n.role == NodeRole::Context)
+        .map(|n| n.id.as_str())
+        .collect();
+    let boundary_warnings: Vec<(&NodeDelta, usize)> = boundary_nodes
+        .iter()
+        .filter_map(|&node| {
+            let callers: HashSet<&str> = delta
+                .edges
+                .iter()
+                .filter(|e| {
+                    e.to == node.id
+                        && e.change == EdgeChange::UnchangedImpacted
+                        && matches!(e.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
+                        && context_caller_ids.contains(e.from.as_str())
+                })
+                .map(|e| e.from.as_str())
+                .collect();
+            if callers.is_empty() {
+                None
+            } else {
+                Some((node, callers.len()))
+            }
+        })
+        .collect();
+
+    if !boundary_warnings.is_empty() {
+        let _ = writeln!(out, "\n## Warnings");
+        for (node, caller_count) in &boundary_warnings {
+            let _ = writeln!(
+                out,
+                "- {} {}: {} [id: {}] has {} unchanged caller{}",
+                visibility_label(node.visibility),
+                kind_label(node.kind, node.subkind.as_deref()),
+                node.qualified_name,
+                node.handle,
+                caller_count,
+                if *caller_count == 1 { "" } else { "s" }
             );
         }
     }
@@ -282,7 +327,9 @@ fn short_id(id: &str) -> &str {
 }
 
 fn primary_verb(ops: &[EditOp]) -> &'static str {
-    if ops.contains(&EditOp::Created) {
+    if ops.contains(&EditOp::ExtractedFrom) {
+        "EXTRACTED"
+    } else if ops.contains(&EditOp::Created) {
         "CREATED"
     } else if ops.contains(&EditOp::Deleted) {
         "DELETED"
@@ -353,5 +400,269 @@ fn resolution_label(r: Resolution) -> &'static str {
         Resolution::Exact => "exact",
         Resolution::Approximate => "approximate",
         Resolution::DynamicPossible => "dynamic_possible",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Cluster, ClusterArchetype, ClusterStats, EdgeDelta, PROTOCOL_VERSION,
+    };
+    use std::collections::BTreeMap;
+
+    fn make_node(
+        handle: &str,
+        id: &str,
+        qualified_name: &str,
+        visibility: Visibility,
+        role: NodeRole,
+        ops: Vec<EditOp>,
+    ) -> NodeDelta {
+        NodeDelta {
+            handle: handle.to_string(),
+            id: id.to_string(),
+            kind: NodeKind::Function,
+            subkind: None,
+            name: qualified_name.rsplit('.').next().unwrap_or(qualified_name).to_string(),
+            qualified_name: qualified_name.to_string(),
+            visibility,
+            role,
+            ops,
+            related_ids: BTreeMap::new(),
+            preservation_ratio: None,
+            fragmentation: None,
+            recommended_view: RecommendedView::TextDiff,
+            before_span: None,
+            after_span: None,
+            structural_hunks: Vec::new(),
+            text_diff: None,
+        }
+    }
+
+    fn make_delta(nodes: Vec<NodeDelta>, edges: Vec<EdgeDelta>, clusters: Vec<Cluster>) -> SystemDelta {
+        SystemDelta {
+            version: PROTOCOL_VERSION.to_string(),
+            base_ref: "main".to_string(),
+            head_ref: "working-tree".to_string(),
+            fidelity: BTreeMap::new(),
+            nodes,
+            edges,
+            clusters,
+            unmapped_hunks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn primary_verb_prefers_extracted_over_created() {
+        assert_eq!(primary_verb(&[EditOp::ExtractedFrom]), "EXTRACTED");
+        assert_eq!(
+            primary_verb(&[EditOp::Created, EditOp::ExtractedFrom]),
+            "EXTRACTED"
+        );
+        assert_eq!(primary_verb(&[EditOp::Created]), "CREATED");
+        assert_eq!(primary_verb(&[EditOp::Deleted]), "DELETED");
+        assert_eq!(primary_verb(&[EditOp::Moved]), "MOVED");
+        assert_eq!(primary_verb(&[EditOp::BodyEdited]), "CHANGED");
+    }
+
+    #[test]
+    fn render_manifest_uses_extracted_verb() {
+        let mut extracted = make_node(
+            "n1",
+            "sym:src/orders.ts:computeSubtotal",
+            "orders.computeSubtotal",
+            Visibility::Public,
+            NodeRole::Changed,
+            vec![EditOp::Created, EditOp::ExtractedFrom],
+        );
+        extracted
+            .related_ids
+            .insert("extracted_from".to_string(), "sym:src/orders.ts:processOrders".to_string());
+
+        let cluster = Cluster {
+            id: "c1".to_string(),
+            title: "Refactor orders".to_string(),
+            archetype: ClusterArchetype::Refactor,
+            scope: "src/orders.ts".to_string(),
+            summary: None,
+            category: ClusterCategory::Boundary,
+            node_ids: vec![extracted.id.clone()],
+            stats: ClusterStats {
+                changed_nodes: 1,
+                boundary_changes: 1,
+                impacted_unchanged_callers: 0,
+                added_cross_module_edges: 0,
+            },
+        };
+
+        let delta = make_delta(vec![extracted], Vec::new(), vec![cluster]);
+        let manifest = render_manifest(&delta);
+
+        assert!(
+            manifest.contains("- EXTRACTED public function: orders.computeSubtotal (created, extracted_from) [id: n1]"),
+            "manifest:\n{manifest}"
+        );
+        assert!(
+            manifest.contains("- EXTRACTED public function: orders.computeSubtotal [id: n1]"),
+            "manifest:\n{manifest}"
+        );
+        assert!(!manifest.contains("## Warnings"), "manifest:\n{manifest}");
+    }
+
+    #[test]
+    fn render_manifest_includes_warnings_for_boundary_with_unchanged_context_callers() {
+        let boundary = make_node(
+            "n1",
+            "sym:src/api.ts:syncOrders",
+            "api.syncOrders",
+            Visibility::Public,
+            NodeRole::Changed,
+            vec![EditOp::SignatureChanged],
+        );
+        let changed_caller = make_node(
+            "n2",
+            "sym:src/api.ts:helperCaller",
+            "api.helperCaller",
+            Visibility::Private,
+            NodeRole::Changed,
+            vec![EditOp::BodyEdited],
+        );
+        let ctx1 = make_node(
+            "ctx1",
+            "sym:src/jobs.ts:nightlySync",
+            "jobs.nightlySync",
+            Visibility::Public,
+            NodeRole::Context,
+            Vec::new(),
+        );
+        let ctx2 = make_node(
+            "ctx2",
+            "sym:src/cli.ts:runSync",
+            "cli.runSync",
+            Visibility::Public,
+            NodeRole::Context,
+            Vec::new(),
+        );
+        let boundary_single = make_node(
+            "n3",
+            "sym:src/api.ts:OrderConfig",
+            "api.OrderConfig",
+            Visibility::Public,
+            NodeRole::Changed,
+            vec![EditOp::VisibilityChanged],
+        );
+
+        let edges = vec![
+            EdgeDelta {
+                from: ctx1.id.clone(),
+                to: boundary.id.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+            // Duplicate edge kind from same Context node should still count as 1 unique caller
+            EdgeDelta {
+                from: ctx1.id.clone(),
+                to: boundary.id.clone(),
+                kind: EdgeKind::ReferencesType,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+            EdgeDelta {
+                from: ctx2.id.clone(),
+                to: boundary.id.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+            // Changed caller must NOT be counted as an unchanged Context caller
+            EdgeDelta {
+                from: changed_caller.id.clone(),
+                to: boundary.id.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+            // Single unchanged type-reference caller on second boundary node
+            EdgeDelta {
+                from: ctx2.id.clone(),
+                to: boundary_single.id.clone(),
+                kind: EdgeKind::ReferencesType,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+        ];
+
+        let delta = make_delta(
+            vec![boundary, changed_caller, boundary_single, ctx1, ctx2],
+            edges,
+            Vec::new(),
+        );
+        let manifest = render_manifest(&delta);
+
+        assert!(manifest.contains("\n## Warnings\n"), "manifest:\n{manifest}");
+        assert!(
+            manifest.contains("- public function: api.syncOrders [id: n1] has 2 unchanged callers"),
+            "manifest:\n{manifest}"
+        );
+        assert!(
+            manifest.contains("- public function: api.OrderConfig [id: n3] has 1 unchanged caller\n"),
+            "manifest:\n{manifest}"
+        );
+    }
+
+    #[test]
+    fn render_manifest_omits_warnings_for_non_boundary_nodes_with_context_callers() {
+        let non_boundary_private = make_node(
+            "n1",
+            "sym:src/internal.ts:parseLine",
+            "internal.parseLine",
+            Visibility::Private,
+            NodeRole::Changed,
+            vec![EditOp::SignatureChanged],
+        );
+        let non_boundary_body_only = make_node(
+            "n2",
+            "sym:src/api.ts:formatPrice",
+            "api.formatPrice",
+            Visibility::Public,
+            NodeRole::Changed,
+            vec![EditOp::BodyEdited],
+        );
+        let ctx = make_node(
+            "ctx1",
+            "sym:src/jobs.ts:nightlySync",
+            "jobs.nightlySync",
+            Visibility::Public,
+            NodeRole::Context,
+            Vec::new(),
+        );
+
+        let edges = vec![
+            EdgeDelta {
+                from: ctx.id.clone(),
+                to: non_boundary_private.id.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+            EdgeDelta {
+                from: ctx.id.clone(),
+                to: non_boundary_body_only.id.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            },
+        ];
+
+        let delta = make_delta(
+            vec![non_boundary_private, non_boundary_body_only, ctx],
+            edges,
+            Vec::new(),
+        );
+        let manifest = render_manifest(&delta);
+
+        assert!(!manifest.contains("## Warnings"), "manifest:\n{manifest}");
     }
 }
