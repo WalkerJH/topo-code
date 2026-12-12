@@ -57,7 +57,7 @@ export async function fetchNeighborhood(
       { repo, base, nodeId },
     );
   }
-  const q = new URLSearchParams({ repo, base, node_id: nodeId, direction: "callers" });
+  const q = new URLSearchParams({ repo, base, node_id: nodeId, direction: "both" });
   const res = await fetch(`/api/neighborhood?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
@@ -93,9 +93,252 @@ export async function fetchFileLines(
   return data.lines;
 }
 
+export type AgentStatus =
+  | "idle"
+  | "running"
+  | "completed"
+  | "cancelled"
+  | "error";
+
+export interface TokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+}
+
+export interface ToolCallFunction {
+  name: string;
+  arguments: string;
+}
+
+export interface ToolCall {
+  id: string;
+  type: string;
+  function: ToolCallFunction;
+}
+
+export interface ChatMessage {
+  role: string;
+  content?: string;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface SessionSnapshot {
+  session_id: string;
+  status: AgentStatus;
+  model: string;
+  checkpoint_sha: string | null;
+  messages: ChatMessage[];
+  usage: TokenUsage;
+  turn: number;
+  last_error: string | null;
+}
+
+export type AgentEvent =
+  | {
+      type: "session_started";
+      session_id: string;
+      model: string;
+      checkpoint_sha: string | null;
+    }
+  | { type: "turn_started"; turn: number }
+  | { type: "assistant_delta"; text: string }
+  | {
+      type: "tool_call_started";
+      id: string;
+      name: string;
+      arguments: string;
+    }
+  | {
+      type: "tool_call_completed";
+      id: string;
+      name: string;
+      output: string;
+      is_error: boolean;
+      duration_ms: number;
+      boundary_warning: string | null;
+    }
+  | { type: "delta_updated"; repo: string; boundary_warnings: string[] }
+  | {
+      type: "usage_updated";
+      turn_usage: TokenUsage;
+      session_usage: TokenUsage;
+    }
+  | { type: "turn_completed"; turn: number; finish_reason: string | null }
+  | { type: "status_changed"; status: AgentStatus; message: string | null }
+  | { type: "reverted"; sha: string };
+
+export interface AgentPromptRequest {
+  repo?: string;
+  model?: string;
+  profile_id?: string;
+  prompt: string;
+  api_key?: string;
+  base_url?: string;
+  inject_repo_outline?: boolean;
+  max_outline_lines?: number;
+  max_turns?: number;
+}
+
+export interface ModelPricing {
+  prompt_per_1m_usd: number | null;
+  completion_per_1m_usd: number | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  context_length: number | null;
+  supports_tools: boolean;
+  pricing: ModelPricing | null;
+}
+
+export interface ModelsResponse {
+  provider: string;
+  models: ModelInfo[];
+  cached: boolean;
+}
+
+export interface ProviderProfile {
+  id: string;
+  name: string;
+  provider: string;
+  has_api_key: boolean;
+  api_key_preview: string | null;
+  base_url: string | null;
+  default_model: string | null;
+  is_active: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProfilesResponse {
+  profiles: ProviderProfile[];
+  env_fallback_available: boolean;
+}
+
+export interface UpsertProfileRequest {
+  id?: string;
+  name: string;
+  provider?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  base_url?: string;
+  default_model?: string;
+  activate?: boolean;
+}
+
+export async function fetchAgentState(): Promise<SessionSnapshot | null> {
+  if (isTauri()) {
+    return null;
+  }
+  const res = await fetch("/api/agent/state");
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { session: SessionSnapshot | null };
+  return data.session;
+}
+
+export async function sendAgentPrompt(
+  req: AgentPromptRequest,
+): Promise<SessionSnapshot> {
+  const res = await fetch("/api/agent/prompt", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { session: SessionSnapshot };
+  return data.session;
+}
+
+export async function stopAgent(): Promise<boolean> {
+  const res = await fetch("/api/agent/stop", { method: "POST" });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { stopped: boolean };
+  return data.stopped;
+}
+
+export async function revertAgent(): Promise<string> {
+  const res = await fetch("/api/agent/revert", { method: "POST" });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { sha: string };
+  return data.sha;
+}
+
+export async function resetAgent(): Promise<void> {
+  const res = await fetch("/api/agent/reset", { method: "POST" });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function fetchAgentProfiles(): Promise<ProfilesResponse> {
+  if (isTauri()) {
+    return { profiles: [], env_fallback_available: false };
+  }
+  const res = await fetch("/api/agent/profiles");
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function upsertAgentProfile(
+  req: UpsertProfileRequest,
+): Promise<ProviderProfile> {
+  const res = await fetch("/api/agent/profiles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { profile: ProviderProfile };
+  return data.profile;
+}
+
+export async function activateAgentProfile(
+  id: string,
+): Promise<ProviderProfile> {
+  const res = await fetch(
+    `/api/agent/profiles/${encodeURIComponent(id)}/activate`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { profile: ProviderProfile };
+  return data.profile;
+}
+
+export async function deleteAgentProfile(id: string): Promise<boolean> {
+  const res = await fetch(`/api/agent/profiles/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { deleted: boolean };
+  return data.deleted;
+}
+
+export async function fetchAgentModels(opts?: {
+  provider?: string;
+  profileId?: string;
+  refresh?: boolean;
+}): Promise<ModelsResponse> {
+  if (isTauri()) {
+    return { provider: "openrouter", models: [], cached: false };
+  }
+  const params = new URLSearchParams();
+  if (opts?.provider) params.set("provider", opts.provider);
+  if (opts?.profileId) params.set("profile_id", opts.profileId);
+  if (opts?.refresh) params.set("refresh", "true");
+  const qs = params.toString();
+  const res = await fetch(`/api/agent/models${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
 export function subscribeDeltaEvents(
   onDeltaUpdated: (repo: string) => void,
   onStatus?: (connected: boolean) => void,
+  onAgentEvent?: (event: AgentEvent) => void,
 ): () => void {
   if (isTauri() || typeof EventSource === "undefined") {
     return () => {};
@@ -111,6 +354,16 @@ export function subscribeDeltaEvents(
       onDeltaUpdated(".");
     }
   });
+  if (onAgentEvent) {
+    es.addEventListener("agent_event", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as AgentEvent;
+        onAgentEvent(data);
+      } catch {
+        // Ignore malformed event payloads.
+      }
+    });
+  }
   return () => {
     onStatus?.(false);
     es.close();

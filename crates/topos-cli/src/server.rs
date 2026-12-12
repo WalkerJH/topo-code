@@ -1,19 +1,19 @@
 use anyhow::Result;
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::{Json, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use notify_debouncer_mini::notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -32,11 +32,20 @@ struct DeltaUpdatedPayload {
     repo: String,
 }
 
+struct ModelCacheEntry {
+    fetched_at: Instant,
+    models: Vec<topos_agent::ModelInfo>,
+}
+
+const MODEL_CACHE_TTL: Duration = Duration::from_secs(600);
+
 struct AppState {
     default_repo: PathBuf,
-    index_cache: Mutex<topos_core::RepoIndexCache>,
-    delta_cache: Mutex<DeltaCache>,
+    index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
+    delta_cache: Arc<Mutex<DeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
+    agent: Arc<topos_agent::AgentRuntime>,
+    model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
 }
 
 /// Runs an async HTTP + SSE server for the Topo Code Inspector & Harness UI (with CORS enabled).
@@ -58,11 +67,33 @@ async fn serve_async(
     dist_dir: Option<PathBuf>,
 ) -> Result<()> {
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
+    let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
+    let delta_cache = Arc::new(Mutex::new(DeltaCache::default()));
+
+    let delta_cache_for_sink = delta_cache.clone();
+    let events_tx_for_sink = events_tx.clone();
+    let delta_sink: topos_agent::session::DeltaSink = Arc::new(move |repo, delta| {
+        if let Ok(mut dcache) = delta_cache_for_sink.lock() {
+            dcache.key = Some((repo.to_path_buf(), "HEAD".to_string(), None));
+            dcache.delta = Some(delta);
+        }
+        let _ = events_tx_for_sink.send(DeltaUpdatedPayload {
+            repo: repo.to_string_lossy().to_string(),
+        });
+    });
+
+    let agent = Arc::new(topos_agent::AgentRuntime::new(
+        index_cache.clone(),
+        Some(delta_sink),
+    ));
+
     let state = Arc::new(AppState {
         default_repo: default_repo.clone(),
-        index_cache: Mutex::new(topos_core::RepoIndexCache::new()),
-        delta_cache: Mutex::new(DeltaCache::default()),
+        index_cache,
+        delta_cache,
         events_tx,
+        agent,
+        model_cache: Arc::new(Mutex::new(HashMap::new())),
     });
 
     // Keep the file watcher alive for the lifetime of the server.
@@ -75,6 +106,21 @@ async fn serve_async(
         .route("/api/neighborhood", get(handle_neighborhood))
         .route("/api/file-lines", get(handle_file_lines))
         .route("/api/events", get(handle_events))
+        .route("/api/agent/state", get(handle_agent_state))
+        .route("/api/agent/prompt", post(handle_agent_prompt))
+        .route("/api/agent/stop", post(handle_agent_stop))
+        .route("/api/agent/revert", post(handle_agent_revert))
+        .route("/api/agent/reset", post(handle_agent_reset))
+        .route(
+            "/api/agent/profiles",
+            get(handle_agent_profiles_list).post(handle_agent_profiles_upsert),
+        )
+        .route(
+            "/api/agent/profiles/{id}/activate",
+            post(handle_agent_profiles_activate),
+        )
+        .route("/api/agent/profiles/{id}", delete(handle_agent_profiles_delete))
+        .route("/api/agent/models", get(handle_agent_models))
         .with_state(state);
 
     if let Some(dist) = dist_dir {
@@ -320,8 +366,8 @@ async fn handle_file_lines(
 async fn handle_events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl tokio_stream::Stream<Item = std::result::Result<Event, Infallible>>> {
-    let rx = state.events_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+    let delta_stream = BroadcastStream::new(state.events_tx.subscribe()).filter_map(|msg| match msg
+    {
         Ok(payload) => {
             let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
             Some(Ok(Event::default().event("delta_updated").data(data)))
@@ -329,5 +375,255 @@ async fn handle_events(
         Err(_) => None,
     });
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    let agent_stream =
+        BroadcastStream::new(state.agent.subscribe()).filter_map(|msg| match msg {
+            Ok(ev) => {
+                let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                Some(Ok(Event::default().event("agent_event").data(data)))
+            }
+            Err(_) => None,
+        });
+
+    Sse::new(delta_stream.merge(agent_stream)).keep_alive(KeepAlive::default())
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentPromptRequest {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    profile_id: Option<String>,
+    prompt: String,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    inject_repo_outline: Option<bool>,
+    #[serde(default)]
+    max_outline_lines: Option<usize>,
+    #[serde(default)]
+    max_turns: Option<usize>,
+}
+
+async fn handle_agent_state(State(state): State<Arc<AppState>>) -> Response {
+    match state.agent.snapshot() {
+        Some(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        None => json_ok(json!({ "session": null }).to_string()),
+    }
+}
+
+async fn handle_agent_prompt(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AgentPromptRequest>,
+) -> Response {
+    let repo = req
+        .repo
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.default_repo.clone());
+    let model = req
+        .model
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("anthropic/claude-sonnet-4.5")
+        .to_string();
+
+    let config = topos_agent::AgentConfig {
+        repo,
+        model,
+        profile_id: req.profile_id,
+        api_key: req.api_key,
+        base_url: req.base_url,
+        inject_repo_outline: req.inject_repo_outline.unwrap_or(true),
+        max_outline_lines: req.max_outline_lines.unwrap_or(120),
+        max_turns: req.max_turns.unwrap_or(30),
+    };
+
+    match state.agent.start_prompt(config, req.prompt) {
+        Ok(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_stop(State(state): State<Arc<AppState>>) -> Response {
+    let stopped = state.agent.stop();
+    json_ok(json!({ "stopped": stopped }).to_string())
+}
+
+async fn handle_agent_revert(State(state): State<Arc<AppState>>) -> Response {
+    let agent = state.agent.clone();
+    let res = tokio::task::spawn_blocking(move || agent.revert())
+        .await
+        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        .and_then(|r| r);
+
+    match res {
+        Ok(sha) => json_ok(json!({ "sha": sha }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_reset(State(state): State<Arc<AppState>>) -> Response {
+    state.agent.reset();
+    json_ok(json!({ "reset": true }).to_string())
+}
+
+async fn handle_agent_profiles_list(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = state.agent.auth_store() else {
+        return json_ok(
+            json!({
+                "profiles": [],
+                "env_fallback_available": topos_agent::store::env_openrouter_key_available(),
+            })
+            .to_string(),
+        );
+    };
+    match store.list_profiles() {
+        Ok(profiles) => json_ok(
+            json!({
+                "profiles": profiles,
+                "env_fallback_available": topos_agent::store::env_openrouter_key_available(),
+            })
+            .to_string(),
+        ),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_profiles_upsert(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<topos_agent::UpsertProfileInput>,
+) -> Response {
+    let Some(store) = state.agent.auth_store() else {
+        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    };
+    match store.upsert_profile(input) {
+        Ok(profile) => {
+            if let Ok(mut cache) = state.model_cache.lock() {
+                cache.clear();
+            }
+            json_ok(json!({ "profile": profile }).to_string())
+        }
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_profiles_activate(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(store) = state.agent.auth_store() else {
+        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    };
+    match store.activate_profile(&id) {
+        Ok(profile) => json_ok(json!({ "profile": profile }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_profiles_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(store) = state.agent.auth_store() else {
+        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    };
+    match store.delete_profile(&id) {
+        Ok(deleted) => json_ok(json!({ "deleted": deleted }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentModelsQuery {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    refresh: Option<bool>,
+}
+
+async fn handle_agent_models(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AgentModelsQuery>,
+) -> Response {
+    let (resolved_provider, base_url, api_key) = match state.agent.auth_store() {
+        Some(store) => match store.resolve_catalog_auth(query.profile_id.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return json_err(e),
+        },
+        None => (
+            "openrouter".to_string(),
+            topos_agent::store::DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            std::env::var("OPENROUTER_API_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        ),
+    };
+
+    let provider_str = query
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&resolved_provider);
+    let provider_kind = match topos_agent::provider::ProviderKind::from_str(provider_str) {
+        Ok(k) => k,
+        Err(e) => return json_err(e),
+    };
+
+    let cache_key = (provider_kind.as_str().to_string(), base_url.clone());
+    let force_refresh = query.refresh.unwrap_or(false);
+
+    if !force_refresh
+        && let Ok(cache) = state.model_cache.lock()
+        && let Some(entry) = cache.get(&cache_key)
+        && entry.fetched_at.elapsed() < MODEL_CACHE_TTL
+    {
+        return json_ok(
+            json!({
+                "provider": provider_kind.as_str(),
+                "models": entry.models,
+                "cached": true,
+            })
+            .to_string(),
+        );
+    }
+
+    let models = match topos_agent::provider::fetch_models(
+        provider_kind,
+        state.agent.http_client(),
+        &base_url,
+        api_key.as_deref(),
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err(e) => return json_err(e),
+    };
+
+    if let Ok(mut cache) = state.model_cache.lock() {
+        cache.insert(
+            cache_key,
+            ModelCacheEntry {
+                fetched_at: Instant::now(),
+                models: models.clone(),
+            },
+        );
+    }
+
+    json_ok(
+        json!({
+            "provider": provider_kind.as_str(),
+            "models": models,
+            "cached": false,
+        })
+        .to_string(),
+    )
 }

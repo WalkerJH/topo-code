@@ -1,0 +1,235 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    pub repo: PathBuf,
+    pub model: String,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub inject_repo_outline: bool,
+    #[serde(default = "default_max_outline_lines")]
+    pub max_outline_lines: usize,
+    #[serde(default = "default_max_turns")]
+    pub max_turns: usize,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_outline_lines() -> usize {
+    120
+}
+
+fn default_max_turns() -> usize {
+    30
+}
+
+impl AgentConfig {
+    pub fn resolve_api_key(&self) -> anyhow::Result<String> {
+        if let Some(key) = self.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(key.to_string());
+        }
+        std::env::var("OPENROUTER_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "OpenRouter API key not configured (pass api_key or set OPENROUTER_API_KEY)"
+                )
+            })
+    }
+
+    pub fn resolve_base_url(&self) -> String {
+        self.base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://openrouter.ai/api/v1")
+            .trim_end_matches('/')
+            .to_string()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub cost_usd: f64,
+}
+
+impl TokenUsage {
+    pub fn accumulate(&mut self, other: &TokenUsage) {
+        self.prompt_tokens += other.prompt_tokens;
+        self.completion_tokens += other.completion_tokens;
+        self.total_tokens += other.total_tokens;
+        self.cost_usd += other.cost_usd;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    Idle,
+    Running,
+    Completed,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallFunction {
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub function: ToolCallFunction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: "system".to_string(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn assistant(content: Option<String>, tool_calls: Option<Vec<ToolCall>>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content,
+            tool_calls: tool_calls.filter(|v| !v.is_empty()),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn tool_result(
+        tool_call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: "tool".to_string(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: Some(tool_call_id.into()),
+            name: Some(name.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    SessionStarted {
+        session_id: String,
+        model: String,
+        checkpoint_sha: Option<String>,
+    },
+    TurnStarted {
+        turn: usize,
+    },
+    AssistantDelta {
+        text: String,
+    },
+    ToolCallStarted {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    ToolCallCompleted {
+        id: String,
+        name: String,
+        output: String,
+        is_error: bool,
+        duration_ms: u64,
+        boundary_warning: Option<String>,
+    },
+    DeltaUpdated {
+        repo: String,
+        boundary_warnings: Vec<String>,
+    },
+    UsageUpdated {
+        turn_usage: TokenUsage,
+        session_usage: TokenUsage,
+    },
+    TurnCompleted {
+        turn: usize,
+        finish_reason: Option<String>,
+    },
+    StatusChanged {
+        status: AgentStatus,
+        message: Option<String>,
+    },
+    Reverted {
+        sha: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub session_id: String,
+    pub status: AgentStatus,
+    pub model: String,
+    pub checkpoint_sha: Option<String>,
+    pub messages: Vec<ChatMessage>,
+    pub usage: TokenUsage,
+    pub turn: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelPricing {
+    pub prompt_per_1m_usd: Option<f64>,
+    pub completion_per_1m_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub context_length: Option<u32>,
+    pub supports_tools: bool,
+    pub pricing: Option<ModelPricing>,
+}

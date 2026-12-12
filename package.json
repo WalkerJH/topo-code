@@ -6,7 +6,12 @@
     "apps/topo-code"
   ],
   "scripts": {
+    "dev": "concurrently -n server,ui -c blue,green \"npm run dev:server\" \"npm run dev:ui\"",
+    "dev:server": "cargo run -p topos-cli -- serve",
     "dev:ui": "npm --workspace @topos/topo-code run dev",
     "build:ui": "npm --workspace @topos/topo-code run build"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
   }
 }

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/topos-protocol",
     "crates/topos-core",
+    "crates/topos-agent",
     "crates/topos-cli",
 ]
 
@@ -15,8 +16,10 @@ license = "MIT"
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+dirs = "6"
 notify-debouncer-mini = "0.5"
 rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

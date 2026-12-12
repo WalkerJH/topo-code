@@ -12,10 +12,18 @@
   "app": {
     "windows": [
       {
-        "title": "Topo Code — System Delta Inspector",
-        "width": 1280,
-        "height": 820
+        "title": "Topo Code",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 640
       }
     ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Topos-native AI coding agent harness & structural delta inspector"
   }
 }

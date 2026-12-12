@@ -1,4 +1,11 @@
-import React, { useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import styles from "./App.module.css";
 import {
   ClusterView,
@@ -11,13 +18,21 @@ import {
   type SidebarMode,
   type SystemDelta,
 } from "@topos/ui";
+import { AgentPane } from "./AgentPane";
 import {
+  fetchAgentState,
   fetchBranches,
   fetchDelta,
   fetchFileLines,
   fetchHealth,
   fetchNeighborhood,
+  resetAgent,
+  revertAgent,
+  sendAgentPrompt,
+  stopAgent,
   subscribeDeltaEvents,
+  type AgentEvent,
+  type SessionSnapshot,
 } from "./client";
 
 export const App: React.FC = () => {
@@ -39,6 +54,17 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [showAgent, setShowAgent] = useState(true);
+  const [agentWidth, setAgentWidth] = useState(390);
+  const [resizing, setResizing] = useState(false);
+  const [initialAgentSession, setInitialAgentSession] =
+    useState<SessionSnapshot | null>(null);
+  const [latestAgentEvent, setLatestAgentEvent] = useState<{
+    seq: number;
+    event: AgentEvent;
+  } | null>(null);
+  const agentSeqRef = useRef(0);
 
   const [neighborhood, setNeighborhood] = useState<NeighborhoodResponse | null>(
     null,
@@ -116,6 +142,14 @@ export const App: React.FC = () => {
         return loadDelta(initialRepo, "HEAD");
       })
       .catch(() => loadDelta(".", "HEAD"));
+
+    fetchAgentState()
+      .then((sess) => {
+        if (sess) setInitialAgentSession(sess);
+      })
+      .catch(() => {
+        // Ignore if running in Tauri or server has no active agent session.
+      });
   }, [loadDelta]);
 
   useEffect(() => {
@@ -124,8 +158,38 @@ export const App: React.FC = () => {
         refreshDelta(repo, base);
       },
       setLiveConnected,
+      (ev) => {
+        agentSeqRef.current += 1;
+        setLatestAgentEvent({ seq: agentSeqRef.current, event: ev });
+        if (ev.type === "delta_updated") {
+          refreshDelta(repo, base);
+        }
+      },
     );
   }, [repo, base, refreshDelta]);
+
+  useEffect(() => {
+    if (!resizing) return;
+    const onMove = (e: MouseEvent) => {
+      const clamped = Math.max(280, Math.min(680, e.clientX));
+      setAgentWidth(clamped);
+    };
+    const onUp = () => setResizing(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [resizing]);
+
+  const changedNodeIds = useMemo(
+    () =>
+      new Set(
+        delta?.nodes.filter((n) => n.role === "changed").map((n) => n.id) ?? [],
+      ),
+    [delta],
+  );
 
   const handleSelect = (sel: Selection) => {
     setSelection(sel);
@@ -235,65 +299,127 @@ export const App: React.FC = () => {
           <button className={`${styles.btn} ${styles.btnPrimary}`} type="submit" disabled={loading}>
             {loading ? "Loading…" : "Refresh"}
           </button>
+
+          <button
+            type="button"
+            className={`${styles.btn} ${showAgent ? styles.btnActive : ""}`}
+            onClick={() => setShowAgent((v) => !v)}
+            title="Toggle Agent Session Pane"
+          >
+            {showAgent ? "Hide Agent" : "Agent"}
+          </button>
         </form>
       </header>
 
       {error && <div className={styles.error}>{error}</div>}
 
       <div className={styles.workspace}>
-        {delta ? (
+        {showAgent && (
           <>
-            <ImpactOutline
-              delta={delta}
-              mode={mode}
-              onModeChange={(nextMode) => {
-                setMode(nextMode);
-                setNeighborhood(null);
+            <div className={styles.agentWrap} style={{ width: agentWidth }}>
+              <AgentPane
+                repo={repo}
+                initialSession={initialAgentSession}
+                latestEvent={latestAgentEvent}
+                onSendPrompt={({
+                  prompt,
+                  model,
+                  profileId,
+                  apiKey,
+                  baseUrl,
+                  injectRepoOutline,
+                }) =>
+                  sendAgentPrompt({
+                    repo,
+                    model,
+                    profile_id: profileId,
+                    prompt,
+                    api_key: apiKey,
+                    base_url: baseUrl,
+                    inject_repo_outline: injectRepoOutline,
+                  })
+                }
+                onStop={async () => {
+                  await stopAgent();
+                }}
+                onRevert={async () => {
+                  await revertAgent();
+                  await refreshDelta(repo, base);
+                }}
+                onReset={resetAgent}
+              />
+            </div>
+            <div
+              className={`${styles.resizer} ${resizing ? styles.resizerActive : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setResizing(true);
               }}
-              selection={selection}
-              onSelect={handleSelect}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Agent Pane"
             />
-            <div className={styles.viewStack}>
-              <div
-                className={`${styles.viewPane} ${activeMode !== "flow" ? styles.viewPaneHidden : ""}`}
-                aria-hidden={activeMode !== "flow"}
-                inert={activeMode !== "flow"}
-              >
-                <ClusterView
-                  delta={delta}
-                  scrollTarget={scrollTargets.flow}
-                  onJumpToNode={handleJumpToNode}
-                  onOpenNeighborhood={handleOpenNeighborhood}
-                  onLoadContext={handleLoadContext}
-                />
-              </div>
-              {showModule && (
+          </>
+        )}
+
+        <div className={styles.inspectorPane}>
+          {delta ? (
+            <>
+              <ImpactOutline
+                delta={delta}
+                mode={mode}
+                onModeChange={(nextMode) => {
+                  setMode(nextMode);
+                  setNeighborhood(null);
+                }}
+                selection={selection}
+                onSelect={handleSelect}
+              />
+              <div className={styles.viewStack}>
                 <div
-                  className={`${styles.viewPane} ${activeMode !== "module" ? styles.viewPaneHidden : ""}`}
-                  aria-hidden={activeMode !== "module"}
-                  inert={activeMode !== "module"}
+                  className={`${styles.viewPane} ${activeMode !== "flow" ? styles.viewPaneHidden : ""}`}
+                  aria-hidden={activeMode !== "flow"}
+                  inert={activeMode !== "flow"}
                 >
-                  <ModuleView
+                  <ClusterView
                     delta={delta}
-                    scrollTarget={scrollTargets.module}
+                    scrollTarget={scrollTargets.flow}
                     onJumpToNode={handleJumpToNode}
                     onOpenNeighborhood={handleOpenNeighborhood}
                     onLoadContext={handleLoadContext}
                   />
                 </div>
-              )}
+                {showModule && (
+                  <div
+                    className={`${styles.viewPane} ${activeMode !== "module" ? styles.viewPaneHidden : ""}`}
+                    aria-hidden={activeMode !== "module"}
+                    inert={activeMode !== "module"}
+                  >
+                    <ModuleView
+                      delta={delta}
+                      scrollTarget={scrollTargets.module}
+                      onJumpToNode={handleJumpToNode}
+                      onOpenNeighborhood={handleOpenNeighborhood}
+                      onLoadContext={handleLoadContext}
+                    />
+                  </div>
+                )}
+              </div>
+              <NeighborhoodDrawer
+                neighborhood={neighborhood}
+                loading={neighborLoading}
+                changedNodeIds={changedNodeIds}
+                onJumpToNode={handleJumpToNode}
+                onInspectNeighbor={handleOpenNeighborhood}
+                onClose={() => setNeighborhood(null)}
+              />
+            </>
+          ) : (
+            <div className={styles.empty}>
+              {loading ? "Analyzing changes…" : "No repository loaded."}
             </div>
-            <NeighborhoodDrawer
-              neighborhood={neighborhood}
-              loading={neighborLoading}
-              onClose={() => setNeighborhood(null)}
-            />
-          </>
-        ) : (
-          <div className={styles.empty}>
-            {loading ? "Analyzing changes…" : "No repository loaded."}
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

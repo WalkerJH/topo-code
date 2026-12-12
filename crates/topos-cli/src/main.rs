@@ -1,4 +1,5 @@
 mod mcp;
+mod run;
 mod server;
 
 use anyhow::{Result, bail};
@@ -113,6 +114,44 @@ enum Commands {
         #[arg(long)]
         dist: Option<PathBuf>,
     },
+
+    /// Run a headless coding agent session from the CLI.
+    Run {
+        /// Task prompt for the coding agent.
+        prompt: String,
+
+        /// Path to the git repository.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+
+        /// Model ID (OpenRouter format, e.g. anthropic/claude-sonnet-4.5).
+        #[arg(long, default_value = "anthropic/claude-sonnet-4.5")]
+        model: String,
+
+        /// Optional API key (defaults to OPENROUTER_API_KEY env var).
+        #[arg(long)]
+        api_key: Option<String>,
+
+        /// Optional OpenAI-compatible base URL.
+        #[arg(long)]
+        base_url: Option<String>,
+
+        /// Disable injecting <repo_outline> at session start.
+        #[arg(long)]
+        no_outline: bool,
+
+        /// Max line budget for injected <repo_outline>.
+        #[arg(long, default_value_t = 120)]
+        max_outline_lines: usize,
+
+        /// Maximum agent turns before stopping.
+        #[arg(long, default_value_t = 30)]
+        max_turns: usize,
+
+        /// Emit final SessionSnapshot and duration_ms as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -198,6 +237,29 @@ fn main() -> Result<()> {
         }
         Commands::Serve { repo, port, dist } => {
             server::run_http_server(repo, port, dist)?;
+        }
+        Commands::Run {
+            prompt,
+            repo,
+            model,
+            api_key,
+            base_url,
+            no_outline,
+            max_outline_lines,
+            max_turns,
+            json,
+        } => {
+            run::run_headless(run::RunOptions {
+                prompt,
+                repo,
+                model,
+                api_key,
+                base_url,
+                inject_repo_outline: !no_outline,
+                max_outline_lines,
+                max_turns,
+                json,
+            })?;
         }
     }
 

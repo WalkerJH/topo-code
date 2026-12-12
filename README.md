@@ -37,13 +37,19 @@ topos mcp --repo /path/to/repo
 ```
 Exposes `get_manifest`, `get_node_diff`, `get_neighborhood`, and `get_unmapped_diff`.
 
-### Topo Code Inspector UI
-```bash
-# 1. Install & build the UI bundle
-npm install
-npm run build:ui
+### Topo Code Inspector UI (dev)
 
-# 2. Serve the Inspector UI + API locally (opens on http://127.0.0.1:4780)
+```bash
+npm run dev
+```
+
+This starts both the Rust API server (`topos serve`) and the Vite dev server in one terminal,
+with the Vite dev proxy (`/api` → `:4780`) for HMR. Open http://localhost:5173.
+
+For a production-like static build served directly from the Rust server:
+```bash
+npm run build:ui
 cargo run -p topos-cli -- serve --repo . --dist apps/topo-code/dist
+# then open http://127.0.0.1:4780
 ```
 *(For native desktop packaging via Tauri v2, install OS WebKit/GTK dev packages and run from `apps/topo-code/src-tauri`.)*
