@@ -16,7 +16,7 @@
 
 .nodeTitleRow h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 1.0625rem;
 }
 
 .metaRow {
@@ -31,7 +31,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1.3;
   padding: 2px 8px;
   border-radius: 999px;
@@ -100,13 +100,13 @@
 .hunkUnchanged {
   border-left-color: var(--border-subtle);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-style: italic;
 }
 
 .hunkUnchangedPill {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 
@@ -120,7 +120,7 @@
 .hunkBadge {
   display: inline-flex;
   align-items: center;
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.4;
   padding: 1px 6px;
@@ -148,13 +148,13 @@
 }
 
 .hunkMeta {
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 
 .hunkMeta code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text);
 }
 
@@ -164,7 +164,7 @@
   background: var(--bg-code);
   border: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   overflow-x: auto;
 }
@@ -267,7 +267,7 @@
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 0.75rem;
   user-select: none;
 }
 
@@ -285,7 +285,7 @@
   padding: 2px 12px;
   color: var(--muted);
   font-style: italic;
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .diffFoldBtn {
@@ -302,7 +302,7 @@
   background: rgba(88, 166, 255, 0.08);
   color: var(--accent);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 0.75rem;
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -313,7 +313,7 @@
 }
 
 .diffFoldChevron {
-  font-size: 11px;
+  font-size: 0.75rem;
   opacity: 0.85;
 }
 
@@ -347,7 +347,7 @@
   background: var(--bg-surface);
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: 0.75rem;
   user-select: none;
 }
 
@@ -361,7 +361,7 @@
   border-radius: 4px;
   background: transparent;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 
@@ -407,7 +407,7 @@
   padding: 4px 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: 0.75rem;
   user-select: none;
 }
 
@@ -425,7 +425,7 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--muted);
   user-select: none;

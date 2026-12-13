@@ -10,14 +10,14 @@
   justify-content: center;
   flex: 1;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .btn {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
   background: var(--bg-elevated);
   color: var(--text);
@@ -51,16 +51,16 @@
 
 .btnSm {
   padding: 4px 9px;
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .btnXs {
   padding: 2px 7px;
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .pill {
-  font-size: 11px;
+  font-size: 0.75rem;
   padding: 2px 7px;
   border-radius: 999px;
   background: rgba(240, 246, 252, 0.06);
@@ -75,7 +75,7 @@
 
 .filepath {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 
@@ -85,7 +85,7 @@
   background: var(--bg-code);
   border: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   overflow-x: auto;
   padding: 10px 12px;
@@ -93,6 +93,6 @@
 
 .tierChevron {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 0.75rem;
   width: 12px;
 }

@@ -16,7 +16,7 @@
 .modeTab {
   flex: 1;
   padding: 5px 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -50,7 +50,7 @@
   background: transparent;
   border: none;
   color: var(--text);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -65,7 +65,7 @@
 }
 
 .tierCount {
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--muted);
   font-weight: 400;
 }
@@ -101,7 +101,7 @@
   background: transparent;
   border: none;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 0.875rem;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -138,7 +138,7 @@
 .clusterTitleText {
   flex: 1;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -153,7 +153,7 @@
 }
 
 .clusterArchetypeTag {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.01em;
   flex-shrink: 0;
@@ -192,7 +192,7 @@
 }
 
 .clusterTitleSub {
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 400;
   color: var(--muted);
   overflow: hidden;
@@ -224,7 +224,7 @@
 
 .treeConnector {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .moduleFileGroup {
@@ -233,7 +233,7 @@
 
 .moduleFileLabel {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--muted);
   padding: 3px 4px;
   overflow: hidden;
@@ -271,7 +271,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--text);
-  font-size: 12px;
+  font-size: 0.75rem;
   text-align: left;
   cursor: pointer;
 }
@@ -302,7 +302,7 @@
 
 .nodeRowFile {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--muted);
   opacity: 0.8;
   overflow: hidden;
@@ -318,7 +318,7 @@
 }
 
 .nodeRelTag {
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--accent);
   opacity: 0.8;
 }
@@ -328,14 +328,14 @@
 }
 
 .nodeOpTag {
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 
 .edgeItem {
   display: flex;
   gap: 6px;
-  font-size: 11px;
+  font-size: 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   padding: 2px 4px;
   overflow: hidden;

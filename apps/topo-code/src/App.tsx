@@ -490,7 +490,7 @@ export const App: React.FC = () => {
             <span
               style={{
                 marginLeft: 8,
-                fontSize: 11,
+                fontSize: "0.75rem",
                 fontWeight: 600,
                 color: "#16a34a",
               }}
@@ -512,7 +512,7 @@ export const App: React.FC = () => {
                   display: "inline-flex",
                   flexDirection: "column",
                   gap: 2,
-                  fontSize: 11,
+                  fontSize: "0.75rem",
                   fontWeight: 500,
                   color: indexProgress.finished ? "#16a34a" : "#94a3b8",
                   verticalAlign: "middle",

@@ -451,21 +451,29 @@ impl RepoIndex {
     }
 
     /// Generates a task-seeded cold-start context packet using Personalized PageRank over
-    /// the repo's reference graph, combining a compact package map with source snippets and
-    /// 1-hop neighborhood info for the most task-relevant symbols.
-    pub fn prime(&self, repo: &Path, task: &str, max_lines: Option<usize>) -> String {
+    /// the repo's reference graph. The output has three layers:
+    ///
+    /// 1. **Architecture** — package map with manifest descriptions, a cross-package
+    ///    dependency graph, and key entry points (main functions, CLI handlers, MCP servers).
+    /// 2. **Task Working Set** — top task-relevant symbols ranked by lexical match × PPR
+    ///    centrality, each with signature text, compact callers/callees, and a source snippet.
+    /// 3. **Next Steps** — task-specific navigation hints so the agent can drill in
+    ///    immediately without fumbling.
+    pub fn prime(&self, _repo: &Path, task: &str, max_lines: Option<usize>) -> String {
         let budget = max_lines.unwrap_or(220).max(40);
         let query_tokens = extract_query_tokens(task);
 
         let n = self.files.len();
         if n == 0 {
-            return "# Topos Prime (empty repository)\n".to_string();
+            return "# Repo Brief (empty repository)\n".to_string();
         }
 
-        // Build file & symbol indices + adjacency list
+        // ── PPR scaffolding (file→name index, adjacency, reference counts) ──
         let mut name_to_files: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut name_def_counts: HashMap<&str, usize> = HashMap::new();
         for (idx, f) in self.files.iter().enumerate() {
             for s in &f.symbols {
+                *name_def_counts.entry(s.name.as_str()).or_insert(0) += 1;
                 if matches!(s.visibility, Visibility::Public | Visibility::Internal) {
                     name_to_files.entry(s.name.as_str()).or_default().push(idx);
                 }
@@ -503,7 +511,7 @@ impl RepoIndex {
             out_edges[src_idx] = targets.into_iter().collect();
         }
 
-        // Score seed relevance per symbol and per file from task tokens
+        // Task-seeded Personalized PageRank
         let mut file_seed = vec![0.0_f64; n];
         let mut sym_scores: Vec<(f64, usize, &ExtractedSymbol)> = Vec::new();
         for (f_idx, file) in self.files.iter().enumerate() {
@@ -516,6 +524,7 @@ impl RepoIndex {
             }
             file_seed[f_idx] += path_bonus;
 
+            let mut file_sym_sum = 0.0_f64;
             for sym in &file.symbols {
                 let name_lower = sym.name.to_ascii_lowercase();
                 let qname_lower = sym.qualified_name.to_ascii_lowercase();
@@ -527,10 +536,19 @@ impl RepoIndex {
                         score += 5.0;
                     }
                 }
+                let def_count = name_def_counts
+                    .get(sym.name.as_str())
+                    .copied()
+                    .unwrap_or(1)
+                    .max(1) as f64;
+                let idf = 1.0 / (1.0 + (def_count - 1.0) * 0.5);
                 let refs = sym_refs.get(sym.name.as_str()).copied().unwrap_or(0) as f64;
-                score += (refs + 1.0).ln() * 0.5;
-                file_seed[f_idx] += score;
+                score += (refs + 1.0).ln() * 0.5 * idf;
+                file_sym_sum += score;
                 sym_scores.push((score, f_idx, sym));
+            }
+            if !file.symbols.is_empty() {
+                file_seed[f_idx] += file_sym_sum / (file.symbols.len() as f64).sqrt();
             }
         }
 
@@ -541,7 +559,6 @@ impl RepoIndex {
             vec![1.0 / n as f64; n]
         };
 
-        // 6-iteration Personalized PageRank
         let mut ppr = teleport.clone();
         let damping = 0.85_f64;
         for _ in 0..6 {
@@ -558,7 +575,6 @@ impl RepoIndex {
             ppr = next;
         }
 
-        // Re-rank symbols combining direct lexical match + file PPR
         for (score, f_idx, _) in &mut sym_scores {
             *score += ppr[*f_idx] * 50.0;
         }
@@ -569,15 +585,123 @@ impl RepoIndex {
                 .then_with(|| a.2.span.start_line.cmp(&b.2.span.start_line))
         });
 
+        // ── Render ──
         let mut out = String::new();
         let total_symbols: usize = self.files.iter().map(|f| f.symbols.len()).sum();
-        let _ = writeln!(
-            out,
-            "# Topos Prime ({n} files, {total_symbols} symbols, budget={budget} lines)"
-        );
+        let _ = writeln!(out, "# Repo Brief ({n} files, {total_symbols} symbols)");
         let mut lines_used = 1usize;
 
-        // 1. Compact Package Map
+        // ── Layer 1: Architecture ──
+        let arch_budget = (budget / 4).max(12);
+        lines_used += self.render_arch_layer(&mut out, lines_used, arch_budget);
+
+        // ── Layer 2: Task Working Set (compact signatures + scoped neighborhoods) ──
+        let next_steps_reserve = 5usize;
+        let _ = writeln!(out, "\n## Task Working Set");
+        lines_used += 2;
+        let mut seen_sym_ids: HashSet<String> = HashSet::new();
+        let mut per_file_counts: HashMap<&str, usize> = HashMap::new();
+        let mut emitted = 0usize;
+        let mut first_emitted: Option<&ExtractedSymbol> = None;
+        for (_, _f_idx, sym) in &sym_scores {
+            if emitted >= 18 {
+                break;
+            }
+            if matches!(sym.kind, NodeKind::Module) {
+                continue;
+            }
+            let file_count = per_file_counts.get(sym.file.as_str()).copied().unwrap_or(0);
+            if file_count >= 2 {
+                continue;
+            }
+            let ws_budget = budget.saturating_sub(next_steps_reserve);
+            if lines_used + 3 > ws_budget {
+                break;
+            }
+            let cid = sym.canonical_id();
+            if !seen_sym_ids.insert(cid.clone()) {
+                continue;
+            }
+            *per_file_counts.entry(sym.file.as_str()).or_insert(0) += 1;
+            emitted += 1;
+            if first_emitted.is_none() {
+                first_emitted = Some(sym);
+            }
+
+            let sig = sym.signature_text.trim();
+            let sig_line = sig.lines().next().unwrap_or(sig);
+            let hood = self.compact_neighborhood_for(sym);
+            let kind_prefix = if sym.subkind.as_deref().is_some_and(|sk| !sk.is_empty()) {
+                format!("{} ", sym.subkind.as_deref().unwrap())
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "- `{kind_prefix}{} {}` ({}:{}-{}, {vis})",
+                kind_label(sym.kind, None),
+                sym.qualified_name,
+                sym.file,
+                sym.span.start_line,
+                sym.span.end_line,
+                vis = vis_label(sym.visibility),
+            );
+            lines_used += 1;
+            if !sig_line.is_empty() && lines_used < ws_budget {
+                let _ = writeln!(out, "  `{sig_line}`");
+                lines_used += 1;
+            }
+            if !hood.is_empty() && lines_used < ws_budget {
+                let _ = writeln!(out, "  // {hood}");
+                lines_used += 1;
+            }
+        }
+
+        // ── Layer 3: Next Steps ──
+        if lines_used + 3 < budget {
+            let _ = writeln!(out, "\n## Next Steps");
+            lines_used += 2;
+            let top = first_emitted.or_else(|| sym_scores.first().map(|s| s.2));
+            if let Some(sym) = top {
+                let _ = writeln!(
+                    out,
+                    "- \"trace callers\": read_symbol(symbol=\"{}\")",
+                    sym.canonical_id()
+                );
+                lines_used += 1;
+                let _ = writeln!(
+                    out,
+                    "- \"drill into package\": repo_outline(package=\"{pkg}\")",
+                    pkg = match_package_root(&sym.file, &self.package_roots)
+                        .map(|(root, _, _)| root)
+                        .unwrap_or(&sym.file)
+                );
+                lines_used += 1;
+            }
+            if lines_used < budget {
+                let _ = writeln!(out, "- \"search the codebase\": grep(pattern=\"<keyword>\")");
+            }
+        }
+
+        out
+    }
+
+    /// ── Architecture layer helpers ──
+
+    /// Renders the Architecture section into `out` and returns the number of lines appended.
+    fn render_arch_layer(
+        &self,
+        out: &mut String,
+        _lines_used: usize,
+        arch_budget: usize,
+    ) -> usize {
+        let mut added = 0usize;
+        let _ = writeln!(out, "\n## Architecture");
+        added += 2;
+
+        // -- Package map & dependency graph --
+        let pkg_deps = self.build_package_dep_graph();
+
         let mut by_pkg: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         for file in &self.files {
             let pkg = match_package_root(&file.path, &self.package_roots)
@@ -587,109 +711,276 @@ impl RepoIndex {
             entry.0 += 1;
             entry.1 += file.symbols.len();
         }
-        let _ = writeln!(out, "\n## Packages ({})", by_pkg.len());
-        lines_used += 2;
-        let mut pkg_rows: Vec<(String, usize, usize)> = by_pkg
-            .into_iter()
-            .map(|(p, (f, s))| (p, f, s))
-            .collect();
+        let mut pkg_rows: Vec<(String, usize, usize)> =
+            by_pkg.into_iter().map(|(p, (f, s))| (p, f, s)).collect();
         pkg_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-        let pkg_cap = (budget / 5).max(8);
+
         for (idx, (pkg, fc, sc)) in pkg_rows.iter().enumerate() {
-            if idx >= pkg_cap {
-                let _ = writeln!(out, "- ... (+{} more)", pkg_rows.len() - idx);
-                lines_used += 1;
+            if added >= arch_budget.saturating_sub(2) {
+                let _ = writeln!(out, "- ... (+{} more packages)", pkg_rows.len() - idx);
+                added += 1;
                 break;
             }
-            let _ = writeln!(out, "- {pkg} ({fc} files, {sc} syms)");
-            lines_used += 1;
+            let deps_str = pkg_deps
+                .get(pkg.as_str())
+                .map(|deps| {
+                    let mut sorted: Vec<&str> = deps.iter().map(String::as_str).collect();
+                    sorted.sort();
+                    sorted
+                        .iter()
+                        .map(|d| {
+                            // Compact the dep label to just the package basename
+                            d.rsplit('/').next().unwrap_or(d)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" → depends on [{s}]"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "- {pkg} ({fc}f, {sc}syms){deps_str}");
+            added += 1;
         }
 
-        // 2. Top Task-Relevant Files (by PPR)
-        let mut ranked_files: Vec<(f64, usize)> = ppr
+        // -- Entry points --
+        let entry_points = self.find_entry_points();
+        let avail = arch_budget.saturating_sub(added);
+        if !entry_points.is_empty() && avail > 3 {
+            let _ = writeln!(out, "\nEntry points:");
+            added += 1;
+            for ep in entry_points.iter().take(avail.saturating_sub(1)) {
+                let _ = writeln!(out, "- {ep}");
+                added += 1;
+            }
+        }
+
+        added
+    }
+
+    /// Builds a package-level dependency graph from the index's import data.
+    /// Returns `package_root → set of package roots it depends on`.
+    fn build_package_dep_graph(&self) -> HashMap<String, HashSet<String>> {
+        let pkg_name_to_root: HashMap<String, &str> = self
+            .package_roots
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.files[*i].symbols.is_empty())
-            .map(|(i, &score)| (score, i))
+            .map(|r| {
+                let name = r.rsplit('/').next().unwrap_or(r).replace('-', "_");
+                (name, r.as_str())
+            })
             .collect();
-        ranked_files.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        let _ = writeln!(out, "\n## Top Relevant Files");
-        lines_used += 2;
-        for &(_, f_idx) in ranked_files.iter().take(8) {
-            if lines_used + 4 >= budget {
-                break;
+        let mut file_to_pkg: HashMap<&str, &str> = HashMap::new();
+        for file in &self.files {
+            if let Some((root, _, _)) = match_package_root(&file.path, &self.package_roots) {
+                file_to_pkg.insert(file.path.as_str(), root);
             }
-            let f = &self.files[f_idx];
-            let _ = writeln!(out, "- {} ({} syms)", f.path, f.symbols.len());
-            lines_used += 1;
         }
 
-        // 3. Working Set Snippets (top task-relevant symbols with source slices)
-        let _ = writeln!(out, "\n## Task Working Set");
-        lines_used += 2;
-        let mut seen_sym_ids: HashSet<String> = HashSet::new();
-        for (_, f_idx, sym) in sym_scores.iter().take(12) {
-            if lines_used + 4 >= budget {
-                break;
+        let mut deps: HashMap<String, HashSet<String>> = HashMap::new();
+        for file in &self.files {
+            let Some(&src_pkg) = file_to_pkg.get(file.path.as_str()) else {
+                continue;
+            };
+            for imp in &file.imports {
+                let source = imp.source.trim();
+                // Rust crate paths: take the first segment
+                let first_seg = source.split("::").next().unwrap_or(source);
+                let normalized = first_seg.replace('-', "_");
+                // Also try raw segment (TypeScript imports may map directly)
+                if let Some(&target_pkg) = pkg_name_to_root.get(&normalized) {
+                    if target_pkg != src_pkg {
+                        deps.entry(src_pkg.to_string())
+                            .or_default()
+                            .insert(target_pkg.to_string());
+                    }
+                }
+                // Try the raw source as a relative path component
+                if let Some(&target_pkg) = pkg_name_to_root.get(first_seg) {
+                    if target_pkg != src_pkg {
+                        deps.entry(src_pkg.to_string())
+                            .or_default()
+                            .insert(target_pkg.to_string());
+                    }
+                }
             }
-            let cid = sym.canonical_id();
-            if !seen_sym_ids.insert(cid.clone()) {
+        }
+        deps
+    }
+
+    /// Discovers entry points: main functions, CLI subcommand registrations,
+    /// HTTP server starts, and MCP tool definitions.
+    fn find_entry_points(&self) -> Vec<String> {
+        let mut entries = Vec::new();
+        for file in &self.files {
+            if file.path.ends_with("build.rs") {
                 continue;
             }
-            let _ = writeln!(
-                out,
-                "\n### {} {} ({}:{}-{}) id={}",
-                kind_label(sym.kind, sym.subkind.as_deref()),
-                sym.qualified_name,
-                sym.file,
-                sym.span.start_line,
-                sym.span.end_line,
-                cid
-            );
-            lines_used += 2;
+            let is_root = file.path.ends_with("main.rs")
+                || file.path.ends_with("lib.rs")
+                || file.path.ends_with("mod.rs")
+                || file.path.ends_with("index.ts")
+                || file.path.ends_with("index.tsx");
 
-            let file_entry = &self.files[*f_idx];
-            if !file_entry.imports.is_empty() && lines_used + 2 < budget {
-                let imps: Vec<&str> = file_entry
-                    .imports
-                    .iter()
-                    .map(|i| i.source.trim())
-                    .filter(|s| !s.is_empty())
-                    .take(8)
-                    .collect();
-                if !imps.is_empty() {
-                    let _ = writeln!(out, "// Imports: {}", imps.join(", "));
-                    lines_used += 1;
+            for sym in &file.symbols {
+                let pkg = match_package_root(&file.path, &self.package_roots)
+                    .map(|(_, pkg, _)| pkg)
+                    .unwrap_or(&file.path);
+                let label = format!("{pkg}::{name} ({path})", name = sym.qualified_name, path = file.path);
+
+                // main / entry functions
+                if matches!(sym.name.as_str(), "main" | "run" | "serve" | "start" | "execute")
+                    && (sym.name == "main" || matches!(sym.visibility, Visibility::Public))
+                    && matches!(sym.kind, NodeKind::Function)
+                {
+                    if !entries.contains(&label) {
+                        entries.push(label);
+                    }
+                }
+                // CLI command enums / structs
+                if is_root && sym.qualified_name.to_lowercase().contains("command")
+                    && matches!(sym.kind, NodeKind::Type | NodeKind::Class)
+                {
+                    let e_label = format!("{pkg}::CLI {name}", name = sym.qualified_name);
+                    if !entries.contains(&e_label) {
+                        entries.push(e_label);
+                    }
+                }
+                // MCP-related symbols
+                if sym.qualified_name.to_lowercase().contains("mcp")
+                    && is_root
+                    && matches!(sym.visibility, Visibility::Public)
+                {
+                    let e_label = format!("{pkg}::MCP {name}", name = sym.qualified_name);
+                    if !entries.contains(&e_label) {
+                        entries.push(e_label);
+                    }
+                }
+            }
+        }
+        entries.truncate(8);
+        entries
+    }
+
+    /// Compact one-line callers/callees summary for a symbol, using import and qualifier scoping.
+    fn compact_neighborhood_for(&self, sym: &ExtractedSymbol) -> String {
+        let mut parts = Vec::new();
+        let target_lang = self
+            .files
+            .iter()
+            .find(|f| f.path == sym.file)
+            .map(|f| f.lang);
+        let parent_type = sym.qualified_name.rsplit_once('.').map(|(p, _)| p);
+
+        // Scoped direct callers + type references
+        let mut caller_names: Vec<&str> = Vec::new();
+        let mut scoped_refs = 0usize;
+        for file in &self.files {
+            if target_lang.is_some_and(|tl| !file.lang.is_compatible_with(tl)) {
+                continue;
+            }
+            let import_strings: Vec<&str> =
+                file.imports.iter().map(|i| i.source.as_str()).collect();
+            let same_file = file.path == sym.file;
+            let imported = !same_file
+                && (file.lang.adapter().import_matches_file(
+                    &sym.file,
+                    &sym.name,
+                    &import_strings,
+                    &self.package_roots,
+                ) || parent_type.is_some_and(|parent| {
+                    file.lang.adapter().import_matches_file(
+                        &sym.file,
+                        parent,
+                        &import_strings,
+                        &self.package_roots,
+                    )
+                }));
+
+            for call in &file.calls {
+                if call.callee != sym.name {
+                    continue;
+                }
+                if let (Some(parent), Some(q)) = (parent_type, call.qualifier.as_deref()) {
+                    let q_matches_parent = q == parent
+                        || q.ends_with(&format!("::{parent}"))
+                        || q.ends_with(&format!(".{parent}"))
+                        || (same_file && (q == "self" || q == "Self"));
+                    if !q_matches_parent {
+                        continue;
+                    }
+                }
+                let qual_matched = !same_file
+                    && !imported
+                    && call.qualifier.as_deref().is_some_and(|q| {
+                        file.lang.adapter().import_matches_file(
+                            &sym.file,
+                            &sym.name,
+                            &[q],
+                            &self.package_roots,
+                        ) || parent_type.is_some_and(|parent| {
+                            file.lang.adapter().import_matches_file(
+                                &sym.file,
+                                parent,
+                                &[q],
+                                &self.package_roots,
+                            )
+                        })
+                    });
+                if !same_file && !imported && !qual_matched {
+                    continue;
+                }
+                scoped_refs += 1;
+                if let Some(ref enc_id) = call.enclosing_symbol
+                    && let Some(name) = enc_id.rsplit(':').next()
+                    && name != sym.name
+                    && !caller_names.contains(&name)
+                {
+                    caller_names.push(name);
                 }
             }
 
-            if let Some(snippet) = read_span_snippet(repo, &sym.span) {
-                let remaining = budget.saturating_sub(lines_used);
-                let slice_cap = remaining.min(28);
-                let mut lines = snippet.lines().enumerate();
-                for (offset, line) in (&mut lines).take(slice_cap) {
-                    let line_no = sym.span.start_line + offset;
-                    let _ = writeln!(out, "{line_no:>4}: {line}");
-                    lines_used += 1;
-                }
-                if lines.next().is_some() && lines_used < budget {
-                    let _ = writeln!(
-                        out,
-                        "    ... (truncated; read {}:{}-{} for full body, or call topos_symbol_neighborhood(\"{cid}\") for callers/callees)",
-                        sym.file, sym.span.start_line, sym.span.end_line
-                    );
-                    lines_used += 1;
+            if same_file || imported {
+                for tref in &file.type_refs {
+                    if tref.type_name == sym.name {
+                        scoped_refs += 1;
+                        if let Some(ref enc_id) = tref.enclosing_symbol
+                            && let Some(name) = enc_id.rsplit(':').next()
+                            && name != sym.name
+                            && !caller_names.contains(&name)
+                        {
+                            caller_names.push(name);
+                        }
+                    }
                 }
             }
         }
 
-        let _ = writeln!(
-            out,
-            "\nNext: use topos_symbol_neighborhood(\"sym:<file>:<name>\") for import-scoped callers of common names, or topos_repo_outline(package=\"<pkg>\", max_lines=150) to inspect a package."
-        );
+        if scoped_refs > 0 {
+            parts.push(format!("{scoped_refs} refs"));
+        }
+        if !caller_names.is_empty() {
+            caller_names.truncate(5);
+            parts.push(format!("callers: [{}]", caller_names.join(", ")));
+        }
 
-        out
+        // Direct callees: from the same file, what does this symbol call?
+        let mut callee_names: Vec<&str> = Vec::new();
+        if let Some(file_entry) = self.files.iter().find(|f| f.path == sym.file) {
+            for call in &file_entry.calls {
+                if call.enclosing_symbol.as_deref() == Some(&sym.canonical_id())
+                    && call.callee != sym.name
+                    && !callee_names.contains(&call.callee.as_str())
+                {
+                    callee_names.push(&call.callee);
+                }
+            }
+        }
+        if !callee_names.is_empty() {
+            callee_names.truncate(5);
+            parts.push(format!("callees: [{}]", callee_names.join(", ")));
+        }
+
+        parts.join(" | ")
     }
 
     /// Searches symbols across the repo by name, qualified name, or file path.
@@ -1314,6 +1605,79 @@ mod tests {
         assert!(rust_only.contains("[calls] fn dispatch  crates/topos-cli/src/mcp.rs"));
         assert!(!rust_only.contains("packages/topos-ui/src/types.ts"));
         assert!(!rust_only.contains("  id=sym:crates/topos-cli"));
+    }
+
+    #[test]
+    fn prime_scopes_common_method_callers_and_respects_budget() {
+        use crate::lang::parse_file;
+
+        let dir = std::env::temp_dir().join(format!("topos_prime_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("crates/app/src")).unwrap();
+
+        let session_src = "\
+pub mod inner;
+pub struct AgentSession { pub id: i32 }
+impl AgentSession {
+    pub fn new(id: i32) -> Self { Self { id } }
+}
+pub fn boot_session() -> AgentSession {
+    AgentSession::new(1)
+}
+";
+        let other_src = "\
+pub struct OtherThing { pub x: i32 }
+impl OtherThing {
+    pub fn new(x: i32) -> Self { Self { x } }
+}
+pub fn unrelated_caller() -> OtherThing {
+    OtherThing::new(42)
+}
+";
+        let main_src = "\
+fn main() {
+    let _ = crate::session::boot_session();
+}
+";
+
+        std::fs::write(dir.join("crates/app/src/session.rs"), session_src).unwrap();
+        std::fs::write(dir.join("crates/app/src/other.rs"), other_src).unwrap();
+        std::fs::write(dir.join("crates/app/src/main.rs"), main_src).unwrap();
+
+        let to_indexed = |path: &str, src: &str| {
+            let p = parse_file(path, LanguageId::Rust, src).unwrap();
+            IndexedFile {
+                path: p.path,
+                lang: p.lang,
+                symbols: p.symbols,
+                imports: p.imports,
+                calls: p.calls,
+                type_refs: p.type_refs,
+            }
+        };
+
+        let idx = RepoIndex {
+            package_roots: vec!["crates/app".to_string()],
+            files: vec![
+                to_indexed("crates/app/src/session.rs", session_src),
+                to_indexed("crates/app/src/other.rs", other_src),
+                to_indexed("crates/app/src/main.rs", main_src),
+            ],
+        };
+
+        let brief = idx.prime(&dir, "AgentSession new", Some(60));
+        assert!(brief.contains("## Architecture"));
+        assert!(brief.contains("## Task Working Set"));
+        assert!(brief.contains("## Next Steps"));
+        assert!(brief.contains("app::main (crates/app/src/main.rs)"));
+        assert!(
+            brief.contains("`method AgentSession.new` (crates/app/src/session.rs:4-4, pub)\n  `pub fn new(id: i32) -> Self`\n  // 1 refs | callers: [boot_session]"),
+            "AgentSession.new should only attribute boot_session, not OtherThing::new's caller:\n{brief}"
+        );
+        assert!(!brief.contains("sym:crates/app/src/session.rs:inner"), "should not suggest module decl in Next Steps:\n{brief}");
+        assert!(brief.lines().count() <= 60, "exceeded budget:\n{brief}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -708,23 +708,25 @@ async fn run_agent_loop(
         if inject_outline {
             let repo_c = repo.clone();
             let cache_c = index_cache.clone();
+            let prompt_c = prompt.clone();
+            let max_lines = max_outline_lines;
             let outline_res = tokio::task::spawn_blocking(move || -> Result<String> {
                 let mut cache = cache_c
                     .lock()
                     .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
                 let index = cache.get_or_refresh(&repo_c)?;
-                Ok(index.repo_outline_with_options(None, Some(max_outline_lines), None))
+                Ok(index.prime(&repo_c, &prompt_c, Some(max_lines)))
             })
             .await;
 
             outline_ms = Some(prompt_started.elapsed().as_millis() as u64);
 
-            if let Ok(Ok(outline)) = outline_res
-                && !outline.trim().is_empty()
+            if let Ok(Ok(brief)) = outline_res
+                && !brief.trim().is_empty()
             {
-                system_msg.push_str("\n\n<repo_outline>\n");
-                system_msg.push_str(outline.trim());
-                system_msg.push_str("\n</repo_outline>");
+                system_msg.push_str("\n\n<repo_brief>\n");
+                system_msg.push_str(brief.trim());
+                system_msg.push_str("\n</repo_brief>");
             }
         }
 

@@ -18,7 +18,7 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .controls {
@@ -37,7 +37,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 
@@ -47,7 +47,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .repoInput {
@@ -59,7 +59,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
   background: var(--bg-elevated);
   color: var(--text);
@@ -106,7 +106,7 @@
 }
 
 .caret {
-  font-size: 10px;
+  font-size: 0.75rem;
   opacity: 0.75;
 }
 
@@ -165,7 +165,7 @@
 }
 
 .dropdownItemName {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -174,14 +174,14 @@
 }
 
 .dropdownItemMeta {
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--muted);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .dropdownItemPath {
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow: hidden;
@@ -201,7 +201,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--muted);
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1;
   cursor: pointer;
 }
@@ -219,7 +219,7 @@
 
 .dropdownEmpty {
   padding: 12px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
   text-align: center;
 }
@@ -230,7 +230,7 @@
   border-radius: 4px;
   background: var(--red-bg);
   color: var(--red);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .error {
@@ -238,7 +238,7 @@
   background: var(--red-bg);
   color: var(--red);
   border-bottom: 1px solid var(--red);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .workspace {
@@ -306,5 +306,5 @@
   justify-content: center;
   flex: 1;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
