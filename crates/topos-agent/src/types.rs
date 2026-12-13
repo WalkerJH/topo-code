@@ -171,6 +171,9 @@ pub enum AgentEvent {
     TurnStarted {
         turn: usize,
     },
+    AssistantReasoningDelta {
+        text: String,
+    },
     AssistantDelta {
         text: String,
     },

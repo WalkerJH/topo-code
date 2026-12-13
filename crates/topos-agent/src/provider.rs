@@ -36,7 +36,7 @@ pub async fn fetch_models(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn stream_chat_completion<F>(
+pub async fn stream_chat_completion<F, R>(
     provider: ProviderKind,
     client: &reqwest::Client,
     base_url: &str,
@@ -46,9 +46,11 @@ pub async fn stream_chat_completion<F>(
     tools: &Value,
     cancel_rx: &mut watch::Receiver<bool>,
     on_text_delta: F,
+    on_reasoning_delta: R,
 ) -> Result<CompletionResult>
 where
     F: FnMut(&str),
+    R: FnMut(&str),
 {
     match provider {
         ProviderKind::OpenRouter => {
@@ -61,6 +63,7 @@ where
                 tools,
                 cancel_rx,
                 on_text_delta,
+                on_reasoning_delta,
             )
             .await
         }

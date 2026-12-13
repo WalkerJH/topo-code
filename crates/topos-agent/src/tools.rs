@@ -1,3 +1,4 @@
+use crate::output_store::OutputStore;
 use anyhow::{Context, Result};
 use globset::Glob;
 use ignore::WalkBuilder;
@@ -19,12 +20,12 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read a file or directory listing. File lines are 1-based prefixed with `<line>: `. Use offset and limit for large files.",
+                "description": "Read a file, directory, or symbol definition (with callers/callees). Pass `symbol` alone (e.g. `MyStruct::new`) to jump straight to a symbol without knowing its file, or `path` (with optional `offset`/`limit`) for 1-based file lines.",
                 "parameters": {
                     "type": "object",
-                    "required": ["path"],
                     "properties": {
-                        "path": { "type": "string", "description": "Relative path from repo root (or absolute path inside repo)" },
+                        "symbol": { "type": "string", "description": "Symbol or qualified name (e.g. `MyStruct::new`); works without `path`." },
+                        "path": { "type": "string", "description": "Repo-relative or absolute path (optional when `symbol` is set)." },
                         "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line number" },
                         "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return (default 400)" }
                     }
@@ -72,12 +73,27 @@ pub fn tool_definitions() -> Value {
                     "type": "object",
                     "required": ["pattern"],
                     "properties": {
-                        "pattern": { "type": "string" },
+                        "pattern": { "type": "string", "description": "Regex or literal text pattern" },
                         "path": { "type": "string", "description": "Optional directory or file to search" },
                         "include": { "type": "string", "description": "Optional glob filter (e.g. '*.rs', '*.ts')" },
                         "case_sensitive": { "type": "boolean", "default": true },
                         "literal": { "type": "boolean", "default": false },
                         "limit": { "type": "integer", "default": 100 }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "find_references",
+                "description": "Find import-scoped callers and type references of a code symbol, filtering out comments, strings, and unrelated same-name symbols.",
+                "parameters": {
+                    "type": "object",
+                    "required": ["symbol"],
+                    "properties": {
+                        "symbol": { "type": "string", "description": "Symbol name or qualified name (e.g. `MyStruct::new`)" },
+                        "path": { "type": "string", "description": "Optional file path to disambiguate if multiple files define this symbol" }
                     }
                 }
             }
@@ -117,22 +133,6 @@ pub fn tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "symbol_neighborhood",
-                "description": "Returns import-scoped callers, type references, and outgoing callees for a symbol in one call, filtering out unrelated same-named symbols and comments. Best before changing a shared or public API.",
-                "parameters": {
-                    "type": "object",
-                    "required": ["symbol"],
-                    "properties": {
-                        "symbol": { "type": "string", "description": "Canonical id (sym:...), qualified_name, or symbol name" },
-                        "file": { "type": "string", "description": "Optional file path (or suffix) to disambiguate common symbol names" },
-                        "direction": { "type": "string", "enum": ["callers", "callees", "both"], "default": "both" }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "repo_outline",
                 "description": "Returns a compact structural outline of the repository grouped by package/crate, listing files and key symbols with line ranges. Pass `package` or `max_lines` to drill down.",
                 "parameters": {
@@ -144,6 +144,41 @@ pub fn tool_definitions() -> Value {
                     }
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_output",
+                "description": "Search externalized tool outputs (such as large `shell` outputs) stored in the session FTS5 index, or read a specific line range by `source` + `offset`/`limit`.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "queries": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Search terms or phrases to look up in the indexed output."
+                        },
+                        "query": {
+                            "type": "string",
+                            "description": "Single search term or phrase (alternative to `queries`)."
+                        },
+                        "source": {
+                            "type": "string",
+                            "description": "Source ID filter (e.g. 's1'). Required when using `offset`/`limit` without queries."
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "1-based starting line number to read sequentially from `source` (when no queries are given)."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 5,
+                            "description": "Max matching chunks per query (default 5, max 20), or max lines when using `offset` (default 80, max 400)."
+                        }
+                    }
+                }
+            }
         }
     ])
 }
@@ -151,6 +186,16 @@ pub fn tool_definitions() -> Value {
 pub async fn execute_tool(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
+    name: &str,
+    args_json: &str,
+) -> ToolExecResult {
+    execute_tool_with_store(repo, index_cache, None, name, args_json).await
+}
+
+pub async fn execute_tool_with_store(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    output_store: Option<&OutputStore>,
     name: &str,
     args_json: &str,
 ) -> ToolExecResult {
@@ -166,14 +211,15 @@ pub async fn execute_tool(
     };
 
     match name {
-        "read" => wrap(tool_read(repo, &args).await, false),
+        "read" => wrap(tool_read(repo, index_cache, &args).await, false),
         "edit" => wrap(tool_edit(repo, &args).await, true),
         "write" => wrap(tool_write(repo, &args).await, true),
         "grep" => wrap(tool_grep(repo, &args), false),
+        "find_references" => wrap(tool_find_references(repo, index_cache, &args), false),
         "glob" => wrap(tool_glob(repo, &args), false),
-        "shell" => wrap(tool_shell(repo, &args).await, true),
-        "symbol_neighborhood" => wrap(tool_symbol_neighborhood(repo, index_cache, &args), false),
+        "shell" => wrap(tool_shell(repo, output_store, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(repo, index_cache, &args), false),
+        "search_output" => wrap(tool_search_output(output_store, &args), false),
         _ => ToolExecResult {
             output: format!("Unknown tool: {name}"),
             is_error: true,
@@ -225,11 +271,25 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
-async fn tool_read(repo: &Path, args: &Value) -> Result<String> {
-    let raw = args
-        .get("path")
+async fn tool_read(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    args: &Value,
+) -> Result<String> {
+    let raw_path = args.get("path").and_then(|v| v.as_str());
+    let symbol = args
+        .get("symbol")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("missing required parameter: path"))?;
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(sym_query) = symbol {
+        return tool_read_symbol(repo, index_cache, sym_query, raw_path).await;
+    }
+
+    let raw = raw_path.ok_or_else(|| {
+        anyhow::anyhow!("missing required parameter: `path` (or provide `symbol`)")
+    })?;
     let path = resolve_repo_path(repo, raw)?;
 
     if path.is_dir() {
@@ -252,6 +312,7 @@ async fn tool_read(repo: &Path, args: &Value) -> Result<String> {
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
     let lines: Vec<&str> = content.lines().collect();
+    let explicit_offset = args.get("offset").is_some();
     let offset = args
         .get("offset")
         .and_then(|v| v.as_u64())
@@ -278,8 +339,291 @@ async fn tool_read(repo: &Path, args: &Value) -> Result<String> {
             lines.len() - end_idx,
             end_idx + 1
         );
+        if !explicit_offset {
+            let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+            let rel_path = path
+                .strip_prefix(&repo_canon)
+                .or_else(|_| path.strip_prefix(repo))
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
+                out.push_str(&outline);
+            }
+        }
     }
     Ok(out)
+}
+
+fn file_symbol_outline(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    rel_path: &str,
+) -> Option<String> {
+    let mut cache = index_cache.lock().ok()?;
+    let index = cache.get_or_refresh(repo).ok()?;
+    let file = index.files.iter().find(|f| f.path == rel_path)?;
+    if file.symbols.is_empty() {
+        return None;
+    }
+
+    use std::fmt::Write;
+    let mut out = String::from(
+        "\nFile symbols (pass `symbol: \"<name>\"` or `offset`/`limit` to jump directly):\n",
+    );
+    let max_items = 40;
+    for sym in file.symbols.iter().take(max_items) {
+        let kind = sym.subkind.as_deref().unwrap_or_else(|| match sym.kind {
+            topos_protocol::NodeKind::Function => "fn",
+            topos_protocol::NodeKind::Type => "type",
+            topos_protocol::NodeKind::Module => "mod",
+            topos_protocol::NodeKind::Variable => "var",
+            _ => "sym",
+        });
+        let _ = writeln!(
+            out,
+            "  {} {} (L{}-{})",
+            kind, sym.qualified_name, sym.span.start_line, sym.span.end_line
+        );
+    }
+    if file.symbols.len() > max_items {
+        let _ = writeln!(out, "  ... ({} more symbols)", file.symbols.len() - max_items);
+    }
+    Some(out)
+}
+
+async fn tool_read_symbol(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    symbol: &str,
+    raw_path: Option<&str>,
+) -> Result<String> {
+    let file_filter = match raw_path {
+        Some(p) => {
+            let resolved = resolve_repo_path(repo, p)?;
+            let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+            let rel = resolved
+                .strip_prefix(&repo_canon)
+                .or_else(|_| resolved.strip_prefix(repo))
+                .unwrap_or(&resolved)
+                .to_string_lossy()
+                .replace('\\', "/");
+            Some(rel)
+        }
+        None => None,
+    };
+
+    let (matches, neighborhood_summaries) = {
+        let mut cache = index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let index = cache.get_or_refresh(repo)?;
+
+        let mut tier0 = Vec::new();
+        let mut tier1 = Vec::new();
+        let sym_lower = symbol.to_ascii_lowercase();
+
+        for file in &index.files {
+            if let Some(ref ff) = file_filter
+                && file.path != *ff
+                && !file.path.ends_with(ff)
+            {
+                continue;
+            }
+            for s in &file.symbols {
+                if s.canonical_id() == symbol || s.qualified_name == symbol || s.name == symbol {
+                    tier0.push(s.clone());
+                } else if s.qualified_name.to_ascii_lowercase() == sym_lower
+                    || s.name.to_ascii_lowercase() == sym_lower
+                {
+                    tier1.push(s.clone());
+                }
+            }
+        }
+
+        let selected = if !tier0.is_empty() { tier0 } else { tier1 };
+        if selected.is_empty() {
+            let scope = file_filter
+                .as_deref()
+                .map(|f| format!(" in `{f}`"))
+                .unwrap_or_default();
+            anyhow::bail!("Symbol `{symbol}` not found{scope}. Try `grep` for text search.");
+        }
+
+        if selected.len() > 3 {
+            use std::fmt::Write;
+            let mut msg = format!(
+                "Multiple symbols match `{symbol}` ({} total). Pass `path` or a qualified name to narrow down:\n",
+                selected.len()
+            );
+            for s in selected.iter().take(15) {
+                let _ = writeln!(
+                    msg,
+                    "- {} ({}:{}-{})",
+                    s.qualified_name, s.file, s.span.start_line, s.span.end_line
+                );
+            }
+            if selected.len() > 15 {
+                let _ = writeln!(msg, "... ({} more)", selected.len() - 15);
+            }
+            return Ok(msg);
+        }
+
+        let summaries: Vec<Option<String>> = selected
+            .iter()
+            .map(|s| {
+                index
+                    .symbol_neighborhood_with_file(&s.canonical_id(), "both", Some(&s.file))
+                    .ok()
+                    .map(|raw| format_compact_neighborhood_footer(&raw, &s.name))
+            })
+            .collect();
+
+        (selected, summaries)
+    };
+
+    let mut sections = Vec::with_capacity(matches.len());
+    for (sym, footer) in matches.iter().zip(neighborhood_summaries.iter()) {
+        let abs_path = repo.join(&sym.file);
+        let content = tokio::fs::read_to_string(&abs_path)
+            .await
+            .with_context(|| format!("failed to read {}", sym.file))?;
+        let lines: Vec<&str> = content.lines().collect();
+        if lines.is_empty() {
+            continue;
+        }
+
+        let raw_start = sym.span.start_line.max(1).min(lines.len());
+        let start_line = expand_leading_docs_and_attrs(&lines, raw_start);
+        let end_line = sym.span.end_line.max(start_line).min(lines.len());
+
+        use std::fmt::Write;
+        let mut sec = String::new();
+        let _ = writeln!(
+            sec,
+            "// {}:{}-{} ({})",
+            sym.file, start_line, end_line, sym.qualified_name
+        );
+        for line_no in start_line..=end_line {
+            let _ = writeln!(sec, "{}: {}", line_no, lines[line_no - 1]);
+        }
+        if let Some(f) = footer
+            && !f.is_empty()
+        {
+            sec.push_str(f);
+        }
+        sections.push(sec);
+    }
+
+    Ok(sections.join("\n"))
+}
+
+fn expand_leading_docs_and_attrs(lines: &[&str], start_line: usize) -> usize {
+    let mut cur = start_line;
+    let mut in_block_comment = false;
+    while cur > 1 {
+        let prev = lines[cur - 2].trim();
+        if in_block_comment {
+            cur -= 1;
+            if prev.starts_with("/*") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if prev.starts_with("///")
+            || prev.starts_with("//!")
+            || prev.starts_with("#[")
+            || prev.starts_with("@")
+        {
+            cur -= 1;
+        } else if prev.ends_with("*/") && (prev.starts_with("/**") || prev.starts_with("/*") || prev.starts_with('*')) {
+            cur -= 1;
+            if !prev.starts_with("/*") {
+                in_block_comment = true;
+            }
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn format_compact_neighborhood_footer(raw: &str, sym_name: &str) -> String {
+    let mut callers_header = None;
+    let mut callees_header = None;
+    let mut callers = Vec::new();
+    let mut callees = Vec::new();
+
+    enum Section {
+        None,
+        Callers,
+        Callees,
+    }
+    let mut sec = Section::None;
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("## Callers / Referencers ") {
+            callers_header = Some(rest.trim_matches(|c| c == '(' || c == ')').to_string());
+            sec = Section::Callers;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("## Callees / Referenced Types ") {
+            callees_header = Some(rest.trim_matches(|c| c == '(' || c == ')').to_string());
+            sec = Section::Callees;
+            continue;
+        }
+        if let Some(item) = line.strip_prefix("- [")
+            && let Some((_, rest)) = item.split_once("] ")
+        {
+            let compact = rest.replace("  ", " @ ");
+            match sec {
+                Section::Callers => callers.push(compact),
+                Section::Callees => callees.push(compact),
+                Section::None => {}
+            }
+        }
+    }
+
+    let caller_count: usize = callers_header.and_then(|s| s.parse().ok()).unwrap_or(0);
+    let callee_count: usize = callees_header.and_then(|s| s.parse().ok()).unwrap_or(0);
+    if caller_count == 0 && callee_count == 0 {
+        return String::new();
+    }
+
+    use std::fmt::Write;
+    let mut out = String::new();
+    let callers_preview = if callers.is_empty() {
+        "none".to_string()
+    } else {
+        let shown: Vec<&str> = callers.iter().take(3).map(String::as_str).collect();
+        if callers.len() > 3 {
+            format!("{}, +{} more", shown.join(", "), callers.len() - 3)
+        } else {
+            shown.join(", ")
+        }
+    };
+    let callees_preview = if callees.is_empty() {
+        "none".to_string()
+    } else {
+        let shown: Vec<&str> = callees.iter().take(4).map(String::as_str).collect();
+        if callees.len() > 4 {
+            format!("{}, +{} more", shown.join(", "), callees.len() - 4)
+        } else {
+            shown.join(", ")
+        }
+    };
+
+    let _ = writeln!(
+        out,
+        "// Topos: Callers ({caller_count}): {callers_preview} | Callees ({callee_count}): {callees_preview}"
+    );
+    if caller_count > 0 {
+        let _ = writeln!(
+            out,
+            "// Tip: use `find_references({{ symbol: \"{sym_name}\" }})` for full caller spans."
+        );
+    }
+    out
 }
 
 async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
@@ -356,11 +700,31 @@ async fn tool_write(repo: &Path, args: &Value) -> Result<String> {
     Ok(format!("Wrote {} bytes to {raw}.", content.len()))
 }
 
+fn tool_find_references(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    args: &Value,
+) -> Result<String> {
+    let symbol = args
+        .get("symbol")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing required parameter: symbol"))?;
+    let file_filter = args.get("path").and_then(|v| v.as_str());
+    let mut cache = index_cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+    let index = cache.get_or_refresh(repo)?;
+    index.symbol_neighborhood_with_file(symbol, "callers", file_filter)
+}
+
 fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
     let pattern = args
         .get("pattern")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: pattern"))?;
+
     let literal = args
         .get("literal")
         .and_then(|v| v.as_bool())
@@ -433,7 +797,11 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
     if hits.is_empty() {
         Ok("No matches found.".to_string())
     } else {
-        Ok(hits.join("\n"))
+        let mut out = hits.join("\n");
+        if hits.len() >= 50 {
+            out.push_str("\n\nTip: Many text matches found. If searching for a code symbol, use `find_references` to get import-scoped callers/references without noise.");
+        }
+        Ok(out)
     }
 }
 
@@ -483,7 +851,16 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     }
 }
 
-async fn tool_shell(repo: &Path, args: &Value) -> Result<String> {
+const SHELL_EXTERNALIZE_THRESHOLD_BYTES: usize = 16_384;
+const SHELL_PREVIEW_HEAD_BYTES: usize = 2_048;
+const SHELL_PREVIEW_TAIL_BYTES: usize = 2_048;
+const SEARCH_OUTPUT_MAX_TOTAL_BYTES: usize = 12_288;
+
+async fn tool_shell(
+    repo: &Path,
+    output_store: Option<&OutputStore>,
+    args: &Value,
+) -> Result<String> {
     let command = args
         .get("command")
         .and_then(|v| v.as_str())
@@ -510,6 +887,44 @@ async fn tool_shell(repo: &Path, args: &Value) -> Result<String> {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let code = out.status.code().unwrap_or(-1);
 
+    let mut body = String::new();
+    if !stdout.is_empty() {
+        body.push_str(&stdout);
+    }
+    if !stderr.is_empty() {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str("[stderr]\n");
+        body.push_str(&stderr);
+    }
+
+    if body.len() <= SHELL_EXTERNALIZE_THRESHOLD_BYTES {
+        let mut res = format!("exit_code: {code}\n");
+        res.push_str(&body);
+        return Ok(res);
+    }
+
+    if let Some(store) = output_store {
+        let label = format!("shell: {}", inline_preview(command, 80));
+        let indexed = store.index_output(&label, &body)?;
+        let head = slice_head_lines(&body, SHELL_PREVIEW_HEAD_BYTES);
+        let tail = slice_tail_lines(&body, SHELL_PREVIEW_TAIL_BYTES);
+
+        let mut res = format!("exit_code: {code}\n");
+        res.push_str(&head);
+        if !res.ends_with('\n') {
+            res.push('\n');
+        }
+        res.push_str(&format!(
+            "\n... ({} bytes, {} lines, {} chunks externalized as `{}`; use `search_output` with `source: \"{}\"` and `queries: [...]` to inspect specific parts) ...\n\n",
+            indexed.raw_bytes, indexed.total_lines, indexed.chunk_count, indexed.source_id, indexed.source_id
+        ));
+        res.push_str(&tail);
+        return Ok(res);
+    }
+
+    // Fallback when no OutputStore is attached
     let mut res = format!("exit_code: {code}\n");
     if !stdout.is_empty() {
         res.push_str(&truncate_output(&stdout, 12_000));
@@ -524,6 +939,47 @@ async fn tool_shell(repo: &Path, args: &Value) -> Result<String> {
     Ok(res)
 }
 
+fn inline_preview(s: &str, max_chars: usize) -> String {
+    let single_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.chars().count() <= max_chars {
+        single_line
+    } else {
+        let mut out: String = single_line.chars().take(max_chars).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn slice_head_lines(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(nl) = s[..end].rfind('\n') {
+        &s[..=nl]
+    } else {
+        &s[..end]
+    }
+}
+
+fn slice_tail_lines(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut start = s.len().saturating_sub(max_bytes);
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(nl) = s[start..].find('\n') {
+        &s[start + nl + 1..]
+    } else {
+        &s[start..]
+    }
+}
+
 fn truncate_output(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
@@ -532,26 +988,199 @@ fn truncate_output(s: &str, max_chars: usize) -> String {
     format!("{head}\n... (truncated)")
 }
 
-fn tool_symbol_neighborhood(
-    repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
-    args: &Value,
-) -> Result<String> {
-    let symbol = args
-        .get("symbol")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("missing required parameter: symbol"))?;
-    let direction = args
-        .get("direction")
-        .and_then(|v| v.as_str())
-        .unwrap_or("both");
-    let file = args.get("file").and_then(|v| v.as_str());
+const SEARCH_SNIPPET_CONTEXT_LINES: usize = 6;
+const SEARCH_SNIPPET_MAX_BYTES: usize = 1_200;
 
-    let mut cache = index_cache
-        .lock()
-        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-    let index = cache.get_or_refresh(repo)?;
-    index.symbol_neighborhood_with_file(symbol, direction, file)
+fn tool_search_output(output_store: Option<&OutputStore>, args: &Value) -> Result<String> {
+    let store = output_store
+        .ok_or_else(|| anyhow::anyhow!("output store is not enabled for this session"))?;
+
+    let mut queries: Vec<String> = Vec::new();
+    if let Some(arr) = args.get("queries").and_then(|v| v.as_array()) {
+        for v in arr {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                queries.push(s.to_string());
+            }
+        }
+    }
+    if let Some(single) = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        queries.push(single.to_string());
+    }
+
+    let source_filter = args
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Sequential line-range mode when no queries are provided
+    if queries.is_empty() {
+        let src = source_filter.ok_or_else(|| {
+            anyhow::anyhow!("missing required parameter: `queries` (or `source` with `offset`)")
+        })?;
+        let offset = args
+            .get("offset")
+            .and_then(|v| v.as_u64())
+            .map(|v| (v as usize).max(1))
+            .unwrap_or(1);
+        let line_limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| (v as usize).clamp(1, 400))
+            .unwrap_or(80);
+
+        return match store.read_lines(src, offset, line_limit)? {
+            Some((mut formatted, total_lines, last_line)) => {
+                if last_line < total_lines {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        formatted,
+                        "... ({} more lines; pass offset={} to continue)",
+                        total_lines - last_line,
+                        last_line + 1
+                    );
+                }
+                Ok(formatted)
+            }
+            None => anyhow::bail!("unknown source ID: `{src}`"),
+        };
+    }
+
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as usize).clamp(1, 20))
+        .unwrap_or(5);
+
+    let mut out = String::new();
+    let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+    let mut any_hit = false;
+
+    for q in &queries {
+        let hits = store.search(q, source_filter, limit)?;
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        use std::fmt::Write;
+        let _ = writeln!(out, "## Query: \"{q}\"");
+
+        let mut query_hits = 0usize;
+        for hit in hits {
+            if !seen.insert((hit.source_id.clone(), hit.chunk_index)) {
+                continue;
+            }
+            query_hits += 1;
+            any_hit = true;
+
+            let header = format!(
+                "--- {} #{} (from L{}, {}) ---\n",
+                hit.source_id, hit.chunk_index, hit.start_line, hit.label
+            );
+            if out.len() + header.len() >= SEARCH_OUTPUT_MAX_TOTAL_BYTES {
+                let _ = writeln!(out, "... (search output budget reached; refine query)");
+                break;
+            }
+            out.push_str(&header);
+
+            let snippet = extract_snippet_window(
+                &hit.content,
+                hit.start_line,
+                q,
+                SEARCH_SNIPPET_CONTEXT_LINES,
+                SEARCH_SNIPPET_MAX_BYTES,
+            );
+            let remaining = SEARCH_OUTPUT_MAX_TOTAL_BYTES - out.len();
+            if snippet.len() <= remaining {
+                out.push_str(&snippet);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            } else {
+                let clipped = slice_head_lines(&snippet, remaining.saturating_sub(32));
+                out.push_str(clipped);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                let _ = writeln!(out, "... (snippet clipped)");
+                break;
+            }
+        }
+        if query_hits == 0 {
+            let _ = writeln!(out, "(no new matches)");
+        }
+    }
+
+    if !any_hit && out.trim().is_empty() {
+        Ok("No matches found.".to_string())
+    } else {
+        Ok(out)
+    }
+}
+
+fn extract_snippet_window(
+    content: &str,
+    start_line: usize,
+    query: &str,
+    context_lines: usize,
+    max_bytes: usize,
+) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    let q_lower = query.to_ascii_lowercase();
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let line_lower = line.to_ascii_lowercase();
+        let matched = line_lower.contains(&q_lower)
+            || (!terms.is_empty() && terms.iter().any(|t| line_lower.contains(t.as_str())));
+        if matched {
+            let w_start = idx.saturating_sub(context_lines);
+            let w_end = (idx + context_lines + 1).min(lines.len());
+            if let Some(last) = windows.last_mut()
+                && w_start <= last.1
+            {
+                last.1 = last.1.max(w_end);
+            } else {
+                windows.push((w_start, w_end));
+            }
+        }
+    }
+
+    if windows.is_empty() {
+        // Fallback: first lines of the chunk if FTS5 matched via stemming
+        windows.push((0, (context_lines * 2 + 1).min(lines.len())));
+    }
+
+    let mut out = String::new();
+    for (w_idx, (w_start, w_end)) in windows.iter().enumerate() {
+        if w_idx > 0 {
+            out.push_str("...\n");
+        }
+        for (idx, line) in lines[*w_start..*w_end].iter().enumerate() {
+            let line_no = start_line + w_start + idx;
+            let formatted = format!("L{line_no}: {line}\n");
+            if out.len() + formatted.len() > max_bytes {
+                out.push_str("... (window clipped)\n");
+                return out;
+            }
+            out.push_str(&formatted);
+        }
+    }
+    out
 }
 
 fn tool_repo_outline(

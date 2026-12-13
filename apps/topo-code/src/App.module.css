@@ -27,6 +27,12 @@
   gap: 10px;
 }
 
+.repoForm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .controlLabel {
   display: flex;
   align-items: center;
@@ -63,10 +69,23 @@
   background: var(--bg-hover);
 }
 
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn:disabled:hover {
+  background: var(--bg-elevated);
+}
+
 .btnPrimary {
   background: #1f6feb;
   border-color: #388bfd;
   color: #fff;
+}
+
+.btnPrimary:disabled:hover {
+  background: #1f6feb;
 }
 
 .btnActive {
@@ -128,15 +147,15 @@
 }
 
 .viewPane {
-  flex: 1;
+  position: absolute;
+  inset: 0;
   min-width: 0;
   min-height: 0;
   display: flex;
 }
 
 .viewPaneHidden {
-  position: absolute;
-  inset: 0;
+  content-visibility: hidden;
   visibility: hidden;
   pointer-events: none;
   z-index: -1;

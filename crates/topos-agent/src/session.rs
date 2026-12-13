@@ -1,8 +1,9 @@
 use crate::checkpoint::{GitCheckpoint, create_checkpoint, revert_checkpoint};
 use crate::hooks::{format_boundary_warning_block, run_post_edit_hook};
+use crate::output_store::OutputStore;
 use crate::provider::{ProviderKind, stream_chat_completion};
 use crate::store::AuthStore;
-use crate::tools::{execute_tool, tool_definitions};
+use crate::tools::{execute_tool_with_store, tool_definitions};
 use crate::types::{
     AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionSnapshot, TokenUsage,
     TurnTimings,
@@ -18,13 +19,52 @@ use uuid::Uuid;
 pub type DeltaSink = Arc<dyn Fn(&Path, SystemDelta) + Send + Sync>;
 
 const SYSTEM_PROMPT: &str = "\
-You are Topo Code, a concise, structural coding agent running in a Topos-instrumented workspace.
-You have standard file/search/shell tools (`read`, `edit`, `write`, `grep`, `glob`, `shell`) and two structural Topos tools:
-- `symbol_neighborhood`: inspect import-scoped callers, type references, and callees before modifying a shared or public symbol.
-- `repo_outline`: inspect package/file/symbol structure (pass `package` or `max_lines` to drill down).
+You are a concise, precise coding agent.
+- Your `read` tool supports symbol-level lookup, and `find_references` provides import-scoped caller/reference resolution.
+- Prefer dedicated tools (`read`, `edit`, `write`, `grep`, `glob`) over `shell` for file inspection and edits; run independent read-only calls in parallel.
+- When `shell` output is externalized as a source ID (e.g. `s1`), use `search_output` instead of re-running the command with `grep` or `tail`.
+- Ground responses in exact file paths and symbol names.";
 
-After you edit files, Topos automatically checks structural impact and will inject a `<boundary_warning>` ONLY if a public boundary node changes with unchanged callers. Do not run `git diff` just to check what you changed.
-Keep edits minimal, follow existing conventions, and verify your changes with targeted tests or checks before finishing.";
+fn current_utc_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn format_env_block(repo: &Path) -> String {
+    let branch = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut out = format!(
+        "<env>\n  Working directory: {}\n  Platform: {}\n  Date: {}",
+        repo.display(),
+        std::env::consts::OS,
+        current_utc_date()
+    );
+    if let Some(b) = branch {
+        out.push_str(&format!("\n  Git branch: {b}"));
+    }
+    out.push_str("\n</env>");
+    out
+}
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
@@ -43,6 +83,7 @@ pub struct AgentSession {
     pub turn: usize,
     pub last_error: Option<String>,
     pub timings: Vec<PromptTimings>,
+    pub output_store: Arc<OutputStore>,
 }
 
 impl AgentSession {
@@ -57,6 +98,9 @@ impl AgentSession {
             turn: 0,
             last_error: None,
             timings: Vec::new(),
+            output_store: Arc::new(
+                OutputStore::new_in_memory().expect("failed to initialize in-memory output store"),
+            ),
         }
     }
 
@@ -353,7 +397,7 @@ async fn run_agent_loop(
     prompt_idx: usize,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<AgentStatus> {
-    let (repo, model, inject_outline, max_outline_lines, max_turns, needs_init) = {
+    let (repo, model, inject_outline, max_outline_lines, max_turns, needs_init, output_store) = {
         let guard = session_arc
             .lock()
             .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
@@ -367,11 +411,12 @@ async fn run_agent_loop(
             sess.config.max_outline_lines,
             sess.config.max_turns,
             sess.messages.is_empty(),
+            sess.output_store.clone(),
         )
     };
 
     if needs_init {
-        let mut system_msg = SYSTEM_PROMPT.to_string();
+        let mut system_msg = format!("{SYSTEM_PROMPT}\n\n{}", format_env_block(&repo));
         let mut outline_ms = None;
         if inject_outline {
             let repo_c = repo.clone();
@@ -456,6 +501,11 @@ async fn run_agent_loop(
                     text: delta_text.to_string(),
                 });
             },
+            |reasoning_text| {
+                let _ = events_tx.send(AgentEvent::AssistantReasoningDelta {
+                    text: reasoning_text.to_string(),
+                });
+            },
         )
         .await?;
 
@@ -465,6 +515,12 @@ async fn run_agent_loop(
             .map(|d| llm_request_sent_ms.unwrap_or(0) + d);
         let llm_stream_completed_ms = Some(turn_started.elapsed().as_millis() as u64);
 
+        let has_content = completion
+            .content
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
         let session_usage = {
             let mut guard = session_arc
                 .lock()
@@ -473,10 +529,12 @@ async fn run_agent_loop(
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("session missing"))?;
             sess.usage.accumulate(&completion.usage);
-            sess.messages.push(ChatMessage::assistant(
-                completion.content.clone(),
-                Some(completion.tool_calls.clone()),
-            ));
+            if has_content || !completion.tool_calls.is_empty() {
+                sess.messages.push(ChatMessage::assistant(
+                    completion.content.clone(),
+                    Some(completion.tool_calls.clone()),
+                ));
+            }
             sess.usage.clone()
         };
 
@@ -506,11 +564,19 @@ async fn run_agent_loop(
             );
             let _ = events_tx.send(AgentEvent::TurnCompleted {
                 turn,
-                finish_reason: completion.finish_reason,
+                finish_reason: completion.finish_reason.clone(),
                 timings: Some(turn_timings),
             });
             if let Some(pt) = updated_prompt_timings {
                 let _ = events_tx.send(AgentEvent::TimingsUpdated { timings: pt });
+            }
+            if !has_content {
+                match completion.finish_reason.as_deref() {
+                    Some(reason) => {
+                        anyhow::bail!("model returned an empty response (finish_reason: {reason})")
+                    }
+                    None => anyhow::bail!("model stream ended without content or tool calls"),
+                }
             }
             return Ok(AgentStatus::Completed);
         }
@@ -530,9 +596,10 @@ async fn run_agent_loop(
             });
 
             let tool_started = Instant::now();
-            let mut result = execute_tool(
+            let mut result = execute_tool_with_store(
                 &repo,
                 &index_cache,
+                Some(&output_store),
                 &tc.function.name,
                 &tc.function.arguments,
             )

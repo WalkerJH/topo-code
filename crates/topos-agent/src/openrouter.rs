@@ -45,6 +45,10 @@ struct StreamDelta {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<StreamToolCallDelta>>,
 }
 
@@ -80,7 +84,7 @@ struct StreamUsage {
     cost: Option<f64>,
 }
 
-pub async fn stream_chat_completion<F>(
+pub async fn stream_chat_completion<F, R>(
     client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
@@ -89,9 +93,11 @@ pub async fn stream_chat_completion<F>(
     tools: &Value,
     cancel_rx: &mut watch::Receiver<bool>,
     mut on_text_delta: F,
+    mut on_reasoning_delta: R,
 ) -> Result<CompletionResult>
 where
     F: FnMut(&str),
+    R: FnMut(&str),
 {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let body = json!({
@@ -180,6 +186,18 @@ where
                     finish_reason = Some(reason);
                 }
                 if let Some(delta) = choice.delta {
+                    let reasoning_txt = delta
+                        .reasoning
+                        .as_deref()
+                        .or(delta.reasoning_content.as_deref());
+                    if let Some(txt) = reasoning_txt
+                        && !txt.is_empty()
+                    {
+                        if first_delta_ms.is_none() {
+                            first_delta_ms = Some(request_started.elapsed().as_millis() as u64);
+                        }
+                        on_reasoning_delta(txt);
+                    }
                     if let Some(txt) = delta.content
                         && !txt.is_empty()
                     {

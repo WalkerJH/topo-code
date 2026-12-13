@@ -51,7 +51,7 @@ interface ClusterViewProps {
   scrollResetSignal?: number;
 }
 
-export const ClusterView: React.FC<ClusterViewProps> = ({
+export const ClusterView: React.FC<ClusterViewProps> = React.memo(function ClusterView({
   delta,
   scrollTarget,
   clusterSummaries,
@@ -59,7 +59,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
   onOpenNeighborhood,
   onLoadContext,
   scrollResetSignal = 0,
-}) => {
+}) {
   const [density, setDensity] = useState<ViewDensity>("code");
   const [collapsedFlows, setCollapsedFlows] = useState<Record<string, boolean>>({});
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
@@ -371,7 +371,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
       </div>
     </main>
   );
-};
+});
 
 export type ChapterTone = "primary" | "shared" | "muted";
 

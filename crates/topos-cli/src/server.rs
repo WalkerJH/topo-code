@@ -5,11 +5,14 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use notify_debouncer_mini::notify::RecursiveMode;
-use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
+use notify_debouncer_mini::notify::event::ModifyKind;
+use notify_debouncer_mini::notify::{
+    Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    recommended_watcher,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,11 +28,22 @@ use tower_http::services::{ServeDir, ServeFile};
 struct DeltaCache {
     key: Option<(PathBuf, String, Option<String>)>,
     delta: Option<SystemDelta>,
+    enriched: bool,
+    last_sink_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 struct DeltaUpdatedPayload {
     repo: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct IndexProgressPayload {
+    repo: String,
+    done: usize,
+    total: usize,
+    elapsed_ms: u64,
+    finished: bool,
 }
 
 struct ModelCacheEntry {
@@ -43,7 +57,9 @@ struct AppState {
     default_repo: PathBuf,
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
     delta_cache: Arc<Mutex<DeltaCache>>,
+    warming_repos: Arc<Mutex<HashSet<PathBuf>>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
+    progress_tx: broadcast::Sender<IndexProgressPayload>,
     agent: Arc<topos_agent::AgentRuntime>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
 }
@@ -56,6 +72,7 @@ pub fn run_http_server(
     dist_dir: Option<PathBuf>,
 ) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
     rt.block_on(serve_async(default_repo, port, dist_dir))
@@ -67,6 +84,7 @@ async fn serve_async(
     dist_dir: Option<PathBuf>,
 ) -> Result<()> {
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
+    let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
     let delta_cache = Arc::new(Mutex::new(DeltaCache::default()));
 
@@ -76,6 +94,8 @@ async fn serve_async(
         if let Ok(mut dcache) = delta_cache_for_sink.lock() {
             dcache.key = Some((repo.to_path_buf(), "HEAD".to_string(), None));
             dcache.delta = Some(delta);
+            dcache.enriched = true;
+            dcache.last_sink_at = Some(Instant::now());
         }
         let _ = events_tx_for_sink.send(DeltaUpdatedPayload {
             repo: repo.to_string_lossy().to_string(),
@@ -91,7 +111,9 @@ async fn serve_async(
         default_repo: default_repo.clone(),
         index_cache,
         delta_cache,
+        warming_repos: Arc::new(Mutex::new(HashSet::new())),
         events_tx,
+        progress_tx,
         agent,
         model_cache: Arc::new(Mutex::new(HashMap::new())),
     });
@@ -138,39 +160,95 @@ async fn serve_async(
     Ok(())
 }
 
-fn spawn_repo_watcher(
-    state: Arc<AppState>,
-    repo: &Path,
-) -> Option<notify_debouncer_mini::Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>> {
-    let repo_label = repo.to_string_lossy().to_string();
-    let mut debouncer = new_debouncer(
-        Duration::from_millis(120),
-        move |res: DebounceEventResult| {
-            let Ok(events) = res else { return };
-            let relevant = events.iter().any(|ev| !should_ignore_path(&ev.path));
-            if !relevant {
-                return;
-            }
-            if let Ok(mut cache) = state.delta_cache.lock() {
-                cache.key = None;
-                cache.delta = None;
-            }
-            let _ = state.events_tx.send(DeltaUpdatedPayload {
-                repo: repo_label.clone(),
-            });
-        },
-    )
+fn is_mutating_event(ev: &NotifyEvent) -> bool {
+    let mutating_kind = matches!(
+        ev.kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
+    );
+    mutating_kind && ev.paths.iter().any(|p| !should_ignore_path(p))
+}
+
+fn spawn_repo_watcher(state: Arc<AppState>, repo: &Path) -> Option<RecommendedWatcher> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let mut watcher = recommended_watcher(move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
+        let Ok(ev) = res else { return };
+        if is_mutating_event(&ev) {
+            let _ = tx.send(());
+        }
+    })
     .ok()?;
 
-    if watch_non_ignored_dirs(debouncer.watcher(), repo).is_err() {
+    if watch_non_ignored_dirs(&mut watcher, repo).is_err() {
         return None;
     }
 
-    Some(debouncer)
+    let repo_label = repo.to_string_lossy().to_string();
+    tokio::spawn(async move {
+        const IDLE_DEBOUNCE: Duration = Duration::from_millis(400);
+        const MAX_BURST_WAIT: Duration = Duration::from_millis(1500);
+        const SINK_GRACE: Duration = Duration::from_millis(200);
+
+        while rx.recv().await.is_some() {
+            let burst_start = Instant::now();
+            let mut last_event_at = burst_start;
+            while rx.try_recv().is_ok() {
+                last_event_at = Instant::now();
+            }
+
+            loop {
+                let since_last = last_event_at.elapsed();
+                let since_start = burst_start.elapsed();
+                if since_last >= IDLE_DEBOUNCE || since_start >= MAX_BURST_WAIT {
+                    break;
+                }
+                let wait_for = (IDLE_DEBOUNCE - since_last).min(MAX_BURST_WAIT - since_start);
+                tokio::select! {
+                    msg = rx.recv() => {
+                        if msg.is_none() {
+                            return;
+                        }
+                        last_event_at = Instant::now();
+                        while rx.try_recv().is_ok() {
+                            last_event_at = Instant::now();
+                        }
+                    }
+                    _ = tokio::time::sleep(wait_for) => {
+                        break;
+                    }
+                }
+            }
+
+            let suppressed = if let Ok(mut cache) = state.delta_cache.lock() {
+                let from_recent_sink = cache
+                    .last_sink_at
+                    .is_some_and(|sink_at| last_event_at <= sink_at + SINK_GRACE);
+                if from_recent_sink {
+                    true
+                } else {
+                    cache.key = None;
+                    cache.delta = None;
+                    cache.enriched = false;
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !suppressed {
+                let _ = state.events_tx.send(DeltaUpdatedPayload {
+                    repo: repo_label.clone(),
+                });
+            }
+        }
+    });
+
+    Some(watcher)
 }
 
 fn watch_non_ignored_dirs(
-    watcher: &mut dyn notify_debouncer_mini::notify::Watcher,
+    watcher: &mut dyn Watcher,
     root: &Path,
 ) -> notify_debouncer_mini::notify::Result<()> {
     let mut stack = vec![root.to_path_buf()];
@@ -266,6 +344,7 @@ async fn handle_delta(
         .unwrap_or_else(|| "HEAD".to_string());
     let head = params.get("head").filter(|s| !s.is_empty()).cloned();
 
+    let state_bg = state.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let cache_key = (repo.clone(), base.clone(), head.clone());
         if let Ok(dcache) = state.delta_cache.lock()
@@ -275,18 +354,33 @@ async fn handle_delta(
             return Ok(serde_json::to_string(cached)?);
         }
 
-        let delta = {
+        let is_warm = state
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+            .is_warm(&repo);
+
+        let (delta, enriched) = if is_warm {
             let mut idx_cache = state
                 .index_cache
                 .lock()
                 .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
             let index = idx_cache.get_or_refresh(&repo)?;
-            topos_core::compute_delta_with_index(&repo, &base, head.as_deref(), index)?
+            (
+                topos_core::compute_delta_with_index(&repo, &base, head.as_deref(), index)?,
+                true,
+            )
+        } else {
+            let fast = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
+            spawn_index_warmup(state_bg, repo, base, head);
+            (fast, false)
         };
+
         let body = serde_json::to_string(&delta)?;
         if let Ok(mut dcache) = state.delta_cache.lock() {
             dcache.key = Some(cache_key);
             dcache.delta = Some(delta);
+            dcache.enriched = enriched;
         }
         Ok(body)
     })
@@ -298,6 +392,155 @@ async fn handle_delta(
         Ok(body) => json_ok(body),
         Err(e) => json_err(e),
     }
+}
+
+fn spawn_index_warmup(
+    state: Arc<AppState>,
+    repo: PathBuf,
+    base: String,
+    head: Option<String>,
+) {
+    let key = std::fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone());
+    if let Ok(mut warming) = state.warming_repos.lock() {
+        if !warming.insert(key.clone()) {
+            return;
+        }
+    }
+
+    tokio::spawn(async move {
+        const WARMUP_BATCH_SIZE: usize = 16;
+        const WARMUP_PACING: Duration = Duration::from_millis(25);
+        const PROGRESS_THROTTLE: Duration = Duration::from_millis(200);
+
+        let started_at = Instant::now();
+        let repo_label = repo.to_string_lossy().to_string();
+        let mut last_emit_at: Option<Instant> = None;
+        let mut last_pct: usize = 0;
+        let mut final_total: usize = 0;
+
+        loop {
+            let state_c = state.clone();
+            let repo_c = repo.clone();
+            let step = tokio::task::spawn_blocking(move || -> Result<topos_core::IndexBatchStatus> {
+                let mut idx_cache = state_c
+                    .index_cache
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                idx_cache.refresh_batch(&repo_c, WARMUP_BATCH_SIZE)
+            })
+            .await;
+
+            match step {
+                Ok(Ok(status)) => {
+                    if status.total_files > 0 {
+                        final_total = status.total_files;
+                        let pct = (status.done_files * 100) / status.total_files;
+                        let should_emit = last_emit_at.is_none()
+                            || pct >= last_pct + 2
+                            || last_emit_at.is_some_and(|t| t.elapsed() >= PROGRESS_THROTTLE);
+                        if status.has_more && should_emit {
+                            last_emit_at = Some(Instant::now());
+                            last_pct = pct;
+                            let _ = state.progress_tx.send(IndexProgressPayload {
+                                repo: repo_label.clone(),
+                                done: status.done_files,
+                                total: status.total_files,
+                                elapsed_ms: started_at.elapsed().as_millis() as u64,
+                                finished: false,
+                            });
+                        }
+                    }
+                    if status.has_more {
+                        tokio::time::sleep(WARMUP_PACING).await;
+                    } else {
+                        break;
+                    }
+                }
+                _ => {
+                    if let Ok(mut warming) = state.warming_repos.lock() {
+                        warming.remove(&key);
+                    }
+                    return;
+                }
+            }
+        }
+
+        let state_c = state.clone();
+        let repo_c = repo.clone();
+        let base_c = base.clone();
+        let head_c = head.clone();
+        let enriched = tokio::task::spawn_blocking(move || -> Result<Option<SystemDelta>> {
+            let target_key = (repo_c.clone(), base_c.clone(), head_c.clone());
+            let cached_unriched = state_c
+                .delta_cache
+                .lock()
+                .ok()
+                .and_then(|dcache| {
+                    if dcache.key.as_ref() == Some(&target_key) {
+                        if dcache.enriched {
+                            Some(Ok(()))
+                        } else {
+                            dcache.delta.clone().map(Err)
+                        }
+                    } else {
+                        None
+                    }
+                });
+
+            match cached_unriched {
+                Some(Ok(())) => Ok(None),
+                Some(Err(mut delta)) => {
+                    let mut idx_cache = state_c
+                        .index_cache
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                    let index = idx_cache.get_or_refresh(&repo_c)?;
+                    index.enrich_cached_delta(&mut delta);
+                    Ok(Some(delta))
+                }
+                None => {
+                    let mut idx_cache = state_c
+                        .index_cache
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                    let index = idx_cache.get_or_refresh(&repo_c)?;
+                    let delta = topos_core::compute_delta_with_index(
+                        &repo_c,
+                        &base_c,
+                        head_c.as_deref(),
+                        index,
+                    )?;
+                    Ok(Some(delta))
+                }
+            }
+        })
+        .await;
+
+        if let Ok(Ok(Some(delta))) = enriched {
+            if let Ok(mut dcache) = state.delta_cache.lock() {
+                dcache.key = Some((repo.clone(), base, head));
+                dcache.delta = Some(delta);
+                dcache.enriched = true;
+            }
+            let _ = state.events_tx.send(DeltaUpdatedPayload {
+                repo: repo_label.clone(),
+            });
+        }
+
+        if final_total > 0 {
+            let _ = state.progress_tx.send(IndexProgressPayload {
+                repo: repo_label,
+                done: final_total,
+                total: final_total,
+                elapsed_ms: started_at.elapsed().as_millis() as u64,
+                finished: true,
+            });
+        }
+
+        if let Ok(mut warming) = state.warming_repos.lock() {
+            warming.remove(&key);
+        }
+    });
 }
 
 async fn handle_neighborhood(
@@ -340,6 +583,7 @@ async fn handle_neighborhood(
         if let Ok(mut dcache) = state.delta_cache.lock() {
             dcache.key = Some(req_key);
             dcache.delta = Some(delta);
+            dcache.enriched = true;
         }
         Ok(serde_json::to_string(&r)?)
     })
@@ -410,7 +654,17 @@ async fn handle_events(
             Err(_) => None,
         });
 
-    Sse::new(delta_stream.merge(agent_stream)).keep_alive(KeepAlive::default())
+    let progress_stream =
+        BroadcastStream::new(state.progress_tx.subscribe()).filter_map(|msg| match msg {
+            Ok(payload) => {
+                let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some(Ok(Event::default().event("index_progress").data(data)))
+            }
+            Err(_) => None,
+        });
+
+    Sse::new(delta_stream.merge(agent_stream).merge(progress_stream))
+        .keep_alive(KeepAlive::default())
 }
 
 #[derive(Debug, Deserialize)]

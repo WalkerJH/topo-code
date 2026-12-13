@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Markdown } from "@topos/ui";
 import styles from "./AgentPane.module.css";
 import {
   activateAgentProfile,
@@ -62,6 +63,7 @@ const FALLBACK_MODELS: ModelInfo[] = [
 
 export type TimelineItem =
   | { kind: "user"; id: string; text: string }
+  | { kind: "reasoning"; id: string; text: string; active: boolean }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "system"; id: string; text: string }
   | {
@@ -294,14 +296,14 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         case "turn_started":
           setTurn(ev.turn);
           break;
-        case "assistant_delta":
+        case "assistant_reasoning_delta":
           if (clientSendPerfRef.current !== null) {
             setClientFirstDeltaMs(Math.round(performance.now() - clientSendPerfRef.current));
             clientSendPerfRef.current = null;
           }
           setTimeline((prev) => {
             const last = prev[prev.length - 1];
-            if (last && last.kind === "assistant") {
+            if (last && last.kind === "reasoning" && last.active) {
               const copy = prev.slice();
               copy[copy.length - 1] = { ...last, text: last.text + ev.text };
               return copy;
@@ -309,8 +311,34 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             return [
               ...prev,
               {
+                kind: "reasoning",
+                id: `reason-${Date.now()}-${prev.length}`,
+                text: ev.text,
+                active: true,
+              },
+            ];
+          });
+          break;
+        case "assistant_delta":
+          if (clientSendPerfRef.current !== null) {
+            setClientFirstDeltaMs(Math.round(performance.now() - clientSendPerfRef.current));
+            clientSendPerfRef.current = null;
+          }
+          setTimeline((prev) => {
+            const finalized = prev.map((item) =>
+              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
+            );
+            const last = finalized[finalized.length - 1];
+            if (last && last.kind === "assistant") {
+              const copy = finalized.slice();
+              copy[copy.length - 1] = { ...last, text: last.text + ev.text };
+              return copy;
+            }
+            return [
+              ...finalized,
+              {
                 kind: "assistant",
-                id: `asst-${Date.now()}-${prev.length}`,
+                id: `asst-${Date.now()}-${finalized.length}`,
                 text: ev.text,
               },
             ];
@@ -318,7 +346,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           break;
         case "tool_call_started":
           setTimeline((prev) => [
-            ...prev,
+            ...prev.map((item) =>
+              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
+            ),
             {
               kind: "tool",
               id: ev.id,
@@ -358,8 +388,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             return [...prev, ev.timings];
           });
           break;
+        case "turn_completed":
+          setTimeline((prev) =>
+            prev.map((item) =>
+              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
+            ),
+          );
+          break;
         case "status_changed":
           setStatus(ev.status);
+          setTimeline((prev) =>
+            prev.map((item) =>
+              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
+            ),
+          );
           if (ev.status === "error" && ev.message) {
             setLastError(ev.message);
           } else if (ev.status === "cancelled") {
@@ -915,7 +957,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           </div>
         )}
 
-        {timeline.map((item) => {
+        {timeline.map((item, idx) => {
           if (item.kind === "user") {
             return (
               <div key={item.id} className={styles.userMsg}>
@@ -923,10 +965,42 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               </div>
             );
           }
+          if (item.kind === "reasoning") {
+            const isExpanded = Boolean(expandedTools[item.id]);
+            return (
+              <div key={item.id} className={styles.reasoningCard}>
+                <button
+                  type="button"
+                  className={styles.toolHeader}
+                  onClick={() =>
+                    setExpandedTools((prev) => ({
+                      ...prev,
+                      [item.id]: !prev[item.id],
+                    }))
+                  }
+                >
+                  <span className={styles.toolTitle}>
+                    <span>{isExpanded ? "▾" : "▸"}</span>
+                    <span className={styles.reasoningLabel}>
+                      {item.active ? "Thinking…" : "Thought process"}
+                    </span>
+                  </span>
+                  <span className={styles.toolMeta}>
+                    {item.active ? "streaming" : `${item.text.length} chars`}
+                  </span>
+                </button>
+                {isExpanded && (
+                  <pre className={styles.reasoningBody}>{item.text}</pre>
+                )}
+              </div>
+            );
+          }
           if (item.kind === "assistant") {
+            const isStreamingMsg =
+              status === "running" && idx === timeline.length - 1;
             return (
               <div key={item.id} className={styles.assistantMsg}>
-                {item.text}
+                <Markdown streaming={isStreamingMsg}>{item.text}</Markdown>
               </div>
             );
           }

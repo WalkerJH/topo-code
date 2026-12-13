@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileStatus {
@@ -51,15 +52,30 @@ fn read_commit_range(repo: &Path, base_ref: &str, head_ref: &str) -> Result<Vec<
     let out = run_git(repo, &["diff", "--name-status", "-z", &range])?;
     let mut files = parse_name_status_z(&out);
 
-    for f in &mut files {
+    let mut specs: Vec<String> = Vec::with_capacity(files.len() * 2);
+    let mut targets: Vec<(usize, bool)> = Vec::with_capacity(files.len() * 2);
+
+    for (idx, f) in files.iter().enumerate() {
         if f.status != FileStatus::Added {
             let p = f.before_path.as_deref().unwrap_or(&f.path);
-            f.before_content = git_show_optional(repo, base_ref, p)?;
+            specs.push(format!("{base_ref}:{p}"));
+            targets.push((idx, true));
         }
         if f.status != FileStatus::Deleted {
-            f.after_content = git_show_optional(repo, head_ref, &f.path)?;
+            specs.push(format!("{head_ref}:{}", f.path));
+            targets.push((idx, false));
         }
     }
+
+    let contents = git_show_batch(repo, &specs)?;
+    for ((idx, is_before), content) in targets.into_iter().zip(contents) {
+        if is_before {
+            files[idx].before_content = content;
+        } else {
+            files[idx].after_content = content;
+        }
+    }
+
     Ok(files)
 }
 
@@ -77,12 +93,25 @@ fn read_working_tree(repo: &Path, base_ref: &str) -> Result<Vec<ChangedFile>> {
 
     if has_base {
         let out = run_git(repo, &["diff", "--name-status", "-z", base_ref])?;
-        for mut f in parse_name_status_z(&out) {
+        let mut tracked = parse_name_status_z(&out);
+
+        let mut specs: Vec<String> = Vec::with_capacity(tracked.len());
+        let mut before_indices: Vec<usize> = Vec::with_capacity(tracked.len());
+        for (idx, f) in tracked.iter().enumerate() {
             seen.insert(f.path.clone());
             if f.status != FileStatus::Added {
                 let p = f.before_path.as_deref().unwrap_or(&f.path);
-                f.before_content = git_show_optional(repo, base_ref, p)?;
+                specs.push(format!("{base_ref}:{p}"));
+                before_indices.push(idx);
             }
+        }
+
+        let before_contents = git_show_batch(repo, &specs)?;
+        for (idx, content) in before_indices.into_iter().zip(before_contents) {
+            tracked[idx].before_content = content;
+        }
+
+        for mut f in tracked {
             if f.status != FileStatus::Deleted {
                 f.after_content = read_disk_text(&repo.join(&f.path));
             }
@@ -172,6 +201,103 @@ fn git_show_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<String
     Ok(String::from_utf8(output.stdout).ok())
 }
 
+/// Reads multiple `<rev>:<path>` blobs in a single `git cat-file --batch` invocation,
+/// avoiding N sequential `git show` subprocess spawns on large diffs.
+fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Fall back to individual `git show` only if a spec contains a literal newline/CR
+    // (which would break line-delimited `--batch` input).
+    if specs.iter().any(|s| s.contains('\n') || s.contains('\r')) {
+        let mut results = Vec::with_capacity(specs.len());
+        for spec in specs {
+            if let Some((rev, path)) = spec.split_once(':') {
+                results.push(git_show_optional(repo, rev, path)?);
+            } else {
+                results.push(None);
+            }
+        }
+        return Ok(results);
+    }
+
+    let mut child = Command::new("git")
+        .current_dir(repo)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("failed to spawn git cat-file --batch")?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .context("failed to open stdin for git cat-file --batch")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("failed to open stdout for git cat-file --batch")?;
+
+    let read_res: Result<Vec<Option<String>>> = std::thread::scope(|s| {
+        let writer_handle = s.spawn(move || -> std::io::Result<()> {
+            let mut writer = BufWriter::new(stdin);
+            for spec in specs {
+                writer.write_all(spec.as_bytes())?;
+                writer.write_all(b"\n")?;
+            }
+            writer.flush()
+        });
+
+        let mut reader = BufReader::new(stdout);
+        let mut results = Vec::with_capacity(specs.len());
+        let mut header = String::new();
+
+        for _ in 0..specs.len() {
+            header.clear();
+            let n = reader.read_line(&mut header)?;
+            if n == 0 {
+                break;
+            }
+            let line = header.trim_end_matches(['\r', '\n']);
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let parsed_header = if parts.len() == 3
+                && matches!(parts[1], "blob" | "tree" | "commit" | "tag")
+                && parts[0].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                parts[2].parse::<usize>().ok().map(|size| (parts[1], size))
+            } else {
+                None
+            };
+
+            match parsed_header {
+                Some((obj_type, size)) => {
+                    let mut buf = vec![0u8; size];
+                    reader.read_exact(&mut buf)?;
+                    let mut trailing_nl = [0u8; 1];
+                    let _ = reader.read_exact(&mut trailing_nl);
+                    if obj_type == "blob" {
+                        results.push(String::from_utf8(buf).ok());
+                    } else {
+                        results.push(None);
+                    }
+                }
+                None => {
+                    results.push(None);
+                }
+            }
+        }
+
+        let _ = writer_handle.join();
+        results.resize(specs.len(), None);
+        Ok(results)
+    });
+
+    let _ = child.wait();
+    read_res
+}
+
 fn read_disk_text(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     String::from_utf8(bytes).ok()
@@ -249,6 +375,67 @@ mod tests {
 
         assert!(read_file_lines(&dir, "../etc/passwd", 1, 2, None).is_err());
         assert!(read_file_lines(&dir, "/etc/passwd", 1, 2, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_show_batch_reads_multiple_blobs_and_handles_missing_and_binary() {
+        let dir = std::env::temp_dir().join(format!("topos_git_batch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@topos.dev"][..],
+            &["config", "user.name", "Topos Test"][..],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        std::fs::write(dir.join("a.txt"), "hello\nworld\n").unwrap();
+        std::fs::write(dir.join("sub dir/b file.txt"), "with spaces").unwrap();
+        std::fs::write(dir.join("bin.dat"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let specs = vec![
+            "HEAD:a.txt".to_string(),
+            "HEAD:does_not_exist.txt".to_string(),
+            "HEAD:sub dir/b file.txt".to_string(),
+            "HEAD:bin.dat".to_string(),
+        ];
+        let res = git_show_batch(&dir, &specs).unwrap();
+        assert_eq!(
+            res,
+            vec![
+                Some("hello\nworld\n".to_string()),
+                None,
+                Some("with spaces".to_string()),
+                None,
+            ]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

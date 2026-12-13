@@ -1,4 +1,5 @@
 use crate::lang::ExtractedSymbol;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use topos_protocol::NodeKind;
 
@@ -71,29 +72,54 @@ pub fn match_entities(
         }
     }
 
-    // Pass 2: Same-file rename
+    // Lazily populated sorted token multisets so similarity checks need zero HashMap allocations.
+    let mut before_sorted: Vec<Option<Vec<u64>>> = vec![None; before.len()];
+    let mut after_sorted: Vec<Option<Vec<u64>>> = vec![None; after.len()];
+
+    // Pass 2: Same-file rename (bucket unmatched `after` symbols by file to avoid scanning all files)
+    let mut unmatched_after_by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (a_idx, a) in after.iter().enumerate() {
+        if !matched_after.contains(&a_idx) {
+            unmatched_after_by_file
+                .entry(a.file.as_str())
+                .or_default()
+                .push(a_idx);
+        }
+    }
+
     for (b_idx, b) in before.iter().enumerate() {
         if matched_before.contains(&b_idx) {
             continue;
         }
         let target_file = renamed_files
             .get(&b.file)
-            .cloned()
-            .unwrap_or_else(|| b.file.clone());
+            .map(String::as_str)
+            .unwrap_or(b.file.as_str());
 
-        let best = after
-            .iter()
-            .enumerate()
-            .filter(|(a_idx, a)| {
-                !matched_after.contains(a_idx)
-                    && a.file == target_file
-                    && kinds_compatible(b.kind, a.kind)
-            })
-            .filter_map(|(a_idx, a)| {
-                let score = symbol_similarity(b, a);
-                (score >= 0.72).then_some((a_idx, score))
-            })
-            .max_by(|x, y| x.1.total_cmp(&y.1));
+        let Some(file_candidates) = unmatched_after_by_file.get(target_file) else {
+            continue;
+        };
+
+        let mut best: Option<(usize, f32)> = None;
+        for &a_idx in file_candidates {
+            if matched_after.contains(&a_idx) {
+                continue;
+            }
+            let a = &after[a_idx];
+            if !kinds_compatible(b.kind, a.kind) {
+                continue;
+            }
+            let score = symbol_similarity_cached(
+                b,
+                a,
+                0.72,
+                &mut before_sorted[b_idx],
+                &mut after_sorted[a_idx],
+            );
+            if score >= 0.72 && best.is_none_or(|(_, bs)| score > bs) {
+                best = Some((a_idx, score));
+            }
+        }
 
         if let Some((a_idx, _)) = best {
             matched_before.insert(b_idx);
@@ -108,17 +134,29 @@ pub fn match_entities(
     }
 
     // Pass 3: Cross-file move (or move+rename, including Function <-> Method)
+    let unmatched_before: Vec<usize> = (0..before.len())
+        .filter(|i| !matched_before.contains(i))
+        .collect();
+    let unmatched_after: Vec<usize> = (0..after.len())
+        .filter(|i| !matched_after.contains(i))
+        .collect();
+
     let mut candidates: Vec<(usize, usize, f32)> = Vec::new();
-    for (b_idx, b) in before.iter().enumerate() {
-        if matched_before.contains(&b_idx) {
-            continue;
-        }
-        for (a_idx, a) in after.iter().enumerate() {
-            if matched_after.contains(&a_idx) || !kinds_compatible(b.kind, a.kind) {
+    for &b_idx in &unmatched_before {
+        let b = &before[b_idx];
+        for &a_idx in &unmatched_after {
+            let a = &after[a_idx];
+            if !kinds_compatible(b.kind, a.kind) {
                 continue;
             }
-            let score = symbol_similarity(b, a);
             let threshold = if b.name == a.name { 0.60 } else { 0.72 };
+            let score = symbol_similarity_cached(
+                b,
+                a,
+                threshold,
+                &mut before_sorted[b_idx],
+                &mut after_sorted[a_idx],
+            );
             if score >= threshold {
                 candidates.push((b_idx, a_idx, score));
             }
@@ -144,28 +182,35 @@ pub fn match_entities(
     }
 
     // Pass 4: Remaining unmatched — check if a deleted symbol was consolidated into an after symbol
-    for b_idx in 0..before.len() {
-        if !matched_before.contains(&b_idx) {
-            let b = &before[b_idx];
-            let consolidated_into = after
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| kinds_compatible(b.kind, a.kind))
-                .filter_map(|(a_idx, a)| {
-                    let score = symbol_similarity(b, a);
-                    let threshold = if b.name == a.name { 0.60 } else { 0.75 };
-                    (score >= threshold).then_some((a_idx, score))
-                })
-                .max_by(|x, y| x.1.total_cmp(&y.1))
-                .map(|(a_idx, _)| a_idx);
-
-            results.push(MatchedEntity::Deleted {
-                before_idx: b_idx,
-                consolidated_into,
-            });
+    for &b_idx in &unmatched_before {
+        if matched_before.contains(&b_idx) {
+            continue;
         }
+        let b = &before[b_idx];
+        let mut best: Option<(usize, f32)> = None;
+        for (a_idx, a) in after.iter().enumerate() {
+            if !kinds_compatible(b.kind, a.kind) {
+                continue;
+            }
+            let threshold = if b.name == a.name { 0.60 } else { 0.75 };
+            let score = symbol_similarity_cached(
+                b,
+                a,
+                threshold,
+                &mut before_sorted[b_idx],
+                &mut after_sorted[a_idx],
+            );
+            if score >= threshold && best.is_none_or(|(_, bs)| score > bs) {
+                best = Some((a_idx, score));
+            }
+        }
+
+        results.push(MatchedEntity::Deleted {
+            before_idx: b_idx,
+            consolidated_into: best.map(|(a_idx, _)| a_idx),
+        });
     }
-    for a_idx in 0..after.len() {
+    for &a_idx in &unmatched_after {
         if !matched_after.contains(&a_idx) {
             results.push(MatchedEntity::Created {
                 after_idx: a_idx,
@@ -185,7 +230,13 @@ fn kinds_compatible(a: NodeKind, b: NodeKind) -> bool {
         )
 }
 
-fn symbol_similarity(b: &ExtractedSymbol, a: &ExtractedSymbol) -> f32 {
+fn symbol_similarity_cached(
+    b: &ExtractedSymbol,
+    a: &ExtractedSymbol,
+    min_threshold: f32,
+    b_sorted_slot: &mut Option<Vec<u64>>,
+    a_sorted_slot: &mut Option<Vec<u64>>,
+) -> f32 {
     if let (Some(bh), Some(ah)) = (b.body_ast_hash, a.body_ast_hash) {
         if bh == ah {
             return 1.0;
@@ -194,24 +245,42 @@ fn symbol_similarity(b: &ExtractedSymbol, a: &ExtractedSymbol) -> f32 {
     if b.normalized_ast_hash == a.normalized_ast_hash {
         return 1.0;
     }
-    token_dice(&b.body_tokens, &a.body_tokens)
-}
-
-fn token_dice(a: &[u64], b: &[u64]) -> f32 {
-    if a.len() < 4 || b.len() < 4 {
+    let b_len = b.body_tokens.len();
+    let a_len = a.body_tokens.len();
+    if b_len < 4 || a_len < 4 {
         return 0.0;
     }
-    let mut counts: HashMap<u64, usize> = HashMap::with_capacity(a.len());
-    for &t in a {
-        *counts.entry(t).or_default() += 1;
+    // O(1) upper bound: Dice(A, B) <= 2 * min(|A|, |B|) / (|A| + |B|).
+    let max_possible = (2.0 * b_len.min(a_len) as f32) / (b_len + a_len) as f32;
+    if max_possible < min_threshold {
+        return 0.0;
     }
-    let mut overlap = 0usize;
-    for &t in b {
-        if let Some(c) = counts.get_mut(&t) {
-            if *c > 0 {
-                *c -= 1;
+
+    let b_sorted = b_sorted_slot.get_or_insert_with(|| {
+        let mut v = b.body_tokens.clone();
+        v.sort_unstable();
+        v
+    });
+    let a_sorted = a_sorted_slot.get_or_insert_with(|| {
+        let mut v = a.body_tokens.clone();
+        v.sort_unstable();
+        v
+    });
+
+    token_dice_sorted(b_sorted, a_sorted)
+}
+
+fn token_dice_sorted(a: &[u64], b: &[u64]) -> f32 {
+    let (mut i, mut j, mut overlap) = (0usize, 0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            Ordering::Equal => {
                 overlap += 1;
+                i += 1;
+                j += 1;
             }
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
         }
     }
     (2.0 * overlap as f32) / (a.len() + b.len()) as f32

@@ -47,6 +47,22 @@ pub fn compute_delta(
     Ok(delta)
 }
 
+/// Computes a `SystemDelta` from only the changed files, without scanning or parsing the rest
+/// of the repository for unchanged callers. Useful for fast, low-CPU initial loads.
+pub fn compute_delta_unriched(
+    repo: &Path,
+    base_ref: &str,
+    head_ref: Option<&str>,
+) -> Result<SystemDelta> {
+    let changed_files = read_changed_files(repo, base_ref, head_ref)?;
+    let head_label = head_ref.unwrap_or("working-tree");
+    let package_roots = discover_package_roots(
+        repo,
+        changed_files.iter().map(|f| f.path.as_str()),
+    );
+    compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)
+}
+
 /// Computes a `SystemDelta` using a pre-built/cached [`RepoIndex`] for unchanged caller enrichment,
 /// avoiding a full repository disk scan.
 pub fn compute_delta_with_index(
@@ -152,7 +168,7 @@ pub fn compute_delta_from_files_with_roots(
 
     // Deterministic entity matching
     let mut matched = match_entities(&before_symbols, &after_symbols, &renamed_files);
-    detect_extracted_functions(
+    let precomputed_after_call_edges = detect_extracted_functions(
         &mut matched,
         &before_symbols,
         &after_symbols,
@@ -361,6 +377,7 @@ pub fn compute_delta_from_files_with_roots(
         &renamed_files,
         &nodes,
         package_roots,
+        precomputed_after_call_edges,
     );
 
     // Conservation of diff: check if any parsed file has changed lines outside all symbols & imports
@@ -412,6 +429,7 @@ pub fn compute_delta_from_files_with_roots(
 /// Detects newly created functions or methods whose body matches a substantial
 /// deleted subtree (or ordered deleted token sequence) from a modified caller
 /// that now calls them, populating `MatchedEntity::Created.extracted_from`.
+/// Returns the computed `after_call_edges` if evaluated, so `compute_edges` can reuse them.
 fn detect_extracted_functions(
     matched: &mut [MatchedEntity],
     before_symbols: &[ExtractedSymbol],
@@ -419,7 +437,7 @@ fn detect_extracted_functions(
     before_parsed: &HashMap<String, ParsedFile>,
     after_parsed: &HashMap<String, ParsedFile>,
     package_roots: &[String],
-) {
+) -> Option<BTreeSet<(String, String)>> {
     let candidate_helpers: HashSet<String> = matched
         .iter()
         .filter_map(|entry| match entry {
@@ -438,7 +456,7 @@ fn detect_extracted_functions(
         .collect();
 
     if candidate_helpers.is_empty() {
-        return;
+        return None;
     }
 
     // Index modified matched callers by their `after` canonical id
@@ -468,7 +486,7 @@ fn detect_extracted_functions(
     }
 
     if modified_callers.is_empty() {
-        return;
+        return None;
     }
 
     let after_sym_by_name = index_symbols_by_name(after_parsed);
@@ -494,7 +512,7 @@ fn detect_extracted_functions(
     }
 
     if callers_for_helper.is_empty() {
-        return;
+        return Some(after_call_edges);
     }
 
     let mut deleted_cache: HashMap<(usize, usize), Option<DeletedCallerData>> = HashMap::new();
@@ -585,6 +603,8 @@ fn detect_extracted_functions(
             *extracted_from = Some(caller_a_idx);
         }
     }
+
+    Some(after_call_edges)
 }
 
 fn compute_edges(
@@ -593,6 +613,7 @@ fn compute_edges(
     renamed_files: &HashMap<String, String>,
     changed_nodes: &[NodeDelta],
     package_roots: &[String],
+    precomputed_after_call_edges: Option<BTreeSet<(String, String)>>,
 ) -> Vec<EdgeDelta> {
     let mut edges = Vec::new();
     let mut seen_edges = HashSet::new();
@@ -663,7 +684,6 @@ fn compute_edges(
     }
 
     // 2. Intra-file & import-scoped cross-file call edges
-    let after_sym_by_name = index_symbols_by_name(after_parsed);
     let before_sym_by_name = index_symbols_by_name(before_parsed);
 
     let before_call_edges = collect_scoped_call_edges(
@@ -672,12 +692,15 @@ fn compute_edges(
         renamed_files,
         package_roots,
     );
-    let after_call_edges = collect_scoped_call_edges(
-        after_parsed,
-        &after_sym_by_name,
-        &HashMap::new(),
-        package_roots,
-    );
+    let after_call_edges = precomputed_after_call_edges.unwrap_or_else(|| {
+        let after_sym_by_name = index_symbols_by_name(after_parsed);
+        collect_scoped_call_edges(
+            after_parsed,
+            &after_sym_by_name,
+            &HashMap::new(),
+            package_roots,
+        )
+    });
 
     let changed_ids: HashSet<&str> = changed_nodes.iter().map(|n| n.id.as_str()).collect();
 
@@ -1631,10 +1654,89 @@ fn file_stem(file: &str) -> &str {
     name.split('.').next().unwrap_or(name)
 }
 
+const MAX_RAW_DIFF_BYTES: usize = 256 * 1024;
+const MAX_RAW_DIFF_LINES: usize = 4_000;
+
+fn is_lockfile(path: &str) -> bool {
+    let name = short_file_name(path);
+    matches!(
+        name,
+        "package-lock.json"
+            | "npm-shrinkwrap.json"
+            | "Cargo.lock"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "bun.lock"
+            | "bun.lockb"
+            | "poetry.lock"
+            | "Gemfile.lock"
+            | "composer.lock"
+            | "go.sum"
+            | "Pipfile.lock"
+            | "uv.lock"
+            | "flake.lock"
+    )
+}
+
+fn count_lines_fast(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let newlines = text.bytes().filter(|&b| b == b'\n').count();
+    if text.ends_with('\n') {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
 fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
     let before = cf.before_content.as_deref().unwrap_or("");
     let after = cf.after_content.as_deref().unwrap_or("");
     let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
+
+    let lockfile = is_lockfile(&cf.path);
+    let too_large_bytes = before.len().saturating_add(after.len()) > MAX_RAW_DIFF_BYTES;
+    let before_lines = if lockfile || too_large_bytes {
+        count_lines_fast(before)
+    } else {
+        0
+    };
+    let after_lines = if lockfile || too_large_bytes {
+        count_lines_fast(after)
+    } else {
+        0
+    };
+    let (skip_diff, skip_label, b_lines, a_lines) = if lockfile {
+        (true, "lockfile", before_lines, after_lines)
+    } else if too_large_bytes {
+        (true, "large file", before_lines, after_lines)
+    } else {
+        let bl = count_lines_fast(before);
+        let al = count_lines_fast(after);
+        if bl.saturating_add(al) > MAX_RAW_DIFF_LINES {
+            (true, "large file", bl, al)
+        } else {
+            (false, "", bl, al)
+        }
+    };
+
+    if skip_diff {
+        let added = a_lines.saturating_sub(b_lines);
+        let removed = b_lines.saturating_sub(a_lines);
+        let unified = format!(
+            "--- a/{b_path}\n+++ b/{}\n@@ -0,0 +0,0 @@\n# Diff omitted ({skip_label}: {b_lines} -> {a_lines} lines)\n",
+            cf.path
+        );
+        return RawFileDiff {
+            file: cf.path.clone(),
+            reason: reason.to_string(),
+            added_lines: added,
+            removed_lines: removed,
+            unified_diff: unified,
+        };
+    }
+
     let diff = TextDiff::from_lines(before, after);
     let mut added = 0;
     let mut removed = 0;
@@ -1666,6 +1768,9 @@ fn find_uncovered_hunk(
 ) -> Option<RawFileDiff> {
     let before = cf.before_content.as_deref().unwrap_or("");
     let after = cf.after_content.as_deref().unwrap_or("");
+    if before == after {
+        return None;
+    }
     let diff = TextDiff::from_lines(before, after);
 
     let mut uncovered_added = 0usize;
@@ -1733,6 +1838,33 @@ fn is_ignorable_top_level_line(line: &str) -> bool {
 mod tests {
     use super::*;
     use topos_protocol::SourceSpan;
+
+    #[test]
+    fn make_raw_file_diff_omits_lockfiles_and_large_files() {
+        let lock_cf = ChangedFile {
+            path: "package-lock.json".to_string(),
+            before_path: None,
+            status: crate::git::FileStatus::Modified,
+            before_content: Some("a\nb\n".to_string()),
+            after_content: Some("a\nb\nc\nd\n".to_string()),
+        };
+        let lock_diff = make_raw_file_diff(&lock_cf, "unsupported_language");
+        assert_eq!(lock_diff.reason, "unsupported_language");
+        assert_eq!(lock_diff.added_lines, 2);
+        assert_eq!(lock_diff.removed_lines, 0);
+        assert!(lock_diff.unified_diff.contains("Diff omitted (lockfile:"));
+
+        let huge_text = "x\n".repeat(MAX_RAW_DIFF_LINES + 10);
+        let huge_cf = ChangedFile {
+            path: "data/dump.txt".to_string(),
+            before_path: None,
+            status: crate::git::FileStatus::Added,
+            before_content: None,
+            after_content: Some(huge_text),
+        };
+        let huge_diff = make_raw_file_diff(&huge_cf, "unsupported_language");
+        assert!(huge_diff.unified_diff.contains("Diff omitted (large file:"));
+    }
 
     fn make_node(
         id: &str,

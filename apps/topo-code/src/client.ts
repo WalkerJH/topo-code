@@ -170,6 +170,7 @@ export type AgentEvent =
       checkpoint_sha: string | null;
     }
   | { type: "turn_started"; turn: number }
+  | { type: "assistant_reasoning_delta"; text: string }
   | { type: "assistant_delta"; text: string }
   | {
       type: "tool_call_started";
@@ -373,12 +374,48 @@ export async function fetchAgentModels(opts?: {
   return res.json();
 }
 
+export interface IndexProgressEvent {
+  repo: string;
+  done: number;
+  total: number;
+  elapsed_ms: number;
+  finished: boolean;
+}
+
 export function subscribeDeltaEvents(
   onDeltaUpdated: (repo: string) => void,
   onStatus?: (connected: boolean) => void,
   onAgentEvent?: (event: AgentEvent) => void,
+  onIndexProgress?: (event: IndexProgressEvent) => void,
 ): () => void {
-  if (isTauri() || typeof EventSource === "undefined") {
+  if (isTauri()) {
+    let cancelled = false;
+    let attempts = 0;
+    const timer = window.setInterval(async () => {
+      if (cancelled || attempts >= 60) {
+        window.clearInterval(timer);
+        return;
+      }
+      attempts += 1;
+      try {
+        const enriched = await window.__TAURI_INTERNALS__!.invoke<boolean>(
+          "is_delta_enriched",
+          { repo: ".", base: "HEAD" },
+        );
+        if (enriched && !cancelled) {
+          window.clearInterval(timer);
+          onDeltaUpdated(".");
+        }
+      } catch {
+        // Ignore transient invoke errors during startup.
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }
+  if (typeof EventSource === "undefined") {
     return () => {};
   }
   const es = new EventSource("/api/events");
@@ -399,6 +436,16 @@ export function subscribeDeltaEvents(
         onAgentEvent(data);
       } catch {
         // Ignore malformed event payloads.
+      }
+    });
+  }
+  if (onIndexProgress) {
+    es.addEventListener("index_progress", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as IndexProgressEvent;
+        onIndexProgress(data);
+      } catch {
+        // Ignore malformed progress payloads.
       }
     });
   }

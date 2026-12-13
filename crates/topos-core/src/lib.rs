@@ -8,9 +8,11 @@ pub mod matcher;
 pub mod query;
 pub mod workspace;
 
-pub use engine::{compute_delta, compute_delta_from_files, compute_delta_with_index};
+pub use engine::{
+    compute_delta, compute_delta_from_files, compute_delta_unriched, compute_delta_with_index,
+};
 pub use git::{ChangedFile, FileStatus, read_file_lines};
-pub use index::{IndexRefreshStats, RepoIndex, RepoIndexCache};
+pub use index::{IndexBatchStatus, IndexRefreshStats, RepoIndex, RepoIndexCache};
 pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood, list_branches};
 pub use topos_protocol as protocol;
 
@@ -21,8 +23,8 @@ pub fn init_thread_pool(max_threads: Option<usize>) {
         return;
     }
     let default_cap = std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(1, 4))
-        .unwrap_or(2);
+        .map(|n| (n.get() / 4).clamp(1, 2))
+        .unwrap_or(1);
     let threads = max_threads.unwrap_or(default_cap).max(1);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)

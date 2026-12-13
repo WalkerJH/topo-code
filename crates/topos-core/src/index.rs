@@ -94,6 +94,30 @@ impl RepoIndex {
         self.enrich_delta_excluding(delta, &HashSet::new());
     }
 
+    /// Enriches an already-computed unenriched `SystemDelta` in place using this cached index,
+    /// excluding files already represented in the delta. Avoids re-reading git and re-parsing
+    /// all changed files when background index warmup completes.
+    pub fn enrich_cached_delta(&self, delta: &mut SystemDelta) {
+        if !delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
+            return;
+        }
+        let mut exclude: HashSet<String> = HashSet::new();
+        for n in &delta.nodes {
+            if n.role == NodeRole::Changed {
+                if let Some(sp) = &n.after_span {
+                    exclude.insert(sp.file.clone());
+                }
+                if let Some(sp) = &n.before_span {
+                    exclude.insert(sp.file.clone());
+                }
+            }
+        }
+        for h in &delta.unmapped_hunks {
+            exclude.insert(h.file.clone());
+        }
+        self.enrich_delta_excluding(delta, &exclude);
+    }
+
     /// Enriches a `SystemDelta` with unchanged `Context` callers and `UnchangedImpacted` edges,
     /// skipping any paths in `exclude_paths` (e.g. files already processed in the delta).
     pub fn enrich_delta_excluding(&self, delta: &mut SystemDelta, exclude_paths: &HashSet<String>) {
@@ -393,64 +417,129 @@ impl FileStamp {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct IndexBatchStatus {
+    pub has_more: bool,
+    pub done_files: usize,
+    pub total_files: usize,
+    pub stats: IndexRefreshStats,
+}
+
 #[derive(Debug, Default)]
 struct CachedRepo {
     index: RepoIndex,
     stamps: HashMap<String, FileStamp>,
+    complete: bool,
+    pending_to_parse: Vec<(String, LanguageId, FileStamp)>,
+    pending_total: usize,
+    pending_done: usize,
 }
 
 impl CachedRepo {
     fn refresh(&mut self, repo: &Path) -> Result<IndexRefreshStats> {
-        let paths = list_repo_files(repo)?;
-        let target_files: Vec<(String, LanguageId)> = paths
-            .into_iter()
-            .filter_map(|p| LanguageId::from_path(&p).map(|lang| (p, lang)))
-            .collect();
+        let status = self.refresh_inner(repo, None)?;
+        Ok(status.stats)
+    }
 
-        let mut present_paths: HashSet<String> = HashSet::with_capacity(target_files.len());
-        let mut to_parse: Vec<(String, LanguageId, FileStamp)> = Vec::new();
+    /// Refreshes at most `batch_size` uncached/modified files, scanning the directory tree only
+    /// once at the start of a warmup cycle.
+    fn refresh_batch(
+        &mut self,
+        repo: &Path,
+        batch_size: usize,
+    ) -> Result<IndexBatchStatus> {
+        self.refresh_inner(repo, Some(batch_size.max(1)))
+    }
+
+    fn refresh_inner(
+        &mut self,
+        repo: &Path,
+        batch_limit: Option<usize>,
+    ) -> Result<IndexBatchStatus> {
         let mut reused_files = 0usize;
+        let mut removed_files = 0usize;
 
-        for (rel_path, lang) in target_files {
-            let full_path = repo.join(&rel_path);
-            let Ok(meta) = std::fs::metadata(&full_path) else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
+        if self.pending_to_parse.is_empty() {
+            let paths = list_repo_files(repo)?;
+            let target_files: Vec<(String, LanguageId)> = paths
+                .into_iter()
+                .filter_map(|p| LanguageId::from_path(&p).map(|lang| (p, lang)))
+                .collect();
+
+            let mut present_paths: HashSet<String> = HashSet::with_capacity(target_files.len());
+            let mut to_parse: Vec<(String, LanguageId, FileStamp)> = Vec::new();
+
+            for (rel_path, lang) in target_files {
+                let full_path = repo.join(&rel_path);
+                let Ok(meta) = std::fs::metadata(&full_path) else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let stamp = FileStamp::from_metadata(&meta);
+                let is_unchanged = self
+                    .stamps
+                    .get(&rel_path)
+                    .is_some_and(|prev| prev.matches(&stamp));
+                present_paths.insert(rel_path.clone());
+                if is_unchanged {
+                    reused_files += 1;
+                } else {
+                    to_parse.push((rel_path, lang, stamp));
+                }
             }
-            let stamp = FileStamp::from_metadata(&meta);
-            let is_unchanged = self
+
+            removed_files = self
                 .stamps
-                .get(&rel_path)
-                .is_some_and(|prev| prev.matches(&stamp));
-            present_paths.insert(rel_path.clone());
-            if is_unchanged {
-                reused_files += 1;
-            } else {
-                to_parse.push((rel_path, lang, stamp));
+                .keys()
+                .filter(|p| !present_paths.contains(p.as_str()))
+                .count();
+
+            // Evict deleted files once at the start of the cycle instead of scanning
+            // `self.index.files` on every warmup batch (avoids O(N^2) cold-start overhead).
+            if removed_files > 0 {
+                self.index.files.retain(|f| present_paths.contains(&f.path));
+                self.stamps.retain(|p, _| present_paths.contains(p.as_str()));
             }
+
+            if to_parse.is_empty() {
+                if !self.complete || removed_files > 0 {
+                    self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
+                    self.index.package_roots =
+                        discover_package_roots(repo, self.index.files.iter().map(|f| f.path.as_str()));
+                    self.complete = true;
+                }
+                return Ok(IndexBatchStatus {
+                    has_more: false,
+                    done_files: 0,
+                    total_files: 0,
+                    stats: IndexRefreshStats {
+                        reused_files,
+                        parsed_files: 0,
+                        removed_files,
+                    },
+                });
+            }
+
+            self.pending_total = to_parse.len();
+            self.pending_done = 0;
+            self.pending_to_parse = to_parse;
         }
 
-        let removed_files = self
-            .stamps
-            .keys()
-            .filter(|p| !present_paths.contains(p.as_str()))
-            .count();
-
-        if to_parse.is_empty() && removed_files == 0 {
-            return Ok(IndexRefreshStats {
-                reused_files,
-                parsed_files: 0,
-                removed_files: 0,
-            });
-        }
+        let take_count = match batch_limit {
+            Some(limit) => limit.min(self.pending_to_parse.len()),
+            None => self.pending_to_parse.len(),
+        };
+        let batch: Vec<(String, LanguageId, FileStamp)> =
+            self.pending_to_parse.drain(..take_count).collect();
+        let has_more = !self.pending_to_parse.is_empty();
 
         let parse_opts = ParseOptions {
             compute_diff_fingerprints: false,
         };
 
-        let parsed_results: Vec<(String, FileStamp, Option<IndexedFile>)> = to_parse
+        let parsed_results: Vec<(String, FileStamp, Option<IndexedFile>)> = batch
             .par_iter()
             .filter_map(|(rel_path, lang, stamp)| {
                 let full_path = repo.join(rel_path);
@@ -460,14 +549,18 @@ impl CachedRepo {
             })
             .collect();
 
-        let reparsed_paths: HashSet<&str> = to_parse.iter().map(|(p, _, _)| p.as_str()).collect();
         let parsed_files = parsed_results.len();
+        let any_existing = batch.iter().any(|(p, _, _)| self.stamps.contains_key(p.as_str()));
 
-        self.index
-            .files
-            .retain(|f| present_paths.contains(&f.path) && !reparsed_paths.contains(f.path.as_str()));
-        self.stamps
-            .retain(|p, _| present_paths.contains(p.as_str()) && !reparsed_paths.contains(p.as_str()));
+        if any_existing {
+            let reparsed_paths: HashSet<&str> = batch.iter().map(|(p, _, _)| p.as_str()).collect();
+            self.index
+                .files
+                .retain(|f| !reparsed_paths.contains(f.path.as_str()));
+            for (p, _, _) in &batch {
+                self.stamps.remove(p.as_str());
+            }
+        }
 
         for (path, stamp, indexed) in parsed_results {
             self.stamps.insert(path, stamp);
@@ -476,14 +569,30 @@ impl CachedRepo {
             }
         }
 
-        self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
-        self.index.package_roots =
-            discover_package_roots(repo, self.index.files.iter().map(|f| f.path.as_str()));
+        self.pending_done += take_count;
+        let done_files = self.pending_done;
+        let total_files = self.pending_total;
 
-        Ok(IndexRefreshStats {
-            reused_files,
-            parsed_files,
-            removed_files,
+        if has_more {
+            self.complete = false;
+        } else {
+            self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
+            self.index.package_roots =
+                discover_package_roots(repo, self.index.files.iter().map(|f| f.path.as_str()));
+            self.complete = true;
+            self.pending_total = 0;
+            self.pending_done = 0;
+        }
+
+        Ok(IndexBatchStatus {
+            has_more,
+            done_files,
+            total_files,
+            stats: IndexRefreshStats {
+                reused_files,
+                parsed_files,
+                removed_files,
+            },
         })
     }
 }
@@ -522,6 +631,29 @@ impl RepoIndexCache {
         };
         let index = &self.repos.get(&key).expect("cached repo inserted").index;
         Ok((index, stats))
+    }
+
+    /// Returns `true` if `repo` already has a complete cached index.
+    pub fn is_warm(&self, repo: &Path) -> bool {
+        let key = cache_key(repo);
+        self.repos.get(&key).is_some_and(|entry| entry.complete)
+    }
+
+    /// Incrementally parses up to `batch_size` uncached/modified files for `repo`.
+    pub fn refresh_batch(
+        &mut self,
+        repo: &Path,
+        batch_size: usize,
+    ) -> Result<IndexBatchStatus> {
+        let key = cache_key(repo);
+        if let Some(entry) = self.repos.get_mut(&key) {
+            entry.refresh_batch(repo, batch_size)
+        } else {
+            let mut entry = CachedRepo::default();
+            let res = entry.refresh_batch(repo, batch_size)?;
+            self.repos.insert(key, entry);
+            Ok(res)
+        }
     }
 
     /// Drops cached index state for `repo`.
@@ -753,6 +885,94 @@ mod tests {
         assert!(!outline.contains("dropped_fn"));
         assert!(idx2.files.iter().all(|f| f.path != "src/tracked_drop.rs"));
         assert!(idx2.find_symbol("dropped_fn", None, None).contains("No symbols found"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn indexes_rust_2024_let_chains_without_parse_errors() {
+        let src = r#"
+pub fn check(opt: Option<i32>, flag: bool) -> bool {
+    if let Some(v) = opt
+        && v > 0
+        && flag
+    {
+        return true;
+    }
+    false
+}
+"#;
+        let parsed = crate::lang::parse_file("src/let_chain.rs", LanguageId::Rust, src).unwrap();
+        assert!(!parsed.has_errors);
+        assert!(parsed.symbols.iter().any(|s| s.name == "check"));
+    }
+
+    #[test]
+    fn refresh_batch_warms_incrementally_and_enrich_cached_delta_matches_full() {
+        let repo = init_temp_repo("batch_enrich");
+        std::fs::write(repo.join("src/api.rs"), "pub fn compute(x: i32) -> i32 { x + 1 }\n")
+            .unwrap();
+        std::fs::write(
+            repo.join("src/caller.rs"),
+            "use crate::api::compute;\npub fn run() -> i32 { compute(1) }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("src/other.rs"), "pub fn noop() {}\n").unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        // Modify src/api.rs in working tree
+        std::fs::write(
+            repo.join("src/api.rs"),
+            "pub fn compute(x: i32, y: i32) -> i32 { x + y }\n",
+        )
+        .unwrap();
+
+        let mut unriched = crate::compute_delta_unriched(&repo, "HEAD", None).unwrap();
+        assert!(!unriched.nodes.iter().any(|n| n.role == NodeRole::Context));
+
+        // Warm index in 1-file batches
+        let mut cache = RepoIndexCache::new();
+        let mut batches = 0;
+        loop {
+            let status = cache.refresh_batch(&repo, 1).unwrap();
+            batches += 1;
+            if !status.has_more {
+                break;
+            }
+        }
+        assert_eq!(batches, 3);
+        assert!(cache.is_warm(&repo));
+
+        let index = cache.get_or_refresh(&repo).unwrap();
+        index.enrich_cached_delta(&mut unriched);
+
+        let full = crate::compute_delta_with_index(&repo, "HEAD", None, index).unwrap();
+        assert_eq!(unriched.nodes.len(), full.nodes.len());
+        assert!(
+            unriched
+                .nodes
+                .iter()
+                .any(|n| n.role == NodeRole::Context && n.name == "run")
+        );
+        assert_eq!(
+            unriched.clusters[0].stats.impacted_unchanged_callers,
+            full.clusters[0].stats.impacted_unchanged_callers
+        );
 
         let _ = std::fs::remove_dir_all(&repo);
     }

@@ -31,14 +31,14 @@ interface ModuleViewProps {
 
 const ANCHOR_PREFIX = "module-";
 
-export const ModuleView: React.FC<ModuleViewProps> = ({
+export const ModuleView: React.FC<ModuleViewProps> = React.memo(function ModuleView({
   delta,
   scrollTarget,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
   scrollResetSignal = 0,
-}) => {
+}) {
   const [density, setDensity] = useState<ViewDensity>("code");
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -229,4 +229,4 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       </div>
     </main>
   );
-};
+});

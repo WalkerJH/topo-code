@@ -451,9 +451,36 @@
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--text);
-  white-space: pre-wrap;
   word-break: break-word;
   padding: 4px 2px;
+}
+
+.reasoningCard {
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.02);
+  overflow: hidden;
+}
+
+.reasoningLabel {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.reasoningBody {
+  margin: 0;
+  padding: 6px 10px 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .systemMsg {

@@ -20,3 +20,5 @@ export {
 export type { ChapterTone, ScrollTarget, ViewDensity } from "./ClusterView";
 export { ModuleView } from "./ModuleView";
 export { NeighborhoodDrawer } from "./NeighborhoodDrawer";
+export { Markdown } from "./Markdown";
+export type { MarkdownProps } from "./Markdown";

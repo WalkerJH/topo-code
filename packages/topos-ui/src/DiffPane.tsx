@@ -193,19 +193,28 @@ export const NodeDiffContent: React.FC<{
   node: NodeDelta;
   useRaw: boolean;
   onLoadContext?: LoadContextFn;
-}> = ({ node, useRaw, onLoadContext }) => {
-  const hunks = node.structural_hunks ?? [];
+}> = React.memo(function NodeDiffContent({ node, useRaw, onLoadContext }) {
+  const hunks = node.structural_hunks;
   const file = nodeFile(node);
   const hasStructural =
-    !useRaw && node.recommended_view === "structural" && hunks.length > 0;
+    !useRaw && node.recommended_view === "structural" && (hunks?.length ?? 0) > 0;
   const useSplit = !useRaw && node.recommended_view === "replacement";
-  const symbolSpan: SymbolLineSpan | undefined = node.after_span
-    ? {
-        file: node.after_span.file,
-        startLine: node.after_span.start_line,
-        endLine: node.after_span.end_line,
-      }
-    : undefined;
+  const afterSpan = node.after_span;
+  const symbolSpan: SymbolLineSpan | undefined = useMemo(
+    () =>
+      afterSpan
+        ? {
+            file: afterSpan.file,
+            startLine: afterSpan.start_line,
+            endLine: afterSpan.end_line,
+          }
+        : undefined,
+    [afterSpan],
+  );
+  const foldedRanges = useMemo(
+    () => (hasStructural && hunks ? extractFoldedRanges(hunks) : undefined),
+    [hasStructural, hunks],
+  );
 
   if (useSplit) {
     return (
@@ -216,7 +225,7 @@ export const NodeDiffContent: React.FC<{
     );
   }
 
-  if (!hasStructural) {
+  if (!hasStructural || !hunks) {
     return (
       <UnifiedDiffBlock
         diff={node.text_diff ?? "(no text diff available)"}
@@ -227,8 +236,6 @@ export const NodeDiffContent: React.FC<{
       />
     );
   }
-
-  const foldedRanges = extractFoldedRanges(hunks);
 
   return (
     <div className={styles.structuralList}>
@@ -247,12 +254,12 @@ export const NodeDiffContent: React.FC<{
       )}
     </div>
   );
-};
+});
 
 export const StructuralHunkCard: React.FC<{
   hunk: StructuralHunk;
   filePath?: string;
-}> = ({ hunk, filePath }) => {
+}> = React.memo(function StructuralHunkCard({ hunk, filePath }) {
   switch (hunk.op) {
     case "wrapper":
       return (
@@ -330,7 +337,7 @@ export const StructuralHunkCard: React.FC<{
         </div>
       );
   }
-};
+});
 
 function formatLiteralKind(kind: string): string {
   switch (kind) {
@@ -896,15 +903,14 @@ export const UnifiedDiffBlock: React.FC<{
   foldReindents?: boolean;
   symbolSpan?: SymbolLineSpan;
   onLoadContext?: LoadContextFn;
-}> = React.memo(
-  ({
-    diff,
-    filePath,
-    foldedRanges,
-    foldReindents = true,
-    symbolSpan,
-    onLoadContext,
-  }) => {
+}> = React.memo(function UnifiedDiffBlock({
+  diff,
+  filePath,
+  foldedRanges,
+  foldReindents = true,
+  symbolSpan,
+  onLoadContext,
+}) {
     const language = languageFromPath(filePath ?? symbolSpan?.file);
     const {
       rows,
@@ -1425,7 +1431,7 @@ function buildSplitRows(
 export const SplitDiffBlock: React.FC<{
   diff: string;
   filePath?: string;
-}> = React.memo(({ diff, filePath }) => {
+}> = React.memo(function SplitDiffBlock({ diff, filePath }) {
   const language = languageFromPath(filePath);
   const { rows, isStructured, maxLineDigits, inlineHighlights } =
     getParsedDiff(diff);

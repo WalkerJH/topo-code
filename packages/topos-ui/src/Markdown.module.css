@@ -1,0 +1,267 @@
+.markdown {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text, #e6edf3);
+  word-break: break-word;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p {
+  margin: 0 0 0.65em;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 1em 0 0.45em;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text, #e6edf3);
+}
+
+.markdown h1 {
+  font-size: 1.3em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border, rgba(240, 246, 252, 0.1));
+}
+
+.markdown h2 {
+  font-size: 1.18em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border-subtle, rgba(240, 246, 252, 0.06));
+}
+
+.markdown h3 {
+  font-size: 1.08em;
+}
+
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  font-size: 1em;
+}
+
+.markdown ul,
+.markdown ol {
+  margin: 0 0 0.65em;
+  padding-left: 1.5em;
+}
+
+.markdown li {
+  margin: 0.2em 0;
+}
+
+.markdown li > p {
+  margin: 0.2em 0;
+}
+
+.markdown blockquote {
+  margin: 0.65em 0;
+  padding: 0.25em 0.85em;
+  border-left: 3px solid var(--accent, #58a6ff);
+  background: rgba(88, 166, 255, 0.06);
+  color: var(--muted, #8b949e);
+  border-radius: 0 4px 4px 0;
+}
+
+.markdown blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--border, rgba(240, 246, 252, 0.1));
+  margin: 0.9em 0;
+}
+
+.markdown a {
+  color: var(--accent, #58a6ff);
+  text-decoration: none;
+}
+
+.markdown a:hover {
+  text-decoration: underline;
+}
+
+.markdown strong {
+  font-weight: 600;
+  color: var(--text, #e6edf3);
+}
+
+.inlineCode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.12em 0.36em;
+  border-radius: 4px;
+  background: rgba(110, 118, 129, 0.2);
+  border: 1px solid var(--border-subtle, rgba(240, 246, 252, 0.06));
+  color: var(--text, #e6edf3);
+}
+
+.codeBlock {
+  margin: 0.65em 0;
+  border: 1px solid var(--border, rgba(240, 246, 252, 0.1));
+  border-radius: 7px;
+  background: var(--bg-code, #090c10);
+  overflow: hidden;
+}
+
+.codeHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg-elevated, #161b22);
+  border-bottom: 1px solid var(--border-subtle, rgba(240, 246, 252, 0.06));
+  font-size: 11px;
+  color: var(--muted, #8b949e);
+}
+
+.codeLang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-transform: lowercase;
+}
+
+.copyBtn {
+  appearance: none;
+  border: 1px solid var(--border, rgba(240, 246, 252, 0.1));
+  background: transparent;
+  color: var(--muted, #8b949e);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.copyBtn:hover {
+  color: var(--text, #e6edf3);
+  border-color: var(--border, rgba(240, 246, 252, 0.2));
+  background: var(--bg-hover, rgba(240, 246, 252, 0.05));
+}
+
+.codePre {
+  margin: 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text, #e6edf3);
+  tab-size: 2;
+}
+
+.codeLine {
+  display: block;
+  min-height: 1.5em;
+}
+
+.markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65em 0;
+  font-size: 12px;
+  display: block;
+  overflow-x: auto;
+}
+
+.markdown th,
+.markdown td {
+  border: 1px solid var(--border, rgba(240, 246, 252, 0.1));
+  padding: 5px 9px;
+  text-align: left;
+}
+
+.markdown th {
+  background: var(--bg-elevated, #161b22);
+  font-weight: 600;
+}
+
+.markdown tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.markdown input[type="checkbox"] {
+  margin-right: 0.45em;
+  accent-color: var(--accent, #58a6ff);
+}
+
+/* GitHub-dark-aligned syntax highlighting tokens */
+.codePre :global(.hljs-comment),
+.codePre :global(.hljs-quote) {
+  color: #8b949e;
+  font-style: italic;
+}
+
+.codePre :global(.hljs-keyword),
+.codePre :global(.hljs-selector-tag),
+.codePre :global(.hljs-meta .hljs-keyword),
+.codePre :global(.hljs-doctag),
+.codePre :global(.hljs-template-tag) {
+  color: #ff7b72;
+}
+
+.codePre :global(.hljs-string),
+.codePre :global(.hljs-regexp),
+.codePre :global(.hljs-addition),
+.codePre :global(.hljs-attribute),
+.codePre :global(.hljs-meta .hljs-string) {
+  color: #a5d6ff;
+}
+
+.codePre :global(.hljs-number),
+.codePre :global(.hljs-literal),
+.codePre :global(.hljs-symbol),
+.codePre :global(.hljs-bullet),
+.codePre :global(.hljs-variable.constant_),
+.codePre :global(.hljs-attr) {
+  color: #79c0ff;
+}
+
+.codePre :global(.hljs-title),
+.codePre :global(.hljs-title.function_),
+.codePre :global(.hljs-section) {
+  color: #d2a8ff;
+}
+
+.codePre :global(.hljs-type),
+.codePre :global(.hljs-title.class_),
+.codePre :global(.hljs-built_in),
+.codePre :global(.hljs-class .hljs-title) {
+  color: #ffa657;
+}
+
+.codePre :global(.hljs-tag),
+.codePre :global(.hljs-name) {
+  color: #7ee787;
+}
+
+.codePre :global(.hljs-variable),
+.codePre :global(.hljs-template-variable),
+.codePre :global(.hljs-params),
+.codePre :global(.hljs-property) {
+  color: #c9d1d9;
+}
+
+.codePre :global(.hljs-deletion) {
+  color: #ffa198;
+}
+
+.codePre :global(.hljs-meta) {
+  color: #79c0ff;
+}

@@ -31,7 +31,54 @@ import {
   stopAgent,
   subscribeDeltaEvents,
   type AgentEvent,
+  type IndexProgressEvent,
 } from "./client";
+
+interface RepoFieldProps {
+  repo: string;
+  loading: boolean;
+  onApply: (nextRepo: string) => void;
+}
+
+const RepoField: React.FC<RepoFieldProps> = ({ repo, loading, onApply }) => {
+  const [draft, setDraft] = useState(repo);
+
+  useEffect(() => {
+    setDraft(repo);
+  }, [repo]);
+
+  const trimmed = draft.trim();
+  const isDirty = trimmed.length > 0 && trimmed !== repo;
+
+  return (
+    <form
+      className={styles.repoForm}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!isDirty || loading) return;
+        onApply(trimmed);
+      }}
+    >
+      <label className={styles.controlLabel}>
+        Repo
+        <input
+          className={`${styles.input} ${styles.repoInput}`}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="/path/to/git/repo"
+        />
+      </label>
+      <button
+        type="submit"
+        className={`${styles.btn} ${isDirty ? styles.btnPrimary : ""}`}
+        disabled={loading || !isDirty}
+        title="Apply repository path"
+      >
+        Apply
+      </button>
+    </form>
+  );
+};
 
 export const App: React.FC = () => {
   const [repo, setRepo] = useState(".");
@@ -51,6 +98,8 @@ export const App: React.FC = () => {
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
+  const [indexProgress, setIndexProgress] = useState<IndexProgressEvent | null>(null);
+  const progressClearTimerRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
@@ -87,6 +136,7 @@ export const App: React.FC = () => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
+    setIndexProgress(null);
     setHasVisitedModule(false);
     setScrollTargets({ flow: null, module: null });
     setScrollResetSignal((s) => s + 1);
@@ -171,8 +221,18 @@ export const App: React.FC = () => {
         for (const listener of agentEventListenersRef.current) {
           listener(ev);
         }
-        if (ev.type === "delta_updated") {
-          refreshDelta(repo, base);
+      },
+      (prog) => {
+        if (progressClearTimerRef.current !== null) {
+          window.clearTimeout(progressClearTimerRef.current);
+          progressClearTimerRef.current = null;
+        }
+        setIndexProgress(prog);
+        if (prog.finished) {
+          progressClearTimerRef.current = window.setTimeout(() => {
+            setIndexProgress(null);
+            progressClearTimerRef.current = null;
+          }, 5000);
         }
       },
     );
@@ -220,23 +280,30 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleJumpToNode = (nodeId: string) => {
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  const handleJumpToNode = useCallback((nodeId: string) => {
     setSelection({ type: "node", id: nodeId });
     const target: ScrollTarget = { type: "node", id: nodeId, seq: nextSeq() };
-    setScrollTargets((prev) => ({ ...prev, [mode]: target }));
-  };
+    const active = modeRef.current;
+    setScrollTargets((prev) => ({ ...prev, [active]: target }));
+  }, []);
 
-  const handleOpenNeighborhood = async (nodeId: string) => {
-    setNeighborLoading(true);
-    try {
-      const res = await fetchNeighborhood(repo, base, nodeId);
-      setNeighborhood(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setNeighborLoading(false);
-    }
-  };
+  const handleOpenNeighborhood = useCallback(
+    async (nodeId: string) => {
+      setNeighborLoading(true);
+      try {
+        const res = await fetchNeighborhood(repo, base, nodeId);
+        setNeighborhood(res);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setNeighborLoading(false);
+      }
+    },
+    [repo, base],
+  );
 
   const headRef = delta?.head_ref;
   const handleLoadContext = useCallback(
@@ -246,6 +313,14 @@ export const App: React.FC = () => {
       return fetchFileLines(repo, file, startLine, endLine, gitRef);
     },
     [repo, headRef],
+  );
+
+  const handleApplyRepo = useCallback(
+    (nextRepo: string) => {
+      setRepo(nextRepo);
+      void loadDelta(nextRepo, base);
+    },
+    [base, loadDelta],
   );
 
   const activeMode = hasVisitedModule ? mode : deferredMode;
@@ -269,24 +344,59 @@ export const App: React.FC = () => {
               ● Live
             </span>
           )}
+          {indexProgress && indexProgress.total > 0 && (() => {
+            const pct = Math.min(
+              100,
+              Math.round((indexProgress.done / indexProgress.total) * 100),
+            );
+            const secs = (indexProgress.elapsed_ms / 1000).toFixed(1);
+            return (
+              <span
+                style={{
+                  marginLeft: 10,
+                  display: "inline-flex",
+                  flexDirection: "column",
+                  gap: 2,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: indexProgress.finished ? "#16a34a" : "#94a3b8",
+                  verticalAlign: "middle",
+                }}
+                title={`${indexProgress.done.toLocaleString()} / ${indexProgress.total.toLocaleString()} files (${secs}s)`}
+              >
+                <span>
+                  {indexProgress.finished
+                    ? `Mapped ${indexProgress.total.toLocaleString()} files in ${secs}s`
+                    : `Mapping repo · ${pct}%`}
+                </span>
+                {!indexProgress.finished && (
+                  <span
+                    style={{
+                      width: 96,
+                      height: 2,
+                      borderRadius: 1,
+                      background: "rgba(148, 163, 184, 0.25)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: "block",
+                        height: "100%",
+                        width: `${pct}%`,
+                        background: "#38bdf8",
+                        transition: "width 150ms ease-out",
+                      }}
+                    />
+                  </span>
+                )}
+              </span>
+            );
+          })()}
         </div>
 
-        <form
-          className={styles.controls}
-          onSubmit={(e) => {
-            e.preventDefault();
-            loadDelta(repo, base);
-          }}
-        >
-          <label className={styles.controlLabel}>
-            Repo
-            <input
-              className={`${styles.input} ${styles.repoInput}`}
-              value={repo}
-              onChange={(e) => setRepo(e.target.value)}
-              placeholder="/path/to/git/repo"
-            />
-          </label>
+        <div className={styles.controls}>
+          <RepoField repo={repo} loading={loading} onApply={handleApplyRepo} />
 
           <label className={styles.controlLabel}>
             Base
@@ -306,7 +416,12 @@ export const App: React.FC = () => {
             </select>
           </label>
 
-          <button className={`${styles.btn} ${styles.btnPrimary}`} type="submit" disabled={loading}>
+          <button
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            type="button"
+            disabled={loading}
+            onClick={() => loadDelta(repo, base)}
+          >
             {loading ? "Loading…" : "Refresh"}
           </button>
 
@@ -318,7 +433,7 @@ export const App: React.FC = () => {
           >
             {showAgent ? "Hide Agent" : "Agent"}
           </button>
-        </form>
+        </div>
       </header>
 
       {error && <div className={styles.error}>{error}</div>}
