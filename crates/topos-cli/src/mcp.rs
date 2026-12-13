@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub fn run_mcp_server(default_repo: PathBuf) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
-    let mut index_cache = topos_core::RepoIndexCache::new();
+    let mut index_cache = topos_core::RepoIndexCache::open_default();
 
     for line in stdin.lock().lines() {
         let line = line?;

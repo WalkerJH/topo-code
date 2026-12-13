@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 
 const MAX_CHUNK_BYTES: usize = 4_096;
@@ -26,6 +27,7 @@ pub struct SearchHit {
 
 pub struct OutputStore {
     conn: Mutex<Connection>,
+    session_id: String,
 }
 
 impl OutputStore {
@@ -34,23 +36,46 @@ impl OutputStore {
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            session_id: "default".to_string(),
+        })
+    }
+
+    pub fn open_default(session_id: impl Into<String>) -> Result<Self> {
+        Self::open(&crate::store::default_db_path(), session_id)
+    }
+
+    pub fn open(path: &Path, session_id: impl Into<String>) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create db dir {}", parent.display()))?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to open output store db {}", path.display()))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
+        Self::init_schema(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            session_id: session_id.into(),
         })
     }
 
     fn init_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "
-            CREATE TABLE IF NOT EXISTS sources (
+            CREATE TABLE IF NOT EXISTS output_sources (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_id TEXT NOT NULL UNIQUE,
+                session_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
                 label TEXT NOT NULL,
                 raw_bytes INTEGER NOT NULL,
                 total_lines INTEGER NOT NULL,
-                chunk_count INTEGER NOT NULL
+                chunk_count INTEGER NOT NULL,
+                UNIQUE(session_id, source_id)
             );
 
-            CREATE TABLE IF NOT EXISTS chunks (
+            CREATE TABLE IF NOT EXISTS output_chunks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
                 source_id TEXT NOT NULL,
                 chunk_index INTEGER NOT NULL,
                 start_line INTEGER NOT NULL,
@@ -58,14 +83,19 @@ impl OutputStore {
                 content TEXT NOT NULL
             );
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_porter USING fts5(
+            CREATE INDEX IF NOT EXISTS idx_output_chunks_sess_src
+                ON output_chunks (session_id, source_id, chunk_index);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS output_chunks_porter USING fts5(
+                session_id UNINDEXED,
                 source_id UNINDEXED,
                 chunk_index UNINDEXED,
                 content,
                 tokenize='porter unicode61'
             );
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_trigram USING fts5(
+            CREATE VIRTUAL TABLE IF NOT EXISTS output_chunks_trigram USING fts5(
+                session_id UNINDEXED,
                 source_id UNINDEXED,
                 chunk_index UNINDEXED,
                 content,
@@ -90,16 +120,19 @@ impl OutputStore {
 
         let tx = conn.transaction()?;
         let next_num: i64 = tx
-            .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM sources", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COALESCE(COUNT(*), 0) + 1 FROM output_sources WHERE session_id = ?1",
+                params![self.session_id],
+                |r| r.get(0),
+            )
             .unwrap_or(1);
         let source_id = format!("s{next_num}");
 
         tx.execute(
-            "INSERT INTO sources (source_id, label, raw_bytes, total_lines, chunk_count)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO output_sources (session_id, source_id, label, raw_bytes, total_lines, chunk_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
+                self.session_id,
                 source_id,
                 label,
                 raw_bytes as i64,
@@ -110,27 +143,28 @@ impl OutputStore {
 
         {
             let mut stmt_raw = tx.prepare(
-                "INSERT INTO chunks (source_id, chunk_index, start_line, line_count, content)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO output_chunks (session_id, source_id, chunk_index, start_line, line_count, content)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             let mut stmt_porter = tx.prepare(
-                "INSERT INTO chunks_porter (source_id, chunk_index, content) VALUES (?1, ?2, ?3)",
+                "INSERT INTO output_chunks_porter (session_id, source_id, chunk_index, content) VALUES (?1, ?2, ?3, ?4)",
             )?;
             let mut stmt_trigram = tx.prepare(
-                "INSERT INTO chunks_trigram (source_id, chunk_index, content) VALUES (?1, ?2, ?3)",
+                "INSERT INTO output_chunks_trigram (session_id, source_id, chunk_index, content) VALUES (?1, ?2, ?3, ?4)",
             )?;
 
             for (idx, chunk) in chunks.iter().enumerate() {
                 let idx_i64 = idx as i64;
                 stmt_raw.execute(params![
+                    self.session_id,
                     source_id,
                     idx_i64,
                     chunk.start_line as i64,
                     chunk.line_count as i64,
                     chunk.content
                 ])?;
-                stmt_porter.execute(params![source_id, idx_i64, chunk.content])?;
-                stmt_trigram.execute(params![source_id, idx_i64, chunk.content])?;
+                stmt_porter.execute(params![self.session_id, source_id, idx_i64, chunk.content])?;
+                stmt_trigram.execute(params![self.session_id, source_id, idx_i64, chunk.content])?;
             }
         }
 
@@ -168,7 +202,8 @@ impl OutputStore {
         if let Some(fts_query) = sanitize_fts_query(query) {
             Self::accumulate_fts(
                 &conn,
-                "chunks_porter",
+                &self.session_id,
+                "output_chunks_porter",
                 &fts_query,
                 source_filter,
                 candidate_limit,
@@ -181,7 +216,8 @@ impl OutputStore {
             let trigram_query = format!("\"{}\"", query.replace('"', "\"\""));
             Self::accumulate_fts(
                 &conn,
-                "chunks_trigram",
+                &self.session_id,
+                "output_chunks_trigram",
                 &trigram_query,
                 source_filter,
                 candidate_limit,
@@ -194,24 +230,30 @@ impl OutputStore {
             let like_pattern = format!("%{}%", escape_like(query));
             let sql = if source_filter.is_some() {
                 "SELECT c.source_id, s.label, c.chunk_index, c.start_line, c.content
-                 FROM chunks c
-                 JOIN sources s ON s.source_id = c.source_id
-                 WHERE c.source_id = ?1 AND c.content LIKE ?2 ESCAPE '\\'
+                 FROM output_chunks c
+                 JOIN output_sources s ON s.session_id = c.session_id AND s.source_id = c.source_id
+                 WHERE c.session_id = ?1 AND c.source_id = ?2 AND c.content LIKE ?3 ESCAPE '\\'
                  ORDER BY c.chunk_index ASC
-                 LIMIT ?3"
+                 LIMIT ?4"
             } else {
                 "SELECT c.source_id, s.label, c.chunk_index, c.start_line, c.content
-                 FROM chunks c
-                 JOIN sources s ON s.source_id = c.source_id
-                 WHERE c.content LIKE ?1 ESCAPE '\\'
+                 FROM output_chunks c
+                 JOIN output_sources s ON s.session_id = c.session_id AND s.source_id = c.source_id
+                 WHERE c.session_id = ?1 AND c.content LIKE ?2 ESCAPE '\\'
                  ORDER BY c.id ASC
-                 LIMIT ?2"
+                 LIMIT ?3"
             };
             if let Ok(mut stmt) = conn.prepare(sql) {
                 let rows = if let Some(src) = source_filter {
-                    stmt.query_map(params![src, like_pattern, limit as i64], map_chunk_row)
+                    stmt.query_map(
+                        params![self.session_id, src, like_pattern, limit as i64],
+                        map_chunk_row,
+                    )
                 } else {
-                    stmt.query_map(params![like_pattern, limit as i64], map_chunk_row)
+                    stmt.query_map(
+                        params![self.session_id, like_pattern, limit as i64],
+                        map_chunk_row,
+                    )
                 };
                 if let Ok(rows) = rows {
                     for (rank, row) in rows.flatten().enumerate() {
@@ -261,8 +303,8 @@ impl OutputStore {
 
         let source_meta: Option<(String, usize)> = conn
             .query_row(
-                "SELECT label, total_lines FROM sources WHERE source_id = ?1",
-                params![source_id],
+                "SELECT label, total_lines FROM output_sources WHERE session_id = ?1 AND source_id = ?2",
+                params![self.session_id, source_id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)),
             )
             .ok();
@@ -275,15 +317,16 @@ impl OutputStore {
         let end_exclusive = start.saturating_add(limit);
 
         let mut stmt = conn.prepare(
-            "SELECT start_line, content FROM chunks
-             WHERE source_id = ?1
-               AND (start_line + line_count) > ?2
-               AND start_line < ?3
+            "SELECT start_line, content FROM output_chunks
+             WHERE session_id = ?1
+               AND source_id = ?2
+               AND (start_line + line_count) > ?3
+               AND start_line < ?4
              ORDER BY chunk_index ASC",
         )?;
 
         let rows = stmt.query_map(
-            params![source_id, start as i64, end_exclusive as i64],
+            params![self.session_id, source_id, start as i64, end_exclusive as i64],
             |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?)),
         )?;
 
@@ -309,6 +352,7 @@ impl OutputStore {
 
     fn accumulate_fts(
         conn: &Connection,
+        session_id: &str,
         table: &str,
         fts_query: &str,
         source_filter: Option<&str>,
@@ -319,21 +363,21 @@ impl OutputStore {
             format!(
                 "SELECT f.source_id, s.label, f.chunk_index, c.start_line, f.content
                  FROM {table} f
-                 JOIN sources s ON s.source_id = f.source_id
-                 JOIN chunks c ON c.source_id = f.source_id AND c.chunk_index = f.chunk_index
-                 WHERE {table} MATCH ?1 AND f.source_id = ?2
+                 JOIN output_sources s ON s.session_id = f.session_id AND s.source_id = f.source_id
+                 JOIN output_chunks c ON c.session_id = f.session_id AND c.source_id = f.source_id AND c.chunk_index = f.chunk_index
+                 WHERE {table} MATCH ?1 AND f.session_id = ?2 AND f.source_id = ?3
                  ORDER BY bm25({table})
-                 LIMIT ?3"
+                 LIMIT ?4"
             )
         } else {
             format!(
                 "SELECT f.source_id, s.label, f.chunk_index, c.start_line, f.content
                  FROM {table} f
-                 JOIN sources s ON s.source_id = f.source_id
-                 JOIN chunks c ON c.source_id = f.source_id AND c.chunk_index = f.chunk_index
-                 WHERE {table} MATCH ?1
+                 JOIN output_sources s ON s.session_id = f.session_id AND s.source_id = f.source_id
+                 JOIN output_chunks c ON c.session_id = f.session_id AND c.source_id = f.source_id AND c.chunk_index = f.chunk_index
+                 WHERE {table} MATCH ?1 AND f.session_id = ?2
                  ORDER BY bm25({table})
-                 LIMIT ?2"
+                 LIMIT ?3"
             )
         };
 
@@ -342,9 +386,12 @@ impl OutputStore {
         };
 
         let mapped = if let Some(src) = source_filter {
-            stmt.query_map(params![fts_query, src, candidate_limit], map_chunk_row)
+            stmt.query_map(
+                params![fts_query, session_id, src, candidate_limit],
+                map_chunk_row,
+            )
         } else {
-            stmt.query_map(params![fts_query, candidate_limit], map_chunk_row)
+            stmt.query_map(params![fts_query, session_id, candidate_limit], map_chunk_row)
         };
 
         let Ok(rows) = mapped else {

@@ -215,24 +215,24 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
         <div className={styles.toolbarRight}>
           <div className={styles.segmentedControl} role="group" aria-label="Reading density">
             <button
-              className={`${styles.segBtn} ${density === "skim" ? styles.segBtnActive : ""}`}
-              onClick={() => {
-                setDensity("skim");
-                setExpandedNodes({});
-              }}
-              title="Collapsed symbol list"
-            >
-              Skim
-            </button>
-            <button
-              className={`${styles.segBtn} ${density === "code" ? styles.segBtnActive : ""}`}
+              className={styles.segBtn}
               onClick={() => {
                 setDensity("code");
                 setExpandedNodes({});
               }}
-              title="Expanded diffs"
+              title="Expand all symbols"
             >
-              Code
+              Expand All
+            </button>
+            <button
+              className={styles.segBtn}
+              onClick={() => {
+                setDensity("skim");
+                setExpandedNodes({});
+              }}
+              title="Collapse all symbols"
+            >
+              Collapse All
             </button>
           </div>
         </div>

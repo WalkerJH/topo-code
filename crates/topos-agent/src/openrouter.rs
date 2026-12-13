@@ -266,6 +266,75 @@ where
     })
 }
 
+#[derive(Debug, Deserialize)]
+struct NonStreamResponse {
+    #[serde(default)]
+    choices: Vec<NonStreamChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NonStreamChoice {
+    #[serde(default)]
+    message: Option<NonStreamMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NonStreamMessage {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+pub async fn complete_short_text(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String> {
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let body = json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ],
+        "stream": false,
+        "max_tokens": 48,
+        "temperature": 0.2
+    });
+
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("HTTP-Referer", "https://github.com/topos-dev/topos")
+        .header("X-Title", "Topo Code")
+        .timeout(std::time::Duration::from_secs(15))
+        .json(&body)
+        .send()
+        .await
+        .context("failed to send summary completion request")?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("OpenRouter summary API error ({status}): {err_body}");
+    }
+
+    let parsed: NonStreamResponse = resp
+        .json()
+        .await
+        .context("failed to parse summary completion response")?;
+    let text = parsed
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|c| c.message)
+        .and_then(|m| m.content)
+        .unwrap_or_default();
+    Ok(text)
+}
+
 async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {
     if *cancel_rx.borrow() {
         return;

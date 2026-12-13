@@ -85,7 +85,7 @@ async fn serve_async(
 ) -> Result<()> {
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
-    let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
+    let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
     let delta_cache = Arc::new(Mutex::new(DeltaCache::default()));
 
     let delta_cache_for_sink = delta_cache.clone();
@@ -127,12 +127,22 @@ async fn serve_async(
         .route("/api/delta", get(handle_delta))
         .route("/api/neighborhood", get(handle_neighborhood))
         .route("/api/file-lines", get(handle_file_lines))
+        .route(
+            "/api/index/repos",
+            get(handle_index_repos_list).delete(handle_index_repos_delete),
+        )
         .route("/api/events", get(handle_events))
         .route("/api/agent/state", get(handle_agent_state))
         .route("/api/agent/prompt", post(handle_agent_prompt))
         .route("/api/agent/stop", post(handle_agent_stop))
         .route("/api/agent/revert", post(handle_agent_revert))
         .route("/api/agent/reset", post(handle_agent_reset))
+        .route("/api/agent/sessions", get(handle_agent_sessions_list))
+        .route("/api/agent/sessions/{id}/load", post(handle_agent_session_load))
+        .route(
+            "/api/agent/settings",
+            get(handle_agent_settings_get).put(handle_agent_settings_put),
+        )
         .route(
             "/api/agent/profiles",
             get(handle_agent_profiles_list).post(handle_agent_profiles_upsert),
@@ -358,7 +368,7 @@ async fn handle_delta(
             .index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-            .is_warm(&repo);
+            .hydrate_from_disk(&repo);
 
         let (delta, enriched) = if is_warm {
             let mut idx_cache = state
@@ -755,6 +765,73 @@ async fn handle_agent_reset(State(state): State<Arc<AppState>>) -> Response {
     json_ok(json!({ "reset": true }).to_string())
 }
 
+#[derive(Debug, Deserialize)]
+struct SessionsQuery {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+async fn handle_agent_sessions_list(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SessionsQuery>,
+) -> Response {
+    let repo = q
+        .repo
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.default_repo.clone());
+    match state.agent.list_sessions(&repo) {
+        Ok(sessions) => json_ok(serde_json::to_string(&json!({ "sessions": sessions })).unwrap()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_session_load(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.agent.load_session(&id) {
+        Ok(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_settings_get(State(state): State<Arc<AppState>>) -> Response {
+    let summary_model = state
+        .agent
+        .auth_store()
+        .and_then(|s| s.get_setting(topos_agent::store::SETTING_SUMMARY_MODEL).ok())
+        .flatten();
+    json_ok(json!({ "summary_model": summary_model }).to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateAgentSettingsRequest {
+    #[serde(default)]
+    summary_model: Option<String>,
+}
+
+async fn handle_agent_settings_put(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateAgentSettingsRequest>,
+) -> Response {
+    let Some(store) = state.agent.auth_store() else {
+        return json_err(anyhow::anyhow!("agent store is not available"));
+    };
+    if let Err(e) = store.set_setting(
+        topos_agent::store::SETTING_SUMMARY_MODEL,
+        req.summary_model.as_deref(),
+    ) {
+        return json_err(e);
+    }
+    let summary_model = store
+        .get_setting(topos_agent::store::SETTING_SUMMARY_MODEL)
+        .ok()
+        .flatten();
+    json_ok(json!({ "summary_model": summary_model }).to_string())
+}
+
 async fn handle_agent_profiles_list(State(state): State<Arc<AppState>>) -> Response {
     let Some(store) = state.agent.auth_store() else {
         return json_ok(
@@ -909,4 +986,52 @@ async fn handle_agent_models(
         })
         .to_string(),
     )
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteMappedRepoQuery {
+    repo_key: String,
+}
+
+async fn handle_index_repos_list(State(state): State<Arc<AppState>>) -> Response {
+    let Ok(cache) = state.index_cache.lock() else {
+        return json_err(anyhow::anyhow!("index cache poisoned"));
+    };
+    match cache.list_disk_repos() {
+        Ok(repos) => json_ok(json!({ "repos": repos }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_index_repos_delete(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<DeleteMappedRepoQuery>,
+) -> Response {
+    let repo_key = query.repo_key.trim();
+    if repo_key.is_empty() {
+        return json_err(anyhow::anyhow!("repo_key must not be empty"));
+    }
+    let Ok(mut cache) = state.index_cache.lock() else {
+        return json_err(anyhow::anyhow!("index cache poisoned"));
+    };
+    if let Err(e) = cache.delete_repo_by_key(repo_key) {
+        return json_err(e);
+    }
+    drop(cache);
+
+    if let Ok(mut dcache) = state.delta_cache.lock()
+        && let Some((cached_repo, _, _)) = &dcache.key
+    {
+        let canonical =
+            std::fs::canonicalize(cached_repo).unwrap_or_else(|_| cached_repo.clone());
+        if canonical.to_string_lossy().as_ref() == repo_key
+            || cached_repo.to_string_lossy().as_ref() == repo_key
+        {
+            dcache.key = None;
+            dcache.delta = None;
+            dcache.enriched = false;
+        }
+    }
+
+    json_ok(json!({ "deleted": true, "repo_key": repo_key }).to_string())
 }

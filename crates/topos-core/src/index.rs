@@ -1,3 +1,4 @@
+use crate::index_store::{IndexDiskStore, default_index_cache_path};
 use crate::lang::{
     ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId, ParseOptions,
     parse_file_with_options,
@@ -5,6 +6,7 @@ use crate::lang::{
 use crate::workspace::discover_package_roots;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +16,7 @@ use topos_protocol::{
     SystemDelta,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexedFile {
     pub path: String,
     pub lang: LanguageId,
@@ -396,9 +398,9 @@ pub struct IndexRefreshStats {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    modified: Option<SystemTime>,
-    len: u64,
+pub(crate) struct FileStamp {
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) len: u64,
 }
 
 impl FileStamp {
@@ -436,8 +438,13 @@ struct CachedRepo {
 }
 
 impl CachedRepo {
-    fn refresh(&mut self, repo: &Path) -> Result<IndexRefreshStats> {
-        let status = self.refresh_inner(repo, None)?;
+    fn refresh(
+        &mut self,
+        repo: &Path,
+        repo_key: &str,
+        disk: Option<&mut IndexDiskStore>,
+    ) -> Result<IndexRefreshStats> {
+        let status = self.refresh_inner(repo, repo_key, None, disk)?;
         Ok(status.stats)
     }
 
@@ -446,15 +453,19 @@ impl CachedRepo {
     fn refresh_batch(
         &mut self,
         repo: &Path,
+        repo_key: &str,
         batch_size: usize,
+        disk: Option<&mut IndexDiskStore>,
     ) -> Result<IndexBatchStatus> {
-        self.refresh_inner(repo, Some(batch_size.max(1)))
+        self.refresh_inner(repo, repo_key, Some(batch_size.max(1)), disk)
     }
 
     fn refresh_inner(
         &mut self,
         repo: &Path,
+        repo_key: &str,
         batch_limit: Option<usize>,
+        mut disk: Option<&mut IndexDiskStore>,
     ) -> Result<IndexBatchStatus> {
         let mut reused_files = 0usize;
         let mut removed_files = 0usize;
@@ -490,17 +501,22 @@ impl CachedRepo {
                 }
             }
 
-            removed_files = self
+            let removed_paths: Vec<String> = self
                 .stamps
                 .keys()
                 .filter(|p| !present_paths.contains(p.as_str()))
-                .count();
+                .cloned()
+                .collect();
+            removed_files = removed_paths.len();
 
             // Evict deleted files once at the start of the cycle instead of scanning
             // `self.index.files` on every warmup batch (avoids O(N^2) cold-start overhead).
             if removed_files > 0 {
                 self.index.files.retain(|f| present_paths.contains(&f.path));
                 self.stamps.retain(|p, _| present_paths.contains(p.as_str()));
+                if let Some(store) = disk.as_deref_mut() {
+                    let _ = store.delete_files(repo_key, &removed_paths);
+                }
             }
 
             if to_parse.is_empty() {
@@ -509,6 +525,9 @@ impl CachedRepo {
                     self.index.package_roots =
                         discover_package_roots(repo, self.index.files.iter().map(|f| f.path.as_str()));
                     self.complete = true;
+                    if let Some(store) = disk.as_deref_mut() {
+                        let _ = store.set_complete(repo_key, true);
+                    }
                 }
                 return Ok(IndexBatchStatus {
                     has_more: false,
@@ -562,6 +581,10 @@ impl CachedRepo {
             }
         }
 
+        if let Some(store) = disk.as_deref_mut() {
+            let _ = store.upsert_files(repo_key, &parsed_results, !has_more);
+        }
+
         for (path, stamp, indexed) in parsed_results {
             self.stamps.insert(path, stamp);
             if let Some(file) = indexed {
@@ -597,15 +620,84 @@ impl CachedRepo {
     }
 }
 
-/// Persistent in-memory [`RepoIndex`] cache with incremental mtime-based refresh per repository.
+/// Persistent in-memory [`RepoIndex`] cache with incremental mtime-based refresh per repository,
+/// optionally backed by a SQLite + postcard disk cache across restarts.
 #[derive(Debug, Default)]
 pub struct RepoIndexCache {
     repos: HashMap<PathBuf, CachedRepo>,
+    disk: Option<IndexDiskStore>,
 }
 
 impl RepoIndexCache {
+    /// Creates an in-memory-only index cache (no disk persistence).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Opens a disk-backed index cache at `path`.
+    pub fn open(path: &Path) -> Result<Self> {
+        let disk = IndexDiskStore::open(path)?;
+        Ok(Self {
+            repos: HashMap::new(),
+            disk: Some(disk),
+        })
+    }
+
+    /// Opens a disk-backed index cache at the default platform cache path, falling back to
+    /// an in-memory cache if the database cannot be opened.
+    pub fn open_default() -> Self {
+        let path = default_index_cache_path();
+        match Self::open(&path) {
+            Ok(cache) => cache,
+            Err(err) => {
+                eprintln!(
+                    "topos: failed to open disk index cache at {}: {err:#}; falling back to in-memory cache",
+                    path.display()
+                );
+                Self::new()
+            }
+        }
+    }
+
+    /// Hydrates cached files for `repo` from disk into memory if not yet loaded.
+    /// Returns `true` if `repo` has a complete cached index ready for fast incremental refresh.
+    pub fn hydrate_from_disk(&mut self, repo: &Path) -> bool {
+        let key = cache_key(repo);
+        if let Some(entry) = self.repos.get(&key) {
+            return entry.complete;
+        }
+        let Some(store) = self.disk.as_mut() else {
+            return false;
+        };
+        let key_str = key.to_string_lossy().to_string();
+        match store.load_repo(&key_str) {
+            Ok(Some(loaded)) => {
+                let mut files = loaded.files;
+                let package_roots = if loaded.complete {
+                    files.sort_by(|a, b| a.path.cmp(&b.path));
+                    discover_package_roots(repo, files.iter().map(|f| f.path.as_str()))
+                } else {
+                    Vec::new()
+                };
+                let complete = loaded.complete;
+                self.repos.insert(
+                    key,
+                    CachedRepo {
+                        index: RepoIndex {
+                            files,
+                            package_roots,
+                        },
+                        stamps: loaded.stamps,
+                        complete,
+                        pending_to_parse: Vec::new(),
+                        pending_total: 0,
+                        pending_done: 0,
+                    },
+                );
+                complete
+            }
+            _ => false,
+        }
     }
 
     /// Returns an up-to-date [`RepoIndex`] for `repo`, re-parsing only modified or newly added
@@ -620,20 +712,16 @@ impl RepoIndexCache {
         &mut self,
         repo: &Path,
     ) -> Result<(&RepoIndex, IndexRefreshStats)> {
+        self.hydrate_from_disk(repo);
         let key = cache_key(repo);
-        let stats = if let Some(entry) = self.repos.get_mut(&key) {
-            entry.refresh(repo)?
-        } else {
-            let mut entry = CachedRepo::default();
-            let stats = entry.refresh(repo)?;
-            self.repos.insert(key.clone(), entry);
-            stats
-        };
+        let key_str = key.to_string_lossy().to_string();
+        let entry = self.repos.entry(key.clone()).or_default();
+        let stats = entry.refresh(repo, &key_str, self.disk.as_mut())?;
         let index = &self.repos.get(&key).expect("cached repo inserted").index;
         Ok((index, stats))
     }
 
-    /// Returns `true` if `repo` already has a complete cached index.
+    /// Returns `true` if `repo` already has a complete cached index in memory.
     pub fn is_warm(&self, repo: &Path) -> bool {
         let key = cache_key(repo);
         self.repos.get(&key).is_some_and(|entry| entry.complete)
@@ -645,26 +733,48 @@ impl RepoIndexCache {
         repo: &Path,
         batch_size: usize,
     ) -> Result<IndexBatchStatus> {
+        self.hydrate_from_disk(repo);
         let key = cache_key(repo);
-        if let Some(entry) = self.repos.get_mut(&key) {
-            entry.refresh_batch(repo, batch_size)
-        } else {
-            let mut entry = CachedRepo::default();
-            let res = entry.refresh_batch(repo, batch_size)?;
-            self.repos.insert(key, entry);
-            Ok(res)
-        }
+        let key_str = key.to_string_lossy().to_string();
+        let entry = self.repos.entry(key).or_default();
+        entry.refresh_batch(repo, &key_str, batch_size, self.disk.as_mut())
     }
 
-    /// Drops cached index state for `repo`.
+    /// Lists repositories currently persisted in the on-disk index cache.
+    pub fn list_disk_repos(&self) -> Result<Vec<crate::index_store::CachedRepoInfo>> {
+        let Some(store) = self.disk.as_ref() else {
+            return Ok(Vec::new());
+        };
+        store.list_repos()
+    }
+
+    /// Drops cached index state for an exact `repo_key` (both in-memory and on disk).
+    pub fn delete_repo_by_key(&mut self, repo_key: &str) -> Result<()> {
+        let key_path = PathBuf::from(repo_key);
+        self.repos.remove(&key_path);
+        self.repos
+            .retain(|k, _| k.to_string_lossy().as_ref() != repo_key);
+        if let Some(store) = self.disk.as_mut() {
+            store.delete_repo(repo_key)?;
+        }
+        Ok(())
+    }
+
+    /// Drops cached index state for `repo` (both in-memory and on disk).
     pub fn invalidate(&mut self, repo: &Path) {
         let key = cache_key(repo);
         self.repos.remove(&key);
+        if let Some(store) = self.disk.as_mut() {
+            let _ = store.delete_repo(&key.to_string_lossy());
+        }
     }
 
-    /// Clears all cached repositories.
+    /// Clears all cached repositories (both in-memory and on disk).
     pub fn clear(&mut self) {
         self.repos.clear();
+        if let Some(store) = self.disk.as_mut() {
+            let _ = store.clear();
+        }
     }
 }
 
@@ -973,6 +1083,179 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             unriched.clusters[0].stats.impacted_unchanged_callers,
             full.clusters[0].stats.impacted_unchanged_callers
         );
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn disk_cache_persists_across_restarts_and_incrementally_updates() {
+        let repo = init_temp_repo("disk_persist");
+        let db_path = repo.join(".test_index_cache.db");
+        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "pub fn beta() -> i32 { 2 }\n").unwrap();
+        std::fs::write(repo.join("src/broken.rs"), "pub fn broken( { \n").unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        // Session 1: cold parse populates SQLite + postcard cache.
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let (idx, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(stats.parsed_files, 3);
+            assert_eq!(stats.reused_files, 0);
+            assert!(idx.repo_outline(Some(10)).contains("pub fn alpha"));
+        }
+
+        // Session 2: cold process immediately hydrates warm cache with 0 re-parses (including broken file).
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            assert!(cache.hydrate_from_disk(&repo));
+            assert!(cache.is_warm(&repo));
+            let (idx, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(
+                stats,
+                IndexRefreshStats {
+                    reused_files: 3,
+                    parsed_files: 0,
+                    removed_files: 0,
+                }
+            );
+            assert!(idx.repo_outline(Some(10)).contains("pub fn alpha"));
+            assert!(idx.repo_outline(Some(10)).contains("pub fn beta"));
+        }
+
+        // Modify src/a.rs and remove src/b.rs between restarts.
+        write_and_bump_mtime(
+            &repo.join("src/a.rs"),
+            "pub fn alpha_v2() -> i32 { 10 }\n",
+            5,
+        );
+        std::fs::remove_file(repo.join("src/b.rs")).unwrap();
+
+        // Session 3: only the modified file is re-parsed and deleted file is evicted from disk.
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let (idx, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(
+                stats,
+                IndexRefreshStats {
+                    reused_files: 1, // broken.rs negative-cache stamp reused
+                    parsed_files: 1, // a.rs re-parsed
+                    removed_files: 1, // b.rs evicted
+                }
+            );
+            let outline = idx.repo_outline(Some(10));
+            assert!(outline.contains("pub fn alpha_v2"));
+            assert!(!outline.contains("pub fn beta"));
+        }
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn disk_cache_resumes_partial_warmup_across_restarts() {
+        let repo = init_temp_repo("disk_partial");
+        let db_path = repo.join(".test_partial_cache.db");
+        std::fs::write(repo.join("src/one.rs"), "pub fn one() {}\n").unwrap();
+        std::fs::write(repo.join("src/two.rs"), "pub fn two() {}\n").unwrap();
+        std::fs::write(repo.join("src/three.rs"), "pub fn three() {}\n").unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        // Session 1: parse only 1 of 3 files, then exit mid-warmup.
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let step = cache.refresh_batch(&repo, 1).unwrap();
+            assert!(step.has_more);
+            assert_eq!(step.stats.parsed_files, 1);
+            assert!(!cache.is_warm(&repo));
+        }
+
+        // Session 2: hydrate partial cache (not yet warm), resume and only parse remaining 2 files.
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            assert!(!cache.hydrate_from_disk(&repo));
+            let step = cache.refresh_batch(&repo, 10).unwrap();
+            assert!(!step.has_more);
+            assert_eq!(step.stats.reused_files, 1);
+            assert_eq!(step.stats.parsed_files, 2);
+            assert!(cache.is_warm(&repo));
+        }
+
+        // Session 3: now fully warm on disk.
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            assert!(cache.hydrate_from_disk(&repo));
+            let (_, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(stats.reused_files, 3);
+            assert_eq!(stats.parsed_files, 0);
+        }
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn disk_cache_lists_and_deletes_repos_by_key() {
+        let repo = init_temp_repo("disk_list_delete");
+        let db_path = repo.join(".test_list_cache.db");
+        std::fs::write(repo.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let mut cache = RepoIndexCache::open(&db_path).unwrap();
+        cache.get_or_refresh(&repo).unwrap();
+        let listed = cache.list_disk_repos().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].file_count, 2);
+        assert!(listed[0].complete);
+
+        let key = listed[0].repo_key.clone();
+        cache.delete_repo_by_key(&key).unwrap();
+        assert!(cache.list_disk_repos().unwrap().is_empty());
+        assert!(!cache.is_warm(&repo));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

@@ -24,7 +24,7 @@ pub fn run_headless(opts: RunOptions) -> Result<()> {
 
 async fn run_headless_async(opts: RunOptions) -> Result<()> {
     let started = Instant::now();
-    let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
+    let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
     let runtime = AgentRuntime::new(index_cache, None);
     let mut rx = runtime.subscribe();
 

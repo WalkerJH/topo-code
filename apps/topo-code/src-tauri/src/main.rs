@@ -12,11 +12,20 @@ struct DeltaCache {
     enriched: bool,
 }
 
-#[derive(Default)]
 struct TauriAppState {
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
     delta_cache: Arc<Mutex<DeltaCache>>,
     warming_repos: Arc<Mutex<HashSet<PathBuf>>>,
+}
+
+impl TauriAppState {
+    fn new() -> Self {
+        Self {
+            index_cache: Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default())),
+            delta_cache: Arc::new(Mutex::new(DeltaCache::default())),
+            warming_repos: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
 }
 
 #[tauri::command]
@@ -44,7 +53,7 @@ fn compute_delta(
         .index_cache
         .lock()
         .map_err(|_| "index cache poisoned".to_string())?
-        .is_warm(&repo_path);
+        .hydrate_from_disk(&repo_path);
 
     let (delta, enriched) = if is_warm {
         let mut idx_cache = state
@@ -135,6 +144,50 @@ fn read_file_lines(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_mapped_repos(
+    state: tauri::State<'_, TauriAppState>,
+) -> Result<Vec<topos_core::CachedRepoInfo>, String> {
+    state
+        .index_cache
+        .lock()
+        .map_err(|_| "index cache poisoned".to_string())?
+        .list_disk_repos()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_mapped_repo(
+    state: tauri::State<'_, TauriAppState>,
+    repo_key: String,
+) -> Result<(), String> {
+    let trimmed = repo_key.trim();
+    if trimmed.is_empty() {
+        return Err("repo_key must not be empty".to_string());
+    }
+    state
+        .index_cache
+        .lock()
+        .map_err(|_| "index cache poisoned".to_string())?
+        .delete_repo_by_key(trimmed)
+        .map_err(|e| e.to_string())?;
+
+    if let Ok(mut dcache) = state.delta_cache.lock()
+        && let Some((cached_repo, _)) = &dcache.key
+    {
+        let canonical =
+            std::fs::canonicalize(cached_repo).unwrap_or_else(|_| cached_repo.clone());
+        if canonical.to_string_lossy().as_ref() == trimmed
+            || cached_repo.to_string_lossy().as_ref() == trimmed
+        {
+            dcache.key = None;
+            dcache.delta = None;
+            dcache.enriched = false;
+        }
+    }
+    Ok(())
+}
+
 fn spawn_index_warmup(
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
     delta_cache: Arc<Mutex<DeltaCache>>,
@@ -209,13 +262,15 @@ fn spawn_index_warmup(
 fn main() {
     topos_core::init_thread_pool(None);
     tauri::Builder::default()
-        .manage(TauriAppState::default())
+        .manage(TauriAppState::new())
         .invoke_handler(tauri::generate_handler![
             list_branches,
             compute_delta,
             is_delta_enriched,
             get_neighborhood,
-            read_file_lines
+            read_file_lines,
+            list_mapped_repos,
+            delete_mapped_repo
         ])
         .run(tauri::generate_context!())
         .expect("error while running Topo Code");

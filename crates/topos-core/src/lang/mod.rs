@@ -2,6 +2,7 @@ pub mod rust;
 pub mod typescript;
 
 use anyhow::{Result, anyhow};
+use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
@@ -12,7 +13,7 @@ use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 use self::rust::RustAdapter;
 use self::typescript::TypeScriptAdapter;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LanguageId {
     TypeScript,
     Tsx,
@@ -178,7 +179,7 @@ impl Default for ParseOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedSymbol {
     pub file: String,
     pub kind: NodeKind,
@@ -201,13 +202,13 @@ impl ExtractedSymbol {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedImport {
     pub source: String,
     pub span: SourceSpan,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedCall {
     pub callee: String,
     pub qualifier: Option<String>,
@@ -215,7 +216,7 @@ pub struct ExtractedCall {
     pub enclosing_symbol: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedTypeRef {
     pub type_name: String,
     pub byte_offset: usize,

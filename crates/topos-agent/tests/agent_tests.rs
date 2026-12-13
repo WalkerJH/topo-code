@@ -177,9 +177,21 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     assert!(!outline_res.is_error);
     assert!(outline_res.output.contains("add"));
 
-    let trav_res = execute_tool(&dir, &cache, "read", r#"{"path":"../etc/passwd"}"#).await;
-    assert!(trav_res.is_error);
-    assert!(trav_res.output.contains("escapes repository root"));
+    // Out-of-repo paths are allowed for read-only tools
+    let etc_res = execute_tool(&dir, &cache, "read", r#"{"path":"/etc/hostname"}"#).await;
+    // This may succeed or fail depending on OS — but it should NOT be a "path escapes repo" error
+    assert!(!etc_res.output.contains("escapes"));
+    assert!(!etc_res.output.contains("repository root"));
+
+    // Mutating tools outside the repo warn but succeed
+    let tmp_file = format!("{}/topos_outside_test.txt", std::env::temp_dir().to_string_lossy());
+    let write_res = execute_tool(&dir, &cache, "write", &format!(r#"{{"path":"{}","content":"hello"}}"#, tmp_file)).await;
+    assert!(!write_res.is_error);
+    assert!(write_res.output.contains("Warning: writing outside repository"), "got: {}", write_res.output);
+    assert!(write_res.output.contains("bytes to"));
+
+    // Clean up
+    let _ = std::fs::remove_file(&tmp_file);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -407,4 +419,154 @@ async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
     assert!(range_res.output.contains("pass offset=404 to continue"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_persistence_output_store_and_can_revert_work() {
+    use std::sync::Arc;
+    use topos_agent::checkpoint::create_checkpoint;
+    use topos_agent::output_store::OutputStore;
+    use topos_agent::session::AgentRuntime;
+    use topos_agent::store::{AuthStore, PersistedSessionRecord, SETTING_SUMMARY_MODEL};
+    use topos_agent::types::{AgentStatus, ChatMessage, TokenUsage};
+
+    let repo = init_temp_repo("session_persist");
+    std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["add", "."])
+        .status()
+        .unwrap();
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["commit", "-m", "init"])
+        .status()
+        .unwrap();
+
+    let db_path = repo.join("test_topos.db");
+    let store = Arc::new(AuthStore::open(&db_path).unwrap());
+
+    // 1. Settings persistence (summary_model)
+    assert_eq!(store.get_setting(SETTING_SUMMARY_MODEL).unwrap(), None);
+    store
+        .set_setting(SETTING_SUMMARY_MODEL, Some("openai/gpt-4o-mini"))
+        .unwrap();
+    assert_eq!(
+        store.get_setting(SETTING_SUMMARY_MODEL).unwrap().as_deref(),
+        Some("openai/gpt-4o-mini")
+    );
+
+    // 2. Persist OutputStore scoped by session_id
+    {
+        let os1 = OutputStore::open(&db_path, "sess-1").unwrap();
+        let idx = os1
+            .index_output("cargo test", "line1\nUNIQUE_SESSION_ONE_MARKER\nline3\n")
+            .unwrap();
+        assert_eq!(idx.source_id, "s1");
+
+        let os2 = OutputStore::open(&db_path, "sess-2").unwrap();
+        let idx2 = os2
+            .index_output("cargo test", "line1\nUNIQUE_SESSION_TWO_MARKER\n")
+            .unwrap();
+        assert_eq!(idx2.source_id, "s1");
+    }
+
+    // Reopen and verify isolation
+    let os1_reopened = OutputStore::open(&db_path, "sess-1").unwrap();
+    let hits1 = os1_reopened
+        .search("UNIQUE_SESSION_ONE_MARKER", None, 5)
+        .unwrap();
+    assert_eq!(hits1.len(), 1);
+    let cross = os1_reopened
+        .search("UNIQUE_SESSION_TWO_MARKER", None, 5)
+        .unwrap();
+    assert!(cross.is_empty());
+
+    // 3. Persist two sessions on the same repo
+    let cp = create_checkpoint(&repo).unwrap();
+    let repo_str = repo.to_string_lossy().to_string();
+
+    store
+        .save_session(&PersistedSessionRecord {
+            session_id: "sess-1".to_string(),
+            repo: repo_str.clone(),
+            summary: Some("First task".to_string()),
+            model: "anthropic/claude-sonnet-4.5".to_string(),
+            status: AgentStatus::Completed,
+            checkpoint: Some(cp.clone()),
+            messages: vec![ChatMessage::user("First prompt")],
+            usage: TokenUsage::default(),
+            turn: 1,
+            last_error: None,
+            timings: Vec::new(),
+            inject_repo_outline: true,
+            max_outline_lines: 120,
+            max_turns: 30,
+            profile_id: None,
+            created_at: 1000,
+            updated_at: 1000,
+        })
+        .unwrap();
+
+    store
+        .save_session(&PersistedSessionRecord {
+            session_id: "sess-2".to_string(),
+            repo: repo_str.clone(),
+            summary: Some("Second task".to_string()),
+            model: "anthropic/claude-sonnet-4.5".to_string(),
+            status: AgentStatus::Completed,
+            checkpoint: Some(cp),
+            messages: vec![ChatMessage::user("Second prompt")],
+            usage: TokenUsage::default(),
+            turn: 2,
+            last_error: None,
+            timings: Vec::new(),
+            inject_repo_outline: true,
+            max_outline_lines: 120,
+            max_turns: 30,
+            profile_id: None,
+            created_at: 2000,
+            updated_at: 2000,
+        })
+        .unwrap();
+
+    let cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::default()));
+    let runtime = AgentRuntime::with_auth_store(cache, None, Some(store.clone()));
+
+    let list = runtime.list_sessions(&repo).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].session_id, "sess-2");
+    assert!(list[0].can_revert, "latest session at HEAD should be revertible");
+    assert_eq!(list[1].session_id, "sess-1");
+    assert!(
+        !list[1].can_revert,
+        "older session superseded by newer session should not be revertible"
+    );
+
+    // Load sess-2 and verify snapshot
+    let loaded2 = runtime.load_session("sess-2").unwrap();
+    assert_eq!(loaded2.summary.as_deref(), Some("Second task"));
+    assert!(loaded2.can_revert);
+    assert_eq!(loaded2.messages.len(), 1);
+
+    // Advance HEAD with a new commit; now sess-2 should no longer be cleanly revertible
+    std::fs::write(repo.join("b.txt"), "new commit\n").unwrap();
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["add", "."])
+        .status()
+        .unwrap();
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["commit", "-m", "second"])
+        .status()
+        .unwrap();
+
+    let loaded2_after_commit = runtime.load_session("sess-2").unwrap();
+    assert!(
+        !loaded2_after_commit.can_revert,
+        "session should not be revertible after HEAD moved"
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
 }

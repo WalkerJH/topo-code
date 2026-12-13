@@ -1,3 +1,5 @@
+use crate::checkpoint::GitCheckpoint;
+use crate::types::{AgentStatus, ChatMessage, PromptTimings, TokenUsage};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -5,6 +7,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+pub const SETTING_SUMMARY_MODEL: &str = "summary_model";
+
+#[derive(Debug, Clone)]
+pub struct PersistedSessionRecord {
+    pub session_id: String,
+    pub repo: String,
+    pub summary: Option<String>,
+    pub model: String,
+    pub status: AgentStatus,
+    pub checkpoint: Option<GitCheckpoint>,
+    pub messages: Vec<ChatMessage>,
+    pub usage: TokenUsage,
+    pub turn: usize,
+    pub last_error: Option<String>,
+    pub timings: Vec<PromptTimings>,
+    pub inject_repo_outline: bool,
+    pub max_outline_lines: usize,
+    pub max_turns: usize,
+    pub profile_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
 
 pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
@@ -122,11 +147,16 @@ pub fn default_db_path() -> PathBuf {
 
 pub struct AuthStore {
     conn: Mutex<Connection>,
+    db_path: PathBuf,
 }
 
 impl AuthStore {
     pub fn open_default() -> Result<Self> {
         Self::open(&default_db_path())
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -154,6 +184,7 @@ impl AuthStore {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS provider_profiles (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -167,12 +198,40 @@ impl AuthStore {
             );
             CREATE INDEX IF NOT EXISTS idx_provider_profiles_active
                 ON provider_profiles (is_active);
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_sessions (
+                session_id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL,
+                summary TEXT,
+                model TEXT NOT NULL,
+                status TEXT NOT NULL,
+                checkpoint_json TEXT,
+                messages_json TEXT NOT NULL,
+                usage_json TEXT NOT NULL,
+                turn INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                timings_json TEXT NOT NULL,
+                inject_repo_outline INTEGER NOT NULL DEFAULT 1,
+                max_outline_lines INTEGER NOT NULL DEFAULT 120,
+                max_turns INTEGER NOT NULL DEFAULT 30,
+                profile_id TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo_updated
+                ON agent_sessions (repo, updated_at DESC);
             ",
         )
-        .context("failed to initialize provider_profiles schema")?;
+        .context("failed to initialize store schema")?;
 
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: path.to_path_buf(),
         })
     }
 
@@ -526,6 +585,199 @@ impl AuthStore {
             .optional()?;
         Ok(row)
     }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let val = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        match value.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v) => {
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, v],
+                )?;
+            }
+            None => {
+                conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save_session(&self, rec: &PersistedSessionRecord) -> Result<()> {
+        let checkpoint_json = rec
+            .checkpoint
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let messages_json = serde_json::to_string(&rec.messages)?;
+        let usage_json = serde_json::to_string(&rec.usage)?;
+        let timings_json = serde_json::to_string(&rec.timings)?;
+        let status_str = serde_json::to_string(&rec.status)?;
+
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        conn.execute(
+            "INSERT INTO agent_sessions (
+                session_id, repo, summary, model, status, checkpoint_json,
+                messages_json, usage_json, turn, last_error, timings_json,
+                inject_repo_outline, max_outline_lines, max_turns, profile_id,
+                created_at, updated_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10, ?11,
+                ?12, ?13, ?14, ?15,
+                ?16, ?17
+             )
+             ON CONFLICT(session_id) DO UPDATE SET
+                repo = excluded.repo,
+                summary = COALESCE(excluded.summary, agent_sessions.summary),
+                model = excluded.model,
+                status = excluded.status,
+                checkpoint_json = excluded.checkpoint_json,
+                messages_json = excluded.messages_json,
+                usage_json = excluded.usage_json,
+                turn = excluded.turn,
+                last_error = excluded.last_error,
+                timings_json = excluded.timings_json,
+                inject_repo_outline = excluded.inject_repo_outline,
+                max_outline_lines = excluded.max_outline_lines,
+                max_turns = excluded.max_turns,
+                profile_id = excluded.profile_id,
+                updated_at = excluded.updated_at",
+            params![
+                rec.session_id,
+                rec.repo,
+                rec.summary,
+                rec.model,
+                status_str,
+                checkpoint_json,
+                messages_json,
+                usage_json,
+                rec.turn as i64,
+                rec.last_error,
+                timings_json,
+                if rec.inject_repo_outline { 1i64 } else { 0i64 },
+                rec.max_outline_lines as i64,
+                rec.max_turns as i64,
+                rec.profile_id,
+                rec.created_at,
+                rec.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_summary(&self, session_id: &str, summary: &str) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        conn.execute(
+            "UPDATE agent_sessions SET summary = ?1 WHERE session_id = ?2",
+            params![summary, session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_sessions_for_repo(
+        &self,
+        repo: &str,
+        limit: usize,
+    ) -> Result<Vec<PersistedSessionRecord>> {
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT session_id, repo, summary, model, status, checkpoint_json,
+                    messages_json, usage_json, turn, last_error, timings_json,
+                    inject_repo_outline, max_outline_lines, max_turns, profile_id,
+                    created_at, updated_at
+             FROM agent_sessions
+             WHERE repo = ?1
+             ORDER BY updated_at DESC, created_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![repo, limit as i64], map_session_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn load_session(&self, session_id: &str) -> Result<Option<PersistedSessionRecord>> {
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let row = conn
+            .query_row(
+                "SELECT session_id, repo, summary, model, status, checkpoint_json,
+                        messages_json, usage_json, turn, last_error, timings_json,
+                        inject_repo_outline, max_outline_lines, max_turns, profile_id,
+                        created_at, updated_at
+                 FROM agent_sessions
+                 WHERE session_id = ?1",
+                params![session_id],
+                map_session_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn latest_session_id_for_repo(&self, repo: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let id = conn
+            .query_row(
+                "SELECT session_id FROM agent_sessions
+                 WHERE repo = ?1
+                 ORDER BY updated_at DESC, created_at DESC
+                 LIMIT 1",
+                params![repo],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+}
+
+fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionRecord> {
+    let status_str: String = row.get(4)?;
+    let checkpoint_json: Option<String> = row.get(5)?;
+    let messages_json: String = row.get(6)?;
+    let usage_json: String = row.get(7)?;
+    let timings_json: String = row.get(10)?;
+
+    let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
+    let checkpoint: Option<GitCheckpoint> = checkpoint_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let messages: Vec<ChatMessage> = serde_json::from_str(&messages_json).unwrap_or_default();
+    let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
+    let timings: Vec<PromptTimings> = serde_json::from_str(&timings_json).unwrap_or_default();
+
+    Ok(PersistedSessionRecord {
+        session_id: row.get(0)?,
+        repo: row.get(1)?,
+        summary: row.get(2)?,
+        model: row.get(3)?,
+        status,
+        checkpoint,
+        messages,
+        usage,
+        turn: row.get::<_, i64>(8)?.max(0) as usize,
+        last_error: row.get(9)?,
+        timings,
+        inject_repo_outline: row.get::<_, i64>(11)? != 0,
+        max_outline_lines: row.get::<_, i64>(12)?.max(1) as usize,
+        max_turns: row.get::<_, i64>(13)?.max(1) as usize,
+        profile_id: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
 }
 
 fn map_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRow> {

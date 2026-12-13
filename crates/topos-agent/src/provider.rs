@@ -69,3 +69,27 @@ where
         }
     }
 }
+
+pub async fn complete_short_text(
+    provider: ProviderKind,
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String> {
+    match provider {
+        ProviderKind::OpenRouter => {
+            openrouter::complete_short_text(
+                client,
+                base_url,
+                api_key,
+                model,
+                system_prompt,
+                user_prompt,
+            )
+            .await
+        }
+    }
+}

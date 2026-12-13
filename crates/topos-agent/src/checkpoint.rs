@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCheckpoint {
     pub head_sha: String,
     pub stash_sha: Option<String>,
@@ -77,6 +78,27 @@ pub fn revert_checkpoint(repo: &Path, cp: &GitCheckpoint) -> Result<String> {
     }
 
     Ok(cp.display_sha().to_string())
+}
+
+pub fn can_revert_checkpoint(repo: &Path, cp: &GitCheckpoint) -> bool {
+    let Ok(head) = git_stdout(repo, &["rev-parse", "HEAD"]) else {
+        return false;
+    };
+    if head.trim() != cp.head_sha {
+        return false;
+    }
+    if let Some(stash_sha) = &cp.stash_sha {
+        let ok = Command::new("git")
+            .current_dir(repo)
+            .args(["cat-file", "-e", &format!("{stash_sha}^{{commit}}")])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 fn git_stdout(repo: &Path, args: &[&str]) -> Result<String> {

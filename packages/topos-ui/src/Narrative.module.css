@@ -61,12 +61,6 @@
   color: var(--text);
 }
 
-.segBtnActive {
-  background: rgba(88, 166, 255, 0.2);
-  color: #fff;
-  font-weight: 600;
-}
-
 .stream {
   padding: 24px 28px 72px;
   display: flex;

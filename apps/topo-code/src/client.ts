@@ -93,6 +93,37 @@ export async function fetchFileLines(
   return data.lines;
 }
 
+export interface MappedRepoInfo {
+  repo_key: string;
+  file_count: number;
+  complete: boolean;
+  last_accessed_at: number;
+}
+
+export async function fetchMappedRepos(): Promise<MappedRepoInfo[]> {
+  if (isTauri()) {
+    return window.__TAURI_INTERNALS__!.invoke<MappedRepoInfo[]>(
+      "list_mapped_repos",
+    );
+  }
+  const res = await fetch("/api/index/repos");
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { repos: MappedRepoInfo[] };
+  return data.repos;
+}
+
+export async function deleteMappedRepo(repoKey: string): Promise<void> {
+  if (isTauri()) {
+    await window.__TAURI_INTERNALS__!.invoke<void>("delete_mapped_repo", {
+      repoKey,
+    });
+    return;
+  }
+  const q = new URLSearchParams({ repo_key: repoKey });
+  const res = await fetch(`/api/index/repos?${q}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
 export type AgentStatus =
   | "idle"
   | "running"
@@ -152,14 +183,33 @@ export interface PromptTimings {
 
 export interface SessionSnapshot {
   session_id: string;
+  summary?: string | null;
   status: AgentStatus;
   model: string;
   checkpoint_sha: string | null;
+  can_revert?: boolean;
   messages: ChatMessage[];
   usage: TokenUsage;
   turn: number;
   last_error: string | null;
   timings?: PromptTimings[];
+}
+
+export interface SessionListItem {
+  session_id: string;
+  summary: string;
+  repo: string;
+  model: string;
+  status: AgentStatus;
+  turn: number;
+  usage: TokenUsage;
+  created_at: number;
+  updated_at: number;
+  can_revert: boolean;
+}
+
+export interface AgentSettings {
+  summary_model: string | null;
 }
 
 export type AgentEvent =
@@ -168,6 +218,11 @@ export type AgentEvent =
       session_id: string;
       model: string;
       checkpoint_sha: string | null;
+    }
+  | {
+      type: "session_summary_updated";
+      session_id: string;
+      summary: string;
     }
   | { type: "turn_started"; turn: number }
   | { type: "assistant_reasoning_delta"; text: string }
@@ -274,6 +329,54 @@ export async function fetchAgentState(): Promise<SessionSnapshot | null> {
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { session: SessionSnapshot | null };
   return data.session;
+}
+
+export async function fetchAgentSessions(
+  repo?: string,
+): Promise<SessionListItem[]> {
+  if (isTauri()) {
+    return [];
+  }
+  const params = new URLSearchParams();
+  if (repo?.trim()) params.set("repo", repo.trim());
+  const qs = params.toString();
+  const res = await fetch(`/api/agent/sessions${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { sessions: SessionListItem[] };
+  return data.sessions ?? [];
+}
+
+export async function loadAgentSession(
+  sessionId: string,
+): Promise<SessionSnapshot> {
+  const res = await fetch(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/load`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { session: SessionSnapshot };
+  return data.session;
+}
+
+export async function fetchAgentSettings(): Promise<AgentSettings> {
+  if (isTauri()) {
+    return { summary_model: null };
+  }
+  const res = await fetch("/api/agent/settings");
+  if (!res.ok) throw new Error(await extractErr(res));
+  return (await res.json()) as AgentSettings;
+}
+
+export async function updateAgentSettings(
+  settings: Partial<AgentSettings>,
+): Promise<AgentSettings> {
+  const res = await fetch("/api/agent/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return (await res.json()) as AgentSettings;
 }
 
 export async function sendAgentPrompt(

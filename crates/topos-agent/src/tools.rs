@@ -20,7 +20,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read a file, directory, or symbol definition (with callers/callees). Pass `symbol` alone (e.g. `MyStruct::new`) to jump straight to a symbol without knowing its file, or `path` (with optional `offset`/`limit`) for 1-based file lines.",
+                "description": "Read a file, directory, or symbol definition (with callers/callees). Pass `symbol` alone (e.g. `MyStruct::new`) to jump straight to a symbol without knowing its file, or `path` (with optional `offset`/`limit`) for 1-based file lines. Relative paths resolve against the repository root; absolute paths work anywhere.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -36,7 +36,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "edit",
-                "description": "Edit a file by replacing exact text (`old_string` -> `new_string`). By default `old_string` must match uniquely unless `replace_all` is true.",
+                "description": "Edit a file by replacing exact text (`old_string` -> `new_string`). By default `old_string` must match uniquely unless `replace_all` is true. Relative paths resolve against the repository root; absolute paths work anywhere. A warning is emitted when writing outside the repository.",
                 "parameters": {
                     "type": "object",
                     "required": ["path", "old_string", "new_string"],
@@ -53,7 +53,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "write",
-                "description": "Create or overwrite a file with the given content, creating parent directories if needed.",
+                "description": "Create or overwrite a file with the given content, creating parent directories if needed. Relative paths resolve against the repository root; absolute paths work anywhere. A warning is emitted when writing outside the repository.",
                 "parameters": {
                     "type": "object",
                     "required": ["path", "content"],
@@ -68,7 +68,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "grep",
-                "description": "Search file contents using regex or literal text matching, respecting .gitignore.",
+                "description": "Search file contents using regex or literal text matching, respecting .gitignore. Relative paths resolve against the repository root; absolute paths work anywhere.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -102,7 +102,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "glob",
-                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore.",
+                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore. Relative paths resolve against the repository root; absolute paths work anywhere.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -118,7 +118,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "shell",
-                "description": "Execute a bash command in the repository.",
+                "description": "Execute a bash command. Defaults to the repository directory; `workdir` accepts any path (repo-relative or absolute).",
                 "parameters": {
                     "type": "object",
                     "required": ["command"],
@@ -243,18 +243,23 @@ fn wrap(res: Result<String>, may_have_mutated: bool) -> ToolExecResult {
     }
 }
 
-fn resolve_repo_path(repo: &Path, raw: &str) -> Result<PathBuf> {
+/// Resolve a path string against the repository root. Relative paths
+/// are anchored to the repo; absolute paths are used as-is. No boundary
+/// check is applied — callers that mutate should check `is_outside_repo`
+/// if they want to surface a warning.
+fn resolve_path(repo: &Path, raw: &str) -> Result<PathBuf> {
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let candidate = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
         repo_canon.join(raw)
     };
-    let normalized = lexical_normalize(&candidate);
-    if !normalized.starts_with(&repo_canon) {
-        anyhow::bail!("path escapes repository root: {raw}");
-    }
-    Ok(normalized)
+    Ok(lexical_normalize(&candidate))
+}
+
+fn is_outside_repo(repo: &Path, path: &Path) -> bool {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    !path.starts_with(&repo_canon)
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -290,7 +295,7 @@ async fn tool_read(
     let raw = raw_path.ok_or_else(|| {
         anyhow::anyhow!("missing required parameter: `path` (or provide `symbol`)")
     })?;
-    let path = resolve_repo_path(repo, raw)?;
+    let path = resolve_path(repo, raw)?;
 
     if path.is_dir() {
         let mut entries = Vec::new();
@@ -400,7 +405,7 @@ async fn tool_read_symbol(
 ) -> Result<String> {
     let file_filter = match raw_path {
         Some(p) => {
-            let resolved = resolve_repo_path(repo, p)?;
+            let resolved = resolve_path(repo, p)?;
             let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
             let rel = resolved
                 .strip_prefix(&repo_canon)
@@ -648,7 +653,7 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
         anyhow::bail!("old_string and new_string must differ");
     }
 
-    let path = resolve_repo_path(repo, raw)?;
+    let path = resolve_path(repo, raw)?;
     let content = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
@@ -673,11 +678,17 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
         .await
         .with_context(|| format!("failed to write {}", path.display()))?;
 
-    Ok(format!(
+    let mut result = format!(
         "Edited {raw} ({} replacement{}).",
         if replace_all { matches } else { 1 },
         if replace_all && matches > 1 { "s" } else { "" }
-    ))
+    );
+    if is_outside_repo(repo, &path) {
+        result.insert_str(0, &format!(
+            "Warning: writing outside repository: {raw}\n",
+        ));
+    }
+    Ok(result)
 }
 
 async fn tool_write(repo: &Path, args: &Value) -> Result<String> {
@@ -690,14 +701,21 @@ async fn tool_write(repo: &Path, args: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: content"))?;
 
-    let path = resolve_repo_path(repo, raw)?;
+    let path = resolve_path(repo, raw)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     tokio::fs::write(&path, content)
         .await
         .with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(format!("Wrote {} bytes to {raw}.", content.len()))
+
+    let mut result = format!("Wrote {} bytes to {raw}.", content.len());
+    if is_outside_repo(repo, &path) {
+        result.insert_str(0, &format!(
+            "Warning: writing outside repository: {raw}\n",
+        ));
+    }
+    Ok(result)
 }
 
 fn tool_find_references(
@@ -755,7 +773,7 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
         .context("invalid regex pattern")?;
 
     let root = match args.get("path").and_then(|v| v.as_str()) {
-        Some(p) => resolve_repo_path(repo, p)?,
+        Some(p) => resolve_path(repo, p)?,
         None => repo.to_path_buf(),
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
@@ -820,7 +838,7 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         .compile_matcher();
 
     let root = match args.get("path").and_then(|v| v.as_str()) {
-        Some(p) => resolve_repo_path(repo, p)?,
+        Some(p) => resolve_path(repo, p)?,
         None => repo.to_path_buf(),
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
@@ -866,7 +884,7 @@ async fn tool_shell(
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: command"))?;
     let workdir = match args.get("workdir").and_then(|v| v.as_str()) {
-        Some(w) => resolve_repo_path(repo, w)?,
+        Some(w) => resolve_path(repo, w)?,
         None => repo.to_path_buf(),
     };
     let timeout_ms = args

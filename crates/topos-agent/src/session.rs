@@ -1,12 +1,14 @@
-use crate::checkpoint::{GitCheckpoint, create_checkpoint, revert_checkpoint};
+use crate::checkpoint::{
+    GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
+};
 use crate::hooks::{format_boundary_warning_block, run_post_edit_hook};
 use crate::output_store::OutputStore;
-use crate::provider::{ProviderKind, stream_chat_completion};
-use crate::store::AuthStore;
+use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
+use crate::store::{AuthStore, PersistedSessionRecord, SETTING_SUMMARY_MODEL};
 use crate::tools::{execute_tool_with_store, tool_definitions};
 use crate::types::{
-    AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionSnapshot, TokenUsage,
-    TurnTimings,
+    AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionListItem,
+    SessionSnapshot, TokenUsage, TurnTimings,
 };
 use anyhow::Result;
 use std::path::Path;
@@ -75,6 +77,7 @@ fn now_epoch_ms() -> i64 {
 
 pub struct AgentSession {
     pub session_id: String,
+    pub summary: Option<String>,
     pub config: AgentConfig,
     pub status: AgentStatus,
     pub checkpoint: Option<GitCheckpoint>,
@@ -84,12 +87,27 @@ pub struct AgentSession {
     pub last_error: Option<String>,
     pub timings: Vec<PromptTimings>,
     pub output_store: Arc<OutputStore>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 impl AgentSession {
     pub fn new(config: AgentConfig) -> Self {
+        let output_store = Arc::new(
+            OutputStore::new_in_memory().expect("failed to initialize in-memory output store"),
+        );
+        Self::new_with_output_store(Uuid::new_v4().to_string(), config, output_store)
+    }
+
+    pub fn new_with_output_store(
+        session_id: String,
+        config: AgentConfig,
+        output_store: Arc<OutputStore>,
+    ) -> Self {
+        let now = now_epoch_ms();
         Self {
-            session_id: Uuid::new_v4().to_string(),
+            session_id,
+            summary: None,
             config,
             status: AgentStatus::Idle,
             checkpoint: None,
@@ -98,27 +116,73 @@ impl AgentSession {
             turn: 0,
             last_error: None,
             timings: Vec::new(),
-            output_store: Arc::new(
-                OutputStore::new_in_memory().expect("failed to initialize in-memory output store"),
-            ),
+            output_store,
+            created_at: now,
+            updated_at: now,
         }
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
+        let can_revert = self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|cp| can_revert_checkpoint(&self.config.repo, cp));
+        self.snapshot_with_revert(can_revert)
+    }
+
+    pub fn snapshot_with_revert(&self, can_revert: bool) -> SessionSnapshot {
         SessionSnapshot {
             session_id: self.session_id.clone(),
+            summary: self.summary.clone(),
             status: self.status,
             model: self.config.model.clone(),
             checkpoint_sha: self
                 .checkpoint
                 .as_ref()
                 .map(|c| c.display_sha().to_string()),
+            can_revert,
             messages: self.messages.clone(),
             usage: self.usage.clone(),
             turn: self.turn,
             last_error: self.last_error.clone(),
             timings: self.timings.clone(),
         }
+    }
+
+    pub fn to_persisted_record(&self) -> PersistedSessionRecord {
+        PersistedSessionRecord {
+            session_id: self.session_id.clone(),
+            repo: self.config.repo.to_string_lossy().to_string(),
+            summary: self.summary.clone(),
+            model: self.config.model.clone(),
+            status: self.status,
+            checkpoint: self.checkpoint.clone(),
+            messages: self.messages.clone(),
+            usage: self.usage.clone(),
+            turn: self.turn,
+            last_error: self.last_error.clone(),
+            timings: self.timings.clone(),
+            inject_repo_outline: self.config.inject_repo_outline,
+            max_outline_lines: self.config.max_outline_lines,
+            max_turns: self.config.max_turns,
+            profile_id: self.config.profile_id.clone(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+fn truncate_summary(prompt: &str, max_chars: usize) -> String {
+    let single_line: String = prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let count = single_line.chars().count();
+    if count <= max_chars {
+        single_line
+    } else {
+        let prefix: String = single_line.chars().take(max_chars).collect();
+        format!("{}…", prefix.trim_end())
     }
 }
 
@@ -171,10 +235,148 @@ impl AgentRuntime {
     }
 
     pub fn snapshot(&self) -> Option<SessionSnapshot> {
-        self.session
+        let guard = self.session.lock().ok()?;
+        let sess = guard.as_ref()?;
+        let can_revert = self.compute_can_revert(sess);
+        Some(sess.snapshot_with_revert(can_revert))
+    }
+
+    fn compute_can_revert(&self, sess: &AgentSession) -> bool {
+        let Some(cp) = sess.checkpoint.as_ref() else {
+            return false;
+        };
+        if !can_revert_checkpoint(&sess.config.repo, cp) {
+            return false;
+        }
+        if let Some(store) = &self.auth_store {
+            let repo_str = sess.config.repo.to_string_lossy();
+            if let Ok(Some(latest_id)) = store.latest_session_id_for_repo(&repo_str)
+                && latest_id != sess.session_id
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn open_output_store(&self, session_id: &str) -> Arc<OutputStore> {
+        if let Some(store) = &self.auth_store
+            && let Ok(os) = OutputStore::open(store.db_path(), session_id)
+        {
+            return Arc::new(os);
+        }
+        Arc::new(OutputStore::new_in_memory().expect("failed to initialize in-memory output store"))
+    }
+
+    fn persist_session(&self, sess: &mut AgentSession) {
+        sess.updated_at = now_epoch_ms();
+        if let Some(store) = &self.auth_store {
+            let _ = store.save_session(&sess.to_persisted_record());
+        }
+    }
+
+    pub fn list_sessions(&self, repo: &Path) -> Result<Vec<SessionListItem>> {
+        let Some(store) = &self.auth_store else {
+            return Ok(Vec::new());
+        };
+        let repo_str = repo.to_string_lossy().to_string();
+        let records = store.list_sessions_for_repo(&repo_str, 50)?;
+        let latest_id = records.first().map(|r| r.session_id.as_str());
+        let items = records
+            .iter()
+            .map(|r| {
+                let is_latest = latest_id == Some(r.session_id.as_str());
+                let can_revert = is_latest
+                    && r.checkpoint
+                        .as_ref()
+                        .is_some_and(|cp| can_revert_checkpoint(repo, cp));
+                let summary = r
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| "Untitled session".to_string());
+                SessionListItem {
+                    session_id: r.session_id.clone(),
+                    summary,
+                    repo: r.repo.clone(),
+                    model: r.model.clone(),
+                    status: r.status,
+                    turn: r.turn,
+                    usage: r.usage.clone(),
+                    created_at: r.created_at,
+                    updated_at: r.updated_at,
+                    can_revert,
+                }
+            })
+            .collect();
+        Ok(items)
+    }
+
+    pub fn load_session(&self, session_id: &str) -> Result<SessionSnapshot> {
+        {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+            if let Some(existing) = guard.as_ref()
+                && existing.status == AgentStatus::Running
+            {
+                anyhow::bail!("cannot switch sessions while agent is running");
+            }
+        }
+
+        let store = self
+            .auth_store
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("session store is not available"))?;
+        let rec = store
+            .load_session(session_id)?
+            .ok_or_else(|| anyhow::anyhow!("session '{session_id}' not found"))?;
+
+        let output_store = self.open_output_store(&rec.session_id);
+        let status = if rec.status == AgentStatus::Running {
+            AgentStatus::Cancelled
+        } else {
+            rec.status
+        };
+        let config = AgentConfig {
+            repo: std::path::PathBuf::from(&rec.repo),
+            model: rec.model.clone(),
+            profile_id: rec.profile_id.clone(),
+            api_key: None,
+            base_url: None,
+            inject_repo_outline: rec.inject_repo_outline,
+            max_outline_lines: rec.max_outline_lines,
+            max_turns: rec.max_turns,
+            client_send_at_ms: None,
+        };
+        let sess = AgentSession {
+            session_id: rec.session_id,
+            summary: rec.summary,
+            config,
+            status,
+            checkpoint: rec.checkpoint,
+            messages: rec.messages,
+            usage: rec.usage,
+            turn: rec.turn,
+            last_error: rec.last_error,
+            timings: rec.timings,
+            output_store,
+            created_at: rec.created_at,
+            updated_at: rec.updated_at,
+        };
+        let can_revert = self.compute_can_revert(&sess);
+        let snap = sess.snapshot_with_revert(can_revert);
+
+        let mut guard = self
+            .session
             .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(AgentSession::snapshot))
+            .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+        *guard = Some(sess);
+
+        Ok(snap)
     }
 
     pub fn stop(&self) -> bool {
@@ -273,6 +475,7 @@ impl AgentRuntime {
 
         let is_new_session;
         let prompt_idx;
+        let fallback_summary = truncate_summary(&prompt, 50);
         let snapshot = {
             let mut guard = self
                 .session
@@ -284,7 +487,14 @@ impl AgentRuntime {
             };
             is_new_session = needs_new;
             if needs_new {
-                let mut sess = AgentSession::new(config.clone());
+                let session_id = Uuid::new_v4().to_string();
+                let output_store = self.open_output_store(&session_id);
+                let mut sess = AgentSession::new_with_output_store(
+                    session_id,
+                    config.clone(),
+                    output_store,
+                );
+                sess.summary = Some(fallback_summary.clone());
                 sess.checkpoint = create_checkpoint(&config.repo).ok();
                 let checkpoint_ms = Some(prompt_started.elapsed().as_millis() as u64);
                 sess.status = AgentStatus::Running;
@@ -298,10 +508,14 @@ impl AgentRuntime {
                     turns: Vec::new(),
                 });
                 prompt_idx = 0;
+                self.persist_session(&mut sess);
                 *guard = Some(sess);
             } else {
                 let sess = guard.as_mut().unwrap();
                 sess.config = config.clone();
+                if sess.summary.is_none() {
+                    sess.summary = Some(fallback_summary.clone());
+                }
                 sess.status = AgentStatus::Running;
                 sess.last_error = None;
                 let next_idx = sess.timings.len() + 1;
@@ -315,8 +529,11 @@ impl AgentRuntime {
                     turns: Vec::new(),
                 });
                 prompt_idx = sess.timings.len() - 1;
+                self.persist_session(sess);
             }
-            guard.as_ref().unwrap().snapshot()
+            let sess = guard.as_ref().unwrap();
+            let can_revert = self.compute_can_revert(sess);
+            sess.snapshot_with_revert(can_revert)
         };
 
         if is_new_session {
@@ -325,6 +542,64 @@ impl AgentRuntime {
                 model: snapshot.model.clone(),
                 checkpoint_sha: snapshot.checkpoint_sha.clone(),
             });
+            if let Some(summary) = snapshot.summary.clone() {
+                let _ = self.events_tx.send(AgentEvent::SessionSummaryUpdated {
+                    session_id: snapshot.session_id.clone(),
+                    summary,
+                });
+            }
+
+            // Spawn background summary generation if summary_model is configured.
+            if let Some(store) = self.auth_store.clone()
+                && let Ok(Some(summary_model)) = store.get_setting(SETTING_SUMMARY_MODEL)
+            {
+                let summary_model = summary_model.trim().to_string();
+                if !summary_model.is_empty() {
+                    let http_client = self.http_client.clone();
+                    let base_url = base_url.clone();
+                    let api_key = api_key.clone();
+                    let session_id = snapshot.session_id.clone();
+                    let prompt_for_summary = prompt.clone();
+                    let session_arc = self.session.clone();
+                    let events_tx = self.events_tx.clone();
+                    tokio::spawn(async move {
+                        let sys = "Summarize the user's coding task in 4-7 words as a concise session title. Return only the title, without quotes or trailing punctuation.";
+                        if let Ok(raw) = complete_short_text(
+                            provider_kind,
+                            &http_client,
+                            &base_url,
+                            &api_key,
+                            &summary_model,
+                            sys,
+                            &prompt_for_summary,
+                        )
+                        .await
+                        {
+                            let cleaned = raw
+                                .trim()
+                                .trim_matches('"')
+                                .trim_matches('\'')
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            if !cleaned.is_empty() {
+                                let final_summary: String = cleaned.chars().take(80).collect();
+                                if let Ok(mut guard) = session_arc.lock()
+                                    && let Some(sess) = guard.as_mut()
+                                    && sess.session_id == session_id
+                                {
+                                    sess.summary = Some(final_summary.clone());
+                                }
+                                let _ = store.update_session_summary(&session_id, &final_summary);
+                                let _ = events_tx.send(AgentEvent::SessionSummaryUpdated {
+                                    session_id,
+                                    summary: final_summary,
+                                });
+                            }
+                        }
+                    });
+                }
+            }
         }
         let _ = self.events_tx.send(AgentEvent::StatusChanged {
             status: AgentStatus::Running,
@@ -336,6 +611,7 @@ impl AgentRuntime {
         let events_tx = self.events_tx.clone();
         let delta_sink = self.delta_sink.clone();
         let http_client = self.http_client.clone();
+        let auth_store = self.auth_store.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
@@ -344,6 +620,7 @@ impl AgentRuntime {
                 events_tx.clone(),
                 delta_sink,
                 http_client,
+                auth_store.clone(),
                 provider_kind,
                 base_url,
                 api_key,
@@ -371,6 +648,10 @@ impl AgentRuntime {
             {
                 sess.status = final_status;
                 sess.last_error = err_msg.clone();
+                sess.updated_at = now_epoch_ms();
+                if let Some(store) = &auth_store {
+                    let _ = store.save_session(&sess.to_persisted_record());
+                }
             }
             let _ = events_tx.send(AgentEvent::StatusChanged {
                 status: final_status,
@@ -389,6 +670,7 @@ async fn run_agent_loop(
     events_tx: broadcast::Sender<AgentEvent>,
     delta_sink: Option<DeltaSink>,
     http_client: reqwest::Client,
+    auth_store: Option<Arc<AuthStore>>,
     provider_kind: ProviderKind,
     base_url: String,
     api_key: String,
@@ -559,6 +841,7 @@ async fn run_agent_loop(
             };
             let updated_prompt_timings = record_turn_timings(
                 &session_arc,
+                &auth_store,
                 prompt_idx,
                 turn_timings.clone(),
             );
@@ -670,6 +953,7 @@ async fn run_agent_loop(
         };
         let updated_prompt_timings = record_turn_timings(
             &session_arc,
+            &auth_store,
             prompt_idx,
             turn_timings.clone(),
         );
@@ -688,6 +972,7 @@ async fn run_agent_loop(
 
 fn record_turn_timings(
     session_arc: &Arc<Mutex<Option<AgentSession>>>,
+    auth_store: &Option<Arc<AuthStore>>,
     prompt_idx: usize,
     turn_timings: TurnTimings,
 ) -> Option<PromptTimings> {
@@ -696,7 +981,12 @@ fn record_turn_timings(
         && let Some(pt) = sess.timings.get_mut(prompt_idx)
     {
         pt.turns.push(turn_timings);
-        return Some(pt.clone());
+        let cloned = pt.clone();
+        sess.updated_at = now_epoch_ms();
+        if let Some(store) = auth_store {
+            let _ = store.save_session(&sess.to_persisted_record());
+        }
+        return Some(cloned);
     }
     None
 }

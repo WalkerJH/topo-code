@@ -6,7 +6,11 @@ import {
   deleteAgentProfile,
   fetchAgentModels,
   fetchAgentProfiles,
+  fetchAgentSessions,
+  fetchAgentSettings,
   fetchAgentState,
+  loadAgentSession,
+  updateAgentSettings,
   upsertAgentProfile,
   type AgentEvent,
   type AgentStatus,
@@ -14,6 +18,7 @@ import {
   type ModelInfo,
   type PromptTimings,
   type ProviderProfile,
+  type SessionListItem,
   type SessionSnapshot,
   type TokenUsage,
 } from "./client";
@@ -176,13 +181,22 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const [showSettings, setShowSettings] = useState(false);
   const [injectRepoOutline, setInjectRepoOutline] = useState(true);
+  const [summaryModel, setSummaryModel] = useState<string>("");
+
+  // Persisted sessions dropdown
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const sessionsPickerRef = useRef<HTMLDivElement | null>(null);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.is_active) ?? null,
     [profiles],
   );
 
-  const [checkpointSha, setCheckpointSha] = useState<string | null>(null);
+  const [sessionSummary, setSessionSummary] = useState<string | null>(null);
+  const [canRevert, setCanRevert] = useState(false);
   const [turn, setTurn] = useState<number>(0);
   const [usage, setUsage] = useState<TokenUsage>({
     prompt_tokens: 0,
@@ -199,7 +213,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 
-  const timelineRef = useRef<HTMLDivElement | null>(null);
+
   const hasLiveEventsRef = useRef(false);
   const clientSendPerfRef = useRef<number | null>(null);
 
@@ -229,7 +243,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           sessionHasModel = Boolean(sess.model);
           setStatus(sess.status);
           setModel(sess.model);
-          setCheckpointSha(sess.checkpoint_sha);
+          setSessionSummary(sess.summary ?? null);
+          setCanRevert(Boolean(sess.can_revert));
           setTurn(sess.turn);
           setUsage(sess.usage);
           setLastError(sess.last_error);
@@ -238,6 +253,15 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         }
       } catch {
         // Ignore if running in Tauri or server has no active agent session.
+      }
+
+      try {
+        const settings = await fetchAgentSettings();
+        if (!cancelled) {
+          setSummaryModel(settings.summary_model ?? "");
+        }
+      } catch {
+        // Ignore
       }
 
       try {
@@ -282,6 +306,28 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     };
   }, [modelPickerOpen]);
 
+  // Close sessions dropdown on outside click or Escape
+  useEffect(() => {
+    if (!sessionsOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        sessionsPickerRef.current &&
+        !sessionsPickerRef.current.contains(e.target as Node)
+      ) {
+        setSessionsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSessionsOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sessionsOpen]);
+
   // Subscribe directly to SSE agent events so rapid chunks are never dropped by React batching
   useEffect(() => {
     return subscribeAgentEvents((ev) => {
@@ -291,7 +337,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         case "session_started":
           setStatus("running");
           setLastError(null);
-          if (ev.checkpoint_sha) setCheckpointSha(ev.checkpoint_sha);
+          setCanRevert(Boolean(ev.checkpoint_sha));
+          break;
+        case "session_summary_updated":
+          setSessionSummary(ev.summary);
           break;
         case "turn_started":
           setTurn(ev.turn);
@@ -427,13 +476,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     });
   }, [subscribeAgentEvents]);
 
-  // Auto-scroll timeline on new items
-  useEffect(() => {
-    const el = timelineRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [timeline, lastError]);
-
   const filteredModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
     return models.filter((m) => {
@@ -481,7 +523,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         injectRepoOutline,
       });
       setStatus(snap.status);
-      if (snap.checkpoint_sha) setCheckpointSha(snap.checkpoint_sha);
+      if (snap.summary) setSessionSummary(snap.summary);
+      setCanRevert(Boolean(snap.can_revert));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setLastError(msg);
@@ -576,7 +619,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     try {
       await onReset();
       setStatus("idle");
-      setCheckpointSha(null);
+      setSessionSummary(null);
+      setCanRevert(false);
       setTurn(0);
       setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });
       setLastError(null);
@@ -590,9 +634,59 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
+  const handleToggleSessions = async () => {
+    if (isRunning) return;
+    const next = !sessionsOpen;
+    setSessionsOpen(next);
+    if (next) {
+      setSessionsLoading(true);
+      setSessionsError(null);
+      try {
+        const list = await fetchAgentSessions(repo);
+        setSessions(list);
+      } catch (err) {
+        setSessionsError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSessionsLoading(false);
+      }
+    }
+  };
+
+  const handleSelectSession = async (sessionId: string) => {
+    if (isRunning) return;
+    setSessionsOpen(false);
+    try {
+      const snap = await loadAgentSession(sessionId);
+      setStatus(snap.status);
+      if (snap.model) setModel(snap.model);
+      setSessionSummary(snap.summary ?? null);
+      setCanRevert(Boolean(snap.can_revert));
+      setTurn(snap.turn);
+      setUsage(snap.usage);
+      setLastError(snap.last_error);
+      setTimeline(snapshotToTimeline(snap.messages));
+      setExpandedTools({});
+      setPromptTimings(snap.timings ?? []);
+      setClientFirstDeltaMs(null);
+      clientSendPerfRef.current = null;
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSummaryModelChange = async (nextModel: string) => {
+    setSummaryModel(nextModel);
+    try {
+      await updateAgentSettings({ summary_model: nextModel || null });
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleRevert = async () => {
     try {
       await onRevert();
+      setCanRevert(false);
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
     }
@@ -618,6 +712,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             {isRunning && <span className={styles.pulseDot} />}
             {status}
           </span>
+          {sessionSummary && (
+            <span className={styles.sessionSummary} title={sessionSummary}>
+              {sessionSummary}
+            </span>
+          )}
         </div>
 
         <div className={styles.headerRight}>
@@ -760,6 +859,58 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           >
             Settings
           </button>
+
+          <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
+            <button
+              type="button"
+              className={`${styles.iconBtn} ${sessionsOpen ? styles.iconBtnActive : ""}`}
+              disabled={isRunning}
+              onClick={() => void handleToggleSessions()}
+              title={
+                isRunning
+                  ? "Finish or stop the running session before switching"
+                  : "Browse prior sessions for this repository"
+              }
+            >
+              Sessions ▾
+            </button>
+
+            {sessionsOpen && (
+              <div className={styles.sessionsPopover}>
+                <div className={styles.sessionsPopoverHeader}>
+                  <span>Prior Sessions</span>
+                </div>
+                {sessionsLoading ? (
+                  <div className={styles.sessionsEmpty}>Loading sessions…</div>
+                ) : sessionsError ? (
+                  <div className={styles.modelErrorBanner}>{sessionsError}</div>
+                ) : sessions.length === 0 ? (
+                  <div className={styles.sessionsEmpty}>
+                    No prior sessions for this repository yet.
+                  </div>
+                ) : (
+                  <div className={styles.sessionsList}>
+                    {sessions.map((s) => (
+                      <button
+                        key={s.session_id}
+                        type="button"
+                        className={styles.sessionOption}
+                        onClick={() => void handleSelectSession(s.session_id)}
+                      >
+                        <div className={styles.sessionOptionTitle}>{s.summary}</div>
+                        <div className={styles.sessionOptionMeta}>
+                          <span>{s.model}</span>
+                          <span>
+                            {s.turn} {s.turn === 1 ? "turn" : "turns"} · {formatRelativeTime(s.updated_at)}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -881,6 +1032,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             </form>
           )}
 
+          <div className={styles.settingRow}>
+            <span className={styles.settingLabel}>Summary model</span>
+            <select
+              className={styles.settingSelect}
+              value={summaryModel}
+              onChange={(e) => void handleSummaryModelChange(e.target.value)}
+            >
+              <option value="">None</option>
+              {summaryModel &&
+                !models.some((m) => m.id === summaryModel) && (
+                  <option value={summaryModel}>{summaryModel}</option>
+                )}
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <label className={styles.checkboxRow}>
             <input
               type="checkbox"
@@ -941,14 +1112,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             );
           })()}
         </div>
-        {checkpointSha && (
-          <span className={styles.ckptBadge} title="Git checkpoint SHA">
-            ckpt {checkpointSha}
-          </span>
-        )}
       </div>
 
-      <div className={styles.timeline} ref={timelineRef}>
+      <div className={styles.timeline}>
         {timeline.length === 0 && !lastError && (
           <div className={styles.emptyState}>
             Ask Topo Code to implement a change in <strong>{repo}</strong>.
@@ -1091,14 +1257,14 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 Stop
               </button>
             )}
-            {!isRunning && checkpointSha && (
+            {!isRunning && canRevert && (
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnWarn}`}
                 onClick={() => void handleRevert()}
-                title={`Revert working tree to checkpoint ${checkpointSha}`}
+                title="Revert working tree to session start checkpoint"
               >
-                Revert ({checkpointSha})
+                Revert session changes
               </button>
             )}
           </div>
@@ -1162,4 +1328,16 @@ function prettyJson(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+function formatRelativeTime(epochMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - epochMs) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return new Date(epochMs).toLocaleDateString();
 }
