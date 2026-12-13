@@ -10,6 +10,6 @@ pub mod types;
 pub use session::{AgentRuntime, AgentSession};
 pub use store::{AuthStore, ProviderProfileView, UpsertProfileInput};
 pub use types::{
-    AgentConfig, AgentEvent, AgentStatus, ChatMessage, ModelInfo, ModelPricing, SessionSnapshot,
-    TokenUsage, ToolCall, ToolCallFunction,
+    AgentConfig, AgentEvent, AgentStatus, ChatMessage, ModelInfo, ModelPricing, PromptTimings,
+    SessionSnapshot, TokenUsage, ToolCall, ToolCallFunction, TurnTimings,
 };

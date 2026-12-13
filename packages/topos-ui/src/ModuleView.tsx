@@ -25,6 +25,8 @@ interface ModuleViewProps {
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
+  /** Incremented only on explicit loads (not background refreshes) to trigger a scroll reset. */
+  scrollResetSignal?: number;
 }
 
 const ANCHOR_PREFIX = "module-";
@@ -35,6 +37,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
+  scrollResetSignal = 0,
 }) => {
   const [density, setDensity] = useState<ViewDensity>("code");
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
@@ -43,15 +46,17 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
 
   const modDoc = useMemo(() => buildModuleNarrative(delta), [delta]);
 
+  // Reset scroll position only on explicit loads (not background refreshes)
   useLayoutEffect(() => {
     if (containerRef.current) {
       containerRef.current.scrollTop = 0;
     }
-  }, [delta]);
+  }, [scrollResetSignal]);
 
+  // Reset local UI state when the delta identity changes
   useEffect(() => {
     setExpandedNodes({});
-  }, [delta]);
+  }, [scrollResetSignal]);
 
   useEffect(() => {
     if (!scrollTarget) return;

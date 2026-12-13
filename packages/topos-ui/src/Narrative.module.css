@@ -3,6 +3,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
+  overflow-anchor: none;
 }
 
 .toolbar {
@@ -436,8 +437,6 @@
   flex-direction: column;
   gap: 6px;
   scroll-margin-top: 96px;
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto var(--file-intrinsic-h, 260px);
 }
 
 .fileStepBlockHeader {
@@ -778,5 +777,6 @@
 
 .unmappedCard {
   scroll-margin-top: 96px;
+  content-visibility: auto;
   contain-intrinsic-block-size: auto var(--step-intrinsic-h, 240px);
 }

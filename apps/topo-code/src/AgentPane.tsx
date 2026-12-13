@@ -5,11 +5,13 @@ import {
   deleteAgentProfile,
   fetchAgentModels,
   fetchAgentProfiles,
+  fetchAgentState,
   upsertAgentProfile,
   type AgentEvent,
   type AgentStatus,
   type ChatMessage,
   type ModelInfo,
+  type PromptTimings,
   type ProviderProfile,
   type SessionSnapshot,
   type TokenUsage,
@@ -124,8 +126,7 @@ export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
 
 interface AgentPaneProps {
   repo: string;
-  initialSession: SessionSnapshot | null;
-  latestEvent: { seq: number; event: AgentEvent } | null;
+  subscribeAgentEvents: (listener: (ev: AgentEvent) => void) => () => void;
   onSendPrompt: (opts: {
     prompt: string;
     model: string;
@@ -141,19 +142,14 @@ interface AgentPaneProps {
 
 export const AgentPane: React.FC<AgentPaneProps> = ({
   repo,
-  initialSession,
-  latestEvent,
+  subscribeAgentEvents,
   onSendPrompt,
   onStop,
   onRevert,
   onReset,
 }) => {
-  const [status, setStatus] = useState<AgentStatus>(
-    initialSession?.status ?? "idle",
-  );
-  const [model, setModel] = useState<string>(
-    initialSession?.model ?? FALLBACK_MODELS[0].id,
-  );
+  const [status, setStatus] = useState<AgentStatus>("idle");
+  const [model, setModel] = useState<string>(FALLBACK_MODELS[0].id);
 
   // Dynamic model catalog & searchable picker
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
@@ -184,46 +180,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     [profiles],
   );
 
-  const [checkpointSha, setCheckpointSha] = useState<string | null>(
-    initialSession?.checkpoint_sha ?? null,
-  );
-  const [turn, setTurn] = useState<number>(initialSession?.turn ?? 0);
-  const [usage, setUsage] = useState<TokenUsage>(
-    initialSession?.usage ?? {
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0,
-      cost_usd: 0,
-    },
-  );
-  const [lastError, setLastError] = useState<string | null>(
-    initialSession?.last_error ?? null,
-  );
-  const [timeline, setTimeline] = useState<TimelineItem[]>(() =>
-    initialSession ? snapshotToTimeline(initialSession.messages) : [],
-  );
+  const [checkpointSha, setCheckpointSha] = useState<string | null>(null);
+  const [turn, setTurn] = useState<number>(0);
+  const [usage, setUsage] = useState<TokenUsage>({
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    cost_usd: 0,
+  });
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
+  const [promptTimings, setPromptTimings] = useState<PromptTimings[]>([]);
+  const [clientFirstDeltaMs, setClientFirstDeltaMs] = useState<number | null>(null);
 
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 
   const timelineRef = useRef<HTMLDivElement | null>(null);
-  const lastSeqRef = useRef<number>(0);
-
-  // Sync when initialSession arrives asynchronously on mount
-  const hydratedRef = useRef(false);
-  useEffect(() => {
-    if (initialSession && !hydratedRef.current) {
-      hydratedRef.current = true;
-      setStatus(initialSession.status);
-      setModel(initialSession.model);
-      setCheckpointSha(initialSession.checkpoint_sha);
-      setTurn(initialSession.turn);
-      setUsage(initialSession.usage);
-      setLastError(initialSession.last_error);
-      setTimeline(snapshotToTimeline(initialSession.messages));
-    }
-  }, [initialSession]);
+  const hasLiveEventsRef = useRef(false);
+  const clientSendPerfRef = useRef<number | null>(null);
 
   const loadModels = async (profileId?: string, refresh = false) => {
     setModelsLoading(true);
@@ -240,17 +216,35 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  // Load saved provider profiles and model catalog on mount
+  // Load saved session state, provider profiles, and model catalog on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      let sessionHasModel = false;
+      try {
+        const sess = await fetchAgentState();
+        if (!cancelled && sess && !hasLiveEventsRef.current) {
+          sessionHasModel = Boolean(sess.model);
+          setStatus(sess.status);
+          setModel(sess.model);
+          setCheckpointSha(sess.checkpoint_sha);
+          setTurn(sess.turn);
+          setUsage(sess.usage);
+          setLastError(sess.last_error);
+          setTimeline(snapshotToTimeline(sess.messages));
+          if (sess.timings) setPromptTimings(sess.timings);
+        }
+      } catch {
+        // Ignore if running in Tauri or server has no active agent session.
+      }
+
       try {
         const res = await fetchAgentProfiles();
         if (cancelled) return;
         setProfiles(res.profiles);
         setEnvFallbackAvailable(res.env_fallback_available);
         const active = res.profiles.find((p) => p.is_active);
-        if (active?.default_model && !initialSession?.model) {
+        if (active?.default_model && !sessionHasModel) {
           setModel(active.default_model);
         }
         await loadModels(active?.id, false);
@@ -261,7 +255,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Close model picker on outside click or Escape
@@ -287,95 +280,110 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     };
   }, [modelPickerOpen]);
 
-  // Apply incoming SSE agent events
+  // Subscribe directly to SSE agent events so rapid chunks are never dropped by React batching
   useEffect(() => {
-    if (!latestEvent || latestEvent.seq === lastSeqRef.current) return;
-    lastSeqRef.current = latestEvent.seq;
-    const ev = latestEvent.event;
+    return subscribeAgentEvents((ev) => {
+      hasLiveEventsRef.current = true;
 
-    switch (ev.type) {
-      case "session_started":
-        setStatus("running");
-        setLastError(null);
-        if (ev.checkpoint_sha) setCheckpointSha(ev.checkpoint_sha);
-        break;
-      case "turn_started":
-        setTurn(ev.turn);
-        break;
-      case "assistant_delta":
-        setTimeline((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && last.kind === "assistant") {
-            const copy = prev.slice();
-            copy[copy.length - 1] = { ...last, text: last.text + ev.text };
-            return copy;
+      switch (ev.type) {
+        case "session_started":
+          setStatus("running");
+          setLastError(null);
+          if (ev.checkpoint_sha) setCheckpointSha(ev.checkpoint_sha);
+          break;
+        case "turn_started":
+          setTurn(ev.turn);
+          break;
+        case "assistant_delta":
+          if (clientSendPerfRef.current !== null) {
+            setClientFirstDeltaMs(Math.round(performance.now() - clientSendPerfRef.current));
+            clientSendPerfRef.current = null;
           }
-          return [
-            ...prev,
-            {
-              kind: "assistant",
-              id: `asst-${Date.now()}-${prev.length}`,
-              text: ev.text,
-            },
-          ];
-        });
-        break;
-      case "tool_call_started":
-        setTimeline((prev) => [
-          ...prev,
-          {
-            kind: "tool",
-            id: ev.id,
-            name: ev.name,
-            arguments: ev.arguments,
-            running: true,
-          },
-        ]);
-        break;
-      case "tool_call_completed":
-        setTimeline((prev) =>
-          prev.map((item) =>
-            item.kind === "tool" && item.id === ev.id
-              ? {
-                  ...item,
-                  output: ev.output,
-                  isError: ev.is_error,
-                  durationMs: ev.duration_ms,
-                  boundaryWarning: ev.boundary_warning,
-                  running: false,
-                }
-              : item,
-          ),
-        );
-        break;
-      case "usage_updated":
-        setUsage(ev.session_usage);
-        break;
-      case "status_changed":
-        setStatus(ev.status);
-        if (ev.status === "error" && ev.message) {
-          setLastError(ev.message);
-        } else if (ev.status === "cancelled") {
+          setTimeline((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.kind === "assistant") {
+              const copy = prev.slice();
+              copy[copy.length - 1] = { ...last, text: last.text + ev.text };
+              return copy;
+            }
+            return [
+              ...prev,
+              {
+                kind: "assistant",
+                id: `asst-${Date.now()}-${prev.length}`,
+                text: ev.text,
+              },
+            ];
+          });
+          break;
+        case "tool_call_started":
           setTimeline((prev) => [
             ...prev,
-            { kind: "system", id: `sys-${Date.now()}`, text: "Run cancelled." },
+            {
+              kind: "tool",
+              id: ev.id,
+              name: ev.name,
+              arguments: ev.arguments,
+              running: true,
+            },
           ]);
-        }
-        break;
-      case "reverted":
-        setTimeline((prev) => [
-          ...prev,
-          {
-            kind: "system",
-            id: `rev-${Date.now()}`,
-            text: `Reverted to checkpoint ${ev.sha}`,
-          },
-        ]);
-        break;
-      default:
-        break;
-    }
-  }, [latestEvent]);
+          break;
+        case "tool_call_completed":
+          setTimeline((prev) =>
+            prev.map((item) =>
+              item.kind === "tool" && item.id === ev.id
+                ? {
+                    ...item,
+                    output: ev.output,
+                    isError: ev.is_error,
+                    durationMs: ev.duration_ms,
+                    boundaryWarning: ev.boundary_warning,
+                    running: false,
+                  }
+                : item,
+            ),
+          );
+          break;
+        case "usage_updated":
+          setUsage(ev.session_usage);
+          break;
+        case "timings_updated":
+          setPromptTimings((prev) => {
+            const idx = prev.findIndex((p) => p.prompt_index === ev.timings.prompt_index);
+            if (idx >= 0) {
+              const copy = prev.slice();
+              copy[idx] = ev.timings;
+              return copy;
+            }
+            return [...prev, ev.timings];
+          });
+          break;
+        case "status_changed":
+          setStatus(ev.status);
+          if (ev.status === "error" && ev.message) {
+            setLastError(ev.message);
+          } else if (ev.status === "cancelled") {
+            setTimeline((prev) => [
+              ...prev,
+              { kind: "system", id: `sys-${Date.now()}`, text: "Run cancelled." },
+            ]);
+          }
+          break;
+        case "reverted":
+          setTimeline((prev) => [
+            ...prev,
+            {
+              kind: "system",
+              id: `rev-${Date.now()}`,
+              text: `Reverted to checkpoint ${ev.sha}`,
+            },
+          ]);
+          break;
+        default:
+          break;
+      }
+    });
+  }, [subscribeAgentEvents]);
 
   // Auto-scroll timeline on new items
   useEffect(() => {
@@ -416,6 +424,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     setSubmitting(true);
     setLastError(null);
     setPrompt("");
+    clientSendPerfRef.current = performance.now();
+    setClientFirstDeltaMs(null);
     setTimeline((prev) => [
       ...prev,
       { kind: "user", id: `usr-${Date.now()}`, text: trimmed },
@@ -521,13 +531,21 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   };
 
   const handleReset = async () => {
-    await onReset();
-    setStatus("idle");
-    setCheckpointSha(null);
-    setTurn(0);
-    setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });
-    setLastError(null);
-    setTimeline([]);
+    try {
+      await onReset();
+      setStatus("idle");
+      setCheckpointSha(null);
+      setTurn(0);
+      setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });
+      setLastError(null);
+      setTimeline([]);
+      setExpandedTools({});
+      setPromptTimings([]);
+      setClientFirstDeltaMs(null);
+      clientSendPerfRef.current = null;
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleRevert = async () => {
@@ -590,7 +608,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                         setModelQuery("");
                       }
                     }}
-                    placeholder="Search models (e.g. claude, gpt, gemini)…"
+                    placeholder="Search models"
                   />
                   <button
                     type="button"
@@ -840,6 +858,46 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             {usage.completion_tokens.toLocaleString()} out)
           </span>
           <span className={styles.costValue}>${usage.cost_usd.toFixed(4)}</span>
+          {(() => {
+            const latest = promptTimings[promptTimings.length - 1];
+            if (!latest) return null;
+            const lastTurn = latest.turns[latest.turns.length - 1];
+            const sendToSrv =
+              latest.client_send_at_ms !== null
+                ? latest.server_received_at_ms - latest.client_send_at_ms
+                : null;
+            const parts: string[] = [];
+            if (sendToSrv !== null) parts.push(`send→srv ${sendToSrv}ms`);
+            if (latest.auth_resolved_ms !== null) parts.push(`auth ${latest.auth_resolved_ms}ms`);
+            if (latest.checkpoint_ms !== null) parts.push(`ckpt ${latest.checkpoint_ms}ms`);
+            if (latest.outline_ms !== null) parts.push(`outline ${latest.outline_ms}ms`);
+            if (lastTurn) {
+              if (lastTurn.llm_headers_ms !== null) parts.push(`hdr ${lastTurn.llm_headers_ms}ms`);
+              if (lastTurn.first_delta_ms !== null) parts.push(`1st ${lastTurn.first_delta_ms}ms`);
+              if (lastTurn.llm_stream_completed_ms !== null) {
+                parts.push(`llm ${lastTurn.llm_stream_completed_ms}ms`);
+              }
+              if (lastTurn.tools_ms !== null) parts.push(`tools ${lastTurn.tools_ms}ms`);
+              if (lastTurn.post_edit_hook_ms !== null) {
+                parts.push(`hook ${lastTurn.post_edit_hook_ms}ms`);
+              }
+              parts.push(`turn ${lastTurn.completed_ms}ms`);
+            }
+            if (clientFirstDeltaMs !== null) parts.push(`ui 1st ${clientFirstDeltaMs}ms`);
+            const summary = lastTurn?.first_delta_ms !== null && lastTurn?.first_delta_ms !== undefined
+              ? `1st ${lastTurn.first_delta_ms}ms · ${lastTurn.completed_ms}ms`
+              : clientFirstDeltaMs !== null
+                ? `ui 1st ${clientFirstDeltaMs}ms`
+                : latest.outline_ms !== null
+                  ? `pre ${latest.outline_ms}ms`
+                  : null;
+            if (!summary) return null;
+            return (
+              <span className={styles.ckptBadge} title={parts.join(" | ")}>
+                {summary}
+              </span>
+            );
+          })()}
         </div>
         {checkpointSha && (
           <span className={styles.ckptBadge} title="Git checkpoint SHA">
@@ -970,7 +1028,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               </button>
             )}
           </div>
-          {!isRunning && timeline.length > 0 && (
+          {!isRunning && (timeline.length > 0 || lastError !== null) && (
             <button
               type="button"
               className={styles.btn}

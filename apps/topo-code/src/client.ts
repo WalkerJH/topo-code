@@ -126,6 +126,30 @@ export interface ChatMessage {
   name?: string;
 }
 
+export interface TurnTimings {
+  turn: number;
+  started_at_ms: number;
+  started_elapsed_ms: number;
+  llm_request_sent_ms: number | null;
+  llm_headers_ms: number | null;
+  first_delta_ms: number | null;
+  llm_stream_completed_ms: number | null;
+  tools_ms: number | null;
+  post_edit_hook_ms: number | null;
+  completed_ms: number;
+  completed_at_ms: number;
+}
+
+export interface PromptTimings {
+  prompt_index: number;
+  client_send_at_ms: number | null;
+  server_received_at_ms: number;
+  auth_resolved_ms: number | null;
+  checkpoint_ms: number | null;
+  outline_ms: number | null;
+  turns: TurnTimings[];
+}
+
 export interface SessionSnapshot {
   session_id: string;
   status: AgentStatus;
@@ -135,6 +159,7 @@ export interface SessionSnapshot {
   usage: TokenUsage;
   turn: number;
   last_error: string | null;
+  timings?: PromptTimings[];
 }
 
 export type AgentEvent =
@@ -159,6 +184,7 @@ export type AgentEvent =
       output: string;
       is_error: boolean;
       duration_ms: number;
+      post_edit_hook_ms?: number | null;
       boundary_warning: string | null;
     }
   | { type: "delta_updated"; repo: string; boundary_warnings: string[] }
@@ -167,7 +193,13 @@ export type AgentEvent =
       turn_usage: TokenUsage;
       session_usage: TokenUsage;
     }
-  | { type: "turn_completed"; turn: number; finish_reason: string | null }
+  | {
+      type: "turn_completed";
+      turn: number;
+      finish_reason: string | null;
+      timings?: TurnTimings | null;
+    }
+  | { type: "timings_updated"; timings: PromptTimings }
   | { type: "status_changed"; status: AgentStatus; message: string | null }
   | { type: "reverted"; sha: string };
 
@@ -181,6 +213,7 @@ export interface AgentPromptRequest {
   inject_repo_outline?: boolean;
   max_outline_lines?: number;
   max_turns?: number;
+  client_send_at_ms?: number;
 }
 
 export interface ModelPricing {
@@ -245,10 +278,14 @@ export async function fetchAgentState(): Promise<SessionSnapshot | null> {
 export async function sendAgentPrompt(
   req: AgentPromptRequest,
 ): Promise<SessionSnapshot> {
+  const payload: AgentPromptRequest = {
+    ...req,
+    client_send_at_ms: req.client_send_at_ms ?? Date.now(),
+  };
   const res = await fetch("/api/agent/prompt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { session: SessionSnapshot };
@@ -270,6 +307,7 @@ export async function revertAgent(): Promise<string> {
 }
 
 export async function resetAgent(): Promise<void> {
+  if (isTauri()) return;
   const res = await fetch("/api/agent/reset", { method: "POST" });
   if (!res.ok) throw new Error(await extractErr(res));
 }

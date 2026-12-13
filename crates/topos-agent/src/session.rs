@@ -3,11 +3,14 @@ use crate::hooks::{format_boundary_warning_block, run_post_edit_hook};
 use crate::provider::{ProviderKind, stream_chat_completion};
 use crate::store::AuthStore;
 use crate::tools::{execute_tool, tool_definitions};
-use crate::types::{AgentConfig, AgentEvent, AgentStatus, ChatMessage, SessionSnapshot, TokenUsage};
+use crate::types::{
+    AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionSnapshot, TokenUsage,
+    TurnTimings,
+};
 use anyhow::Result;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
 use topos_protocol::SystemDelta;
 use uuid::Uuid;
@@ -23,6 +26,13 @@ You have standard file/search/shell tools (`read`, `edit`, `write`, `grep`, `glo
 After you edit files, Topos automatically checks structural impact and will inject a `<boundary_warning>` ONLY if a public boundary node changes with unchanged callers. Do not run `git diff` just to check what you changed.
 Keep edits minimal, follow existing conventions, and verify your changes with targeted tests or checks before finishing.";
 
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub struct AgentSession {
     pub session_id: String,
     pub config: AgentConfig,
@@ -32,6 +42,7 @@ pub struct AgentSession {
     pub usage: TokenUsage,
     pub turn: usize,
     pub last_error: Option<String>,
+    pub timings: Vec<PromptTimings>,
 }
 
 impl AgentSession {
@@ -45,6 +56,7 @@ impl AgentSession {
             usage: TokenUsage::default(),
             turn: 0,
             last_error: None,
+            timings: Vec::new(),
         }
     }
 
@@ -61,6 +73,7 @@ impl AgentSession {
             usage: self.usage.clone(),
             turn: self.turn,
             last_error: self.last_error.clone(),
+            timings: self.timings.clone(),
         }
     }
 }
@@ -167,6 +180,9 @@ impl AgentRuntime {
     }
 
     pub fn start_prompt(&self, config: AgentConfig, prompt: String) -> Result<SessionSnapshot> {
+        let prompt_started = Instant::now();
+        let server_received_at_ms = now_epoch_ms();
+
         let (provider_kind, api_key, base_url, resolved_profile_id) =
             if let Some(store) = &self.auth_store {
                 let resolved = store.resolve_auth(
@@ -192,6 +208,7 @@ impl AgentRuntime {
         if let (Some(store), Some(pid)) = (&self.auth_store, resolved_profile_id.as_deref()) {
             let _ = store.update_profile_model(pid, &config.model);
         }
+        let auth_resolved_ms = Some(prompt_started.elapsed().as_millis() as u64);
 
         {
             let guard = self
@@ -211,6 +228,7 @@ impl AgentRuntime {
         }
 
         let is_new_session;
+        let prompt_idx;
         let snapshot = {
             let mut guard = self
                 .session
@@ -224,12 +242,35 @@ impl AgentRuntime {
             if needs_new {
                 let mut sess = AgentSession::new(config.clone());
                 sess.checkpoint = create_checkpoint(&config.repo).ok();
+                let checkpoint_ms = Some(prompt_started.elapsed().as_millis() as u64);
                 sess.status = AgentStatus::Running;
+                sess.timings.push(PromptTimings {
+                    prompt_index: 1,
+                    client_send_at_ms: config.client_send_at_ms,
+                    server_received_at_ms,
+                    auth_resolved_ms,
+                    checkpoint_ms,
+                    outline_ms: None,
+                    turns: Vec::new(),
+                });
+                prompt_idx = 0;
                 *guard = Some(sess);
-            } else if let Some(sess) = guard.as_mut() {
+            } else {
+                let sess = guard.as_mut().unwrap();
                 sess.config = config.clone();
                 sess.status = AgentStatus::Running;
                 sess.last_error = None;
+                let next_idx = sess.timings.len() + 1;
+                sess.timings.push(PromptTimings {
+                    prompt_index: next_idx,
+                    client_send_at_ms: config.client_send_at_ms,
+                    server_received_at_ms,
+                    auth_resolved_ms,
+                    checkpoint_ms: None,
+                    outline_ms: None,
+                    turns: Vec::new(),
+                });
+                prompt_idx = sess.timings.len() - 1;
             }
             guard.as_ref().unwrap().snapshot()
         };
@@ -263,6 +304,8 @@ impl AgentRuntime {
                 base_url,
                 api_key,
                 prompt,
+                prompt_started,
+                prompt_idx,
                 &mut cancel_rx,
             )
             .await;
@@ -306,6 +349,8 @@ async fn run_agent_loop(
     base_url: String,
     api_key: String,
     prompt: String,
+    prompt_started: Instant,
+    prompt_idx: usize,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<AgentStatus> {
     let (repo, model, inject_outline, max_outline_lines, max_turns, needs_init) = {
@@ -327,6 +372,7 @@ async fn run_agent_loop(
 
     if needs_init {
         let mut system_msg = SYSTEM_PROMPT.to_string();
+        let mut outline_ms = None;
         if inject_outline {
             let repo_c = repo.clone();
             let cache_c = index_cache.clone();
@@ -338,6 +384,8 @@ async fn run_agent_loop(
                 Ok(index.repo_outline_with_options(None, Some(max_outline_lines), None))
             })
             .await;
+
+            outline_ms = Some(prompt_started.elapsed().as_millis() as u64);
 
             if let Ok(Ok(outline)) = outline_res
                 && !outline.trim().is_empty()
@@ -352,6 +400,9 @@ async fn run_agent_loop(
             && let Some(sess) = guard.as_mut()
         {
             sess.messages.push(ChatMessage::system(system_msg));
+            if let Some(pt) = sess.timings.get_mut(prompt_idx) {
+                pt.outline_ms = outline_ms;
+            }
         }
     }
 
@@ -359,6 +410,11 @@ async fn run_agent_loop(
         && let Some(sess) = guard.as_mut()
     {
         sess.messages.push(ChatMessage::user(prompt));
+        if let Some(pt) = sess.timings.get(prompt_idx) {
+            let _ = events_tx.send(AgentEvent::TimingsUpdated {
+                timings: pt.clone(),
+            });
+        }
     }
 
     let tools = tool_definitions();
@@ -367,6 +423,10 @@ async fn run_agent_loop(
         if *cancel_rx.borrow() {
             return Ok(AgentStatus::Cancelled);
         }
+
+        let turn_started = Instant::now();
+        let turn_started_at_ms = now_epoch_ms();
+        let turn_started_elapsed_ms = prompt_started.elapsed().as_millis() as u64;
 
         let (turn, messages) = {
             let mut guard = session_arc
@@ -381,6 +441,7 @@ async fn run_agent_loop(
 
         let _ = events_tx.send(AgentEvent::TurnStarted { turn });
 
+        let llm_request_sent_ms = Some(turn_started.elapsed().as_millis() as u64);
         let completion = stream_chat_completion(
             provider_kind,
             &http_client,
@@ -397,6 +458,12 @@ async fn run_agent_loop(
             },
         )
         .await?;
+
+        let llm_headers_ms = llm_request_sent_ms.map(|s| s + completion.headers_ms);
+        let first_delta_ms = completion
+            .first_delta_ms
+            .map(|d| llm_request_sent_ms.unwrap_or(0) + d);
+        let llm_stream_completed_ms = Some(turn_started.elapsed().as_millis() as u64);
 
         let session_usage = {
             let mut guard = session_arc
@@ -419,12 +486,37 @@ async fn run_agent_loop(
         });
 
         if completion.tool_calls.is_empty() {
+            let turn_timings = TurnTimings {
+                turn,
+                started_at_ms: turn_started_at_ms,
+                started_elapsed_ms: turn_started_elapsed_ms,
+                llm_request_sent_ms,
+                llm_headers_ms,
+                first_delta_ms,
+                llm_stream_completed_ms,
+                tools_ms: None,
+                post_edit_hook_ms: None,
+                completed_ms: turn_started.elapsed().as_millis() as u64,
+                completed_at_ms: now_epoch_ms(),
+            };
+            let updated_prompt_timings = record_turn_timings(
+                &session_arc,
+                prompt_idx,
+                turn_timings.clone(),
+            );
             let _ = events_tx.send(AgentEvent::TurnCompleted {
                 turn,
                 finish_reason: completion.finish_reason,
+                timings: Some(turn_timings),
             });
+            if let Some(pt) = updated_prompt_timings {
+                let _ = events_tx.send(AgentEvent::TimingsUpdated { timings: pt });
+            }
             return Ok(AgentStatus::Completed);
         }
+
+        let mut tools_ms_total: u64 = 0;
+        let mut hook_ms_total: Option<u64> = None;
 
         for tc in &completion.tool_calls {
             if *cancel_rx.borrow() {
@@ -437,7 +529,7 @@ async fn run_agent_loop(
                 arguments: tc.function.arguments.clone(),
             });
 
-            let started = Instant::now();
+            let tool_started = Instant::now();
             let mut result = execute_tool(
                 &repo,
                 &index_cache,
@@ -445,14 +537,22 @@ async fn run_agent_loop(
                 &tc.function.arguments,
             )
             .await;
+            let tool_ms = tool_started.elapsed().as_millis() as u64;
+            tools_ms_total += tool_ms;
 
             let mut boundary_warning = None;
+            let mut post_edit_hook_ms = None;
             if result.may_have_mutated && !result.is_error {
+                let hook_started = Instant::now();
                 let repo_c = repo.clone();
                 let cache_c = index_cache.clone();
-                if let Ok(Ok(hook)) =
-                    tokio::task::spawn_blocking(move || run_post_edit_hook(&repo_c, &cache_c)).await
-                {
+                let hook_res =
+                    tokio::task::spawn_blocking(move || run_post_edit_hook(&repo_c, &cache_c)).await;
+                let h_ms = hook_started.elapsed().as_millis() as u64;
+                post_edit_hook_ms = Some(h_ms);
+                hook_ms_total = Some(hook_ms_total.unwrap_or(0) + h_ms);
+
+                if let Ok(Ok(hook)) = hook_res {
                     if let Some(block) = format_boundary_warning_block(&hook.boundary_warnings) {
                         result.output.push_str(&block);
                         boundary_warning = Some(block);
@@ -467,13 +567,13 @@ async fn run_agent_loop(
                 }
             }
 
-            let duration_ms = started.elapsed().as_millis() as u64;
             let _ = events_tx.send(AgentEvent::ToolCallCompleted {
                 id: tc.id.clone(),
                 name: tc.function.name.clone(),
                 output: result.output.clone(),
                 is_error: result.is_error,
-                duration_ms,
+                duration_ms: tool_ms,
+                post_edit_hook_ms,
                 boundary_warning,
             });
 
@@ -488,11 +588,48 @@ async fn run_agent_loop(
             }
         }
 
+        let turn_timings = TurnTimings {
+            turn,
+            started_at_ms: turn_started_at_ms,
+            started_elapsed_ms: turn_started_elapsed_ms,
+            llm_request_sent_ms,
+            llm_headers_ms,
+            first_delta_ms,
+            llm_stream_completed_ms,
+            tools_ms: Some(tools_ms_total),
+            post_edit_hook_ms: hook_ms_total,
+            completed_ms: turn_started.elapsed().as_millis() as u64,
+            completed_at_ms: now_epoch_ms(),
+        };
+        let updated_prompt_timings = record_turn_timings(
+            &session_arc,
+            prompt_idx,
+            turn_timings.clone(),
+        );
         let _ = events_tx.send(AgentEvent::TurnCompleted {
             turn,
             finish_reason: completion.finish_reason,
+            timings: Some(turn_timings),
         });
+        if let Some(pt) = updated_prompt_timings {
+            let _ = events_tx.send(AgentEvent::TimingsUpdated { timings: pt });
+        }
     }
 
     anyhow::bail!("reached max_turns ({max_turns}) without completion")
+}
+
+fn record_turn_timings(
+    session_arc: &Arc<Mutex<Option<AgentSession>>>,
+    prompt_idx: usize,
+    turn_timings: TurnTimings,
+) -> Option<PromptTimings> {
+    if let Ok(mut guard) = session_arc.lock()
+        && let Some(sess) = guard.as_mut()
+        && let Some(pt) = sess.timings.get_mut(prompt_idx)
+    {
+        pt.turns.push(turn_timings);
+        return Some(pt.clone());
+    }
+    None
 }

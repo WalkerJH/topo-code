@@ -95,6 +95,7 @@ fn post_edit_hook_emits_boundary_warning_only_when_unchanged_callers_exist() {
     let block = format_boundary_warning_block(&hook.boundary_warnings).unwrap();
     assert!(block.contains("symbol_neighborhood"));
     assert!(block.contains("greet"));
+    assert!(!block.contains("to verify"));
 
     // 2. Revert `api.ts` to body-only change (signature unchanged) -> no boundary warning!
     std::fs::write(

@@ -20,7 +20,6 @@ import {
 } from "@topos/ui";
 import { AgentPane } from "./AgentPane";
 import {
-  fetchAgentState,
   fetchBranches,
   fetchDelta,
   fetchFileLines,
@@ -32,7 +31,6 @@ import {
   stopAgent,
   subscribeDeltaEvents,
   type AgentEvent,
-  type SessionSnapshot,
 } from "./client";
 
 export const App: React.FC = () => {
@@ -54,17 +52,22 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
   const [showAgent, setShowAgent] = useState(true);
   const [agentWidth, setAgentWidth] = useState(390);
   const [resizing, setResizing] = useState(false);
-  const [initialAgentSession, setInitialAgentSession] =
-    useState<SessionSnapshot | null>(null);
-  const [latestAgentEvent, setLatestAgentEvent] = useState<{
-    seq: number;
-    event: AgentEvent;
-  } | null>(null);
-  const agentSeqRef = useRef(0);
+  const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(new Set());
+
+  const subscribeAgentEvents = useCallback(
+    (listener: (ev: AgentEvent) => void) => {
+      agentEventListenersRef.current.add(listener);
+      return () => {
+        agentEventListenersRef.current.delete(listener);
+      };
+    },
+    [],
+  );
 
   const [neighborhood, setNeighborhood] = useState<NeighborhoodResponse | null>(
     null,
@@ -76,11 +79,9 @@ export const App: React.FC = () => {
     return scrollSeqRef.current;
   };
 
-  useEffect(() => {
-    if (deferredMode === "module") {
-      setHasVisitedModule(true);
-    }
-  }, [deferredMode]);
+  if (deferredMode === "module" && !hasVisitedModule) {
+    setHasVisitedModule(true);
+  }
 
   const loadDelta = useCallback(async (targetRepo: string, targetBase: string) => {
     setLoading(true);
@@ -88,6 +89,7 @@ export const App: React.FC = () => {
     setNeighborhood(null);
     setHasVisitedModule(false);
     setScrollTargets({ flow: null, module: null });
+    setScrollResetSignal((s) => s + 1);
     try {
       const [br, d] = await Promise.all([
         fetchBranches(targetRepo),
@@ -110,7 +112,15 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshInFlightRef = useRef(false);
+  const refreshPendingRef = useRef<{ repo: string; base: string } | null>(null);
+
   const refreshDelta = useCallback(async (targetRepo: string, targetBase: string) => {
+    if (refreshInFlightRef.current) {
+      refreshPendingRef.current = { repo: targetRepo, base: targetBase };
+      return;
+    }
+    refreshInFlightRef.current = true;
     try {
       const d = await fetchDelta(targetRepo, targetBase);
       setDelta(d);
@@ -131,6 +141,13 @@ export const App: React.FC = () => {
       });
     } catch {
       // Keep existing view on transient background refresh errors (e.g. mid-save).
+    } finally {
+      refreshInFlightRef.current = false;
+      const pending = refreshPendingRef.current;
+      if (pending) {
+        refreshPendingRef.current = null;
+        void refreshDelta(pending.repo, pending.base);
+      }
     }
   }, []);
 
@@ -142,14 +159,6 @@ export const App: React.FC = () => {
         return loadDelta(initialRepo, "HEAD");
       })
       .catch(() => loadDelta(".", "HEAD"));
-
-    fetchAgentState()
-      .then((sess) => {
-        if (sess) setInitialAgentSession(sess);
-      })
-      .catch(() => {
-        // Ignore if running in Tauri or server has no active agent session.
-      });
   }, [loadDelta]);
 
   useEffect(() => {
@@ -159,8 +168,9 @@ export const App: React.FC = () => {
       },
       setLiveConnected,
       (ev) => {
-        agentSeqRef.current += 1;
-        setLatestAgentEvent({ seq: agentSeqRef.current, event: ev });
+        for (const listener of agentEventListenersRef.current) {
+          listener(ev);
+        }
         if (ev.type === "delta_updated") {
           refreshDelta(repo, base);
         }
@@ -319,8 +329,7 @@ export const App: React.FC = () => {
             <div className={styles.agentWrap} style={{ width: agentWidth }}>
               <AgentPane
                 repo={repo}
-                initialSession={initialAgentSession}
-                latestEvent={latestAgentEvent}
+                subscribeAgentEvents={subscribeAgentEvents}
                 onSendPrompt={({
                   prompt,
                   model,
@@ -387,6 +396,7 @@ export const App: React.FC = () => {
                     onJumpToNode={handleJumpToNode}
                     onOpenNeighborhood={handleOpenNeighborhood}
                     onLoadContext={handleLoadContext}
+                    scrollResetSignal={scrollResetSignal}
                   />
                 </div>
                 {showModule && (
@@ -401,6 +411,7 @@ export const App: React.FC = () => {
                       onJumpToNode={handleJumpToNode}
                       onOpenNeighborhood={handleOpenNeighborhood}
                       onLoadContext={handleLoadContext}
+                      scrollResetSignal={scrollResetSignal}
                     />
                   </div>
                 )}

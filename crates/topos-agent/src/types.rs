@@ -17,6 +17,8 @@ pub struct AgentConfig {
     pub max_outline_lines: usize,
     #[serde(default = "default_max_turns")]
     pub max_turns: usize,
+    #[serde(default)]
+    pub client_send_at_ms: Option<i64>,
 }
 
 fn default_true() -> bool {
@@ -183,6 +185,8 @@ pub enum AgentEvent {
         output: String,
         is_error: bool,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_edit_hook_ms: Option<u64>,
         boundary_warning: Option<String>,
     },
     DeltaUpdated {
@@ -196,6 +200,11 @@ pub enum AgentEvent {
     TurnCompleted {
         turn: usize,
         finish_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timings: Option<TurnTimings>,
+    },
+    TimingsUpdated {
+        timings: PromptTimings,
     },
     StatusChanged {
         status: AgentStatus,
@@ -204,6 +213,32 @@ pub enum AgentEvent {
     Reverted {
         sha: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnTimings {
+    pub turn: usize,
+    pub started_at_ms: i64,
+    pub started_elapsed_ms: u64,
+    pub llm_request_sent_ms: Option<u64>,
+    pub llm_headers_ms: Option<u64>,
+    pub first_delta_ms: Option<u64>,
+    pub llm_stream_completed_ms: Option<u64>,
+    pub tools_ms: Option<u64>,
+    pub post_edit_hook_ms: Option<u64>,
+    pub completed_ms: u64,
+    pub completed_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptTimings {
+    pub prompt_index: usize,
+    pub client_send_at_ms: Option<i64>,
+    pub server_received_at_ms: i64,
+    pub auth_resolved_ms: Option<u64>,
+    pub checkpoint_ms: Option<u64>,
+    pub outline_ms: Option<u64>,
+    pub turns: Vec<TurnTimings>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,6 +251,8 @@ pub struct SessionSnapshot {
     pub usage: TokenUsage,
     pub turn: usize,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub timings: Vec<PromptTimings>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

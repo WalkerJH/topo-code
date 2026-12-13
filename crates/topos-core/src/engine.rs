@@ -1082,7 +1082,10 @@ fn build_clusters(
         }
     }
 
-    for &hub_id in &hub_nodes {
+    let mut sorted_hub_nodes: Vec<&str> = hub_nodes.iter().copied().collect();
+    sorted_hub_nodes.sort_unstable();
+
+    for hub_id in sorted_hub_nodes {
         let Some(&hub_comp_idx) = comp_of.get(hub_id) else {
             continue;
         };
@@ -1181,11 +1184,12 @@ fn build_clusters(
         });
     }
 
-    // Sort clusters: Boundary first, then Logic (largest first)
+    // Sort clusters: Boundary first, then Logic (largest first, then by node_ids)
     clusters.sort_by(|a, b| {
         a.category
             .cmp(&b.category)
             .then_with(|| b.stats.changed_nodes.cmp(&a.stats.changed_nodes))
+            .then_with(|| a.node_ids.cmp(&b.node_ids))
     });
 
     if !mechanical_ids.is_empty() {

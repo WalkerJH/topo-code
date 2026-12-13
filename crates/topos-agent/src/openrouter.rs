@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::Instant;
 use tokio::sync::watch;
 
 pub struct CompletionResult {
@@ -11,6 +12,9 @@ pub struct CompletionResult {
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
     pub usage: TokenUsage,
+    pub headers_ms: u64,
+    pub first_delta_ms: Option<u64>,
+    pub stream_completed_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +102,7 @@ where
         "stream_options": { "include_usage": true },
     });
 
+    let request_started = Instant::now();
     let resp = tokio::select! {
         _ = wait_cancelled(cancel_rx) => anyhow::bail!("cancelled"),
         res = client
@@ -108,6 +113,7 @@ where
             .json(&body)
             .send() => res.context("failed to send OpenRouter request")?,
     };
+    let headers_ms = request_started.elapsed().as_millis() as u64;
 
     let status = resp.status();
     if !status.is_success() {
@@ -121,6 +127,7 @@ where
     let mut tool_acc: BTreeMap<usize, ToolCall> = BTreeMap::new();
     let mut finish_reason: Option<String> = None;
     let mut usage = TokenUsage::default();
+    let mut first_delta_ms: Option<u64> = None;
 
     loop {
         let next_chunk = tokio::select! {
@@ -176,10 +183,16 @@ where
                     if let Some(txt) = delta.content
                         && !txt.is_empty()
                     {
+                        if first_delta_ms.is_none() {
+                            first_delta_ms = Some(request_started.elapsed().as_millis() as u64);
+                        }
                         on_text_delta(&txt);
                         content_buf.push_str(&txt);
                     }
                     if let Some(tcs) = delta.tool_calls {
+                        if first_delta_ms.is_none() && !tcs.is_empty() {
+                            first_delta_ms = Some(request_started.elapsed().as_millis() as u64);
+                        }
                         for tc in tcs {
                             let entry = tool_acc.entry(tc.index).or_insert_with(|| ToolCall {
                                 id: String::new(),
@@ -219,6 +232,7 @@ where
         .filter(|tc| !tc.function.name.is_empty())
         .collect();
 
+    let stream_completed_ms = request_started.elapsed().as_millis() as u64;
     Ok(CompletionResult {
         content: if content_buf.is_empty() {
             None
@@ -228,6 +242,9 @@ where
         tool_calls,
         finish_reason,
         usage,
+        headers_ms,
+        first_delta_ms,
+        stream_completed_ms,
     })
 }
 

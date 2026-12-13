@@ -162,15 +162,33 @@ fn spawn_repo_watcher(
     )
     .ok()?;
 
-    if debouncer
-        .watcher()
-        .watch(repo, RecursiveMode::Recursive)
-        .is_err()
-    {
+    if watch_non_ignored_dirs(debouncer.watcher(), repo).is_err() {
         return None;
     }
 
     Some(debouncer)
+}
+
+fn watch_non_ignored_dirs(
+    watcher: &mut dyn notify_debouncer_mini::notify::Watcher,
+    root: &Path,
+) -> notify_debouncer_mini::notify::Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if should_ignore_path(&dir) {
+            continue;
+        }
+        watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && !should_ignore_path(&path) {
+                    stack.push(path);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn should_ignore_path(path: &Path) -> bool {
@@ -249,6 +267,14 @@ async fn handle_delta(
     let head = params.get("head").filter(|s| !s.is_empty()).cloned();
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
+        let cache_key = (repo.clone(), base.clone(), head.clone());
+        if let Ok(dcache) = state.delta_cache.lock()
+            && dcache.key.as_ref() == Some(&cache_key)
+            && let Some(cached) = &dcache.delta
+        {
+            return Ok(serde_json::to_string(cached)?);
+        }
+
         let delta = {
             let mut idx_cache = state
                 .index_cache
@@ -259,7 +285,7 @@ async fn handle_delta(
         };
         let body = serde_json::to_string(&delta)?;
         if let Ok(mut dcache) = state.delta_cache.lock() {
-            dcache.key = Some((repo, base, head));
+            dcache.key = Some(cache_key);
             dcache.delta = Some(delta);
         }
         Ok(body)
@@ -406,6 +432,8 @@ struct AgentPromptRequest {
     max_outline_lines: Option<usize>,
     #[serde(default)]
     max_turns: Option<usize>,
+    #[serde(default)]
+    client_send_at_ms: Option<i64>,
 }
 
 async fn handle_agent_state(State(state): State<Arc<AppState>>) -> Response {
@@ -441,6 +469,7 @@ async fn handle_agent_prompt(
         inject_repo_outline: req.inject_repo_outline.unwrap_or(true),
         max_outline_lines: req.max_outline_lines.unwrap_or(120),
         max_turns: req.max_turns.unwrap_or(30),
+        client_send_at_ms: req.client_send_at_ms,
     };
 
     match state.agent.start_prompt(config, req.prompt) {

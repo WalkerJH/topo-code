@@ -37,6 +37,7 @@ async fn run_headless_async(opts: RunOptions) -> Result<()> {
         inject_repo_outline: opts.inject_repo_outline,
         max_outline_lines: opts.max_outline_lines,
         max_turns: opts.max_turns,
+        client_send_at_ms: None,
     };
 
     runtime.start_prompt(config, opts.prompt)?;

@@ -84,8 +84,8 @@ pub fn extract_boundary_warnings(delta: &SystemDelta) -> Vec<String> {
             let n = callers.len();
             let plural = if n == 1 { "" } else { "s" };
             warnings.push(format!(
-                "Boundary node `{}` ({}) changed with {} unchanged caller{} — call symbol_neighborhood(symbol=\"{}\", file=\"{}\") to verify.",
-                node.qualified_name, file_path, n, plural, node.qualified_name, file_path
+                "Boundary node `{}` ({}) changed with {} unchanged caller{} (`symbol_neighborhood` can inspect them if needed).",
+                node.qualified_name, file_path, n, plural
             ));
         }
     }

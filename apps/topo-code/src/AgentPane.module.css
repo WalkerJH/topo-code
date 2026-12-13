@@ -128,7 +128,7 @@
 .modelPopover {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  left: 0;
   width: 340px;
   max-width: calc(100vw - 24px);
   background: var(--bg-elevated);

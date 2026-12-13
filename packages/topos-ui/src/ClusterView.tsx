@@ -47,6 +47,8 @@ interface ClusterViewProps {
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
+  /** Incremented only on explicit loads (not background refreshes) to trigger a scroll reset. */
+  scrollResetSignal?: number;
 }
 
 export const ClusterView: React.FC<ClusterViewProps> = ({
@@ -56,6 +58,7 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
+  scrollResetSignal = 0,
 }) => {
   const [density, setDensity] = useState<ViewDensity>("code");
   const [collapsedFlows, setCollapsedFlows] = useState<Record<string, boolean>>({});
@@ -84,18 +87,19 @@ export const ClusterView: React.FC<ClusterViewProps> = ({
     })),
   );
 
-  // Reset local overrides and scroll position when delta changes
+  // Reset scroll position only on explicit loads (not background refreshes)
   useLayoutEffect(() => {
     if (containerRef.current) {
       containerRef.current.scrollTop = 0;
     }
-  }, [delta]);
+  }, [scrollResetSignal]);
 
+  // Reset local UI state when the delta identity changes
   useEffect(() => {
     setCollapsedFlows({});
     setExpandedNodes({});
     setShowMechanical(false);
-  }, [delta]);
+  }, [scrollResetSignal]);
 
   // Smooth scroll + brief highlight when sidebar or jump chip requests a target
   useEffect(() => {
@@ -702,25 +706,10 @@ export const FileStepBlock: React.FC<{
   const dirPrefix = lastSlash >= 0 ? shortFile.slice(0, lastSlash + 1) : "";
   const fileName = lastSlash >= 0 ? shortFile.slice(lastSlash + 1) : shortFile;
 
-  const estimatedFileHeight = collapsed
-    ? 28
-    : 36 +
-      steps.reduce((sum, step) => {
-        const collapsedByDefault =
-          density === "skim" || step.node.recommended_view === "collapsed";
-        const expanded =
-          expandedNodes[step.node.id] !== undefined
-            ? expandedNodes[step.node.id]
-            : !collapsedByDefault;
-        if (!expanded) return sum + 38;
-        return sum + 64 + (step.lineDelta.added + step.lineDelta.removed + 6) * 18;
-      }, 0);
-
   return (
     <div
       id={id}
       className={styles.fileStepBlock}
-      style={{ "--file-intrinsic-h": `${estimatedFileHeight}px` } as React.CSSProperties}
     >
       <div
         className={styles.fileStepBlockHeader}
