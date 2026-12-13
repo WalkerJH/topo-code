@@ -19,15 +19,30 @@ pub fn tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "read_symbol",
+                "description": "Jump straight to a code symbol's full definition (with its callers and callees) without needing its file path or line numbers. Supports both `Type::method` and `Type.method` qualified names, with fuzzy fallback if the exact name isn't found. Use `read(path)` instead if you need most of a file.",
+                "parameters": {
+                    "type": "object",
+                    "required": ["symbol"],
+                    "properties": {
+                        "symbol": { "type": "string", "description": "Symbol or qualified name (e.g. `MyStruct::new`, `MyStruct.new`, `ImpactOutline`)." },
+                        "path": { "type": "string", "description": "Optional repo-relative file path to disambiguate." }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "read",
-                "description": "Read a file, directory, or symbol definition (with callers/callees). Pass `symbol` alone (e.g. `MyStruct::new`) to jump straight to a symbol without knowing its file, or `path` (with optional `offset`/`limit`) for 1-based file lines. Relative paths resolve against the repository root; absolute paths work anywhere.",
+                "description": "Read a file or directory by path (with optional 1-based `offset`/`limit`). For jumping to a specific code symbol without reading a whole file, prefer `read_symbol`.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "symbol": { "type": "string", "description": "Symbol or qualified name (e.g. `MyStruct::new`); works without `path`." },
-                        "path": { "type": "string", "description": "Repo-relative or absolute path (optional when `symbol` is set)." },
+                        "symbol": { "type": "string", "description": "Optional symbol name (alias for `read_symbol`)." },
+                        "path": { "type": "string", "description": "Repo-relative or absolute path." },
                         "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line number" },
-                        "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return (default 400)" }
+                        "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return (default 800)" }
                     }
                 }
             }
@@ -36,15 +51,28 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "edit",
-                "description": "Edit a file by replacing exact text (`old_string` -> `new_string`). By default `old_string` must match uniquely unless `replace_all` is true. Relative paths resolve against the repository root; absolute paths work anywhere. A warning is emitted when writing outside the repository.",
+                "description": "Edit a file by replacing exact text (`old_string` -> `new_string`), or apply multiple ordered edits to the same file atomically via `edits`. Prefer passing `edits` in one call when making multiple changes to the same file. By default each `old_string` must match uniquely unless `replace_all` is true.",
                 "parameters": {
                     "type": "object",
-                    "required": ["path", "old_string", "new_string"],
+                    "required": ["path"],
                     "properties": {
                         "path": { "type": "string" },
-                        "old_string": { "type": "string" },
-                        "new_string": { "type": "string" },
-                        "replace_all": { "type": "boolean", "default": false }
+                        "old_string": { "type": "string", "description": "Exact text to replace (for a single edit)" },
+                        "new_string": { "type": "string", "description": "Replacement text (for a single edit)" },
+                        "replace_all": { "type": "boolean", "default": false },
+                        "edits": {
+                            "type": "array",
+                            "description": "Ordered list of edits to apply atomically to `path` in a single call.",
+                            "items": {
+                                "type": "object",
+                                "required": ["old_string", "new_string"],
+                                "properties": {
+                                    "old_string": { "type": "string" },
+                                    "new_string": { "type": "string" },
+                                    "replace_all": { "type": "boolean", "default": false }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -68,7 +96,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "grep",
-                "description": "Search file contents using regex or literal text matching, respecting .gitignore. Relative paths resolve against the repository root; absolute paths work anywhere.",
+                "description": "Search file contents using regex or literal text matching, respecting .gitignore. Best for string literals, UI labels, CSS, comments, or config. For code symbol usages/callers, prefer `find_references`.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -87,13 +115,14 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "find_references",
-                "description": "Find import-scoped callers and type references of a code symbol, filtering out comments, strings, and unrelated same-name symbols.",
+                "description": "Find import-scoped callers, callees, and type references of a code symbol, filtering out comments, strings, and unrelated same-name symbols. Prefer this over `grep` for symbol usages.",
                 "parameters": {
                     "type": "object",
                     "required": ["symbol"],
                     "properties": {
-                        "symbol": { "type": "string", "description": "Symbol name or qualified name (e.g. `MyStruct::new`)" },
-                        "path": { "type": "string", "description": "Optional file path to disambiguate if multiple files define this symbol" }
+                        "symbol": { "type": "string", "description": "Symbol name or qualified name (e.g. `MyStruct::new` or `MyStruct.new`)" },
+                        "path": { "type": "string", "description": "Optional file path to disambiguate if multiple files define this symbol" },
+                        "direction": { "type": "string", "enum": ["callers", "callees", "both"], "default": "callers", "description": "Which references to return (default: callers)" }
                     }
                 }
             }
@@ -102,7 +131,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "glob",
-                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore. Relative paths resolve against the repository root; absolute paths work anywhere.",
+                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore. To inspect a package's files and symbols, prefer `repo_outline(package=...)`.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -211,7 +240,7 @@ pub async fn execute_tool_with_store(
     };
 
     match name {
-        "read" => wrap(tool_read(repo, index_cache, &args).await, false),
+        "read" | "read_symbol" => wrap(tool_read(repo, index_cache, &args).await, false),
         "edit" => wrap(tool_edit(repo, &args).await, true),
         "write" => wrap(tool_write(repo, &args).await, true),
         "grep" => wrap(tool_grep(repo, &args), false),
@@ -327,7 +356,7 @@ async fn tool_read(
         .get("limit")
         .and_then(|v| v.as_u64())
         .map(|v| (v as usize).min(2000))
-        .unwrap_or(400);
+        .unwrap_or(800);
 
     let start_idx = offset.saturating_sub(1).min(lines.len());
     let end_idx = (start_idx + limit).min(lines.len());
@@ -426,7 +455,8 @@ async fn tool_read_symbol(
 
         let mut tier0 = Vec::new();
         let mut tier1 = Vec::new();
-        let sym_lower = symbol.to_ascii_lowercase();
+        let dotted = symbol.replace("::", ".");
+        let sym_lower = dotted.to_ascii_lowercase();
 
         for file in &index.files {
             if let Some(ref ff) = file_filter
@@ -436,7 +466,11 @@ async fn tool_read_symbol(
                 continue;
             }
             for s in &file.symbols {
-                if s.canonical_id() == symbol || s.qualified_name == symbol || s.name == symbol {
+                if s.canonical_id() == symbol
+                    || s.qualified_name == symbol
+                    || s.qualified_name == dotted
+                    || s.name == symbol
+                {
                     tier0.push(s.clone());
                 } else if s.qualified_name.to_ascii_lowercase() == sym_lower
                     || s.name.to_ascii_lowercase() == sym_lower
@@ -448,6 +482,12 @@ async fn tool_read_symbol(
 
         let selected = if !tier0.is_empty() { tier0 } else { tier1 };
         if selected.is_empty() {
+            let candidates = index.find_symbol(&dotted, None, Some(10));
+            if !candidates.contains("No symbols found") {
+                return Ok(format!(
+                    "No exact symbol `{symbol}` found. Matching symbols (call `read_symbol(symbol=...)` with one of these):\n{candidates}"
+                ));
+            }
             let scope = file_filter
                 .as_deref()
                 .map(|f| format!(" in `{f}`"))
@@ -636,53 +676,96 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
         .get("path")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: path"))?;
-    let old_string = args
-        .get("old_string")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("missing required parameter: old_string"))?;
-    let new_string = args
-        .get("new_string")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("missing required parameter: new_string"))?;
-    let replace_all = args
-        .get("replace_all")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
 
-    if old_string == new_string {
-        anyhow::bail!("old_string and new_string must differ");
+    let mut hunks: Vec<(&str, &str, bool)> = Vec::new();
+    if let Some(edits_arr) = args.get("edits").and_then(|v| v.as_array()) {
+        if edits_arr.is_empty() {
+            anyhow::bail!("`edits` array must not be empty");
+        }
+        for (idx, item) in edits_arr.iter().enumerate() {
+            let old_s = item
+                .get("old_string")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("edits[{idx}] missing required field: old_string"))?;
+            let new_s = item
+                .get("new_string")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("edits[{idx}] missing required field: new_string"))?;
+            let rep_all = item
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if old_s == new_s {
+                anyhow::bail!("edits[{idx}]: old_string and new_string must differ");
+            }
+            hunks.push((old_s, new_s, rep_all));
+        }
+    } else {
+        let old_string = args
+            .get("old_string")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("missing required parameter: old_string (or provide `edits`)"))?;
+        let new_string = args
+            .get("new_string")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("missing required parameter: new_string"))?;
+        let replace_all = args
+            .get("replace_all")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if old_string == new_string {
+            anyhow::bail!("old_string and new_string must differ");
+        }
+        hunks.push((old_string, new_string, replace_all));
     }
 
     let path = resolve_path(repo, raw)?;
-    let content = tokio::fs::read_to_string(&path)
+    let mut updated = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
 
-    let matches = content.matches(old_string).count();
-    if matches == 0 {
-        anyhow::bail!("old_string not found in {raw}");
+    let multi = hunks.len() > 1;
+    let mut total_replacements = 0usize;
+    for (idx, (old_string, new_string, replace_all)) in hunks.iter().enumerate() {
+        let matches = updated.matches(old_string).count();
+        let prefix = if multi {
+            format!("edits[{idx}]: ")
+        } else {
+            String::new()
+        };
+        if matches == 0 {
+            anyhow::bail!("{prefix}old_string not found in {raw} (no changes written)");
+        }
+        if matches > 1 && !*replace_all {
+            anyhow::bail!(
+                "{prefix}old_string matched {matches} times in {raw}; provide more context or set replace_all=true (no changes written)"
+            );
+        }
+        if *replace_all {
+            updated = updated.replace(old_string, new_string);
+            total_replacements += matches;
+        } else {
+            updated = updated.replacen(old_string, new_string, 1);
+            total_replacements += 1;
+        }
     }
-    if matches > 1 && !replace_all {
-        anyhow::bail!(
-            "old_string matched {matches} times in {raw}; provide more context or set replace_all=true"
-        );
-    }
-
-    let updated = if replace_all {
-        content.replace(old_string, new_string)
-    } else {
-        content.replacen(old_string, new_string, 1)
-    };
 
     tokio::fs::write(&path, updated)
         .await
         .with_context(|| format!("failed to write {}", path.display()))?;
 
-    let mut result = format!(
-        "Edited {raw} ({} replacement{}).",
-        if replace_all { matches } else { 1 },
-        if replace_all && matches > 1 { "s" } else { "" }
-    );
+    let mut result = if multi {
+        format!(
+            "Edited {raw} ({} edits, {total_replacements} replacement{}).",
+            hunks.len(),
+            if total_replacements == 1 { "" } else { "s" }
+        )
+    } else {
+        format!(
+            "Edited {raw} ({total_replacements} replacement{}).",
+            if total_replacements == 1 { "" } else { "s" }
+        )
+    };
     if is_outside_repo(repo, &path) {
         result.insert_str(0, &format!(
             "Warning: writing outside repository: {raw}\n",
@@ -730,11 +813,17 @@ fn tool_find_references(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: symbol"))?;
     let file_filter = args.get("path").and_then(|v| v.as_str());
+    let direction = args
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .unwrap_or("callers");
     let mut cache = index_cache
         .lock()
         .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
     let index = cache.get_or_refresh(repo)?;
-    index.symbol_neighborhood_with_file(symbol, "callers", file_filter)
+    let mut out = index.symbol_neighborhood_with_file(symbol, direction, file_filter)?;
+    out.push_str("\n(Import-scoped across all indexed source & test files in the repository.)");
+    Ok(out)
 }
 
 fn tool_grep(repo: &Path, args: &Value) -> Result<String> {

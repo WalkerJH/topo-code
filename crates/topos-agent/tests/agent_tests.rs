@@ -111,6 +111,19 @@ fn post_edit_hook_emits_boundary_warning_only_when_unchanged_callers_exist() {
         hook2.boundary_warnings
     );
 
+    // 3. Create a brand-new file with a public method sharing a name with an existing call -> no boundary warning!
+    std::fs::write(
+        dir.join("src/new_module.ts"),
+        "export class NewHelper {\n  public greet(): string {\n    return 'new';\n  }\n}\n",
+    )
+    .unwrap();
+    let hook3 = run_post_edit_hook(&dir, &cache).unwrap();
+    assert!(
+        hook3.boundary_warnings.is_empty(),
+        "expected no boundary warning for newly created symbol, got: {:?}",
+        hook3.boundary_warnings
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -165,6 +178,29 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     assert!(!edit_res.is_error);
     assert!(edit_res.may_have_mutated);
 
+    // Multi-hunk edit: atomic rollback on error, then atomic apply on success
+    let bad_multi = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/math.ts","edits":[{"old_string":"a + b + 0","new_string":"a + b + 1"},{"old_string":"DOES_NOT_EXIST","new_string":"x"}]}"#,
+    )
+    .await;
+    assert!(bad_multi.is_error);
+    assert!(std::fs::read_to_string(dir.join("src/math.ts")).unwrap().contains("a + b + 0"));
+
+    let ok_multi = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/math.ts","edits":[{"old_string":"a: number, b: number","new_string":"a: number, b: number /* args */"},{"old_string":"a + b + 0","new_string":"a + b + 0 /* multi */"}]}"#,
+    )
+    .await;
+    assert!(!ok_multi.is_error, "{}", ok_multi.output);
+    let after_multi = std::fs::read_to_string(dir.join("src/math.ts")).unwrap();
+    assert!(after_multi.contains("/* args */"));
+    assert!(after_multi.contains("/* multi */"));
+
     let grep_res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"a \\+ b \\+ 0"}"#).await;
     assert!(!grep_res.is_error);
     assert!(grep_res.output.contains("src/math.ts:2:"));
@@ -210,9 +246,9 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
     )
     .unwrap();
 
-    // Large file (>400 lines) with a symbol near the bottom to test truncated outline
+    // Large file (>800 lines) with a symbol near the bottom to test truncated outline
     let mut big = String::new();
-    for i in 1..=410 {
+    for i in 1..=810 {
         big.push_str(&format!("// padding line {i}\n"));
     }
     big.push_str("export function tailHelper() { return 42; }\n");
@@ -229,8 +265,8 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
 
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
 
-    // 1. `read` with `symbol` includes doc comment, line numbers, and Topos caller/callee footer
-    let sym_read = execute_tool(&dir, &cache, "read", r#"{"symbol":"add"}"#).await;
+    // 1. `read_symbol` (and `read` with `symbol`) includes doc comment, line numbers, and Topos caller/callee footer
+    let sym_read = execute_tool(&dir, &cache, "read_symbol", r#"{"symbol":"add"}"#).await;
     assert!(!sym_read.is_error, "{}", sym_read.output);
     assert!(sym_read.output.contains("1: /// Adds two numbers."));
     assert!(sym_read.output.contains("2: export function add"));
@@ -241,7 +277,7 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
     let big_read = execute_tool(&dir, &cache, "read", r#"{"path":"src/big.ts"}"#).await;
     assert!(!big_read.is_error, "{}", big_read.output);
     assert!(big_read.output.contains("File symbols"));
-    assert!(big_read.output.contains("tailHelper (L411-411)"));
+    assert!(big_read.output.contains("tailHelper (L811-811)"));
 
     // 3. `find_references` returns import-scoped callers
     let sym_refs = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"add"}"#).await;
@@ -501,7 +537,7 @@ fn session_persistence_output_store_and_can_revert_work() {
             timings: Vec::new(),
             inject_repo_outline: true,
             max_outline_lines: 120,
-            max_turns: 30,
+            max_turns: None,
             profile_id: None,
             created_at: 1000,
             updated_at: 1000,
@@ -523,7 +559,7 @@ fn session_persistence_output_store_and_can_revert_work() {
             timings: Vec::new(),
             inject_repo_outline: true,
             max_outline_lines: 120,
-            max_turns: 30,
+            max_turns: None,
             profile_id: None,
             created_at: 2000,
             updated_at: 2000,

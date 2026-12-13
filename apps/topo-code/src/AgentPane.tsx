@@ -1068,7 +1068,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           <span>Turn {turn}</span>
           <span>
             {usage.total_tokens.toLocaleString()} tok ({usage.prompt_tokens.toLocaleString()} in /{" "}
-            {usage.completion_tokens.toLocaleString()} out)
+            {usage.completion_tokens.toLocaleString()} out
+            {(usage.cached_tokens ?? 0) > 0 && usage.prompt_tokens > 0
+              ? ` · ${Math.round(((usage.cached_tokens ?? 0) / usage.prompt_tokens) * 100)}% cached`
+              : ""}
+            )
           </span>
           <span className={styles.costValue}>${usage.cost_usd.toFixed(4)}</span>
           {(() => {

@@ -303,32 +303,85 @@ impl RepoIndex {
                 lines_used += 1;
                 break;
             }
-            let _ = writeln!(out, "- {pkg} ({fcount} files, {scount} syms)");
+            let file_names: Vec<&str> = by_pkg
+                .get(*pkg)
+                .map(|files| {
+                    let mut names: Vec<&str> = files
+                        .iter()
+                        .map(|f| {
+                            f.path
+                                .strip_prefix(&format!("{pkg}/"))
+                                .unwrap_or(f.path.as_str())
+                        })
+                        .collect();
+                    names.sort();
+                    names
+                })
+                .unwrap_or_default();
+            let preview: String = if file_names.len() <= 14 {
+                file_names.join(", ")
+            } else {
+                format!(
+                    "{}, ... (+{} more)",
+                    file_names[..12].join(", "),
+                    file_names.len() - 12
+                )
+            };
+            let _ = writeln!(out, "- {pkg} ({fcount} files, {scount} syms): {preview}");
             lines_used += 1;
         }
 
-        // 2. Rank candidate files in the filtered set by PageRank + public symbol count
-        let mut ranked_files: Vec<(f64, &IndexedFile)> = Vec::new();
-        for files in by_pkg.values() {
-            for &file in files {
-                if file.symbols.is_empty() {
-                    continue;
+        // 2. Rank candidate files per package by PageRank + public symbol count,
+        // then interleave round-robin across packages so no single crate crowds out UI/app packages.
+        let mut per_pkg_ranked: Vec<Vec<(f64, &IndexedFile)>> = Vec::new();
+        let mut total_non_empty = 0usize;
+        for (pkg, _, _) in &pkg_rows {
+            if let Some(files) = by_pkg.get(*pkg) {
+                let mut v: Vec<(f64, &IndexedFile)> = Vec::new();
+                for &file in files {
+                    if file.symbols.is_empty() {
+                        continue;
+                    }
+                    let idx = file_idx_by_path.get(file.path.as_str()).copied().unwrap_or(0);
+                    let pub_bonus = file
+                        .symbols
+                        .iter()
+                        .filter(|s| matches!(s.visibility, Visibility::Public))
+                        .count() as f64
+                        * 1e-4;
+                    v.push((rank[idx] + pub_bonus, file));
                 }
-                let idx = file_idx_by_path.get(file.path.as_str()).copied().unwrap_or(0);
-                let pub_bonus = file
-                    .symbols
-                    .iter()
-                    .filter(|s| matches!(s.visibility, Visibility::Public))
-                    .count() as f64
-                    * 1e-4;
-                ranked_files.push((rank[idx] + pub_bonus, file));
+                v.sort_by(|a, b| {
+                    b.0.partial_cmp(&a.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.1.path.cmp(&b.1.path))
+                });
+                total_non_empty += v.len();
+                if !v.is_empty() {
+                    per_pkg_ranked.push(v);
+                }
             }
         }
-        ranked_files.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.path.cmp(&b.1.path))
-        });
+        let mut ranked_files: Vec<(f64, &IndexedFile)> = Vec::with_capacity(total_non_empty);
+        let mut round = 0usize;
+        loop {
+            let mut pushed = false;
+            for bucket in &per_pkg_ranked {
+                if let Some(&item) = bucket.get(round) {
+                    ranked_files.push(item);
+                    pushed = true;
+                }
+            }
+            if !pushed {
+                break;
+            }
+            round += 1;
+        }
+        let effective_max_syms = if by_pkg.len() > 2 && max_syms > 5 {
+            5
+        } else {
+            max_syms
+        };
 
         let _ = writeln!(out, "\n## Top Central Files & Symbols");
         lines_used += 2;
@@ -342,7 +395,7 @@ impl RepoIndex {
             lines_used += 1;
             shown_files += 1;
 
-            if max_syms == 0 {
+            if effective_max_syms == 0 {
                 continue;
             }
 
@@ -366,7 +419,7 @@ impl RepoIndex {
             });
 
             let available = budget.saturating_sub(1).saturating_sub(lines_used);
-            let shown = prioritized.len().min(max_syms).min(available);
+            let shown = prioritized.len().min(effective_max_syms).min(available);
             for (refs, _, _, sym) in &prioritized[..shown] {
                 let vis = vis_label(sym.visibility);
                 let ref_tag = if *refs > 0 {
@@ -389,7 +442,7 @@ impl RepoIndex {
         if shown_files < ranked_files.len() {
             let _ = writeln!(
                 out,
-                "... (showing {shown_files} of {} non-empty files; use package filter to drill into a specific package)",
+                "... (showing {shown_files} of {} non-empty files; call `repo_outline(package=\"<pkg>\")` to drill into a specific package)",
                 ranked_files.len()
             );
         }
@@ -1076,12 +1129,13 @@ impl RepoIndex {
 
         let file_filter = file_filter.map(str::trim).filter(|s| !s.is_empty());
 
-        // 2. Qualified name match.
+        // 2. Qualified name match (accepts both `Type.method` and `Type::method`).
+        let dotted_target = target.replace("::", ".");
         let q_matches: Vec<&ExtractedSymbol> = self
             .files
             .iter()
             .flat_map(|f| f.symbols.iter())
-            .filter(|s| s.qualified_name == target)
+            .filter(|s| s.qualified_name == target || s.qualified_name == dotted_target)
             .filter(|s| file_filter.is_none_or(|f| s.file == f || s.file.ends_with(f) || s.file.contains(f)))
             .collect();
         if !q_matches.is_empty() {

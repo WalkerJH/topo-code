@@ -144,9 +144,9 @@ enum Commands {
         #[arg(long, default_value_t = 120)]
         max_outline_lines: usize,
 
-        /// Maximum agent turns before stopping.
-        #[arg(long, default_value_t = 30)]
-        max_turns: usize,
+        /// Optional maximum agent turns before stopping (unlimited by default).
+        #[arg(long)]
+        max_turns: Option<usize>,
 
         /// Emit final SessionSnapshot and duration_ms as JSON to stdout.
         #[arg(long)]

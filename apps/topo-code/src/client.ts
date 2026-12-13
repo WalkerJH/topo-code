@@ -133,6 +133,7 @@ export type AgentStatus =
 
 export interface TokenUsage {
   prompt_tokens: number;
+  cached_tokens?: number;
   completion_tokens: number;
   total_tokens: number;
   cost_usd: number;

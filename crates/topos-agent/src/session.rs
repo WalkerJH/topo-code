@@ -21,10 +21,15 @@ use uuid::Uuid;
 pub type DeltaSink = Arc<dyn Fn(&Path, SystemDelta) + Send + Sync>;
 
 const SYSTEM_PROMPT: &str = "\
-You are a concise, precise coding agent.
-- Your `read` tool supports symbol-level lookup, and `find_references` provides import-scoped caller/reference resolution.
-- Prefer dedicated tools (`read`, `edit`, `write`, `grep`, `glob`) over `shell` for file inspection and edits; run independent read-only calls in parallel.
-- When `shell` output is externalized as a source ID (e.g. `s1`), use `search_output` instead of re-running the command with `grep` or `tail`.
+You are a concise, precise coding agent with structural code-intelligence tools.
+- Explore structurally first:
+  - Use `repo_outline(package=...)` to inspect a package's files and symbols instead of `glob`.
+  - Use `read_symbol(symbol=\"...\")` to jump directly to a specific function, struct, interface, or component definition (includes callers/callees). If you need most of a file, use `read(path=...)` in one call instead of many individual `read_symbol` calls.
+  - Use `find_references(symbol=\"...\")` instead of `grep` to find callers, usages, and type references of a symbol.
+  - Reserve `grep` for string literals, UI labels, comments, CSS, or config text.
+- Maximize throughput: batch independent read-only calls in parallel in a single turn (3–6 calls/turn when exploring), read complete relevant sections instead of tiny line slices, combine multiple changes to the same file into a single `edit(path, edits=[...])` call, and move to answering or editing as soon as you have enough context.
+- Prefer dedicated tools over `shell` for file inspection and edits. When `shell` output is externalized as a source ID (e.g. `s1`), use `search_output` instead of re-running the command.
+- After completing edits, skip verification commands (build, lint, test) unless the repo already has an existing test suite or CI configuration.
 - Ground responses in exact file paths and symbol names.";
 
 fn current_utc_date() -> String {
@@ -745,8 +750,18 @@ async fn run_agent_loop(
     }
 
     let tools = tool_definitions();
+    let mut active_boundary_warnings: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
-    for _ in 0..max_turns {
+    let mut turn_count = 0usize;
+    loop {
+        if let Some(limit) = max_turns
+            && turn_count >= limit
+        {
+            anyhow::bail!("reached max_turns ({limit}) without completion");
+        }
+        turn_count += 1;
+
         if *cancel_rx.borrow() {
             return Ok(AgentStatus::Cancelled);
         }
@@ -903,7 +918,15 @@ async fn run_agent_loop(
                 hook_ms_total = Some(hook_ms_total.unwrap_or(0) + h_ms);
 
                 if let Ok(Ok(hook)) = hook_res {
-                    if let Some(block) = format_boundary_warning_block(&hook.boundary_warnings) {
+                    let new_warnings: Vec<String> = hook
+                        .boundary_warnings
+                        .iter()
+                        .filter(|w| !active_boundary_warnings.contains(w.as_str()))
+                        .cloned()
+                        .collect();
+                    active_boundary_warnings = hook.boundary_warnings.iter().cloned().collect();
+
+                    if let Some(block) = format_boundary_warning_block(&new_warnings) {
                         result.output.push_str(&block);
                         boundary_warning = Some(block);
                     }
@@ -966,8 +989,6 @@ async fn run_agent_loop(
             let _ = events_tx.send(AgentEvent::TimingsUpdated { timings: pt });
         }
     }
-
-    anyhow::bail!("reached max_turns ({max_turns}) without completion")
 }
 
 fn record_turn_timings(

@@ -13,7 +13,7 @@ pub struct RunOptions {
     pub base_url: Option<String>,
     pub inject_repo_outline: bool,
     pub max_outline_lines: usize,
-    pub max_turns: usize,
+    pub max_turns: Option<usize>,
     pub json: bool,
 }
 

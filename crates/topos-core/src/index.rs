@@ -329,6 +329,11 @@ fn index_changed_nodes_by_name(
         if n.role != NodeRole::Changed {
             continue;
         }
+        // Newly created symbols didn't exist before the diff and cannot have
+        // pre-existing unchanged callers impacted by a breaking change.
+        if n.before_span.is_none() || n.ops.contains(&topos_protocol::EditOp::Created) {
+            continue;
+        }
         if types_only && !matches!(n.kind, NodeKind::Type | NodeKind::Class) {
             continue;
         }

@@ -73,6 +73,12 @@ struct StreamToolCallFnDelta {
 }
 
 #[derive(Debug, Deserialize)]
+struct PromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: u64,
+}
+
+#[derive(Debug, Deserialize)]
 struct StreamUsage {
     #[serde(default)]
     prompt_tokens: u64,
@@ -82,6 +88,74 @@ struct StreamUsage {
     total_tokens: u64,
     #[serde(default)]
     cost: Option<f64>,
+    #[serde(default)]
+    prompt_tokens_details: Option<PromptTokensDetails>,
+}
+
+fn is_openrouter_url(base_url: &str) -> bool {
+    base_url.to_ascii_lowercase().contains("openrouter.ai")
+}
+
+fn needs_explicit_cache_control(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    m.starts_with("anthropic/") || m.starts_with("google/") || m.starts_with("qwen/")
+}
+
+fn wrap_text_with_cache_control(msg: &mut Value) {
+    let Some(obj) = msg.as_object_mut() else {
+        return;
+    };
+    if let Some(text) = obj.get("content").and_then(|v| v.as_str()).map(str::to_string)
+        && !text.is_empty()
+    {
+        obj.insert(
+            "content".to_string(),
+            json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" }
+            }]),
+        );
+    }
+}
+
+fn apply_explicit_cache_control(model: &str, messages: &[ChatMessage], tools: &Value) -> (Value, Value) {
+    let mut msgs_val = serde_json::to_value(messages).unwrap_or_else(|_| json!([]));
+    if let Some(arr) = msgs_val.as_array_mut() {
+        // 1. Mark system prompt breakpoint
+        if let Some(first) = arr.first_mut()
+            && first.get("role").and_then(|r| r.as_str()) == Some("system")
+        {
+            wrap_text_with_cache_control(first);
+        }
+        // 2. Mark latest user or tool message breakpoint
+        if let Some(last) = arr.iter_mut().rev().find(|m| {
+            matches!(
+                m.get("role").and_then(|r| r.as_str()),
+                Some("user") | Some("tool")
+            )
+        }) {
+            wrap_text_with_cache_control(last);
+        }
+    }
+
+    let mut tools_val = tools.clone();
+    // 3. Mark last tool definition (skip for Qwen/Alibaba which ignores tool-level cache_control)
+    if !model.to_ascii_lowercase().starts_with("qwen/")
+        && let Some(arr) = tools_val.as_array_mut()
+        && let Some(last_tool) = arr.last_mut()
+        && let Some(obj) = last_tool.as_object_mut()
+    {
+        obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+    }
+
+    (msgs_val, tools_val)
+}
+
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+        || matches!(status.as_u16(), 520..=529)
 }
 
 pub async fn stream_chat_completion<F, R>(
@@ -100,32 +174,75 @@ where
     R: FnMut(&str),
 {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let body = json!({
+    let is_or = is_openrouter_url(base_url);
+    let (msgs_val, tools_val) = if is_or && needs_explicit_cache_control(model) {
+        apply_explicit_cache_control(model, messages, tools)
+    } else {
+        (
+            serde_json::to_value(messages).unwrap_or_else(|_| json!([])),
+            tools.clone(),
+        )
+    };
+
+    let mut body = json!({
         "model": model,
-        "messages": messages,
-        "tools": tools,
+        "messages": msgs_val,
+        "tools": tools_val,
         "stream": true,
         "stream_options": { "include_usage": true },
     });
+    if is_or && let Some(obj) = body.as_object_mut() {
+        obj.insert("provider".to_string(), json!({ "sort": "price" }));
+    }
 
     let request_started = Instant::now();
-    let resp = tokio::select! {
-        _ = wait_cancelled(cancel_rx) => anyhow::bail!("cancelled"),
-        res = client
-            .post(&url)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("HTTP-Referer", "https://github.com/topos-dev/topos")
-            .header("X-Title", "Topo Code")
-            .json(&body)
-            .send() => res.context("failed to send OpenRouter request")?,
+    let backoffs_ms: [u64; 2] = [500, 1500];
+    let mut attempt = 0usize;
+    let resp = loop {
+        let send_res = tokio::select! {
+            _ = wait_cancelled(cancel_rx) => anyhow::bail!("cancelled"),
+            res = client
+                .post(&url)
+                .header("Authorization", format!("Bearer {api_key}"))
+                .header("HTTP-Referer", "https://github.com/topos-dev/topos")
+                .header("X-Title", "Topo Code")
+                .json(&body)
+                .send() => res,
+        };
+
+        match send_res {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    break resp;
+                }
+                let err_body = resp.text().await.unwrap_or_default();
+                if is_retryable_status(status) && attempt < backoffs_ms.len() {
+                    let wait = std::time::Duration::from_millis(backoffs_ms[attempt]);
+                    attempt += 1;
+                    tokio::select! {
+                        _ = wait_cancelled(cancel_rx) => anyhow::bail!("cancelled"),
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                    continue;
+                }
+                anyhow::bail!("OpenRouter API error ({status}): {err_body}");
+            }
+            Err(err) => {
+                if attempt < backoffs_ms.len() {
+                    let wait = std::time::Duration::from_millis(backoffs_ms[attempt]);
+                    attempt += 1;
+                    tokio::select! {
+                        _ = wait_cancelled(cancel_rx) => anyhow::bail!("cancelled"),
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                    continue;
+                }
+                return Err(err).context("failed to send OpenRouter request");
+            }
+        }
     };
     let headers_ms = request_started.elapsed().as_millis() as u64;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("OpenRouter API error ({status}): {err_body}");
-    }
 
     let mut byte_stream = resp.bytes_stream();
     let mut line_buf = String::new();
@@ -176,6 +293,9 @@ where
                 usage.prompt_tokens = u.prompt_tokens;
                 usage.completion_tokens = u.completion_tokens;
                 usage.total_tokens = u.total_tokens;
+                if let Some(details) = u.prompt_tokens_details {
+                    usage.cached_tokens = details.cached_tokens;
+                }
                 if let Some(c) = u.cost {
                     usage.cost_usd = c;
                 }

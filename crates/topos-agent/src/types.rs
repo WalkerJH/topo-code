@@ -15,8 +15,8 @@ pub struct AgentConfig {
     pub inject_repo_outline: bool,
     #[serde(default = "default_max_outline_lines")]
     pub max_outline_lines: usize,
-    #[serde(default = "default_max_turns")]
-    pub max_turns: usize,
+    #[serde(default)]
+    pub max_turns: Option<usize>,
     #[serde(default)]
     pub client_send_at_ms: Option<i64>,
 }
@@ -27,10 +27,6 @@ fn default_true() -> bool {
 
 fn default_max_outline_lines() -> usize {
     120
-}
-
-fn default_max_turns() -> usize {
-    30
 }
 
 impl AgentConfig {
@@ -63,6 +59,8 @@ impl AgentConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
     pub prompt_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
     pub cost_usd: f64,
@@ -71,6 +69,7 @@ pub struct TokenUsage {
 impl TokenUsage {
     pub fn accumulate(&mut self, other: &TokenUsage) {
         self.prompt_tokens += other.prompt_tokens;
+        self.cached_tokens += other.cached_tokens;
         self.completion_tokens += other.completion_tokens;
         self.total_tokens += other.total_tokens;
         self.cost_usd += other.cost_usd;

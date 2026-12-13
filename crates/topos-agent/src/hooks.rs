@@ -48,11 +48,11 @@ pub fn extract_boundary_warnings(delta: &SystemDelta) -> Vec<String> {
         .filter(|n| {
             n.role == NodeRole::Changed
                 && n.visibility == Visibility::Public
+                && n.before_span.is_some()
                 && n.ops.iter().any(|op| {
                     matches!(
                         op,
-                        EditOp::Created
-                            | EditOp::Deleted
+                        EditOp::Deleted
                             | EditOp::SignatureChanged
                             | EditOp::VisibilityChanged
                     )
