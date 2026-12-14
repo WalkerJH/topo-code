@@ -1,4 +1,6 @@
 use crate::output_store::OutputStore;
+use crate::store::ResolvedSearchProvider;
+use crate::web_search::{WebSearchRequest, execute_web_fetch, execute_web_search};
 use anyhow::{Context, Result};
 use globset::Glob;
 use ignore::WalkBuilder;
@@ -12,25 +14,31 @@ pub struct ToolExecResult {
     pub output: String,
     pub is_error: bool,
     pub may_have_mutated: bool,
+    pub touched_files: Vec<String>,
+    pub cost_usd: f64,
 }
 
 pub fn tool_definitions() -> Value {
-    json!([
+    tool_definitions_with_options(false)
+}
+
+pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
+    let mut defs = match json!([
         {
             "type": "function",
             "function": {
-                "name": "read_symbol",
-                "description": "Jump straight to one or more code symbols' full definitions (with callers and callees) without needing file paths or line numbers. Supports `Type::method` and `Type.method` qualified names, with fuzzy fallback. Pass `symbols: [...]` to fetch multiple symbols in one call. Use `read(path)` instead if you need most of a file.",
+                "name": "read_definition",
+                "description": "Read the full source of one or more top-level code definitions (functions, methods, structs, classes, interfaces, types, enums, module-level constants) along with their callers and callees. Supports qualified names like `Type::method` or `Type.method`, and batching via `names: [...]`. Pass `path` without `name`/`names` to get an outline of a file's top-level definitions and line ranges. Do NOT use for imports, local variables inside a function, usages, CSS/config, or line ranges — use `read(path=...)` for those, or whenever you need most of a file.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "symbol": { "type": "string", "description": "Single symbol or qualified name (e.g. `MyStruct::new`, `MyStruct.new`, `ImpactOutline`)." },
-                        "symbols": {
+                        "name": { "type": "string", "description": "Top-level definition name or qualified name (e.g. `MyStruct::new`, `MyStruct.new`, `ModelSelect`)." },
+                        "names": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "Batch of symbol names to fetch in a single call."
+                            "description": "Batch of top-level definition names to fetch in a single call."
                         },
-                        "path": { "type": "string", "description": "Optional repo-relative file path to disambiguate." }
+                        "path": { "type": "string", "description": "Optional repo-relative file path to disambiguate a definition, or list top-level definitions in that file when `name`/`names` are omitted." }
                     }
                 }
             }
@@ -39,14 +47,14 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read a file or directory by path (with optional 1-based `offset`/`limit`). For jumping to a specific code symbol without reading a whole file, prefer `read_symbol`.",
+                "description": "Read a file or directory by path (with optional 1-based `offset`/`limit`). Use this for full files, imports, file headers, CSS/config, local code inside a function, or specific line ranges. Use `read_definition` instead when you only want a specific top-level function, type, or constant definition.",
                 "parameters": {
                     "type": "object",
+                    "required": ["path"],
                     "properties": {
-                        "symbol": { "type": "string", "description": "Optional symbol name (alias for `read_symbol`)." },
                         "path": { "type": "string", "description": "Repo-relative or absolute path." },
                         "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line number" },
-                        "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return (default 800)" }
+                        "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return (default 2000, capped at 64 KB)" }
                     }
                 }
             }
@@ -215,7 +223,74 @@ pub fn tool_definitions() -> Value {
                 }
             }
         }
-    ])
+    ]) {
+        Value::Array(v) => v,
+        _ => unreachable!(),
+    };
+
+    if include_web_tools {
+        defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web for up-to-date documentation, APIs, error messages, or external references. Returns ranked URLs with verbatim relevant excerpts. Use `include_domains` to scope to official docs (e.g. `['docs.rs']`).",
+                "parameters": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "description": "Focused search query." },
+                        "max_results": { "type": "integer", "default": 5, "minimum": 1, "maximum": 10, "description": "Number of results to return (default 5, max 10)." },
+                        "include_domains": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of domains to restrict results to (e.g. ['docs.rs', 'github.com'])."
+                        },
+                        "exclude_domains": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of domains to exclude."
+                        },
+                        "recency": {
+                            "type": "string",
+                            "enum": ["day", "week", "month", "year"],
+                            "description": "Optional freshness filter."
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["fast", "deep"],
+                            "default": "fast",
+                            "description": "Use 'fast' (default) for concise excerpts or 'deep' for broader coverage."
+                        }
+                    }
+                }
+            }
+        }));
+        defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "web_fetch",
+                "description": "Fetch a known public HTTP/HTTPS URL and extract its content as clean Markdown. Large pages are automatically indexed into `OutputStore` and return a heading outline + `source_id` for `search_output` (or matching sections directly if `query` is provided).",
+                "parameters": {
+                    "type": "object",
+                    "required": ["url"],
+                    "properties": {
+                        "url": { "type": "string", "description": "Public http:// or https:// URL to fetch." },
+                        "query": { "type": "string", "description": "Optional search term to extract matching sections from a large page directly instead of returning its outline." }
+                    }
+                }
+            }
+        }));
+    }
+
+    Value::Array(defs)
+}
+
+pub struct ToolContext<'a> {
+    pub repo: &'a Path,
+    pub index_cache: &'a Mutex<topos_core::RepoIndexCache>,
+    pub output_store: Option<&'a OutputStore>,
+    pub http_client: Option<&'a reqwest::Client>,
+    pub search_provider: Option<&'a ResolvedSearchProvider>,
 }
 
 pub async fn execute_tool(
@@ -234,6 +309,25 @@ pub async fn execute_tool_with_store(
     name: &str,
     args_json: &str,
 ) -> ToolExecResult {
+    execute_tool_with_context(
+        &ToolContext {
+            repo,
+            index_cache,
+            output_store,
+            http_client: None,
+            search_provider: None,
+        },
+        name,
+        args_json,
+    )
+    .await
+}
+
+pub async fn execute_tool_with_context(
+    ctx: &ToolContext<'_>,
+    name: &str,
+    args_json: &str,
+) -> ToolExecResult {
     let args: Value = match serde_json::from_str(args_json) {
         Ok(v) => v,
         Err(e) => {
@@ -241,26 +335,139 @@ pub async fn execute_tool_with_store(
                 output: format!("Invalid JSON arguments for `{name}`: {e}"),
                 is_error: true,
                 may_have_mutated: false,
+                touched_files: Vec::new(),
+                cost_usd: 0.0,
             };
         }
     };
 
     match name {
-        "read" | "read_symbol" => wrap(tool_read(repo, index_cache, &args).await, false),
-        "edit" => wrap(tool_edit(repo, &args).await, true),
-        "write" => wrap(tool_write(repo, &args).await, true),
-        "grep" => wrap(tool_grep(repo, &args), false),
-        "find_references" => wrap(tool_find_references(repo, index_cache, &args), false),
-        "glob" => wrap(tool_glob(repo, &args), false),
-        "shell" => wrap(tool_shell(repo, output_store, &args).await, true),
-        "repo_outline" => wrap(tool_repo_outline(repo, index_cache, &args), false),
-        "search_output" => wrap(tool_search_output(output_store, &args), false),
+        "read" => wrap(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
+        "read_definition" => wrap_with_files(
+            tool_read_definition_args(ctx.repo, ctx.index_cache, &args).await,
+            false,
+        ),
+        "edit" => wrap(tool_edit(ctx.repo, &args).await, true),
+        "write" => wrap(tool_write(ctx.repo, &args).await, true),
+        "grep" => wrap(tool_grep(ctx.repo, &args), false),
+        "find_references" => wrap(
+            tool_find_references(ctx.repo, ctx.index_cache, &args),
+            false,
+        ),
+        "glob" => wrap(tool_glob(ctx.repo, &args), false),
+        "shell" => wrap(tool_shell(ctx.repo, ctx.output_store, &args).await, true),
+        "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),
+        "search_output" => wrap(tool_search_output(ctx.output_store, &args), false),
+        "web_search" => wrap_with_cost(tool_web_search(ctx, &args).await, false),
+        "web_fetch" => wrap(tool_web_fetch(ctx, &args).await, false),
         _ => ToolExecResult {
             output: format!("Unknown tool: {name}"),
             is_error: true,
             may_have_mutated: false,
+            touched_files: Vec::new(),
+            cost_usd: 0.0,
         },
     }
+}
+
+async fn tool_web_search(ctx: &ToolContext<'_>, args: &Value) -> Result<(String, f64)> {
+    let Some(provider) = ctx.search_provider else {
+        anyhow::bail!("No active search provider configured in Settings.");
+    };
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing `query`"))?
+        .to_string();
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or(provider.config.max_results)
+        .unwrap_or(5);
+    let include_domains = args
+        .get("include_domains")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    x.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let exclude_domains = args
+        .get("exclude_domains")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    x.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let recency = args
+        .get("recency")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mode = args
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let owned_client;
+    let client = match ctx.http_client {
+        Some(c) => c,
+        None => {
+            owned_client = reqwest::Client::new();
+            &owned_client
+        }
+    };
+
+    let outcome = execute_web_search(
+        client,
+        provider,
+        ctx.output_store,
+        WebSearchRequest {
+            query,
+            max_results,
+            include_domains,
+            exclude_domains,
+            recency,
+            mode,
+        },
+    )
+    .await?;
+    Ok((outcome.output, outcome.cost_usd))
+}
+
+async fn tool_web_fetch(ctx: &ToolContext<'_>, args: &Value) -> Result<String> {
+    if ctx.search_provider.is_none() {
+        anyhow::bail!("No active search provider configured in Settings.");
+    }
+    let url = args
+        .get("url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing `url`"))?;
+    let query = args.get("query").and_then(|v| v.as_str());
+    let owned_client;
+    let client = match ctx.http_client {
+        Some(c) => c,
+        None => {
+            owned_client = reqwest::Client::new();
+            &owned_client
+        }
+    };
+    execute_web_fetch(client, url, query, ctx.output_store).await
 }
 
 fn wrap(res: Result<String>, may_have_mutated: bool) -> ToolExecResult {
@@ -269,11 +476,53 @@ fn wrap(res: Result<String>, may_have_mutated: bool) -> ToolExecResult {
             output,
             is_error: false,
             may_have_mutated,
+            touched_files: Vec::new(),
+            cost_usd: 0.0,
         },
         Err(e) => ToolExecResult {
             output: format!("Error: {e:#}"),
             is_error: true,
             may_have_mutated: false,
+            touched_files: Vec::new(),
+            cost_usd: 0.0,
+        },
+    }
+}
+
+fn wrap_with_cost(res: Result<(String, f64)>, may_have_mutated: bool) -> ToolExecResult {
+    match res {
+        Ok((output, cost_usd)) => ToolExecResult {
+            output,
+            is_error: false,
+            may_have_mutated,
+            touched_files: Vec::new(),
+            cost_usd,
+        },
+        Err(e) => ToolExecResult {
+            output: format!("Error: {e:#}"),
+            is_error: true,
+            may_have_mutated: false,
+            touched_files: Vec::new(),
+            cost_usd: 0.0,
+        },
+    }
+}
+
+fn wrap_with_files(res: Result<(String, Vec<String>)>, may_have_mutated: bool) -> ToolExecResult {
+    match res {
+        Ok((output, touched_files)) => ToolExecResult {
+            output,
+            is_error: false,
+            may_have_mutated,
+            touched_files,
+            cost_usd: 0.0,
+        },
+        Err(e) => ToolExecResult {
+            output: format!("Error: {e:#}"),
+            is_error: true,
+            may_have_mutated: false,
+            touched_files: Vec::new(),
+            cost_usd: 0.0,
         },
     }
 }
@@ -311,51 +560,94 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
-async fn tool_read(
+async fn tool_read_definition_args(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     args: &Value,
-) -> Result<String> {
-    let raw_path = args.get("path").and_then(|v| v.as_str());
-    let symbol = args
-        .get("symbol")
+) -> Result<(String, Vec<String>)> {
+    if args.get("offset").is_some() || args.get("limit").is_some() {
+        anyhow::bail!(
+            "`read_definition` does not accept `offset`/`limit`. Use `read(path=..., offset=..., limit=...)` to read a line range, or omit `offset`/`limit` to read a top-level definition."
+        );
+    }
+
+    let raw_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let single = args
+        .get("name")
+        .or_else(|| args.get("symbol"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(sym_arr) = args.get("symbols").and_then(|v| v.as_array()) {
+    if let Some(arr) = args
+        .get("names")
+        .or_else(|| args.get("symbols"))
+        .and_then(|v| v.as_array())
+    {
         let mut requested: Vec<&str> = Vec::new();
-        for item in sym_arr {
+        for item in arr {
             if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
                 && !requested.contains(&s)
             {
                 requested.push(s);
             }
         }
-        if let Some(s) = symbol
+        if let Some(s) = single
             && !requested.contains(&s)
         {
             requested.insert(0, s);
         }
         if !requested.is_empty() {
             let mut parts = Vec::with_capacity(requested.len());
-            for sym_query in requested {
-                match tool_read_symbol(repo, index_cache, sym_query, raw_path).await {
-                    Ok(out) => parts.push(out),
-                    Err(e) => parts.push(format!("// Error for `{sym_query}`: {e:#}")),
+            let mut touched_files = Vec::new();
+            for def_query in requested {
+                match tool_read_definition(repo, index_cache, def_query, raw_path).await {
+                    Ok((out, files)) => {
+                        parts.push(out);
+                        touched_files.extend(files);
+                    }
+                    Err(e) => parts.push(format!("// Error for `{def_query}`: {e:#}")),
                 }
             }
-            return Ok(parts.join("\n\n"));
+            return Ok((parts.join("\n\n"), touched_files));
         }
     }
 
-    if let Some(sym_query) = symbol {
-        return tool_read_symbol(repo, index_cache, sym_query, raw_path).await;
+    if let Some(def_query) = single {
+        return tool_read_definition(repo, index_cache, def_query, raw_path).await;
     }
 
-    let raw = raw_path.ok_or_else(|| {
-        anyhow::anyhow!("missing required parameter: `path` (or provide `symbol`)")
-    })?;
+    if let Some(p) = raw_path {
+        return tool_read_definition_file_outline(repo, index_cache, p).await;
+    }
+
+    anyhow::bail!("missing required parameter: `name` (or `names`, or `path` for a file outline)")
+}
+
+async fn tool_read(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    args: &Value,
+) -> Result<String> {
+    if args.get("symbol").is_some()
+        || args.get("symbols").is_some()
+        || args.get("name").is_some()
+        || args.get("names").is_some()
+        || args.get("definition").is_some()
+    {
+        anyhow::bail!(
+            "`read` only reads file lines by `path` (with optional `offset`/`limit`). Omit `name`/`symbol` to read file lines, or use `read_definition(name=...)` to jump to a top-level code definition."
+        );
+    }
+
+    let raw = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing required parameter: `path`"))?;
     let path = resolve_path(repo, raw)?;
 
     if path.is_dir() {
@@ -374,11 +666,18 @@ async fn tool_read(
         return Ok(entries.join("\n"));
     }
 
+    const READ_DEFAULT_LIMIT: usize = 2000;
+    const READ_MAX_LIMIT: usize = 2000;
+    const READ_TINY_TAIL_LINES: usize = 100;
+    const READ_MAX_BYTES: usize = 64 * 1024;
+    const READ_MAX_LINE_CHARS: usize = 2000;
+
     let content = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
     let lines: Vec<&str> = content.lines().collect();
     let explicit_offset = args.get("offset").is_some();
+    let explicit_limit = args.get("limit").is_some();
     let offset = args
         .get("offset")
         .and_then(|v| v.as_u64())
@@ -387,24 +686,41 @@ async fn tool_read(
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).min(2000))
-        .unwrap_or(800);
+        .map(|v| (v as usize).clamp(1, READ_MAX_LIMIT))
+        .unwrap_or(READ_DEFAULT_LIMIT);
 
     let start_idx = offset.saturating_sub(1).min(lines.len());
-    let end_idx = (start_idx + limit).min(lines.len());
-    let mut out = String::new();
-    for (idx, line) in lines[start_idx..end_idx].iter().enumerate() {
-        use std::fmt::Write;
-        let _ = writeln!(out, "{}: {}", start_idx + idx + 1, line);
+    let mut target_end_idx = (start_idx + limit).min(lines.len());
+    // Avoid truncating just to withhold a tiny tail when no explicit `limit` was requested.
+    if !explicit_limit
+        && target_end_idx < lines.len()
+        && lines.len() - target_end_idx <= READ_TINY_TAIL_LINES
+    {
+        target_end_idx = lines.len();
     }
-    if end_idx < lines.len() {
+
+    let mut out = String::new();
+    let mut actual_end_idx = start_idx;
+    let mut hit_byte_cap = false;
+    for (idx, line) in lines[start_idx..target_end_idx].iter().enumerate() {
         use std::fmt::Write;
-        let _ = writeln!(
-            out,
-            "... ({} more lines; pass offset={} to continue)",
-            lines.len() - end_idx,
-            end_idx + 1
-        );
+        let line_no = start_idx + idx + 1;
+        let mut formatted = String::new();
+        if line.chars().count() > READ_MAX_LINE_CHARS {
+            let truncated: String = line.chars().take(READ_MAX_LINE_CHARS).collect();
+            let _ = writeln!(formatted, "{line_no}: {truncated}... [line truncated]");
+        } else {
+            let _ = writeln!(formatted, "{line_no}: {line}");
+        }
+        if idx > 0 && out.len() + formatted.len() > READ_MAX_BYTES {
+            hit_byte_cap = true;
+            break;
+        }
+        out.push_str(&formatted);
+        actual_end_idx = start_idx + idx + 1;
+    }
+
+    if actual_end_idx < lines.len() {
         if !explicit_offset {
             let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
             let rel_path = path
@@ -416,6 +732,21 @@ async fn tool_read(
             if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
                 out.push_str(&outline);
             }
+        }
+        use std::fmt::Write;
+        let remaining = lines.len() - actual_end_idx;
+        if hit_byte_cap {
+            let _ = writeln!(
+                out,
+                "... (output reached 64 KB cap; {remaining} more lines; pass offset={} to continue)",
+                actual_end_idx + 1
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "... ({remaining} more lines; pass offset={} to continue)",
+                actual_end_idx + 1
+            );
         }
     }
     Ok(out)
@@ -434,8 +765,8 @@ fn file_symbol_outline(
     }
 
     use std::fmt::Write;
-    let mut out = String::from(
-        "\nFile symbols (pass `symbol: \"<name>\"` or `offset`/`limit` to jump directly):\n",
+    let mut out = format!(
+        "\nFile definitions (use `read_definition(name=\"<name>\", path=\"{rel_path}\")` or `read(path=\"{rel_path}\", offset=..., limit=...)` to jump directly):\n"
     );
     let max_items = 40;
     for sym in file.symbols.iter().take(max_items) {
@@ -453,17 +784,153 @@ fn file_symbol_outline(
         );
     }
     if file.symbols.len() > max_items {
-        let _ = writeln!(out, "  ... ({} more symbols)", file.symbols.len() - max_items);
+        let _ = writeln!(
+            out,
+            "  ... ({} more symbols)",
+            file.symbols.len() - max_items
+        );
     }
     Some(out)
 }
 
-async fn tool_read_symbol(
+async fn tool_read_definition_file_outline(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    raw_path: &str,
+) -> Result<(String, Vec<String>)> {
+    let resolved = resolve_path(repo, raw_path)?;
+    if resolved.is_dir() {
+        anyhow::bail!(
+            "`{raw_path}` is a directory. Use `read(path=\"{raw_path}\")` to list directory entries or `repo_outline` for a package overview."
+        );
+    }
+    if !resolved.exists() {
+        anyhow::bail!("File `{raw_path}` not found.");
+    }
+
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let rel_path = resolved
+        .strip_prefix(&repo_canon)
+        .or_else(|_| resolved.strip_prefix(repo))
+        .unwrap_or(&resolved)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let mut cache = index_cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+    let index = cache.get_or_refresh(repo)?;
+    let file = index
+        .files
+        .iter()
+        .find(|f| f.path == rel_path)
+        .or_else(|| index.files.iter().find(|f| f.path.ends_with(&rel_path)));
+
+    let Some(file) = file.filter(|f| !f.symbols.is_empty()) else {
+        return Ok((
+            format!(
+                "No indexed definitions in `{rel_path}`. Use `read(path=\"{rel_path}\")` to inspect the file."
+            ),
+            Vec::new(),
+        ));
+    };
+
+    use std::fmt::Write;
+    let mut out = format!(
+        "Definitions in `{}` ({} total):\n",
+        file.path,
+        file.symbols.len()
+    );
+    let max_items = 100;
+    for sym in file.symbols.iter().take(max_items) {
+        let kind = sym.subkind.as_deref().unwrap_or_else(|| match sym.kind {
+            topos_protocol::NodeKind::Function => "fn",
+            topos_protocol::NodeKind::Type => "type",
+            topos_protocol::NodeKind::Module => "mod",
+            topos_protocol::NodeKind::Variable => "var",
+            _ => "sym",
+        });
+        let _ = writeln!(
+            out,
+            "  {} {} (L{}-{})",
+            kind, sym.qualified_name, sym.span.start_line, sym.span.end_line
+        );
+    }
+    if file.symbols.len() > max_items {
+        let _ = writeln!(
+            out,
+            "  ... ({} more symbols)",
+            file.symbols.len() - max_items
+        );
+    }
+    let _ = write!(
+        out,
+        "Use `read_definition(name=\"<name>\", path=\"{}\")` to read a definition, or `read(path=\"{}\")` for full file contents.",
+        file.path, file.path
+    );
+    Ok((out, Vec::new()))
+}
+
+/// Language-agnostic fallback normalization for definition queries when exact
+/// matching finds nothing: strips ` @ file:lines` footer suffixes, takes the
+/// last whitespace-separated token (e.g. `Struct IndexedFile` -> `IndexedFile`,
+/// `static TS_ADAPTER` -> `TS_ADAPTER`), and trims backticks / trailing `()`.
+fn normalize_definition_query(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let before_at = trimmed
+        .split_once(" @ ")
+        .map(|(head, _)| head.trim())
+        .unwrap_or(trimmed);
+    let last_tok = before_at.split_whitespace().last().unwrap_or(before_at);
+    let cleaned = last_tok.trim_matches('`').trim_end_matches("()").trim();
+    if cleaned.is_empty() || cleaned == trimmed {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+fn match_symbols_in_index(
+    index: &topos_core::RepoIndex,
+    query: &str,
+    file_filter: Option<&str>,
+) -> Vec<topos_core::lang::ExtractedSymbol> {
+    let mut tier0 = Vec::new();
+    let mut tier1 = Vec::new();
+    let dotted = query.replace("::", ".");
+    let sym_lower = dotted.to_ascii_lowercase();
+
+    for file in &index.files {
+        if let Some(ff) = file_filter
+            && file.path != ff
+            && !file.path.ends_with(ff)
+        {
+            continue;
+        }
+        for s in &file.symbols {
+            if s.canonical_id() == query
+                || s.qualified_name == query
+                || s.qualified_name == dotted
+                || s.name == query
+            {
+                tier0.push(s.clone());
+            } else if s.qualified_name.to_ascii_lowercase() == sym_lower
+                || s.name.to_ascii_lowercase() == sym_lower
+            {
+                tier1.push(s.clone());
+            }
+        }
+    }
+
+    if !tier0.is_empty() { tier0 } else { tier1 }
+}
+
+async fn tool_read_definition(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     symbol: &str,
     raw_path: Option<&str>,
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     let file_filter = match raw_path {
         Some(p) => {
             let resolved = resolve_path(repo, p)?;
@@ -485,46 +952,81 @@ async fn tool_read_symbol(
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
         let index = cache.get_or_refresh(repo)?;
 
-        let mut tier0 = Vec::new();
-        let mut tier1 = Vec::new();
-        let dotted = symbol.replace("::", ".");
-        let sym_lower = dotted.to_ascii_lowercase();
-
-        for file in &index.files {
-            if let Some(ref ff) = file_filter
-                && file.path != *ff
-                && !file.path.ends_with(ff)
-            {
-                continue;
-            }
-            for s in &file.symbols {
-                if s.canonical_id() == symbol
-                    || s.qualified_name == symbol
-                    || s.qualified_name == dotted
-                    || s.name == symbol
-                {
-                    tier0.push(s.clone());
-                } else if s.qualified_name.to_ascii_lowercase() == sym_lower
-                    || s.name.to_ascii_lowercase() == sym_lower
-                {
-                    tier1.push(s.clone());
-                }
-            }
+        let mut selected = match_symbols_in_index(index, symbol, file_filter.as_deref());
+        let normalized = normalize_definition_query(symbol);
+        if selected.is_empty()
+            && let Some(ref norm) = normalized
+        {
+            selected = match_symbols_in_index(index, norm, file_filter.as_deref());
         }
 
-        let selected = if !tier0.is_empty() { tier0 } else { tier1 };
+        let effective_query = normalized.as_deref().unwrap_or(symbol);
+        let dotted = effective_query.replace("::", ".");
+        let sym_lower = dotted.to_ascii_lowercase();
+
         if selected.is_empty() {
+            if let Some(ref ff) = file_filter {
+                let mut file_fuzzy: Vec<&topos_core::lang::ExtractedSymbol> = Vec::new();
+                let mut file_all: Vec<&topos_core::lang::ExtractedSymbol> = Vec::new();
+                for file in &index.files {
+                    if file.path != *ff && !file.path.ends_with(ff) {
+                        continue;
+                    }
+                    for s in &file.symbols {
+                        file_all.push(s);
+                        if s.name.to_ascii_lowercase().contains(&sym_lower)
+                            || s.qualified_name.to_ascii_lowercase().contains(&sym_lower)
+                        {
+                            file_fuzzy.push(s);
+                        }
+                    }
+                }
+                use std::fmt::Write;
+                let mut msg = format!("Definition `{symbol}` not found in `{ff}`.");
+                if !file_fuzzy.is_empty() {
+                    let _ = writeln!(
+                        msg,
+                        " Matching definitions in `{ff}` (call `read_definition(name=..., path=\"{ff}\")` with one of these):"
+                    );
+                    for s in file_fuzzy.iter().take(10) {
+                        let _ = writeln!(
+                            msg,
+                            "- {} ({}:{}-{})",
+                            s.qualified_name, s.file, s.span.start_line, s.span.end_line
+                        );
+                    }
+                } else if !file_all.is_empty() {
+                    let _ = writeln!(msg, " Available top-level definitions in `{ff}`:");
+                    for s in file_all.iter().take(15) {
+                        let _ = writeln!(
+                            msg,
+                            "- {} ({}:{}-{})",
+                            s.qualified_name, s.file, s.span.start_line, s.span.end_line
+                        );
+                    }
+                    if file_all.len() > 15 {
+                        let _ = writeln!(msg, "... ({} more)", file_all.len() - 15);
+                    }
+                }
+                let _ = write!(
+                    msg,
+                    "Note: imports, local variables, usages, and non-definition lines are not indexed; use `read(path=\"{ff}\", offset=1, limit=100)` to inspect lines directly, or omit `path` to search the whole repo."
+                );
+                anyhow::bail!("{msg}");
+            }
+
             let candidates = index.find_symbol(&dotted, None, Some(10));
             if !candidates.contains("No symbols found") {
-                return Ok(format!(
-                    "No exact symbol `{symbol}` found. Matching symbols (call `read_symbol(symbol=...)` with one of these):\n{candidates}"
+                return Ok((
+                    format!(
+                        "No exact definition `{symbol}` found. Matching definitions (call `read_definition(name=...)` with one of these):\n{candidates}"
+                    ),
+                    Vec::new(),
                 ));
             }
-            let scope = file_filter
-                .as_deref()
-                .map(|f| format!(" in `{f}`"))
-                .unwrap_or_default();
-            anyhow::bail!("Symbol `{symbol}` not found{scope}. Try `grep` for text search.");
+            anyhow::bail!(
+                "Definition `{symbol}` not found. Try `grep` for text search or `read(path=...)` to inspect a file directly."
+            );
         }
 
         if selected.len() > 3 {
@@ -543,7 +1045,7 @@ async fn tool_read_symbol(
             if selected.len() > 15 {
                 let _ = writeln!(msg, "... ({} more)", selected.len() - 15);
             }
-            return Ok(msg);
+            return Ok((msg, Vec::new()));
         }
 
         let summaries: Vec<Option<String>> = selected
@@ -592,7 +1094,8 @@ async fn tool_read_symbol(
         sections.push(sec);
     }
 
-    Ok(sections.join("\n"))
+    let touched_files: Vec<String> = matches.into_iter().map(|s| s.file).collect();
+    Ok((sections.join("\n"), touched_files))
 }
 
 fn expand_leading_docs_and_attrs(lines: &[&str], start_line: usize) -> usize {
@@ -613,7 +1116,9 @@ fn expand_leading_docs_and_attrs(lines: &[&str], start_line: usize) -> usize {
             || prev.starts_with("@")
         {
             cur -= 1;
-        } else if prev.ends_with("*/") && (prev.starts_with("/**") || prev.starts_with("/*") || prev.starts_with('*')) {
+        } else if prev.ends_with("*/")
+            && (prev.starts_with("/**") || prev.starts_with("/*") || prev.starts_with('*'))
+        {
             cur -= 1;
             if !prev.starts_with("/*") {
                 in_block_comment = true;
@@ -718,11 +1223,15 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
             let old_s = item
                 .get("old_string")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("edits[{idx}] missing required field: old_string"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!("edits[{idx}] missing required field: old_string")
+                })?;
             let new_s = item
                 .get("new_string")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("edits[{idx}] missing required field: new_string"))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!("edits[{idx}] missing required field: new_string")
+                })?;
             let rep_all = item
                 .get("replace_all")
                 .and_then(|v| v.as_bool())
@@ -736,7 +1245,9 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
         let old_string = args
             .get("old_string")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("missing required parameter: old_string (or provide `edits`)"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("missing required parameter: old_string (or provide `edits`)")
+            })?;
         let new_string = args
             .get("new_string")
             .and_then(|v| v.as_str())
@@ -799,9 +1310,7 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
         )
     };
     if is_outside_repo(repo, &path) {
-        result.insert_str(0, &format!(
-            "Warning: writing outside repository: {raw}\n",
-        ));
+        result.insert_str(0, &format!("Warning: writing outside repository: {raw}\n",));
     }
     Ok(result)
 }
@@ -826,9 +1335,7 @@ async fn tool_write(repo: &Path, args: &Value) -> Result<String> {
 
     let mut result = format!("Wrote {} bytes to {raw}.", content.len());
     if is_outside_repo(repo, &path) {
-        result.insert_str(0, &format!(
-            "Warning: writing outside repository: {raw}\n",
-        ));
+        result.insert_str(0, &format!("Warning: writing outside repository: {raw}\n",));
     }
     Ok(result)
 }
@@ -933,10 +1440,8 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
 
     let mut hits = Vec::new();
-    for entry in build_filtered_walker(&root, include_ignored).flatten() {
-        if hits.len() >= limit {
-            break;
-        }
+    let mut truncated = false;
+    'walk: for entry in build_filtered_walker(&root, include_ignored).flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
@@ -957,11 +1462,12 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
             .to_string_lossy();
         for (idx, line) in text.lines().enumerate() {
             if re.is_match(line) {
+                if hits.len() >= limit {
+                    truncated = true;
+                    break 'walk;
+                }
                 let preview: String = line.chars().take(200).collect();
                 hits.push(format!("{rel}:{}: {preview}", idx + 1));
-                if hits.len() >= limit {
-                    break;
-                }
             }
         }
     }
@@ -970,6 +1476,11 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
         Ok("No matches found.".to_string())
     } else {
         let mut out = hits.join("\n");
+        if truncated {
+            out.push_str(&format!(
+                "\n\n[truncated: showing first {limit} matches (limit reached); narrow with `path=` or `include=` or raise `limit`]"
+            ));
+        }
         if hits.len() >= 50 {
             out.push_str("\n\nTip: Many text matches found. If searching for a code symbol, use `find_references` to get import-scoped callers/references without noise.");
         }
@@ -1003,10 +1514,8 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
 
     let collect_cap = limit.max(1000);
     let mut matches: Vec<(usize, String)> = Vec::new();
+    let mut hit_collect_cap = false;
     for entry in build_filtered_walker(&root, include_ignored).flatten() {
-        if matches.len() >= collect_cap {
-            break;
-        }
         let path = entry.path();
         if !path.is_file() {
             continue;
@@ -1016,18 +1525,31 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
             .or_else(|_| path.strip_prefix(repo))
             .unwrap_or(path);
         if matcher.is_match(rel) {
+            if matches.len() >= collect_cap {
+                hit_collect_cap = true;
+                break;
+            }
             let depth = rel.components().count();
             matches.push((depth, rel.to_string_lossy().to_string()));
         }
     }
 
     matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let total_found = matches.len();
     matches.truncate(limit);
     let out_paths: Vec<String> = matches.into_iter().map(|(_, p)| p).collect();
     if out_paths.is_empty() {
         Ok("No files matched.".to_string())
     } else {
-        Ok(out_paths.join("\n"))
+        let mut out = out_paths.join("\n");
+        if total_found > limit || hit_collect_cap {
+            let plus = if hit_collect_cap { "+" } else { "" };
+            out.push_str(&format!(
+                "\n\n[truncated: showing {} of {total_found}{plus} matched files; narrow with `path=` or `pattern=` or raise `limit`]",
+                out_paths.len()
+            ));
+        }
+        Ok(out)
     }
 }
 
@@ -1161,11 +1683,12 @@ fn slice_tail_lines(s: &str, max_bytes: usize) -> &str {
 }
 
 fn truncate_output(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
+    let total_chars = s.chars().count();
+    if total_chars <= max_chars {
         return s.to_string();
     }
     let head: String = s.chars().take(max_chars).collect();
-    format!("{head}\n... (truncated)")
+    format!("{head}\n\n[truncated: showing first {max_chars} of {total_chars} chars]")
 }
 
 const SEARCH_SNIPPET_CONTEXT_LINES: usize = 6;

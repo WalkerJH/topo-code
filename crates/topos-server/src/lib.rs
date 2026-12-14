@@ -66,11 +66,7 @@ struct AppState {
 
 /// Runs an async HTTP + SSE server for the Topo Code Inspector & Harness UI (with CORS enabled).
 /// Optionally serves built static UI assets if `dist_dir` is provided.
-pub fn run_http_server(
-    default_repo: PathBuf,
-    port: u16,
-    dist_dir: Option<PathBuf>,
-) -> Result<()> {
+pub fn run_http_server(default_repo: PathBuf, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -85,8 +81,7 @@ pub async fn spawn_server(
     port: u16,
     dist_dir: Option<PathBuf>,
 ) -> Result<(u16, tokio::task::JoinHandle<Result<()>>)> {
-    let (listener, bound_port, app, watcher) =
-        prepare_server(default_repo, port, dist_dir).await?;
+    let (listener, bound_port, app, watcher) = prepare_server(default_repo, port, dist_dir).await?;
     let handle = tokio::spawn(async move {
         let _watcher = watcher;
         axum::serve(listener, app).await?;
@@ -95,11 +90,7 @@ pub async fn spawn_server(
     Ok((bound_port, handle))
 }
 
-async fn serve_async(
-    default_repo: PathBuf,
-    port: u16,
-    dist_dir: Option<PathBuf>,
-) -> Result<()> {
+async fn serve_async(default_repo: PathBuf, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
     let (listener, bound_port, app, _watcher) =
         prepare_server(default_repo, port, dist_dir).await?;
     eprintln!("topos server listening on http://127.0.0.1:{bound_port}");
@@ -172,20 +163,46 @@ async fn prepare_server(
         .route("/api/agent/revert", post(handle_agent_revert))
         .route("/api/agent/reset", post(handle_agent_reset))
         .route("/api/agent/sessions", get(handle_agent_sessions_list))
-        .route("/api/agent/sessions/{id}/load", post(handle_agent_session_load))
+        .route(
+            "/api/agent/sessions/{id}/load",
+            post(handle_agent_session_load),
+        )
         .route(
             "/api/agent/settings",
             get(handle_agent_settings_get).put(handle_agent_settings_put),
         )
         .route(
-            "/api/agent/profiles",
-            get(handle_agent_profiles_list).post(handle_agent_profiles_upsert),
+            "/api/agent/model-providers",
+            get(handle_agent_model_providers_list).post(handle_agent_model_providers_upsert),
         )
         .route(
-            "/api/agent/profiles/{id}/activate",
-            post(handle_agent_profiles_activate),
+            "/api/agent/model-providers/deactivate",
+            post(handle_agent_model_providers_deactivate),
         )
-        .route("/api/agent/profiles/{id}", delete(handle_agent_profiles_delete))
+        .route(
+            "/api/agent/model-providers/{id}/activate",
+            post(handle_agent_model_providers_activate),
+        )
+        .route(
+            "/api/agent/model-providers/{id}",
+            delete(handle_agent_model_providers_delete),
+        )
+        .route(
+            "/api/agent/search-providers",
+            get(handle_agent_search_providers_list).post(handle_agent_search_providers_upsert),
+        )
+        .route(
+            "/api/agent/search-providers/deactivate",
+            post(handle_agent_search_providers_deactivate),
+        )
+        .route(
+            "/api/agent/search-providers/{id}/activate",
+            post(handle_agent_search_providers_activate),
+        )
+        .route(
+            "/api/agent/search-providers/{id}",
+            delete(handle_agent_search_providers_delete),
+        )
         .route("/api/agent/models", get(handle_agent_models))
         .with_state(state);
 
@@ -215,12 +232,14 @@ fn is_mutating_event(ev: &NotifyEvent) -> bool {
 
 fn spawn_repo_watcher(state: Arc<AppState>, repo: &Path) -> Option<RecommendedWatcher> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let mut watcher = recommended_watcher(move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
-        let Ok(ev) = res else { return };
-        if is_mutating_event(&ev) {
-            let _ = tx.send(());
-        }
-    })
+    let mut watcher = recommended_watcher(
+        move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
+            let Ok(ev) = res else { return };
+            if is_mutating_event(&ev) {
+                let _ = tx.send(());
+            }
+        },
+    )
     .ok()?;
 
     if watch_non_ignored_dirs(&mut watcher, repo).is_err() {
@@ -330,12 +349,7 @@ fn resolve_repo(params: &HashMap<String, String>, default_repo: &Path) -> PathBu
 }
 
 fn json_ok(body: String) -> Response {
-    (
-        StatusCode::OK,
-        [("Content-Type", "application/json")],
-        body,
-    )
-        .into_response()
+    (StatusCode::OK, [("Content-Type", "application/json")], body).into_response()
 }
 
 fn json_err(err: anyhow::Error) -> Response {
@@ -437,12 +451,7 @@ async fn handle_delta(
     }
 }
 
-fn spawn_index_warmup(
-    state: Arc<AppState>,
-    repo: PathBuf,
-    base: String,
-    head: Option<String>,
-) {
+fn spawn_index_warmup(state: Arc<AppState>, repo: PathBuf, base: String, head: Option<String>) {
     let key = std::fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone());
     if let Ok(mut warming) = state.warming_repos.lock() {
         if !warming.insert(key.clone()) {
@@ -464,14 +473,15 @@ fn spawn_index_warmup(
         loop {
             let state_c = state.clone();
             let repo_c = repo.clone();
-            let step = tokio::task::spawn_blocking(move || -> Result<topos_core::IndexBatchStatus> {
-                let mut idx_cache = state_c
-                    .index_cache
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                idx_cache.refresh_batch(&repo_c, WARMUP_BATCH_SIZE)
-            })
-            .await;
+            let step =
+                tokio::task::spawn_blocking(move || -> Result<topos_core::IndexBatchStatus> {
+                    let mut idx_cache = state_c
+                        .index_cache
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                    idx_cache.refresh_batch(&repo_c, WARMUP_BATCH_SIZE)
+                })
+                .await;
 
             match step {
                 Ok(Ok(status)) => {
@@ -514,21 +524,17 @@ fn spawn_index_warmup(
         let head_c = head.clone();
         let enriched = tokio::task::spawn_blocking(move || -> Result<Option<SystemDelta>> {
             let target_key = (repo_c.clone(), base_c.clone(), head_c.clone());
-            let cached_unriched = state_c
-                .delta_cache
-                .lock()
-                .ok()
-                .and_then(|dcache| {
-                    if dcache.key.as_ref() == Some(&target_key) {
-                        if dcache.enriched {
-                            Some(Ok(()))
-                        } else {
-                            dcache.delta.clone().map(Err)
-                        }
+            let cached_unriched = state_c.delta_cache.lock().ok().and_then(|dcache| {
+                if dcache.key.as_ref() == Some(&target_key) {
+                    if dcache.enriched {
+                        Some(Ok(()))
                     } else {
-                        None
+                        dcache.delta.clone().map(Err)
                     }
-                });
+                } else {
+                    None
+                }
+            });
 
             match cached_unriched {
                 Some(Ok(())) => Ok(None),
@@ -679,23 +685,22 @@ async fn handle_file_lines(
 async fn handle_events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl tokio_stream::Stream<Item = std::result::Result<Event, Infallible>>> {
-    let delta_stream = BroadcastStream::new(state.events_tx.subscribe()).filter_map(|msg| match msg
-    {
-        Ok(payload) => {
-            let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().event("delta_updated").data(data)))
-        }
-        Err(_) => None,
-    });
-
-    let agent_stream =
-        BroadcastStream::new(state.agent.subscribe()).filter_map(|msg| match msg {
-            Ok(ev) => {
-                let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-                Some(Ok(Event::default().event("agent_event").data(data)))
+    let delta_stream =
+        BroadcastStream::new(state.events_tx.subscribe()).filter_map(|msg| match msg {
+            Ok(payload) => {
+                let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some(Ok(Event::default().event("delta_updated").data(data)))
             }
             Err(_) => None,
         });
+
+    let agent_stream = BroadcastStream::new(state.agent.subscribe()).filter_map(|msg| match msg {
+        Ok(ev) => {
+            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+            Some(Ok(Event::default().event("agent_event").data(data)))
+        }
+        Err(_) => None,
+    });
 
     let progress_stream =
         BroadcastStream::new(state.progress_tx.subscribe()).filter_map(|msg| match msg {
@@ -717,7 +722,7 @@ struct AgentPromptRequest {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
-    profile_id: Option<String>,
+    model_provider_id: Option<String>,
     prompt: String,
     #[serde(default)]
     api_key: Option<String>,
@@ -760,7 +765,7 @@ async fn handle_agent_prompt(
     let config = topos_agent::AgentConfig {
         repo,
         model,
-        profile_id: req.profile_id,
+        model_provider_id: req.model_provider_id,
         api_key: req.api_key,
         base_url: req.base_url,
         inject_repo_outline: req.inject_repo_outline.unwrap_or(true),
@@ -833,8 +838,11 @@ async fn handle_agent_session_load(
 async fn handle_agent_settings_get(State(state): State<Arc<AppState>>) -> Response {
     let summary_model = state
         .agent
-        .auth_store()
-        .and_then(|s| s.get_setting(topos_agent::store::SETTING_SUMMARY_MODEL).ok())
+        .store()
+        .and_then(|s| {
+            s.get_setting(topos_agent::store::SETTING_SUMMARY_MODEL)
+                .ok()
+        })
         .flatten();
     json_ok(json!({ "summary_model": summary_model }).to_string())
 }
@@ -849,7 +857,7 @@ async fn handle_agent_settings_put(
     State(state): State<Arc<AppState>>,
     Json(req): Json<UpdateAgentSettingsRequest>,
 ) -> Response {
-    let Some(store) = state.agent.auth_store() else {
+    let Some(store) = state.agent.store() else {
         return json_err(anyhow::anyhow!("agent store is not available"));
     };
     if let Err(e) = store.set_setting(
@@ -865,20 +873,20 @@ async fn handle_agent_settings_put(
     json_ok(json!({ "summary_model": summary_model }).to_string())
 }
 
-async fn handle_agent_profiles_list(State(state): State<Arc<AppState>>) -> Response {
-    let Some(store) = state.agent.auth_store() else {
+async fn handle_agent_model_providers_list(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = state.agent.store() else {
         return json_ok(
             json!({
-                "profiles": [],
+                "model_providers": [],
                 "env_fallback_available": topos_agent::store::env_openrouter_key_available(),
             })
             .to_string(),
         );
     };
-    match store.list_profiles() {
-        Ok(profiles) => json_ok(
+    match store.list_model_providers() {
+        Ok(model_providers) => json_ok(
             json!({
-                "profiles": profiles,
+                "model_providers": model_providers,
                 "env_fallback_available": topos_agent::store::env_openrouter_key_available(),
             })
             .to_string(),
@@ -887,45 +895,121 @@ async fn handle_agent_profiles_list(State(state): State<Arc<AppState>>) -> Respo
     }
 }
 
-async fn handle_agent_profiles_upsert(
+async fn handle_agent_model_providers_upsert(
     State(state): State<Arc<AppState>>,
-    Json(input): Json<topos_agent::UpsertProfileInput>,
+    Json(input): Json<topos_agent::UpsertModelProviderInput>,
 ) -> Response {
-    let Some(store) = state.agent.auth_store() else {
-        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent store unavailable"));
     };
-    match store.upsert_profile(input) {
-        Ok(profile) => {
+    match store.upsert_model_provider(input) {
+        Ok(model_provider) => {
             if let Ok(mut cache) = state.model_cache.lock() {
                 cache.clear();
             }
-            json_ok(json!({ "profile": profile }).to_string())
+            json_ok(json!({ "model_provider": model_provider }).to_string())
         }
         Err(e) => json_err(e),
     }
 }
 
-async fn handle_agent_profiles_activate(
+async fn handle_agent_model_providers_activate(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let Some(store) = state.agent.auth_store() else {
-        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent store unavailable"));
     };
-    match store.activate_profile(&id) {
-        Ok(profile) => json_ok(json!({ "profile": profile }).to_string()),
+    match store.activate_model_provider(&id) {
+        Ok(model_provider) => json_ok(json!({ "model_provider": model_provider }).to_string()),
         Err(e) => json_err(e),
     }
 }
 
-async fn handle_agent_profiles_delete(
+async fn handle_agent_model_providers_delete(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let Some(store) = state.agent.auth_store() else {
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent store unavailable"));
+    };
+    match store.delete_model_provider(&id) {
+        Ok(deleted) => json_ok(json!({ "deleted": deleted }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_model_providers_deactivate(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent store unavailable"));
+    };
+    match store.deactivate_model_providers() {
+        Ok(()) => {
+            if let Ok(mut cache) = state.model_cache.lock() {
+                cache.clear();
+            }
+            json_ok(json!({ "deactivated": true }).to_string())
+        }
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_search_providers_list(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = state.agent.store() else {
+        return json_ok(json!({ "search_providers": [] }).to_string());
+    };
+    match store.list_search_providers() {
+        Ok(search_providers) => {
+            json_ok(json!({ "search_providers": search_providers }).to_string())
+        }
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_search_providers_upsert(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<topos_agent::UpsertSearchProviderInput>,
+) -> Response {
+    let Some(store) = state.agent.store() else {
         return json_err(anyhow::anyhow!("persistent auth store unavailable"));
     };
-    match store.delete_profile(&id) {
+    match store.upsert_search_provider(input) {
+        Ok(search_provider) => json_ok(json!({ "search_provider": search_provider }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_search_providers_activate(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    };
+    match store.activate_search_provider(&id) {
+        Ok(search_provider) => json_ok(json!({ "search_provider": search_provider }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_search_providers_deactivate(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    };
+    match store.deactivate_search_providers() {
+        Ok(()) => json_ok(json!({ "deactivated": true }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_search_providers_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("persistent auth store unavailable"));
+    };
+    match store.delete_search_provider(&id) {
         Ok(deleted) => json_ok(json!({ "deleted": deleted }).to_string()),
         Err(e) => json_err(e),
     }
@@ -936,7 +1020,9 @@ struct AgentModelsQuery {
     #[serde(default)]
     provider: Option<String>,
     #[serde(default)]
-    profile_id: Option<String>,
+    model_provider_id: Option<String>,
+    #[serde(default)]
+    search_provider_id: Option<String>,
     #[serde(default)]
     refresh: Option<bool>,
 }
@@ -945,11 +1031,23 @@ async fn handle_agent_models(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AgentModelsQuery>,
 ) -> Response {
-    let (resolved_provider, base_url, api_key) = match state.agent.auth_store() {
-        Some(store) => match store.resolve_catalog_auth(query.profile_id.as_deref()) {
-            Ok(v) => v,
-            Err(e) => return json_err(e),
-        },
+    let (resolved_provider, base_url, api_key) = match state.agent.store() {
+        Some(store) => {
+            let resolved = if let Some(sid) = query
+                .search_provider_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                store.resolve_search_catalog_auth(sid)
+            } else {
+                store.resolve_catalog_auth(query.model_provider_id.as_deref())
+            };
+            match resolved {
+                Ok(v) => v,
+                Err(e) => return json_err(e),
+            }
+        }
         None => (
             "openrouter".to_string(),
             topos_agent::store::DEFAULT_OPENROUTER_BASE_URL.to_string(),
@@ -1055,8 +1153,7 @@ async fn handle_index_repos_delete(
     if let Ok(mut dcache) = state.delta_cache.lock()
         && let Some((cached_repo, _, _)) = &dcache.key
     {
-        let canonical =
-            std::fs::canonicalize(cached_repo).unwrap_or_else(|_| cached_repo.clone());
+        let canonical = std::fs::canonicalize(cached_repo).unwrap_or_else(|_| cached_repo.clone());
         if canonical.to_string_lossy().as_ref() == repo_key
             || cached_repo.to_string_lossy().as_ref() == repo_key
         {

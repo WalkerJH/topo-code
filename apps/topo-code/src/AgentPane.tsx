@@ -1,23 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "@topos/ui";
+import { ModelSelect } from "./ModelSelect";
 import styles from "./AgentPane.module.css";
 import {
-  activateAgentProfile,
-  deleteAgentProfile,
   fetchAgentModels,
-  fetchAgentProfiles,
   fetchAgentSessions,
-  fetchAgentSettings,
   fetchAgentState,
+  fetchModelProviders,
   loadAgentSession,
-  updateAgentSettings,
-  upsertAgentProfile,
   type AgentEvent,
   type AgentStatus,
   type ChatMessage,
   type ModelInfo,
+  type ModelProvider,
   type PromptTimings,
-  type ProviderProfile,
   type SessionListItem,
   type SessionSnapshot,
   type TokenUsage,
@@ -133,6 +129,9 @@ export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
 
 interface AgentPaneProps {
   repo: string;
+  injectRepoOutline: boolean;
+  settingsVersion: number;
+  onOpenSettings: () => void;
   subscribeAgentEvents: (listener: (ev: AgentEvent) => void) => () => void;
   onSendPrompt: (opts: {
     prompt: string;
@@ -149,6 +148,9 @@ interface AgentPaneProps {
 
 export const AgentPane: React.FC<AgentPaneProps> = ({
   repo,
+  injectRepoOutline,
+  settingsVersion,
+  onOpenSettings,
   subscribeAgentEvents,
   onSendPrompt,
   onStop,
@@ -158,30 +160,14 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [status, setStatus] = useState<AgentStatus>("idle");
   const [model, setModel] = useState<string>(FALLBACK_MODELS[0].id);
 
-  // Dynamic model catalog & searchable picker
+  // Dynamic model catalog shared by both selectors
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelQuery, setModelQuery] = useState("");
-  const [toolsOnly, setToolsOnly] = useState(true);
-  const modelPickerRef = useRef<HTMLDivElement | null>(null);
-  const modelSearchRef = useRef<HTMLInputElement | null>(null);
 
-  // Persistent provider profiles
-  const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
+  // Persistent model providers
+  const [modelProviders, setModelProviders] = useState<ModelProvider[]>([]);
   const [envFallbackAvailable, setEnvFallbackAvailable] = useState(false);
-  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
-  const [showProfileForm, setShowProfileForm] = useState(false);
-  const [profileName, setProfileName] = useState("");
-  const [profileApiKey, setProfileApiKey] = useState("");
-  const [profileBaseUrl, setProfileBaseUrl] = useState("");
-  const [profileSaving, setProfileSaving] = useState(false);
-  const [profileError, setProfileError] = useState<string | null>(null);
-
-  const [showSettings, setShowSettings] = useState(false);
-  const [injectRepoOutline, setInjectRepoOutline] = useState(true);
-  const [summaryModel, setSummaryModel] = useState<string>("");
 
   // Persisted sessions dropdown
   const [sessionsOpen, setSessionsOpen] = useState(false);
@@ -190,10 +176,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const sessionsPickerRef = useRef<HTMLDivElement | null>(null);
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.is_active) ?? null,
-    [profiles],
+  const activeModelProvider = useMemo(
+    () => modelProviders.find((p) => p.is_active) ?? null,
+    [modelProviders],
   );
+  const hasModelProvider = Boolean(activeModelProvider) || envFallbackAvailable;
 
   const [sessionSummary, setSessionSummary] = useState<string | null>(null);
   const [canRevert, setCanRevert] = useState(false);
@@ -232,7 +219,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  // Load saved session state, provider profiles, and model catalog on mount
+  // Load saved session state, provider model_providers, and model catalog on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -256,20 +243,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       }
 
       try {
-        const settings = await fetchAgentSettings();
-        if (!cancelled) {
-          setSummaryModel(settings.summary_model ?? "");
-        }
-      } catch {
-        // Ignore
-      }
-
-      try {
-        const res = await fetchAgentProfiles();
+        const res = await fetchModelProviders();
         if (cancelled) return;
-        setProfiles(res.profiles);
+        setModelProviders(res.model_providers);
         setEnvFallbackAvailable(res.env_fallback_available);
-        const active = res.profiles.find((p) => p.is_active);
+        const active = res.model_providers.find((p) => p.is_active);
         if (active?.default_model && !sessionHasModel) {
           setModel(active.default_model);
         }
@@ -283,28 +261,25 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     };
   }, []);
 
-  // Close model picker on outside click or Escape
   useEffect(() => {
-    if (!modelPickerOpen) return;
-    modelSearchRef.current?.focus();
-    const onMouseDown = (e: MouseEvent) => {
-      if (
-        modelPickerRef.current &&
-        !modelPickerRef.current.contains(e.target as Node)
-      ) {
-        setModelPickerOpen(false);
+    if (settingsVersion === 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchModelProviders();
+        if (cancelled) return;
+        setModelProviders(res.model_providers);
+        setEnvFallbackAvailable(res.env_fallback_available);
+        const active = res.model_providers.find((p) => p.is_active);
+        await loadModels(active?.id, false);
+      } catch {
+        // Ignore
       }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModelPickerOpen(false);
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
+    })();
     return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
+      cancelled = true;
     };
-  }, [modelPickerOpen]);
+  }, [settingsVersion]);
 
   // Close sessions dropdown on outside click or Escape
   useEffect(() => {
@@ -476,28 +451,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     });
   }, [subscribeAgentEvents]);
 
-  const filteredModels = useMemo(() => {
-    const q = modelQuery.trim().toLowerCase();
-    return models.filter((m) => {
-      if (toolsOnly && !m.supports_tools) return false;
-      if (!q) return true;
-      return (
-        m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
-      );
-    });
-  }, [models, modelQuery, toolsOnly]);
-
-  const visibleModels = useMemo(
-    () => filteredModels.slice(0, 60),
-    [filteredModels],
-  );
-
-  const exactModelMatch = useMemo(() => {
-    const q = modelQuery.trim().toLowerCase();
-    if (!q) return true;
-    return models.some((m) => m.id.toLowerCase() === q);
-  }, [models, modelQuery]);
-
   const isRunning = status === "running";
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -519,7 +472,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       const snap = await onSendPrompt({
         prompt: trimmed,
         model: model.trim() || FALLBACK_MODELS[0].id,
-        profileId: activeProfile?.id,
+        profileId: activeModelProvider?.id,
         injectRepoOutline,
       });
       setStatus(snap.status);
@@ -531,87 +484,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       setStatus("error");
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const openNewProfileForm = () => {
-    setEditingProfileId(null);
-    setProfileName("");
-    setProfileApiKey("");
-    setProfileBaseUrl("");
-    setProfileError(null);
-    setShowProfileForm(true);
-  };
-
-  const openEditProfileForm = (p: ProviderProfile) => {
-    setEditingProfileId(p.id);
-    setProfileName(p.name);
-    setProfileApiKey("");
-    setProfileBaseUrl(p.base_url ?? "");
-    setProfileError(null);
-    setShowProfileForm(true);
-  };
-
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!profileName.trim()) {
-      setProfileError("Profile name is required.");
-      return;
-    }
-    setProfileSaving(true);
-    setProfileError(null);
-    try {
-      const saved = await upsertAgentProfile({
-        id: editingProfileId ?? undefined,
-        name: profileName.trim(),
-        provider: "openrouter",
-        api_key: profileApiKey.trim() || undefined,
-        base_url: profileBaseUrl.trim() || undefined,
-        default_model: model,
-        activate: true,
-      });
-      const listRes = await fetchAgentProfiles();
-      setProfiles(listRes.profiles);
-      setEnvFallbackAvailable(listRes.env_fallback_available);
-      setShowProfileForm(false);
-      await loadModels(saved.id, true);
-    } catch (err) {
-      setProfileError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setProfileSaving(false);
-    }
-  };
-
-  const handleActivateProfile = async (id: string) => {
-    setProfileError(null);
-    try {
-      const activated = await activateAgentProfile(id);
-      setProfiles((prev) =>
-        prev.map((p) => ({ ...p, is_active: p.id === activated.id })),
-      );
-      if (activated.default_model) {
-        setModel(activated.default_model);
-      }
-      await loadModels(activated.id, false);
-    } catch (err) {
-      setProfileError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleDeleteProfile = async (id: string) => {
-    setProfileError(null);
-    try {
-      await deleteAgentProfile(id);
-      const listRes = await fetchAgentProfiles();
-      setProfiles(listRes.profiles);
-      setEnvFallbackAvailable(listRes.env_fallback_available);
-      if (editingProfileId === id) {
-        setShowProfileForm(false);
-      }
-      const nextActive = listRes.profiles.find((p) => p.is_active);
-      await loadModels(nextActive?.id, false);
-    } catch (err) {
-      setProfileError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -674,15 +546,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  const handleSummaryModelChange = async (nextModel: string) => {
-    setSummaryModel(nextModel);
-    try {
-      await updateAgentSettings({ summary_model: nextModel || null });
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleRevert = async () => {
     try {
       await onRevert();
@@ -720,145 +583,16 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         </div>
 
         <div className={styles.headerRight}>
-          <div className={styles.modelPickerWrap} ref={modelPickerRef}>
-            <button
-              type="button"
-              className={styles.modelSelectBtn}
-              disabled={isRunning}
-              onClick={() => setModelPickerOpen((v) => !v)}
-              title={`Model: ${model}`}
-            >
-              <span className={styles.modelSelectLabel}>{model}</span>
-              <span className={styles.modelSelectCaret}>▾</span>
-            </button>
-
-            {modelPickerOpen && (
-              <div className={styles.modelPopover}>
-                <div className={styles.modelSearchRow}>
-                  <input
-                    ref={modelSearchRef}
-                    className={styles.modelSearchInput}
-                    value={modelQuery}
-                    onChange={(e) => setModelQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && modelQuery.trim()) {
-                        e.preventDefault();
-                        const first = visibleModels[0];
-                        setModel(first ? first.id : modelQuery.trim());
-                        setModelPickerOpen(false);
-                        setModelQuery("");
-                      }
-                    }}
-                    placeholder="Search models"
-                  />
-                  <button
-                    type="button"
-                    className={styles.iconBtn}
-                    disabled={modelsLoading}
-                    onClick={() => loadModels(activeProfile?.id, true)}
-                    title="Refresh model list"
-                  >
-                    {modelsLoading ? "…" : "↻"}
-                  </button>
-                </div>
-
-                <div className={styles.modelFilterRow}>
-                  <label className={styles.checkboxRow}>
-                    <input
-                      type="checkbox"
-                      checked={toolsOnly}
-                      onChange={(e) => setToolsOnly(e.target.checked)}
-                    />
-                    <span>Tool-calling models only</span>
-                  </label>
-                  <span className={styles.modelCount}>
-                    {filteredModels.length} shown
-                  </span>
-                </div>
-
-                {modelsError && (
-                  <div className={styles.modelErrorBanner}>
-                    Using fallback list ({modelsError})
-                  </div>
-                )}
-
-                <div className={styles.modelList}>
-                  {modelQuery.trim() && !exactModelMatch && (
-                    <button
-                      type="button"
-                      className={styles.modelOption}
-                      onClick={() => {
-                        setModel(modelQuery.trim());
-                        setModelPickerOpen(false);
-                        setModelQuery("");
-                      }}
-                    >
-                      <span className={styles.modelOptionId}>
-                        Use custom: {modelQuery.trim()}
-                      </span>
-                    </button>
-                  )}
-
-                  {visibleModels.length === 0 ? (
-                    <div className={styles.modelEmpty}>
-                      No matching models. Press Enter to use &ldquo;{modelQuery.trim()}&rdquo;.
-                    </div>
-                  ) : (
-                    visibleModels.map((m) => {
-                      const isSelected = m.id === model;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          className={`${styles.modelOption} ${isSelected ? styles.modelOptionActive : ""}`}
-                          onClick={() => {
-                            setModel(m.id);
-                            setModelPickerOpen(false);
-                            setModelQuery("");
-                          }}
-                        >
-                          <div className={styles.modelOptionTop}>
-                            <span className={styles.modelOptionId}>{m.id}</span>
-                            {!m.supports_tools && (
-                              <span className={styles.noToolsBadge}>no tools</span>
-                            )}
-                          </div>
-                          <div className={styles.modelOptionMeta}>
-                            <span>{m.name}</span>
-                            <span>
-                              {m.context_length
-                                ? `${Math.round(m.context_length / 1000)}k ctx`
-                                : ""}
-                              {m.pricing?.prompt_per_1m_usd != null &&
-                              m.pricing?.completion_per_1m_usd != null
-                                ? ` · $${m.pricing.prompt_per_1m_usd.toFixed(2)}/$${m.pricing.completion_per_1m_usd.toFixed(2)} per 1M`
-                                : ""}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-
-                  {filteredModels.length > visibleModels.length && (
-                    <div className={styles.modelMoreHint}>
-                      Showing first {visibleModels.length} of{" "}
-                      {filteredModels.length} matches — type to narrow down.
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className={`${styles.iconBtn} ${showSettings ? styles.iconBtnActive : ""}`}
-            onClick={() => setShowSettings((v) => !v)}
-            title="Provider & context settings"
-          >
-            Settings
-          </button>
+          <ModelSelect
+            value={model}
+            onChange={(next) => setModel(next)}
+            models={models}
+            modelsLoading={modelsLoading}
+            modelsError={modelsError}
+            onRefresh={() => { void loadModels(activeModelProvider?.id, true); }}
+            disabled={isRunning}
+            title={`Model: ${model}`}
+          />
 
           <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
             <button
@@ -914,155 +648,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         </div>
       </div>
 
-      {showSettings && (
-        <div className={styles.settingsPanel}>
-          <div className={styles.settingRow}>
-            <div className={styles.profileHeaderRow}>
-              <span className={styles.settingLabel}>OpenRouter Auth Profile</span>
-              <button
-                type="button"
-                className={styles.linkBtn}
-                onClick={openNewProfileForm}
-              >
-                + New profile
-              </button>
-            </div>
-
-            {profiles.length > 0 ? (
-              <div className={styles.profileSelectRow}>
-                <select
-                  className={styles.settingInput}
-                  value={activeProfile?.id ?? ""}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      handleActivateProfile(e.target.value);
-                    }
-                  }}
-                >
-                  {profiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                      {p.api_key_preview ? ` (${p.api_key_preview})` : " (env key)"}
-                    </option>
-                  ))}
-                </select>
-                {activeProfile && (
-                  <>
-                    <button
-                      type="button"
-                      className={styles.iconBtn}
-                      onClick={() => openEditProfileForm(activeProfile)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.iconBtn}
-                      onClick={() => handleDeleteProfile(activeProfile.id)}
-                    >
-                      Delete
-                    </button>
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className={styles.authStatusNote}>
-                {envFallbackAvailable
-                  ? "No saved profile — using server OPENROUTER_API_KEY."
-                  : "No saved profile and no OPENROUTER_API_KEY env var detected."}
-              </div>
-            )}
-          </div>
-
-          {showProfileForm && (
-            <form className={styles.profileForm} onSubmit={handleSaveProfile}>
-              <label className={styles.settingRow}>
-                <span className={styles.settingLabel}>Profile Name</span>
-                <input
-                  className={styles.settingInput}
-                  value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
-                  placeholder="Personal OpenRouter"
-                />
-              </label>
-              <label className={styles.settingRow}>
-                <span className={styles.settingLabel}>
-                  API Key{" "}
-                  {editingProfileId &&
-                  profiles.find((p) => p.id === editingProfileId)?.api_key_preview
-                    ? `(saved: ${profiles.find((p) => p.id === editingProfileId)?.api_key_preview} — leave blank to keep)`
-                    : "(optional if OPENROUTER_API_KEY is set)"}
-                </span>
-                <input
-                  type="password"
-                  className={styles.settingInput}
-                  value={profileApiKey}
-                  onChange={(e) => setProfileApiKey(e.target.value)}
-                  placeholder="sk-or-v1-..."
-                />
-              </label>
-              <label className={styles.settingRow}>
-                <span className={styles.settingLabel}>Base URL (optional)</span>
-                <input
-                  className={styles.settingInput}
-                  value={profileBaseUrl}
-                  onChange={(e) => setProfileBaseUrl(e.target.value)}
-                  placeholder="https://openrouter.ai/api/v1"
-                />
-              </label>
-              {profileError && (
-                <div className={styles.profileErr}>{profileError}</div>
-              )}
-              <div className={styles.profileFormActions}>
-                <button
-                  type="submit"
-                  className={styles.iconBtnActive + " " + styles.iconBtn}
-                  disabled={profileSaving}
-                >
-                  {profileSaving ? "Saving…" : "Save Profile"}
-                </button>
-                <button
-                  type="button"
-                  className={styles.iconBtn}
-                  onClick={() => setShowProfileForm(false)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className={styles.settingRow}>
-            <span className={styles.settingLabel}>Summary model</span>
-            <select
-              className={styles.settingSelect}
-              value={summaryModel}
-              onChange={(e) => void handleSummaryModelChange(e.target.value)}
-            >
-              <option value="">None</option>
-              {summaryModel &&
-                !models.some((m) => m.id === summaryModel) && (
-                  <option value={summaryModel}>{summaryModel}</option>
-                )}
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.id}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className={styles.checkboxRow}>
-            <input
-              type="checkbox"
-              checked={injectRepoOutline}
-              onChange={(e) => setInjectRepoOutline(e.target.checked)}
-            />
-            <span>Push &lt;repo_outline&gt; at session start</span>
-          </label>
-        </div>
-      )}
-
       <div className={styles.metricsBar}>
         <div className={styles.metricsGroup}>
           <span>Turn {turn}</span>
@@ -1074,7 +659,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               : ""}
             )
           </span>
-          <span className={styles.costValue}>${usage.cost_usd.toFixed(4)}</span>
+          <span className={styles.costValue} title="Total session cost (AI + web search)">
+            ${usage.cost_usd.toFixed(4)}
+          </span>
           {(() => {
             const latest = promptTimings[promptTimings.length - 1];
             if (!latest) return null;
@@ -1283,6 +870,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           )}
         </div>
 
+        {!hasModelProvider && (
+          <div className={styles.authStatusNote} style={{ marginBottom: 8 }}>
+            No Model Provider configured.{" "}
+            <button
+              type="button"
+              className={styles.linkBtn}
+              onClick={onOpenSettings}
+            >
+              Open Settings
+            </button>{" "}
+            to add one.
+          </div>
+        )}
+
         <div className={styles.inputRow}>
           <textarea
             className={styles.textarea}
@@ -1295,16 +896,18 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               }
             }}
             placeholder={
-              isRunning
-                ? "Agent is running…"
-                : "Describe a task… (Enter to send, Shift+Enter for newline)"
+              !hasModelProvider
+                ? "Configure a Model Provider in Settings to start…"
+                : isRunning
+                  ? "Agent is running…"
+                  : "Describe a task… (Enter to send, Shift+Enter for newline)"
             }
-            disabled={isRunning || submitting}
+            disabled={!hasModelProvider || isRunning || submitting}
           />
           <button
             type="submit"
             className={`${styles.btn} ${styles.btnPrimary}`}
-            disabled={isRunning || submitting || !prompt.trim()}
+            disabled={!hasModelProvider || isRunning || submitting || !prompt.trim()}
           >
             {submitting ? "Sending…" : "Send"}
           </button>
@@ -1318,7 +921,7 @@ function formatArgPreview(raw: string): string {
   try {
     const obj = JSON.parse(raw) as Record<string, unknown>;
     const first =
-      obj.path ?? obj.file ?? obj.symbol ?? obj.pattern ?? obj.command ?? obj.package;
+      obj.path ?? obj.file ?? obj.name ?? obj.symbol ?? obj.pattern ?? obj.command ?? obj.package;
     if (typeof first === "string") return first;
   } catch {
     // Fallback to raw

@@ -1,0 +1,1079 @@
+use crate::output_store::OutputStore;
+use crate::store::ResolvedSearchProvider;
+use anyhow::{Context, Result};
+use regex::Regex;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const MAX_SNIPPET_CHARS: usize = 1_500;
+const MAX_INLINE_BYTES: usize = 8_192;
+const MAX_FETCH_BODY_BYTES: usize = 2 * 1024 * 1024;
+const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+struct CacheKey {
+    provider: String,
+    base_url: String,
+    query: String,
+    max_results: usize,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
+    recency: Option<String>,
+    mode: String,
+}
+
+struct CachedEntry {
+    inserted_at: Instant,
+    formatted: String,
+}
+
+fn search_cache() -> &'static Mutex<HashMap<CacheKey, CachedEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CachedEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Debug, Clone)]
+pub struct WebSearchRequest {
+    pub query: String,
+    pub max_results: usize,
+    pub include_domains: Vec<String>,
+    pub exclude_domains: Vec<String>,
+    pub recency: Option<String>,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebSearchResultItem {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    pub published_date: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebSearchOutcome {
+    pub output: String,
+    pub cost_usd: f64,
+}
+
+struct ProviderSearchResult {
+    items: Vec<WebSearchResultItem>,
+    cost_usd: f64,
+}
+
+fn sanitize_cost(cost: f64) -> f64 {
+    if cost.is_finite() && cost > 0.0 {
+        cost
+    } else {
+        0.0
+    }
+}
+
+pub async fn execute_web_search(
+    client: &reqwest::Client,
+    provider: &ResolvedSearchProvider,
+    output_store: Option<&OutputStore>,
+    req: WebSearchRequest,
+) -> Result<WebSearchOutcome> {
+    let query = req.query.trim().to_string();
+    if query.is_empty() {
+        anyhow::bail!("`query` cannot be empty");
+    }
+
+    let max_results = req.max_results.max(1).min(10);
+    let mode = if req.mode.trim().is_empty() {
+        provider
+            .config
+            .mode
+            .clone()
+            .unwrap_or_else(|| "fast".to_string())
+    } else {
+        req.mode.trim().to_lowercase()
+    };
+
+    let cache_key = CacheKey {
+        provider: provider.provider.clone(),
+        base_url: provider.base_url.clone(),
+        query: query.clone(),
+        max_results,
+        include_domains: req.include_domains.clone(),
+        exclude_domains: req.exclude_domains.clone(),
+        recency: req.recency.clone(),
+        mode: mode.clone(),
+    };
+
+    if let Ok(mut cache) = search_cache().lock() {
+        if let Some(entry) = cache.get(&cache_key) {
+            if entry.inserted_at.elapsed() < CACHE_TTL {
+                return Ok(WebSearchOutcome {
+                    output: entry.formatted.clone(),
+                    cost_usd: 0.0,
+                });
+            }
+            cache.remove(&cache_key);
+        }
+    }
+
+    let normalized_req = WebSearchRequest {
+        query,
+        max_results,
+        include_domains: req.include_domains,
+        exclude_domains: req.exclude_domains,
+        recency: req.recency,
+        mode,
+    };
+
+    let provider_result = match provider.provider.as_str() {
+        "exa" => search_exa(client, provider, &normalized_req).await?,
+        "openrouter" => search_openrouter(client, provider, &normalized_req).await?,
+        "tinyfish" => ProviderSearchResult {
+            items: search_tinyfish(client, provider, &normalized_req).await?,
+            cost_usd: 0.0,
+        },
+        other => anyhow::bail!("unsupported search provider '{other}'"),
+    };
+
+    let formatted =
+        format_search_results(&normalized_req.query, &provider_result.items, output_store)?;
+
+    if let Ok(mut cache) = search_cache().lock() {
+        if cache.len() > 256 {
+            cache.retain(|_, v| v.inserted_at.elapsed() < CACHE_TTL);
+        }
+        cache.insert(
+            cache_key,
+            CachedEntry {
+                inserted_at: Instant::now(),
+                formatted: formatted.clone(),
+            },
+        );
+    }
+
+    Ok(WebSearchOutcome {
+        output: formatted,
+        cost_usd: sanitize_cost(provider_result.cost_usd),
+    })
+}
+
+async fn search_exa(
+    client: &reqwest::Client,
+    provider: &ResolvedSearchProvider,
+    req: &WebSearchRequest,
+) -> Result<ProviderSearchResult> {
+    let url = format!("{}/search", provider.base_url);
+    let search_type = if req.mode == "deep" { "deep" } else { "auto" };
+
+    let mut body = serde_json::json!({
+        "query": req.query,
+        "type": search_type,
+        "numResults": req.max_results,
+        "contents": {
+            "highlights": {
+                "numSentences": 4,
+                "highlightsPerUrl": 2
+            }
+        }
+    });
+    if !req.include_domains.is_empty() {
+        body["includeDomains"] = serde_json::json!(req.include_domains);
+    }
+    if !req.exclude_domains.is_empty() {
+        body["excludeDomains"] = serde_json::json!(req.exclude_domains);
+    }
+
+    let resp = client
+        .post(&url)
+        .header("x-api-key", &provider.api_key)
+        .timeout(Duration::from_secs(20))
+        .json(&body)
+        .send()
+        .await
+        .context("Exa search request failed")?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        anyhow::bail!(
+            "Exa search failed ({status}): {}",
+            truncate_chars(&text, 400)
+        );
+    }
+
+    parse_exa_search_response(&text)
+}
+
+fn parse_exa_search_response(text: &str) -> Result<ProviderSearchResult> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Resp {
+        #[serde(default)]
+        results: Vec<Item>,
+        #[serde(default)]
+        cost_dollars: Option<CostDollars>,
+    }
+    #[derive(Deserialize)]
+    struct CostDollars {
+        #[serde(default)]
+        total: f64,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Item {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        published_date: Option<String>,
+        #[serde(default)]
+        highlights: Vec<String>,
+        #[serde(default)]
+        text: Option<String>,
+    }
+
+    let parsed: Resp = serde_json::from_str(text).context("failed to parse Exa search response")?;
+    let items = parsed
+        .results
+        .into_iter()
+        .map(|r| {
+            let snippet = if !r.highlights.is_empty() {
+                r.highlights.join("\n...\n")
+            } else {
+                r.text.unwrap_or_default()
+            };
+            WebSearchResultItem {
+                title: r.title.unwrap_or_else(|| r.url.clone()),
+                url: r.url,
+                snippet,
+                published_date: r.published_date,
+            }
+        })
+        .collect();
+    let cost_usd = parsed.cost_dollars.map(|cost| cost.total).unwrap_or(0.0);
+    Ok(ProviderSearchResult { items, cost_usd })
+}
+
+const DEFAULT_OPENROUTER_SEARCH_MODEL: &str = "openai/gpt-4o-mini";
+
+async fn search_openrouter(
+    client: &reqwest::Client,
+    provider: &ResolvedSearchProvider,
+    req: &WebSearchRequest,
+) -> Result<ProviderSearchResult> {
+    let base = provider.base_url.trim_end_matches('/');
+    let url = format!("{base}/chat/completions");
+    let model = provider
+        .config
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_OPENROUTER_SEARCH_MODEL);
+
+    let exa_mode = if req.mode == "deep" { "deep" } else { "fast" };
+    let search_context_size = if req.mode == "deep" { "high" } else { "low" };
+    let mut tool_params = serde_json::json!({
+        "engine": "exa",
+        "mode": exa_mode,
+        "max_results": req.max_results,
+        "max_uses": 1,
+        "search_context_size": search_context_size,
+    });
+    if !req.include_domains.is_empty() {
+        tool_params["allowed_domains"] = serde_json::json!(req.include_domains);
+    }
+    if !req.exclude_domains.is_empty() {
+        tool_params["excluded_domains"] = serde_json::json!(req.exclude_domains);
+    }
+
+    let body = serde_json::json!({
+        "model": model,
+        "tools": [
+            {
+                "type": "openrouter:web_search",
+                "parameters": tool_params,
+            }
+        ],
+        "max_tokens": 512,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a web search assistant. Always call the openrouter:web_search tool for the user's query and return a concise, cited summary."
+            },
+            {
+                "role": "user",
+                "content": req.query
+            }
+        ]
+    });
+
+    let resp = client
+        .post(&url)
+        .bearer_auth(&provider.api_key)
+        .header("HTTP-Referer", "https://github.com/topos-ai/topos")
+        .header("X-Title", "Topos")
+        // This is a full LLM chat-completion round trip (tool call + Exa
+        // search + cited summary generation), not a simple API call. A 30s
+        // cap consistently times out; 120s accommodates the multi-hop turn.
+        .timeout(Duration::from_secs(120))
+        .json(&body)
+        .send()
+        .await
+        .context("OpenRouter search request failed")?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        anyhow::bail!(
+            "OpenRouter search failed ({status}): {}",
+            truncate_chars(&text, 400)
+        );
+    }
+
+    parse_openrouter_search_response(&text, &provider.base_url)
+}
+
+async fn search_tinyfish(
+    client: &reqwest::Client,
+    provider: &ResolvedSearchProvider,
+    req: &WebSearchRequest,
+) -> Result<Vec<WebSearchResultItem>> {
+    let url = provider.base_url.trim_end_matches('/');
+    let mut query_params: Vec<(&str, String)> = vec![("query", req.query.clone())];
+    if !req.include_domains.is_empty() {
+        query_params.push(("include_domains", req.include_domains.join(",")));
+    }
+    if !req.exclude_domains.is_empty() {
+        query_params.push(("exclude_domains", req.exclude_domains.join(",")));
+    }
+    if let Some(recency) = req.recency.as_deref() {
+        let minutes = match recency {
+            "day" => Some(1_440),
+            "week" => Some(10_080),
+            "month" => Some(43_200),
+            "year" => Some(525_600),
+            _ => None,
+        };
+        if let Some(m) = minutes {
+            query_params.push(("recency_minutes", m.to_string()));
+        }
+    }
+
+    let resp = client
+        .get(url)
+        .header("X-API-Key", &provider.api_key)
+        .query(&query_params)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .context("TinyFish search request failed")?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        anyhow::bail!(
+            "TinyFish search failed ({status}): {}",
+            truncate_chars(&text, 400)
+        );
+    }
+
+    parse_tinyfish_search_response(&text, req.max_results)
+}
+
+fn parse_tinyfish_search_response(
+    text: &str,
+    max_results: usize,
+) -> Result<Vec<WebSearchResultItem>> {
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        results: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        snippet: String,
+        #[serde(default)]
+        date: Option<String>,
+    }
+
+    let parsed: Resp =
+        serde_json::from_str(text).context("failed to parse TinyFish search response")?;
+    Ok(parsed
+        .results
+        .into_iter()
+        .take(max_results)
+        .map(|r| WebSearchResultItem {
+            title: if r.title.trim().is_empty() {
+                r.url.clone()
+            } else {
+                r.title
+            },
+            url: r.url,
+            snippet: r.snippet,
+            published_date: r.date,
+        })
+        .collect())
+}
+
+fn parse_openrouter_search_response(text: &str, base_url: &str) -> Result<ProviderSearchResult> {
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        choices: Vec<Choice>,
+        #[serde(default)]
+        usage: Option<SearchUsage>,
+    }
+    #[derive(Deserialize)]
+    struct SearchUsage {
+        #[serde(default)]
+        cost: Option<f64>,
+    }
+    #[derive(Deserialize)]
+    struct Choice {
+        #[serde(default)]
+        message: Option<Message>,
+    }
+    #[derive(Deserialize)]
+    struct Message {
+        #[serde(default)]
+        content: Option<String>,
+        #[serde(default)]
+        annotations: Vec<Annotation>,
+    }
+    #[derive(Deserialize)]
+    struct Annotation {
+        #[serde(rename = "type", default)]
+        kind: String,
+        #[serde(default)]
+        url_citation: Option<UrlCitation>,
+    }
+    #[derive(Deserialize)]
+    struct UrlCitation {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        content: Option<String>,
+    }
+
+    let parsed: Resp =
+        serde_json::from_str(text).context("failed to parse OpenRouter search response")?;
+    let cost_usd = parsed.usage.and_then(|usage| usage.cost).unwrap_or(0.0);
+    let Some(message) = parsed.choices.into_iter().find_map(|c| c.message) else {
+        return Ok(ProviderSearchResult {
+            items: Vec::new(),
+            cost_usd,
+        });
+    };
+
+    let mut seen_urls = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for ann in message.annotations {
+        if ann.kind != "url_citation" {
+            continue;
+        }
+        let Some(cit) = ann.url_citation else {
+            continue;
+        };
+        let url = cit.url.trim().to_string();
+        if url.is_empty() || !seen_urls.insert(url.clone()) {
+            continue;
+        }
+        let title = cit
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| url.clone());
+        let snippet = cit
+            .content
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        items.push(WebSearchResultItem {
+            title,
+            url,
+            snippet,
+            published_date: None,
+        });
+    }
+
+    if items.is_empty() {
+        if let Some(content) = message
+            .content
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            items.push(WebSearchResultItem {
+                title: "OpenRouter Web Search".to_string(),
+                url: base_url.to_string(),
+                snippet: content.to_string(),
+                published_date: None,
+            });
+        }
+    }
+
+    Ok(ProviderSearchResult { items, cost_usd })
+}
+
+fn format_search_results(
+    query: &str,
+    items: &[WebSearchResultItem],
+    output_store: Option<&OutputStore>,
+) -> Result<String> {
+    if items.is_empty() {
+        return Ok(format!("No web search results found for `{query}`."));
+    }
+
+    let mut out = String::new();
+    for (idx, item) in items.iter().enumerate() {
+        let num = idx + 1;
+        let title = if item.title.trim().is_empty() {
+            item.url.as_str()
+        } else {
+            item.title.trim()
+        };
+        let date_suffix = item
+            .published_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        out.push_str(&format!("[{num}] {title} — {}{date_suffix}\n", item.url));
+
+        let snippet = item.snippet.trim();
+        if !snippet.is_empty() {
+            let clipped = truncate_chars(snippet, MAX_SNIPPET_CHARS);
+            for line in clipped.lines() {
+                out.push_str("> ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+    }
+
+    if out.len() <= MAX_INLINE_BYTES {
+        return Ok(out.trim_end().to_string());
+    }
+
+    if let Some(store) = output_store
+        && let Ok(indexed) = store.index_output(&format!("web_search: {query}"), &out)
+    {
+        let preview = truncate_chars(&out, 4_000);
+        return Ok(format!(
+            "{preview}\n\n[externalized as `{}` ({} bytes, {} lines); use `search_output(source=\"{}\", queries=[...])` to inspect more.]",
+            indexed.source_id, indexed.raw_bytes, indexed.total_lines, indexed.source_id
+        ));
+    }
+
+    let total_bytes = out.len();
+    Ok(format!(
+        "{}\n\n[truncated: showing first {MAX_INLINE_BYTES} of {total_bytes} bytes]",
+        truncate_chars(&out, MAX_INLINE_BYTES)
+    ))
+}
+
+pub async fn execute_web_fetch(
+    client: &reqwest::Client,
+    url_raw: &str,
+    query: Option<&str>,
+    output_store: Option<&OutputStore>,
+) -> Result<String> {
+    let url = validate_public_url(url_raw)?;
+
+    let resp = client
+        .get(url.clone())
+        .header("User-Agent", "TopoCode/1.0 (+https://github.com/topos)")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch {url}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        anyhow::bail!("HTTP {status} fetching {url}");
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let bytes = resp
+        .bytes()
+        .await
+        .with_context(|| format!("failed to read body from {url}"))?;
+    let capped = if bytes.len() > MAX_FETCH_BODY_BYTES {
+        &bytes[..MAX_FETCH_BODY_BYTES]
+    } else {
+        &bytes[..]
+    };
+    let raw_text = String::from_utf8_lossy(capped);
+
+    let cleaned = if content_type.contains("text/html") || raw_text.trim_start().starts_with('<') {
+        html_to_markdown(&raw_text)
+    } else {
+        raw_text.into_owned()
+    };
+
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        return Ok(format!("Fetched {url}, but extracted content was empty."));
+    }
+
+    Ok(format_fetched_content(
+        url.as_str(),
+        cleaned,
+        query,
+        output_store,
+    ))
+}
+
+pub(crate) fn format_fetched_content(
+    url: &str,
+    cleaned: &str,
+    query: Option<&str>,
+    output_store: Option<&OutputStore>,
+) -> String {
+    if cleaned.len() <= MAX_INLINE_BYTES {
+        return format!("Source: {url}\n\n{cleaned}");
+    }
+
+    let query_trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(store) = output_store
+        && let Ok(indexed) = store.index_output(&format!("web_fetch: {url}"), cleaned)
+    {
+        if let Some(q) = query_trimmed
+            && let Ok(hits) = store.search(q, Some(&indexed.source_id), 5)
+            && !hits.is_empty()
+        {
+            let mut body = format!(
+                "Fetched {url} ({} bytes, {} lines). Indexed as `{}` — matches for \"{q}\":\n",
+                indexed.raw_bytes, indexed.total_lines, indexed.source_id
+            );
+            let mut shown = 0usize;
+            for hit in &hits {
+                let section = format!(
+                    "\n--- {} #chunk{} (L{}+) ---\n{}\n",
+                    hit.source_id,
+                    hit.chunk_index,
+                    hit.start_line,
+                    hit.content.trim_end()
+                );
+                if shown > 0 && body.len() + section.len() > MAX_INLINE_BYTES {
+                    break;
+                }
+                body.push_str(&section);
+                shown += 1;
+            }
+            body.push_str(&format!(
+                "\n[externalized as `{}` ({} bytes, {} lines); showing {shown} match(es) for \"{q}\". Use `search_output(source=\"{}\", queries=[...])` or `search_output(source=\"{}\", offset=..., limit=120)` to inspect more.]",
+                indexed.source_id, indexed.raw_bytes, indexed.total_lines, indexed.source_id, indexed.source_id
+            ));
+            return body;
+        }
+
+        let outline = extract_markdown_outline(cleaned, 25);
+        let preview = truncate_chars(cleaned, 2_000);
+        let mut msg = String::new();
+        if let Some(q) = query_trimmed {
+            msg.push_str(&format!(
+                "No matches for \"{q}\" on {url}; showing page outline instead.\n\n"
+            ));
+        }
+        msg.push_str(&format!(
+            "Fetched {url} ({} bytes, {} lines). Indexed as `{}`.\n",
+            indexed.raw_bytes, indexed.total_lines, indexed.source_id
+        ));
+        if !outline.is_empty() {
+            msg.push_str("\nHeadings:\n");
+            msg.push_str(&outline);
+            msg.push('\n');
+        }
+        msg.push_str(&format!(
+            "\nPreview:\n{preview}\n\n[externalized as `{}`; use `search_output(source=\"{}\", queries=[...])` or `search_output(source=\"{}\", offset=1, limit=120)` to read specific sections.]",
+            indexed.source_id, indexed.source_id, indexed.source_id
+        ));
+        return msg;
+    }
+
+    format!(
+        "Source: {url}\n\n{}\n\n[truncated: showing first {MAX_INLINE_BYTES} of {} bytes]",
+        truncate_chars(cleaned, MAX_INLINE_BYTES),
+        cleaned.len()
+    )
+}
+
+fn validate_public_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw.trim()).with_context(|| format!("invalid URL '{raw}'"))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => anyhow::bail!("unsupported URL scheme '{other}' (only http/https allowed)"),
+    }
+    let Some(host) = url.host_str() else {
+        anyhow::bail!("URL '{raw}' is missing a host");
+    };
+    let host_lower = host.to_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+    {
+        anyhow::bail!("refusing to fetch local/internal host '{host}'");
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_private_or_reserved_ip(ip) {
+            anyhow::bail!("refusing to fetch private/reserved IP '{ip}'");
+        }
+    }
+    Ok(url)
+}
+
+fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn html_to_markdown(html: &str) -> String {
+    let re_strip_blocks =
+        Regex::new(r"(?is)<(?:script|style|noscript|svg|nav|footer|aside)\b[^>]*>(?:.*?</(?:script|style|noscript|svg|nav|footer|aside)\b[^>]*>)?").unwrap();
+    let without_blocks = re_strip_blocks.replace_all(html, "\n");
+
+    let re_headings = Regex::new(r"(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]\b[^>]*>").unwrap();
+    let with_headings = re_headings.replace_all(&without_blocks, |caps: &regex::Captures| {
+        let level: usize = caps[1].parse().unwrap_or(2);
+        let hashes = "#".repeat(level.min(6));
+        format!("\n\n{hashes} {}\n\n", strip_tags(&caps[2]).trim())
+    });
+
+    let re_pre = Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").unwrap();
+    let with_pre = re_pre.replace_all(&with_headings, |caps: &regex::Captures| {
+        format!(
+            "\n\n```\n{}\n```\n\n",
+            decode_entities(&strip_tags(&caps[1])).trim()
+        )
+    });
+
+    let re_li = Regex::new(r"(?is)<li\b[^>]*>").unwrap();
+    let with_li = re_li.replace_all(&with_pre, "\n- ");
+
+    let re_breaks =
+        Regex::new(r"(?is)</?(p|div|section|article|br|tr|blockquote)\b[^>]*>").unwrap();
+    let with_breaks = re_breaks.replace_all(&with_li, "\n");
+
+    let plain = decode_entities(&strip_tags(&with_breaks));
+    let re_multi_nl = Regex::new(r"\n{3,}").unwrap();
+    let collapsed = re_multi_nl.replace_all(&plain, "\n\n");
+    collapsed
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn strip_tags(s: &str) -> String {
+    let re_tags = Regex::new(r"(?s)<[^>]+>").unwrap();
+    re_tags.replace_all(s, "").into_owned()
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn extract_markdown_outline(md: &str, max_headings: usize) -> String {
+    let mut in_fence = false;
+    let mut headings = Vec::new();
+    for (idx, line) in md.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if trimmed.starts_with('#') && trimmed.chars().take_while(|&c| c == '#').count() <= 6 {
+            headings.push(format!("{trimmed} [L{}]", idx + 1));
+            if headings.len() >= max_headings {
+                break;
+            }
+        }
+    }
+    headings.join("\n")
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let end = s
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(s.len());
+    format!("{}…", &s[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_outline_skips_fences_and_includes_line_numbers() {
+        let md = "# Intro\nText\n```\n# Not a heading\n```\n## Details\n";
+        let outline = extract_markdown_outline(md, 10);
+        assert_eq!(outline, "# Intro [L1]\n## Details [L6]");
+    }
+
+    #[test]
+    fn web_fetch_small_page_bypasses_query_filter() {
+        let store = OutputStore::new_in_memory().unwrap();
+        let small = "# Title\nSome concise docs without the exact keyword.";
+        let out = format_fetched_content(
+            "https://example.com",
+            small,
+            Some("missing_term"),
+            Some(&store),
+        );
+        assert!(out.contains("Some concise docs without the exact keyword."));
+        assert!(!out.contains("externalized"));
+    }
+
+    #[test]
+    fn web_fetch_large_page_outline_query_and_zero_hit_fallback() {
+        let store = OutputStore::new_in_memory().unwrap();
+        let mut large = String::from("# Overview\nIntro text.\n```\n# Fake comment\n```\n");
+        for i in 0..250 {
+            large.push_str(&format!("Filler line {i}: padding content for size.\n"));
+        }
+        large.push_str("## Rate Limits\nRequests are capped at 100 req/s per token.\n");
+        for i in 0..100 {
+            large.push_str(&format!("Trailing line {i}: more padding content.\n"));
+        }
+
+        // 1. Without query -> heading outline with line numbers + externalized footer
+        let outline_res =
+            format_fetched_content("https://example.com/docs", &large, None, Some(&store));
+        let headings_section = outline_res.split("\nPreview:\n").next().unwrap();
+        assert!(headings_section.contains("# Overview [L1]"));
+        assert!(headings_section.contains("## Rate Limits [L256]"));
+        assert!(!headings_section.contains("# Fake comment"));
+        assert!(outline_res.contains("externalized as `s1`"));
+
+        // 2. With matching query -> direct matching chunks + externalized footer
+        let hit_res = format_fetched_content(
+            "https://example.com/docs",
+            &large,
+            Some("Rate Limits"),
+            Some(&store),
+        );
+        assert!(hit_res.contains("100 req/s per token"));
+        assert!(
+            hit_res.contains("showing 1 match(es) for \"Rate Limits\"")
+                || hit_res.contains("match(es) for \"Rate Limits\"")
+        );
+        assert!(hit_res.contains("externalized as `s2`"));
+
+        // 3. With zero-hit query -> graceful fallback to outline
+        let miss_res = format_fetched_content(
+            "https://example.com/docs",
+            &large,
+            Some("nonexistent_xyz_token"),
+            Some(&store),
+        );
+        assert!(miss_res.contains("No matches for \"nonexistent_xyz_token\" on https://example.com/docs; showing page outline instead."));
+        assert!(miss_res.contains("## Rate Limits [L256]"));
+        assert!(miss_res.contains("externalized as `s3`"));
+    }
+
+    #[test]
+    fn openrouter_search_response_parses_and_deduplicates_citations() {
+        let payload = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Summary with [example.com](https://example.com/a).",
+                    "annotations": [
+                        {
+                            "type": "url_citation",
+                            "url_citation": {
+                                "url": "https://example.com/a",
+                                "title": "Example A",
+                                "content": "Excerpt A"
+                            }
+                        },
+                        {
+                            "type": "url_citation",
+                            "url_citation": {
+                                "url": "https://example.com/a",
+                                "title": "Example A",
+                                "content": "Duplicate"
+                            }
+                        },
+                        {
+                            "type": "url_citation",
+                            "url_citation": {
+                                "url": "https://example.com/b",
+                                "title": "",
+                                "content": "Excerpt B"
+                            }
+                        }
+                    ]
+                }
+            }],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 40,
+                "total_tokens": 160,
+                "cost": 0.0123
+            }
+        })
+        .to_string();
+
+        let result =
+            parse_openrouter_search_response(&payload, "https://openrouter.ai/api/v1").unwrap();
+        assert_eq!(result.cost_usd, 0.0123);
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].title, "Example A");
+        assert_eq!(result.items[0].url, "https://example.com/a");
+        assert_eq!(result.items[0].snippet, "Excerpt A");
+        assert_eq!(result.items[1].title, "https://example.com/b");
+        assert_eq!(result.items[1].snippet, "Excerpt B");
+    }
+
+    #[test]
+    fn openrouter_search_response_falls_back_to_message_content() {
+        let payload = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Direct answer text.",
+                    "annotations": []
+                }
+            }]
+        })
+        .to_string();
+
+        let result =
+            parse_openrouter_search_response(&payload, "https://openrouter.ai/api/v1").unwrap();
+        assert_eq!(result.cost_usd, 0.0);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].title, "OpenRouter Web Search");
+        assert_eq!(result.items[0].snippet, "Direct answer text.");
+    }
+
+    #[test]
+    fn exa_search_response_parses_cost_dollars() {
+        let payload = serde_json::json!({
+            "results": [
+                {
+                    "title": "Exa Docs",
+                    "url": "https://docs.exa.ai",
+                    "publishedDate": "2026-01-10",
+                    "highlights": ["First highlight", "Second highlight"],
+                    "text": null
+                }
+            ],
+            "costDollars": {
+                "total": 0.007,
+                "search": { "neural": 0.007 }
+            }
+        })
+        .to_string();
+
+        let result = parse_exa_search_response(&payload).unwrap();
+        assert_eq!(result.cost_usd, 0.007);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].title, "Exa Docs");
+        assert_eq!(
+            result.items[0].snippet,
+            "First highlight\n...\nSecond highlight"
+        );
+        assert_eq!(
+            result.items[0].published_date.as_deref(),
+            Some("2026-01-10")
+        );
+    }
+
+    #[test]
+    fn tinyfish_search_response_parses_and_truncates() {
+        let payload = serde_json::json!({
+            "query": "rust async",
+            "results": [
+                {
+                    "position": 1,
+                    "site_name": "tokio.rs",
+                    "title": "Tokio",
+                    "url": "https://tokio.rs",
+                    "snippet": "Asynchronous runtime for Rust.",
+                    "date": "2026-01-15"
+                },
+                {
+                    "position": 2,
+                    "site_name": "docs.rs",
+                    "title": "",
+                    "url": "https://docs.rs/tokio",
+                    "snippet": "API docs"
+                },
+                {
+                    "position": 3,
+                    "site_name": "rust-lang.org",
+                    "title": "Async Book",
+                    "url": "https://rust-lang.github.io/async-book/",
+                    "snippet": "Async programming in Rust"
+                }
+            ],
+            "total_results": 3,
+            "page": 0
+        })
+        .to_string();
+
+        let items = parse_tinyfish_search_response(&payload, 2).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Tokio");
+        assert_eq!(items[0].url, "https://tokio.rs");
+        assert_eq!(items[0].snippet, "Asynchronous runtime for Rust.");
+        assert_eq!(items[0].published_date.as_deref(), Some("2026-01-15"));
+        assert_eq!(items[1].title, "https://docs.rs/tokio");
+        assert_eq!(items[1].published_date, None);
+    }
+}

@@ -5,17 +5,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use topos_agent::OutputStore;
 use topos_agent::checkpoint::{create_checkpoint, revert_checkpoint};
 use topos_agent::hooks::{format_boundary_warning_block, run_post_edit_hook};
-use topos_agent::store::{AuthStore, UpsertProfileInput};
+use topos_agent::store::{ToposStore, UpsertModelProviderInput};
 use topos_agent::tools::{execute_tool, execute_tool_with_store};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
 fn init_temp_repo(prefix: &str) -> PathBuf {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "topos_agent_{prefix}_{}_{id}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("topos_agent_{prefix}_{}_{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
 
@@ -187,7 +185,11 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     )
     .await;
     assert!(bad_multi.is_error);
-    assert!(std::fs::read_to_string(dir.join("src/math.ts")).unwrap().contains("a + b + 0"));
+    assert!(
+        std::fs::read_to_string(dir.join("src/math.ts"))
+            .unwrap()
+            .contains("a + b + 0")
+    );
 
     let ok_multi = execute_tool(
         &dir,
@@ -220,10 +222,25 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     assert!(!etc_res.output.contains("repository root"));
 
     // Mutating tools outside the repo warn but succeed
-    let tmp_file = format!("{}/topos_outside_test.txt", std::env::temp_dir().to_string_lossy());
-    let write_res = execute_tool(&dir, &cache, "write", &format!(r#"{{"path":"{}","content":"hello"}}"#, tmp_file)).await;
+    let tmp_file = format!(
+        "{}/topos_outside_test.txt",
+        std::env::temp_dir().to_string_lossy()
+    );
+    let write_res = execute_tool(
+        &dir,
+        &cache,
+        "write",
+        &format!(r#"{{"path":"{}","content":"hello"}}"#, tmp_file),
+    )
+    .await;
     assert!(!write_res.is_error);
-    assert!(write_res.output.contains("Warning: writing outside repository"), "got: {}", write_res.output);
+    assert!(
+        write_res
+            .output
+            .contains("Warning: writing outside repository"),
+        "got: {}",
+        write_res.output
+    );
     assert!(write_res.output.contains("bytes to"));
 
     // Clean up
@@ -246,9 +263,9 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
     )
     .unwrap();
 
-    // Large file (>800 lines) with a symbol near the bottom to test truncated outline
+    // Large file (>2100 lines) with a symbol near the bottom to test truncated outline
     let mut big = String::new();
-    for i in 1..=810 {
+    for i in 1..=2150 {
         big.push_str(&format!("// padding line {i}\n"));
     }
     big.push_str("export function tailHelper() { return 42; }\n");
@@ -265,19 +282,29 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
 
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
 
-    // 1. `read_symbol` (and `read` with `symbol`) includes doc comment, line numbers, and Topos caller/callee footer
-    let sym_read = execute_tool(&dir, &cache, "read_symbol", r#"{"symbol":"add"}"#).await;
+    // 1. `read_definition` includes doc comment, line numbers, and Topos caller/callee footer
+    let sym_read = execute_tool(&dir, &cache, "read_definition", r#"{"name":"add"}"#).await;
     assert!(!sym_read.is_error, "{}", sym_read.output);
     assert!(sym_read.output.contains("1: /// Adds two numbers."));
     assert!(sym_read.output.contains("2: export function add"));
     assert!(sym_read.output.contains("// Topos: Callers (1):"));
     assert!(sym_read.output.contains("total"));
 
-    // 2. Truncated `read` without `offset` appends `File symbols` outline
+    // 2. Truncated `read` without `offset` appends `File definitions` outline with continuation hint last
     let big_read = execute_tool(&dir, &cache, "read", r#"{"path":"src/big.ts"}"#).await;
     assert!(!big_read.is_error, "{}", big_read.output);
-    assert!(big_read.output.contains("File symbols"));
-    assert!(big_read.output.contains("tailHelper (L811-811)"));
+    assert!(big_read.output.contains("File definitions"));
+    assert!(big_read.output.contains("tailHelper (L2151-2151)"));
+    let last_line = big_read
+        .output
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap();
+    assert!(
+        last_line.contains("pass offset=2001 to continue"),
+        "continuation hint must be the last line, got: {last_line}"
+    );
 
     // 3. `find_references` returns import-scoped callers
     let sym_refs = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"add"}"#).await;
@@ -294,13 +321,13 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
 }
 
 #[test]
-fn auth_store_persists_profiles_masks_keys_and_switches_active() {
+fn store_persists_model_providers_masks_keys_and_switches_active() {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
     let db_dir = std::env::temp_dir().join(format!("topos_auth_{}_{id}", std::process::id()));
     let db_path = db_dir.join("topos.db");
     let _ = std::fs::remove_dir_all(&db_dir);
 
-    let store = AuthStore::open(&db_path).unwrap();
+    let store = ToposStore::open(&db_path).unwrap();
 
     #[cfg(unix)]
     {
@@ -309,9 +336,9 @@ fn auth_store_persists_profiles_masks_keys_and_switches_active() {
         assert_eq!(mode, 0o600);
     }
 
-    // Create first profile -> auto-activates
+    // Create first model provider -> auto-activates
     let p1 = store
-        .upsert_profile(UpsertProfileInput {
+        .upsert_model_provider(UpsertModelProviderInput {
             id: None,
             name: "Personal".to_string(),
             provider: Some("openrouter".to_string()),
@@ -326,9 +353,9 @@ fn auth_store_persists_profiles_masks_keys_and_switches_active() {
     assert!(p1.has_api_key);
     assert_eq!(p1.api_key_preview.as_deref(), Some("sk-or-...9876"));
 
-    // Create second profile and activate it
+    // Create second model provider and activate it
     let p2 = store
-        .upsert_profile(UpsertProfileInput {
+        .upsert_model_provider(UpsertModelProviderInput {
             id: None,
             name: "Work".to_string(),
             provider: None,
@@ -347,7 +374,7 @@ fn auth_store_persists_profiles_masks_keys_and_switches_active() {
 
     // Update Work name without passing api_key -> preserves existing key
     let p2_updated = store
-        .upsert_profile(UpsertProfileInput {
+        .upsert_model_provider(UpsertModelProviderInput {
             id: Some(p2.id.clone()),
             name: "Work Proxy".to_string(),
             provider: None,
@@ -359,25 +386,22 @@ fn auth_store_persists_profiles_masks_keys_and_switches_active() {
         })
         .unwrap();
     assert!(p2_updated.has_api_key);
-    assert_eq!(
-        p2_updated.api_key_preview.as_deref(),
-        Some("sk-or-...4321")
-    );
+    assert_eq!(p2_updated.api_key_preview.as_deref(), Some("sk-or-...4321"));
 
-    // Resolve auth picks active Work profile
+    // Resolve auth picks active Work model provider
     let resolved = store.resolve_auth(None, None, None).unwrap();
     assert_eq!(resolved.api_key, "sk-or-v1-secret-work-4321");
     assert_eq!(resolved.base_url, "https://proxy.work.example/v1");
 
     // Switch back to Personal
-    let activated = store.activate_profile(&p1.id).unwrap();
+    let activated = store.activate_model_provider(&p1.id).unwrap();
     assert!(activated.is_active);
     let resolved_p1 = store.resolve_auth(None, None, None).unwrap();
     assert_eq!(resolved_p1.api_key, "sk-or-v1-secret-personal-9876");
 
     // Delete Personal -> Work auto-promotes to active
-    assert!(store.delete_profile(&p1.id).unwrap());
-    let remaining = store.list_profiles().unwrap();
+    assert!(store.delete_model_provider(&p1.id).unwrap());
+    let remaining = store.list_model_providers().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, p2.id);
     assert!(remaining[0].is_active);
@@ -406,8 +430,7 @@ async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
 
     // 2. Large shell output (> 8 KB) is externalized with head + tail preview
     let large_cmd = r#"{"command":"python3 -c 'print(\"HEAD_MARKER\"); [print(f\"line {i}: filler_payload_abcdef\") for i in range(400)]; print(\"MIDDLE_FAILURE: BillingAccount::charge_card failed\"); [print(f\"line {i}: trailing_payload_xyz\") for i in range(400)]; print(\"TAIL_MARKER\")'"}"#;
-    let large =
-        execute_tool_with_store(&dir, &cache, Some(&store), "shell", large_cmd).await;
+    let large = execute_tool_with_store(&dir, &cache, Some(&store), "shell", large_cmd).await;
     assert!(!large.is_error, "{}", large.output);
     assert!(large.output.contains("HEAD_MARKER"));
     assert!(large.output.contains("TAIL_MARKER"));
@@ -428,7 +451,11 @@ async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
     .await;
     assert!(!search_res.is_error, "{}", search_res.output);
     assert!(search_res.output.contains("s1 #"));
-    assert!(search_res.output.contains("L402: MIDDLE_FAILURE: BillingAccount::charge_card failed"));
+    assert!(
+        search_res
+            .output
+            .contains("L402: MIDDLE_FAILURE: BillingAccount::charge_card failed")
+    );
     assert!(
         search_res.output.len() < 2_500,
         "focused snippet should be compact, got {} bytes",
@@ -449,9 +476,21 @@ async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
     )
     .await;
     assert!(!range_res.is_error, "{}", range_res.output);
-    assert!(range_res.output.contains("L401: line 399: filler_payload_abcdef"));
-    assert!(range_res.output.contains("L402: MIDDLE_FAILURE: BillingAccount::charge_card failed"));
-    assert!(range_res.output.contains("L403: line 0: trailing_payload_xyz"));
+    assert!(
+        range_res
+            .output
+            .contains("L401: line 399: filler_payload_abcdef")
+    );
+    assert!(
+        range_res
+            .output
+            .contains("L402: MIDDLE_FAILURE: BillingAccount::charge_card failed")
+    );
+    assert!(
+        range_res
+            .output
+            .contains("L403: line 0: trailing_payload_xyz")
+    );
     assert!(range_res.output.contains("pass offset=404 to continue"));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -461,9 +500,8 @@ async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
 fn session_persistence_output_store_and_can_revert_work() {
     use std::sync::Arc;
     use topos_agent::checkpoint::create_checkpoint;
-    use topos_agent::output_store::OutputStore;
     use topos_agent::session::AgentRuntime;
-    use topos_agent::store::{AuthStore, PersistedSessionRecord, SETTING_SUMMARY_MODEL};
+    use topos_agent::store::{PersistedSessionMeta, SETTING_SUMMARY_MODEL, ToposStore};
     use topos_agent::types::{AgentStatus, ChatMessage, TokenUsage};
 
     let repo = init_temp_repo("session_persist");
@@ -480,7 +518,7 @@ fn session_persistence_output_store_and_can_revert_work() {
         .unwrap();
 
     let db_path = repo.join("test_topos.db");
-    let store = Arc::new(AuthStore::open(&db_path).unwrap());
+    let store = Arc::new(ToposStore::open(&db_path).unwrap());
 
     // 1. Settings persistence (summary_model)
     assert_eq!(store.get_setting(SETTING_SUMMARY_MODEL).unwrap(), None);
@@ -492,15 +530,15 @@ fn session_persistence_output_store_and_can_revert_work() {
         Some("openai/gpt-4o-mini")
     );
 
-    // 2. Persist OutputStore scoped by session_id
+    // 2. Persist OutputStore scoped by session_id via shared ToposStore
     {
-        let os1 = OutputStore::open(&db_path, "sess-1").unwrap();
+        let os1 = store.output_store("sess-1");
         let idx = os1
             .index_output("cargo test", "line1\nUNIQUE_SESSION_ONE_MARKER\nline3\n")
             .unwrap();
         assert_eq!(idx.source_id, "s1");
 
-        let os2 = OutputStore::open(&db_path, "sess-2").unwrap();
+        let os2 = store.output_store("sess-2");
         let idx2 = os2
             .index_output("cargo test", "line1\nUNIQUE_SESSION_TWO_MARKER\n")
             .unwrap();
@@ -508,7 +546,8 @@ fn session_persistence_output_store_and_can_revert_work() {
     }
 
     // Reopen and verify isolation
-    let os1_reopened = OutputStore::open(&db_path, "sess-1").unwrap();
+    let store_reopened = Arc::new(ToposStore::open(&db_path).unwrap());
+    let os1_reopened = store_reopened.output_store("sess-1");
     let hits1 = os1_reopened
         .search("UNIQUE_SESSION_ONE_MARKER", None, 5)
         .unwrap();
@@ -521,58 +560,68 @@ fn session_persistence_output_store_and_can_revert_work() {
     // 3. Persist two sessions on the same repo
     let cp = create_checkpoint(&repo).unwrap();
     let repo_str = repo.to_string_lossy().to_string();
+    let empty_usage = TokenUsage::default();
 
     store
-        .save_session(&PersistedSessionRecord {
-            session_id: "sess-1".to_string(),
-            repo: repo_str.clone(),
-            summary: Some("First task".to_string()),
-            model: "anthropic/claude-sonnet-4.5".to_string(),
-            status: AgentStatus::Completed,
-            checkpoint: Some(cp.clone()),
-            messages: vec![ChatMessage::user("First prompt")],
-            usage: TokenUsage::default(),
-            turn: 1,
-            last_error: None,
-            timings: Vec::new(),
-            inject_repo_outline: true,
-            max_outline_lines: 120,
-            max_turns: None,
-            profile_id: None,
-            created_at: 1000,
-            updated_at: 1000,
-        })
+        .save_session_incremental(
+            &PersistedSessionMeta {
+                session_id: "sess-1",
+                repo: &repo_str,
+                summary: Some("First task"),
+                model: "anthropic/claude-sonnet-4.5",
+                status: AgentStatus::Completed,
+                checkpoint: Some(&cp),
+                usage: &empty_usage,
+                turn: 1,
+                last_error: None,
+                timings: &[],
+                inject_repo_outline: true,
+                max_outline_lines: 120,
+                max_turns: None,
+                model_provider_id: None,
+                created_at: 1000,
+                updated_at: 1000,
+            },
+            &[ChatMessage::user("First prompt")],
+            0,
+        )
         .unwrap();
 
     store
-        .save_session(&PersistedSessionRecord {
-            session_id: "sess-2".to_string(),
-            repo: repo_str.clone(),
-            summary: Some("Second task".to_string()),
-            model: "anthropic/claude-sonnet-4.5".to_string(),
-            status: AgentStatus::Completed,
-            checkpoint: Some(cp),
-            messages: vec![ChatMessage::user("Second prompt")],
-            usage: TokenUsage::default(),
-            turn: 2,
-            last_error: None,
-            timings: Vec::new(),
-            inject_repo_outline: true,
-            max_outline_lines: 120,
-            max_turns: None,
-            profile_id: None,
-            created_at: 2000,
-            updated_at: 2000,
-        })
+        .save_session_incremental(
+            &PersistedSessionMeta {
+                session_id: "sess-2",
+                repo: &repo_str,
+                summary: Some("Second task"),
+                model: "anthropic/claude-sonnet-4.5",
+                status: AgentStatus::Completed,
+                checkpoint: Some(&cp),
+                usage: &empty_usage,
+                turn: 2,
+                last_error: None,
+                timings: &[],
+                inject_repo_outline: true,
+                max_outline_lines: 120,
+                max_turns: None,
+                model_provider_id: None,
+                created_at: 2000,
+                updated_at: 2000,
+            },
+            &[ChatMessage::user("Second prompt")],
+            0,
+        )
         .unwrap();
 
     let cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::default()));
-    let runtime = AgentRuntime::with_auth_store(cache, None, Some(store.clone()));
+    let runtime = AgentRuntime::with_store(cache, None, Some(store.clone()));
 
     let list = runtime.list_sessions(&repo).unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].session_id, "sess-2");
-    assert!(list[0].can_revert, "latest session at HEAD should be revertible");
+    assert!(
+        list[0].can_revert,
+        "latest session at HEAD should be revertible"
+    );
     assert_eq!(list[1].session_id, "sess-1");
     assert!(
         !list[1].can_revert,
@@ -604,6 +653,27 @@ fn session_persistence_output_store_and_can_revert_work() {
         "session should not be revertible after HEAD moved"
     );
 
+    // Deleting sess-1 removes its session row, messages, and output_store data while leaving sess-2 intact
+    assert!(store.delete_session("sess-1").unwrap());
+    assert!(!store.delete_session("sess-1").unwrap());
+    assert!(store.load_session("sess-1").unwrap().is_none());
+    assert!(
+        store
+            .output_store("sess-1")
+            .search("UNIQUE_SESSION_ONE_MARKER", None, 5)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.load_session("sess-2").unwrap().is_some());
+    assert_eq!(
+        store
+            .output_store("sess-2")
+            .search("UNIQUE_SESSION_TWO_MARKER", None, 5)
+            .unwrap()
+            .len(),
+        1
+    );
+
     let _ = std::fs::remove_dir_all(&repo);
 }
 
@@ -622,7 +692,11 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
     )
     .unwrap();
     std::fs::write(repo.join("README.md"), "# Project\n").unwrap();
-    std::fs::write(repo.join("package-lock.json"), "{\"integrity\": \"M3M4\"}\n").unwrap();
+    std::fs::write(
+        repo.join("package-lock.json"),
+        "{\"integrity\": \"M3M4\"}\n",
+    )
+    .unwrap();
     std::fs::write(
         repo.join("sub/target/debug/fingerprint.json"),
         "{\"hash\": \"M3M4\"}\n",
@@ -632,20 +706,25 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        // 1. Batch read_symbol(symbols=[...])
+        // 1. Batch read_definition(names=[...])
         let res = execute_tool(
             &repo,
             &cache,
-            "read_symbol",
-            r#"{"symbols": ["alpha", "beta"]}"#,
+            "read_definition",
+            r#"{"names": ["alpha", "beta"]}"#,
         )
         .await;
-        assert!(!res.is_error, "batch read_symbol failed: {}", res.output);
+        assert!(
+            !res.is_error,
+            "batch read_definition failed: {}",
+            res.output
+        );
         assert!(res.output.contains("function alpha()"));
         assert!(res.output.contains("function beta()"));
 
         // 2. glob skips .gitignore (target/) and .topoignore (package-lock.json), and sorts shallow first
-        let glob_res = execute_tool(&repo, &cache, "glob", r#"{"pattern": "**/*.{md,json,ts}"}"#).await;
+        let glob_res =
+            execute_tool(&repo, &cache, "glob", r#"{"pattern": "**/*.{md,json,ts}"}"#).await;
         assert!(!glob_res.is_error);
         assert!(glob_res.output.contains("README.md"));
         assert!(glob_res.output.contains("src/lib.ts"));
@@ -684,4 +763,668 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
     });
 
     let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn incremental_session_persistence_works() {
+    use std::sync::Arc;
+    use topos_agent::{AgentConfig, AgentSession, ChatMessage};
+
+    let dir = std::env::temp_dir().join(format!(
+        "topos_agent_inc_persist_{}_{}",
+        std::process::id(),
+        TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("topos.db");
+    let store = Arc::new(ToposStore::open(&db_path).unwrap());
+
+    let make_cfg = |repo: PathBuf| AgentConfig {
+        repo,
+        model: "anthropic/claude-sonnet-4.5".to_string(),
+        model_provider_id: None,
+        api_key: None,
+        base_url: None,
+        inject_repo_outline: true,
+        max_outline_lines: 120,
+        max_turns: None,
+        client_send_at_ms: None,
+    };
+
+    // Incremental writes via AgentSession::persist_to
+    let mut sess = AgentSession::new(make_cfg(dir.clone()));
+    sess.session_id = "inc-1".to_string();
+    sess.messages.push(ChatMessage::user("msg-0"));
+    sess.persist_to(&store);
+    assert_eq!(sess.persisted_message_count, 1);
+
+    sess.messages
+        .push(ChatMessage::assistant(Some("msg-1".to_string()), None));
+    sess.messages.push(ChatMessage::user("msg-2"));
+    sess.persist_to(&store);
+    assert_eq!(sess.persisted_message_count, 3);
+
+    let loaded = store.load_session("inc-1").unwrap().unwrap();
+    assert_eq!(loaded.messages.len(), 3);
+    assert_eq!(loaded.messages[0].content.as_deref(), Some("msg-0"));
+    assert_eq!(loaded.messages[1].content.as_deref(), Some("msg-1"));
+    assert_eq!(loaded.messages[2].content.as_deref(), Some("msg-2"));
+
+    let summaries = store
+        .list_sessions_for_repo(&dir.to_string_lossy(), 10)
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].session_id, "inc-1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_rejects_symbol_read_symbol_scopes_fallback_and_ts_module_const_let_are_indexed() {
+    let repo = init_temp_repo("read_symbol_contract_and_ts_const");
+    let cache = Mutex::new(topos_core::RepoIndexCache::default());
+
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(
+        repo.join("src/pane.tsx"),
+        r#"import React from "react";
+
+const FALLBACK_MODELS = [
+  { id: "model-a" },
+];
+
+export let activeCount = 0;
+
+export const AgentPane = () => {
+  const localOnly = 42;
+  let localMut = 0;
+  return localOnly + localMut + activeCount + FALLBACK_MODELS.length;
+};
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("src/other.ts"),
+        "export function import_helper() { return 1; }\n",
+    )
+    .unwrap();
+    commit_all(&repo, "init");
+
+    // Verify TS symbol extraction directly: module-level const & let are indexed,
+    // arrow function stays a single function symbol, and local const/let are excluded.
+    {
+        let mut c = cache.lock().unwrap();
+        let idx = c.get_or_refresh(&repo).unwrap();
+        let pane = idx.files.iter().find(|f| f.path == "src/pane.tsx").unwrap();
+        let names: Vec<(&str, Option<&str>)> = pane
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.subkind.as_deref()))
+            .collect();
+        assert!(
+            names.contains(&("FALLBACK_MODELS", Some("const"))),
+            "expected FALLBACK_MODELS const, got: {names:?}"
+        );
+        assert!(
+            names.contains(&("activeCount", Some("let"))),
+            "expected activeCount let, got: {names:?}"
+        );
+        assert_eq!(
+            pane.symbols
+                .iter()
+                .filter(|s| s.name == "AgentPane")
+                .count(),
+            1,
+            "arrow function AgentPane should not be duplicated as const: {names:?}"
+        );
+        assert!(
+            !pane
+                .symbols
+                .iter()
+                .any(|s| s.name == "localOnly" || s.name == "localMut"),
+            "local const/let inside functions must not be indexed: {names:?}"
+        );
+    }
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        // 1. `read` rejects `name`/`symbol`
+        let bad_read = execute_tool(
+            &repo,
+            &cache,
+            "read",
+            r#"{"path": "src/pane.tsx", "offset": 1, "symbol": "AgentPane"}"#,
+        )
+        .await;
+        assert!(bad_read.is_error, "read with symbol must error");
+        assert!(bad_read.output.contains("only reads file lines by `path`"));
+        assert!(bad_read.output.contains("read_definition"));
+
+        let bad_read_name = execute_tool(
+            &repo,
+            &cache,
+            "read",
+            r#"{"path": "src/pane.tsx", "name": "AgentPane"}"#,
+        )
+        .await;
+        assert!(bad_read_name.is_error, "read with name must error");
+        assert!(bad_read_name.output.contains("read_definition"));
+
+        // 2. `read_definition` rejects `offset`/`limit`
+        let bad_sym = execute_tool(
+            &repo,
+            &cache,
+            "read_definition",
+            r#"{"path": "src/pane.tsx", "offset": 1, "name": "AgentPane"}"#,
+        )
+        .await;
+        assert!(bad_sym.is_error, "read_definition with offset must error");
+        assert!(bad_sym.output.contains("does not accept `offset`/`limit`"));
+
+        // 3. `read_definition` can read module-level `const` and `let`
+        let const_res = execute_tool(
+            &repo,
+            &cache,
+            "read_definition",
+            r#"{"path": "src/pane.tsx", "name": "FALLBACK_MODELS"}"#,
+        )
+        .await;
+        assert!(
+            !const_res.is_error,
+            "read_definition FALLBACK_MODELS failed: {}",
+            const_res.output
+        );
+        assert!(const_res.output.contains("const FALLBACK_MODELS"));
+
+        let let_res = execute_tool(
+            &repo,
+            &cache,
+            "read_definition",
+            r#"{"path": "src/pane.tsx", "name": "activeCount"}"#,
+        )
+        .await;
+        assert!(
+            !let_res.is_error,
+            "read_definition activeCount failed: {}",
+            let_res.output
+        );
+        assert!(let_res.output.contains("export let activeCount"));
+
+        // 4. `read_definition` with `path` scopes fallback to that file (does NOT leak `import_helper` from other.ts)
+        let miss_res = execute_tool(
+            &repo,
+            &cache,
+            "read_definition",
+            r#"{"path": "src/pane.tsx", "name": "import"}"#,
+        )
+        .await;
+        assert!(
+            miss_res.is_error,
+            "missing definition in scoped path should error"
+        );
+        assert!(
+            !miss_res.output.contains("import_helper"),
+            "scoped read_definition miss must not leak symbols from other files: {}",
+            miss_res.output
+        );
+        assert!(
+            miss_res
+                .output
+                .contains("Available top-level definitions in `src/pane.tsx`"),
+            "expected available definitions in file, got: {}",
+            miss_res.output
+        );
+        assert!(
+            miss_res
+                .output
+                .contains("read(path=\"src/pane.tsx\", offset=1, limit=100)"),
+            "expected read(path=..., offset=1) hint, got: {}",
+            miss_res.output
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
+    let dir = init_temp_repo("read_truncation_guards");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+
+    // 1. Tiny tail (2050 lines <= 2000 + 100) should NOT truncate on default read.
+    let mut tiny_tail = String::new();
+    for i in 1..=2050 {
+        tiny_tail.push_str(&format!("// l{i}\n"));
+    }
+    std::fs::write(dir.join("src/tiny_tail.ts"), tiny_tail).unwrap();
+
+    // 2. Very long single line (>2000 chars) should be truncated per-line.
+    let long_line = format!("const s = \"{}\";\n", "a".repeat(3000));
+    std::fs::write(dir.join("src/long_line.ts"), long_line).unwrap();
+
+    // 3. Large byte-heavy file (~100 KB across 200 lines) should hit the 64 KB cap.
+    let mut byte_heavy = String::new();
+    let payload = "x".repeat(500);
+    for i in 1..=200 {
+        byte_heavy.push_str(&format!("const row{i} = \"{payload}\";\n"));
+    }
+    std::fs::write(dir.join("src/byte_heavy.ts"), byte_heavy).unwrap();
+
+    commit_all(&dir, "init");
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    // Default read of 2050-line file includes all 2050 lines without truncation.
+    let res_tail = execute_tool(&dir, &cache, "read", r#"{"path":"src/tiny_tail.ts"}"#).await;
+    assert!(!res_tail.is_error, "{}", res_tail.output);
+    assert!(res_tail.output.contains("2050: // l2050"));
+    assert!(!res_tail.output.contains("pass offset="));
+
+    // Explicit `limit` is still respected even when remaining lines <= 100.
+    let res_explicit = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/tiny_tail.ts","offset":2000,"limit":20}"#,
+    )
+    .await;
+    assert!(!res_explicit.is_error, "{}", res_explicit.output);
+    assert!(res_explicit.output.contains("2019: // l2019"));
+    assert!(res_explicit.output.contains("pass offset=2020 to continue"));
+
+    // Long line is truncated per-line.
+    let res_long = execute_tool(&dir, &cache, "read", r#"{"path":"src/long_line.ts"}"#).await;
+    assert!(!res_long.is_error, "{}", res_long.output);
+    assert!(res_long.output.contains("[line truncated]"));
+
+    // Byte-heavy file stops at the 64 KB cap and puts continuation hint last.
+    let res_bytes = execute_tool(&dir, &cache, "read", r#"{"path":"src/byte_heavy.ts"}"#).await;
+    assert!(!res_bytes.is_error, "{}", res_bytes.output);
+    assert!(res_bytes.output.contains("64 KB cap"));
+    let last_line = res_bytes
+        .output
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap();
+    assert!(
+        last_line.contains("pass offset=") && last_line.contains("to continue"),
+        "expected continuation hint on last line, got: {last_line}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn read_definition_normalizes_prefixed_queries_and_reports_touched_files() {
+    let dir = init_temp_repo("read_def_norm_and_touched");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct IndexedFile { pub path: String }\n\npub static TS_ADAPTER: usize = 1;\n\npub fn alpha() -> usize { TS_ADAPTER }\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    // Prefixed with kind, trailing `()`, or ` @ file:lines` footer copy-paste all resolve cleanly.
+    for q in [
+        "Struct IndexedFile",
+        "static TS_ADAPTER",
+        "alpha()",
+        "fn alpha @ src/lib.rs:5-5",
+    ] {
+        let res = execute_tool(
+            &dir,
+            &cache,
+            "read_definition",
+            &serde_json::json!({ "name": q }).to_string(),
+        )
+        .await;
+        assert!(!res.is_error, "query `{q}` failed: {}", res.output);
+        assert_eq!(
+            res.touched_files,
+            vec!["src/lib.rs".to_string()],
+            "expected structured touched_files for `{q}`, got: {:?}",
+            res.touched_files
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn read_definition_path_only_returns_file_outline_and_handles_edge_cases() {
+    let dir = init_temp_repo("read_def_path_only");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct Widget {\n    pub id: u32,\n}\n\npub fn make_widget() -> Widget {\n    Widget { id: 1 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/styles.css"), ".widget { color: red; }\n").unwrap();
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    // 1. Path-only on code file returns definition outline with line ranges and next-step hints.
+    let outline_res =
+        execute_tool(&dir, &cache, "read_definition", r#"{"path": "src/lib.rs"}"#).await;
+    assert!(!outline_res.is_error, "{}", outline_res.output);
+    assert!(
+        outline_res
+            .output
+            .contains("Definitions in `src/lib.rs` (2 total):")
+    );
+    assert!(outline_res.output.contains("Widget"));
+    assert!(outline_res.output.contains("make_widget"));
+    assert!(
+        outline_res
+            .output
+            .contains("read_definition(name=\"<name>\", path=\"src/lib.rs\")")
+    );
+    assert!(outline_res.output.contains("read(path=\"src/lib.rs\")"));
+    assert!(outline_res.touched_files.is_empty());
+
+    // 2. Path-only on non-indexed file (CSS) returns helpful non-error hint to use `read`.
+    let css_res = execute_tool(
+        &dir,
+        &cache,
+        "read_definition",
+        r#"{"path": "src/styles.css"}"#,
+    )
+    .await;
+    assert!(!css_res.is_error, "{}", css_res.output);
+    assert!(
+        css_res
+            .output
+            .contains("No indexed definitions in `src/styles.css`")
+    );
+    assert!(css_res.output.contains("read(path=\"src/styles.css\")"));
+
+    // 3. Path-only on directory errors with guidance.
+    let dir_res = execute_tool(&dir, &cache, "read_definition", r#"{"path": "src"}"#).await;
+    assert!(dir_res.is_error);
+    assert!(dir_res.output.contains("is a directory"));
+
+    // 4. Missing file errors cleanly.
+    let missing_res = execute_tool(
+        &dir,
+        &cache,
+        "read_definition",
+        r#"{"path": "src/nope.rs"}"#,
+    )
+    .await;
+    assert!(missing_res.is_error);
+    assert!(missing_res.output.contains("not found"));
+
+    // 5. Empty args still error cleanly.
+    let empty_res = execute_tool(&dir, &cache, "read_definition", r#"{}"#).await;
+    assert!(empty_res.is_error);
+    assert!(empty_res.output.contains("missing required parameter"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn search_providers_crud_and_none_state() {
+    let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let db_dir = std::env::temp_dir().join(format!("topos_search_{}_{id}", std::process::id()));
+    let db_path = db_dir.join("topos.db");
+    let _ = std::fs::remove_dir_all(&db_dir);
+
+    let store = ToposStore::open(&db_path).unwrap();
+
+    // Fresh store defaults to None for both Model Provider and Search Provider
+    assert!(store.list_model_providers().unwrap().is_empty());
+    assert!(store.list_search_providers().unwrap().is_empty());
+    assert!(store.resolve_active_search_provider().unwrap().is_none());
+
+    // Removed providers are rejected.
+    for removed in ["perplexity", "tavily"] {
+        let err = store
+            .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+                id: None,
+                name: "Removed".to_string(),
+                provider: removed.to_string(),
+                api_key: Some("removed-secret-1234567890".to_string()),
+                clear_api_key: None,
+                base_url: None,
+                config: None,
+                activate: None,
+            })
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("unsupported search provider"),
+            "unexpected error for {removed}: {err}"
+        );
+    }
+
+    // Create a search provider without activating -> still None active
+    let s1 = store
+        .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+            id: None,
+            name: "Exa".to_string(),
+            provider: "exa".to_string(),
+            api_key: Some("exa-secret-1234567890".to_string()),
+            clear_api_key: None,
+            base_url: None,
+            config: Some(topos_agent::SearchProviderConfig {
+                mode: Some("fast".to_string()),
+                max_results: Some(5),
+                model: None,
+            }),
+            activate: None,
+        })
+        .unwrap();
+    assert!(!s1.is_active);
+    assert!(s1.has_api_key);
+    assert_eq!(s1.api_key_preview.as_deref(), Some("exa-se...7890"));
+    assert!(store.resolve_active_search_provider().unwrap().is_none());
+
+    // Activate it -> resolves cleanly
+    let activated = store.activate_search_provider(&s1.id).unwrap();
+    assert!(activated.is_active);
+    let resolved = store.resolve_active_search_provider().unwrap().unwrap();
+    assert_eq!(resolved.provider, "exa");
+    assert_eq!(resolved.api_key, "exa-secret-1234567890");
+    assert_eq!(resolved.base_url, "https://api.exa.ai");
+
+    // Deactivate -> returns to None
+    store.deactivate_search_providers().unwrap();
+    assert!(store.resolve_active_search_provider().unwrap().is_none());
+
+    // Also verify model providers can be deactivated to None
+    let p1 = store
+        .upsert_model_provider(UpsertModelProviderInput {
+            id: None,
+            name: "Personal".to_string(),
+            provider: Some("openrouter".to_string()),
+            api_key: Some("sk-or-v1-test-key-9999".to_string()),
+            clear_api_key: None,
+            base_url: None,
+            default_model: None,
+            activate: Some(true),
+        })
+        .unwrap();
+    assert!(p1.is_active);
+    store.deactivate_model_providers().unwrap();
+    assert!(
+        store
+            .list_model_providers()
+            .unwrap()
+            .iter()
+            .all(|p| !p.is_active)
+    );
+
+    assert!(store.delete_search_provider(&s1.id).unwrap());
+    assert!(store.list_search_providers().unwrap().is_empty());
+
+    // OpenRouter search provider resolves with default OpenRouter base URL
+    let s_or = store
+        .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+            id: None,
+            name: "OpenRouter Search".to_string(),
+            provider: "openrouter".to_string(),
+            api_key: Some("sk-or-v1-search-key-1234".to_string()),
+            clear_api_key: None,
+            base_url: None,
+            config: Some(topos_agent::SearchProviderConfig {
+                mode: Some("deep".to_string()),
+                max_results: Some(5),
+                model: Some("openai/gpt-4o-mini".to_string()),
+            }),
+            activate: Some(true),
+        })
+        .unwrap();
+    assert!(s_or.is_active);
+    let resolved_or = store.resolve_active_search_provider().unwrap().unwrap();
+    assert_eq!(resolved_or.provider, "openrouter");
+    assert_eq!(resolved_or.base_url, "https://openrouter.ai/api/v1");
+    assert_eq!(
+        resolved_or.config.model.as_deref(),
+        Some("openai/gpt-4o-mini")
+    );
+
+    // TinyFish search provider resolves with default TinyFish Search base URL
+    let s_tf = store
+        .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+            id: None,
+            name: "TinyFish Search".to_string(),
+            provider: "tinyfish".to_string(),
+            api_key: Some("tf-search-key-1234".to_string()),
+            clear_api_key: None,
+            base_url: None,
+            config: Some(topos_agent::SearchProviderConfig {
+                mode: Some("fast".to_string()),
+                max_results: Some(5),
+                model: None,
+            }),
+            activate: Some(true),
+        })
+        .unwrap();
+    assert!(s_tf.is_active);
+    let resolved_tf = store.resolve_active_search_provider().unwrap().unwrap();
+    assert_eq!(resolved_tf.provider, "tinyfish");
+    assert_eq!(resolved_tf.base_url, "https://api.search.tinyfish.ai");
+
+    let _ = std::fs::remove_dir_all(&db_dir);
+}
+
+#[test]
+fn tool_definitions_gate_web_tools_on_search_provider() {
+    let without_web = topos_agent::tools::tool_definitions_with_options(false);
+    let names_without: Vec<&str> = without_web
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["function"]["name"].as_str())
+        .collect();
+    assert!(!names_without.contains(&"web_search"));
+    assert!(!names_without.contains(&"web_fetch"));
+
+    let with_web = topos_agent::tools::tool_definitions_with_options(true);
+    let names_with: Vec<&str> = with_web
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["function"]["name"].as_str())
+        .collect();
+    assert!(names_with.contains(&"web_search"));
+    assert!(names_with.contains(&"web_fetch"));
+
+    let web_fetch_def = with_web
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("web_fetch"))
+        .unwrap();
+    assert!(web_fetch_def["function"]["parameters"]["properties"]["query"].is_object());
+    let req = web_fetch_def["function"]["parameters"]["required"]
+        .as_array()
+        .unwrap();
+    assert_eq!(req.len(), 1);
+    assert_eq!(req[0].as_str(), Some("url"));
+}
+
+#[test]
+fn edit_tool_schema_preserves_declared_property_order() {
+    // Some providers/models are sensitive to the order properties are declared
+    // in the JSON schema for tool calls. serde_json must preserve insertion order
+    // (enabled via the `preserve_order` feature) so `edit` advertises its fields
+    // in the declared order: path, old_string, new_string, replace_all, edits.
+    let tools = topos_agent::tools::tool_definitions();
+    let edit = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("edit"))
+        .unwrap();
+    let serialized = serde_json::to_string(edit).unwrap();
+    let path_pos = serialized.find("\"path\"").unwrap();
+    let old_pos = serialized.find("\"old_string\"").unwrap();
+    let new_pos = serialized.find("\"new_string\"").unwrap();
+    let replace_pos = serialized.find("\"replace_all\"").unwrap();
+    let edits_pos = serialized.find("\"edits\"").unwrap();
+    assert!(
+        path_pos < old_pos && old_pos < new_pos && new_pos < replace_pos && replace_pos < edits_pos,
+        "edit tool properties were serialized out of order: {serialized}"
+    );
+}
+
+#[tokio::test]
+async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
+    let dir = init_temp_repo("trunc_footers");
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    for i in 0..6 {
+        std::fs::write(
+            dir.join(format!("file_{i}.txt")),
+            "needle_match line 1\nneedle_match line 2\n",
+        )
+        .unwrap();
+    }
+
+    // Exact match at limit=12 should NOT be marked truncated
+    let grep_exact = execute_tool(
+        &dir,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle_match","limit":12}"#,
+    )
+    .await;
+    assert!(!grep_exact.is_error, "{}", grep_exact.output);
+    assert!(!grep_exact.output.contains("[truncated:"));
+
+    // Lower limit=5 SHOULD emit clear truncation footer
+    let grep_capped = execute_tool(
+        &dir,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle_match","limit":5}"#,
+    )
+    .await;
+    assert!(!grep_capped.is_error, "{}", grep_capped.output);
+    assert!(
+        grep_capped
+            .output
+            .contains("[truncated: showing first 5 matches (limit reached);")
+    );
+
+    // Glob with limit=3 out of 6 matched files SHOULD emit truncation footer
+    let glob_capped = execute_tool(
+        &dir,
+        &cache,
+        "glob",
+        r#"{"pattern":"file_*.txt","limit":3}"#,
+    )
+    .await;
+    assert!(!glob_capped.is_error, "{}", glob_capped.output);
+    assert!(
+        glob_capped
+            .output
+            .contains("[truncated: showing 3 of 6 matched files;")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

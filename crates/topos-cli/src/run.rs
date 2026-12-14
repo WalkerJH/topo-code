@@ -31,7 +31,7 @@ async fn run_headless_async(opts: RunOptions) -> Result<()> {
     let config = AgentConfig {
         repo: opts.repo,
         model: opts.model,
-        profile_id: None,
+        model_provider_id: None,
         api_key: opts.api_key,
         base_url: opts.base_url,
         inject_repo_outline: opts.inject_repo_outline,
@@ -53,7 +53,9 @@ async fn run_headless_async(opts: RunOptions) -> Result<()> {
                         need_newline = !text.ends_with('\n');
                     }
                 }
-                AgentEvent::ToolCallStarted { name, arguments, .. } => {
+                AgentEvent::ToolCallStarted {
+                    name, arguments, ..
+                } => {
                     if !opts.json {
                         if need_newline {
                             println!();

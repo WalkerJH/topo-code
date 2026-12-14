@@ -8,6 +8,18 @@
     value: (arrow_function
       body: (_) @body))) @symbol.function
 
+(lexical_declaration
+  "const"
+  (variable_declarator
+    name: (identifier) @name
+    value: (_)? @body)) @symbol.const
+
+(lexical_declaration
+  "let"
+  (variable_declarator
+    name: (identifier) @name
+    value: (_)? @body)) @symbol.let
+
 (class_declaration
   name: (type_identifier) @name
   body: (class_body) @body) @symbol.class

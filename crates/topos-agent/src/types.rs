@@ -6,7 +6,7 @@ pub struct AgentConfig {
     pub repo: PathBuf,
     pub model: String,
     #[serde(default)]
-    pub profile_id: Option<String>,
+    pub model_provider_id: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
@@ -31,7 +31,12 @@ fn default_max_outline_lines() -> usize {
 
 impl AgentConfig {
     pub fn resolve_api_key(&self) -> anyhow::Result<String> {
-        if let Some(key) = self.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(key) = self
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return Ok(key.to_string());
         }
         std::env::var("OPENROUTER_API_KEY")

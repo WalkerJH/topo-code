@@ -34,9 +34,36 @@ fn vis_label(vis: Visibility) -> &'static str {
 
 fn extract_query_tokens(task: &str) -> Vec<String> {
     const STOP: &[&str] = &[
-        "the", "and", "for", "with", "that", "this", "from", "into", "when", "where", "what",
-        "how", "add", "fix", "implement", "update", "test", "tests", "using", "across", "only",
-        "file", "files", "code", "need", "should", "make", "work", "verify", "check",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "when",
+        "where",
+        "what",
+        "how",
+        "add",
+        "fix",
+        "implement",
+        "update",
+        "test",
+        "tests",
+        "using",
+        "across",
+        "only",
+        "file",
+        "files",
+        "code",
+        "need",
+        "should",
+        "make",
+        "work",
+        "verify",
+        "check",
     ];
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -342,7 +369,10 @@ impl RepoIndex {
                     if file.symbols.is_empty() {
                         continue;
                     }
-                    let idx = file_idx_by_path.get(file.path.as_str()).copied().unwrap_or(0);
+                    let idx = file_idx_by_path
+                        .get(file.path.as_str())
+                        .copied()
+                        .unwrap_or(0);
                     let pub_bonus = file
                         .symbols
                         .iter()
@@ -635,15 +665,10 @@ impl RepoIndex {
             let sig = sym.signature_text.trim();
             let sig_line = sig.lines().next().unwrap_or(sig);
             let hood = self.compact_neighborhood_for(sym);
-            let kind_prefix = if sym.subkind.as_deref().is_some_and(|sk| !sk.is_empty()) {
-                format!("{} ", sym.subkind.as_deref().unwrap())
-            } else {
-                String::new()
-            };
+            let kind_str = kind_label(sym.kind, sym.subkind.as_deref());
             let _ = writeln!(
                 out,
-                "- `{kind_prefix}{} {}` ({}:{}-{}, {vis})",
-                kind_label(sym.kind, None),
+                "- {kind_str} `{}` ({}:{}-{}, {vis})",
                 sym.qualified_name,
                 sym.file,
                 sym.span.start_line,
@@ -669,7 +694,7 @@ impl RepoIndex {
             if let Some(sym) = top {
                 let _ = writeln!(
                     out,
-                    "- \"read definition\": read_symbol(symbol=\"{}\")",
+                    "- \"read definition\": read_definition(name=\"{}\")",
                     sym.canonical_id()
                 );
                 lines_used += 1;
@@ -692,230 +717,221 @@ impl RepoIndex {
                     lines_used += 1;
                 }
                 if lines_used < budget {
-                    let _ = writeln!(
-                        out,
-                        "- \"read full file\": read(path=\"{}\")",
-                        sym.file
-                    );
+                    let _ = writeln!(out, "- \"read full file\": read(path=\"{}\")", sym.file);
                     lines_used += 1;
                 }
             }
             if lines_used < budget {
-                let _ = writeln!(out, "- \"search text/literals\": grep(pattern=\"<keyword>\")");
+                let _ = writeln!(
+                    out,
+                    "- \"search text/literals\": grep(pattern=\"<keyword>\")"
+                );
             }
         }
 
         out
     }
 
-fn is_surface_skip_dir(name: &str) -> bool {
-    matches!(
-        name,
-        ".git"
-            | "target"
-            | "node_modules"
-            | "dist"
-            | "build"
-            | ".next"
-            | ".turbo"
-            | "__pycache__"
-            | ".venv"
-            | "venv"
-            | ".cargo"
-    )
-}
-
-fn is_surface_manifest(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".lock") || lower.ends_with("-lock.json") || lower == "pnpm-lock.yaml" {
-        return false;
-    }
-    matches!(
-        lower.as_str(),
-        "cargo.toml"
-            | "package.json"
-            | "pyproject.toml"
-            | "go.mod"
-            | "tauri.conf.json"
-            | "tsconfig.json"
-            | "makefile"
-            | "dockerfile"
-            | "docker-compose.yml"
-            | "docker-compose.yaml"
-    )
-}
-
-fn read_md_heading(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut buf = [0u8; 512];
-    let n = file.read(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf[..n]);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix('#') {
-            let heading = rest.trim_start_matches('#').trim();
-            if !heading.is_empty() {
-                let truncated: String = heading.chars().take(72).collect();
-                return Some(truncated);
-            }
-        }
-        break;
-    }
-    None
-}
-
-fn render_project_surface(
-    repo: &Path,
-    query_tokens: &[String],
-    out: &mut String,
-    max_lines: usize,
-) -> usize {
-    if !repo.is_dir() || max_lines < 3 {
-        return 0;
+    fn is_surface_skip_dir(name: &str) -> bool {
+        matches!(
+            name,
+            ".git"
+                | "target"
+                | "node_modules"
+                | "dist"
+                | "build"
+                | ".next"
+                | ".turbo"
+                | "__pycache__"
+                | ".venv"
+                | "venv"
+                | ".cargo"
+        )
     }
 
-    let mut docs: Vec<(usize, String, Option<String>)> = Vec::new();
-    let mut manifests: Vec<(usize, String)> = Vec::new();
-    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(repo.to_path_buf(), 0)];
-
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > 3 {
-            continue;
+    fn is_surface_manifest(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".lock") || lower.ends_with("-lock.json") || lower == "pnpm-lock.yaml" {
+            return false;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if path.is_dir() {
-                if !Self::is_surface_skip_dir(&name) && depth < 3 {
-                    stack.push((path, depth + 1));
-                }
+        matches!(
+            lower.as_str(),
+            "cargo.toml"
+                | "package.json"
+                | "pyproject.toml"
+                | "go.mod"
+                | "tauri.conf.json"
+                | "tsconfig.json"
+                | "makefile"
+                | "dockerfile"
+                | "docker-compose.yml"
+                | "docker-compose.yaml"
+        )
+    }
+
+    fn read_md_heading(path: &Path) -> Option<String> {
+        use std::io::Read as _;
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut buf = [0u8; 512];
+        let n = file.read(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf[..n]);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
-            if !path.is_file() {
-                continue;
-            }
-            let rel = path
-                .strip_prefix(repo)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let rel_lower = rel.to_ascii_lowercase();
-            let is_md = rel_lower.ends_with(".md") || rel_lower.ends_with(".mdx");
-            if is_md {
-                let heading = Self::read_md_heading(&path);
-                let mut score = 0usize;
-                let heading_lower = heading
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                for tok in query_tokens {
-                    if rel_lower.contains(tok.as_str()) {
-                        score += 3;
-                    }
-                    if heading_lower.contains(tok.as_str()) {
-                        score += 2;
-                    }
+            if let Some(rest) = trimmed.strip_prefix('#') {
+                let heading = rest.trim_start_matches('#').trim();
+                if !heading.is_empty() {
+                    let truncated: String = heading.chars().take(72).collect();
+                    return Some(truncated);
                 }
-                docs.push((score, rel, heading));
-            } else if Self::is_surface_manifest(&name) {
-                let mut score = 0usize;
-                for tok in query_tokens {
-                    if rel_lower.contains(tok.as_str()) {
-                        score += 2;
-                    }
-                }
-                manifests.push((score, rel));
             }
-        }
-    }
-
-    if docs.is_empty() && manifests.is_empty() {
-        return 0;
-    }
-
-    docs.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.matches('/').count().cmp(&b.1.matches('/').count()))
-            .then_with(|| a.1.cmp(&b.1))
-    });
-    manifests.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.matches('/').count().cmp(&b.1.matches('/').count()))
-            .then_with(|| a.1.cmp(&b.1))
-    });
-
-    let mut added = 0usize;
-    let _ = writeln!(out, "\n## Project Surface");
-    added += 2;
-
-    // Show top prompt-matched docs with headings first
-    let mut shown_docs: HashSet<String> = HashSet::new();
-    for (score, rel, heading) in &docs {
-        if *score == 0 || added + 2 >= max_lines {
             break;
         }
-        shown_docs.insert(rel.clone());
-        match heading {
-            Some(h) => {
-                let _ = writeln!(out, "- {rel} — {h}");
+        None
+    }
+
+    fn render_project_surface(
+        repo: &Path,
+        query_tokens: &[String],
+        out: &mut String,
+        max_lines: usize,
+    ) -> usize {
+        if !repo.is_dir() || max_lines < 3 {
+            return 0;
+        }
+
+        let mut docs: Vec<(usize, String, Option<String>)> = Vec::new();
+        let mut manifests: Vec<(usize, String)> = Vec::new();
+        let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(repo.to_path_buf(), 0)];
+
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 3 {
+                continue;
             }
-            None => {
-                let _ = writeln!(out, "- {rel}");
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if path.is_dir() {
+                    if !Self::is_surface_skip_dir(&name) && depth < 3 {
+                        stack.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                if !path.is_file() {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(repo)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let rel_lower = rel.to_ascii_lowercase();
+                let is_md = rel_lower.ends_with(".md") || rel_lower.ends_with(".mdx");
+                if is_md {
+                    let heading = Self::read_md_heading(&path);
+                    let mut score = 0usize;
+                    let heading_lower = heading.as_deref().unwrap_or("").to_ascii_lowercase();
+                    for tok in query_tokens {
+                        if rel_lower.contains(tok.as_str()) {
+                            score += 3;
+                        }
+                        if heading_lower.contains(tok.as_str()) {
+                            score += 2;
+                        }
+                    }
+                    docs.push((score, rel, heading));
+                } else if Self::is_surface_manifest(&name) {
+                    let mut score = 0usize;
+                    for tok in query_tokens {
+                        if rel_lower.contains(tok.as_str()) {
+                            score += 2;
+                        }
+                    }
+                    manifests.push((score, rel));
+                }
             }
         }
-        added += 1;
-    }
 
-    let remaining_docs: Vec<&str> = docs
-        .iter()
-        .filter(|(_, rel, _)| !shown_docs.contains(rel))
-        .map(|(_, rel, _)| rel.as_str())
-        .take(6)
-        .collect();
-    if !remaining_docs.is_empty() && added < max_lines {
-        let more = docs
-            .len()
-            .saturating_sub(shown_docs.len() + remaining_docs.len());
-        let suffix = if more > 0 {
-            format!(" (+{more} more)")
-        } else {
-            String::new()
-        };
-        let _ = writeln!(out, "- Docs: {}{suffix}", remaining_docs.join(", "));
-        added += 1;
-    }
+        if docs.is_empty() && manifests.is_empty() {
+            return 0;
+        }
 
-    if !manifests.is_empty() && added < max_lines {
-        let shown_m: Vec<&str> = manifests.iter().map(|(_, r)| r.as_str()).take(6).collect();
-        let more = manifests.len().saturating_sub(shown_m.len());
-        let suffix = if more > 0 {
-            format!(" (+{more} more)")
-        } else {
-            String::new()
-        };
-        let _ = writeln!(out, "- Configs: {}{suffix}", shown_m.join(", "));
-        added += 1;
-    }
+        docs.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.matches('/').count().cmp(&b.1.matches('/').count()))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        manifests.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.matches('/').count().cmp(&b.1.matches('/').count()))
+                .then_with(|| a.1.cmp(&b.1))
+        });
 
-    added
-}
+        let mut added = 0usize;
+        let _ = writeln!(out, "\n## Project Surface");
+        added += 2;
+
+        // Show top prompt-matched docs with headings first
+        let mut shown_docs: HashSet<String> = HashSet::new();
+        for (score, rel, heading) in &docs {
+            if *score == 0 || added + 2 >= max_lines {
+                break;
+            }
+            shown_docs.insert(rel.clone());
+            match heading {
+                Some(h) => {
+                    let _ = writeln!(out, "- {rel} — {h}");
+                }
+                None => {
+                    let _ = writeln!(out, "- {rel}");
+                }
+            }
+            added += 1;
+        }
+
+        let remaining_docs: Vec<&str> = docs
+            .iter()
+            .filter(|(_, rel, _)| !shown_docs.contains(rel))
+            .map(|(_, rel, _)| rel.as_str())
+            .take(6)
+            .collect();
+        if !remaining_docs.is_empty() && added < max_lines {
+            let more = docs
+                .len()
+                .saturating_sub(shown_docs.len() + remaining_docs.len());
+            let suffix = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(out, "- Docs: {}{suffix}", remaining_docs.join(", "));
+            added += 1;
+        }
+
+        if !manifests.is_empty() && added < max_lines {
+            let shown_m: Vec<&str> = manifests.iter().map(|(_, r)| r.as_str()).take(6).collect();
+            let more = manifests.len().saturating_sub(shown_m.len());
+            let suffix = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(out, "- Configs: {}{suffix}", shown_m.join(", "));
+            added += 1;
+        }
+
+        added
+    }
 
     /// ── Architecture layer helpers ──
 
     /// Renders the Architecture section into `out` and returns the number of lines appended.
-    fn render_arch_layer(
-        &self,
-        out: &mut String,
-        _lines_used: usize,
-        arch_budget: usize,
-    ) -> usize {
+    fn render_arch_layer(&self, out: &mut String, _lines_used: usize, arch_budget: usize) -> usize {
         let mut added = 0usize;
         let _ = writeln!(out, "\n## Architecture");
         added += 2;
@@ -1046,11 +1062,17 @@ fn render_project_surface(
                 let pkg = match_package_root(&file.path, &self.package_roots)
                     .map(|(_, pkg, _)| pkg)
                     .unwrap_or(&file.path);
-                let label = format!("{pkg}::{name} ({path})", name = sym.qualified_name, path = file.path);
+                let label = format!(
+                    "{pkg}::{name} ({path})",
+                    name = sym.qualified_name,
+                    path = file.path
+                );
 
                 // main / entry functions
-                if matches!(sym.name.as_str(), "main" | "run" | "serve" | "start" | "execute")
-                    && (sym.name == "main" || matches!(sym.visibility, Visibility::Public))
+                if matches!(
+                    sym.name.as_str(),
+                    "main" | "run" | "serve" | "start" | "execute"
+                ) && (sym.name == "main" || matches!(sym.visibility, Visibility::Public))
                     && matches!(sym.kind, NodeKind::Function)
                 {
                     if !entries.contains(&label) {
@@ -1058,7 +1080,8 @@ fn render_project_surface(
                     }
                 }
                 // CLI command enums / structs
-                if is_root && sym.qualified_name.to_lowercase().contains("command")
+                if is_root
+                    && sym.qualified_name.to_lowercase().contains("command")
                     && matches!(sym.kind, NodeKind::Type | NodeKind::Class)
                 {
                     let e_label = format!("{pkg}::CLI {name}", name = sym.qualified_name);
@@ -1445,9 +1468,7 @@ fn render_project_surface(
             let mut callees: Vec<(&str, &ExtractedSymbol)> = Vec::new();
             let mut seen_callees: HashSet<String> = HashSet::new();
 
-            if include_callees
-                && let Some(target_file) = file_by_path.get(sym.file.as_str())
-            {
+            if include_callees && let Some(target_file) = file_by_path.get(sym.file.as_str()) {
                 let import_strings: Vec<&str> = target_file
                     .imports
                     .iter()
@@ -1490,9 +1511,7 @@ fn render_project_surface(
                                     &self.package_roots,
                                 )
                             });
-                        if (same_file || imported || qual_matched)
-                            && seen_callees.insert(cand_id)
-                        {
+                        if (same_file || imported || qual_matched) && seen_callees.insert(cand_id) {
                             callees.push(("calls", cand));
                         }
                     }
@@ -1622,18 +1641,10 @@ fn render_project_surface(
         target: &str,
         file_filter: Option<&str>,
     ) -> Result<Vec<&ExtractedSymbol>> {
-        let normalized_target: std::borrow::Cow<'_, str> = if let Some(rest) = target.strip_prefix("sym:")
-            && let Some((file, sym)) = rest.split_once('#')
-        {
-            std::borrow::Cow::Owned(format!("sym:{file}:{sym}"))
-        } else {
-            std::borrow::Cow::Borrowed(target)
-        };
-
-        // 1. Exact canonical ID match (accepts both `sym:file:name` and legacy `sym:file#name`).
+        // 1. Exact canonical ID match (`sym:file:name`).
         for file in &self.files {
             for sym in &file.symbols {
-                if sym.canonical_id() == normalized_target.as_ref() {
+                if sym.canonical_id() == target {
                     return Ok(vec![sym]);
                 }
             }
@@ -1648,7 +1659,9 @@ fn render_project_surface(
             .iter()
             .flat_map(|f| f.symbols.iter())
             .filter(|s| s.qualified_name == target || s.qualified_name == dotted_target)
-            .filter(|s| file_filter.is_none_or(|f| s.file == f || s.file.ends_with(f) || s.file.contains(f)))
+            .filter(|s| {
+                file_filter.is_none_or(|f| s.file == f || s.file.ends_with(f) || s.file.contains(f))
+            })
             .collect();
         if !q_matches.is_empty() {
             if q_matches.len() <= 3 {
@@ -1663,7 +1676,9 @@ fn render_project_surface(
             .iter()
             .flat_map(|f| f.symbols.iter())
             .filter(|s| s.name == target)
-            .filter(|s| file_filter.is_none_or(|f| s.file == f || s.file.ends_with(f) || s.file.contains(f)))
+            .filter(|s| {
+                file_filter.is_none_or(|f| s.file == f || s.file.ends_with(f) || s.file.contains(f))
+            })
             .collect();
         if !n_matches.is_empty() {
             if n_matches.len() <= 3 {
@@ -1701,7 +1716,13 @@ mod tests {
     use crate::lang::{ExtractedCall, ExtractedImport, ExtractedSymbol, LanguageId};
     use topos_protocol::SourceSpan;
 
-    fn sample_sym(file: &str, name: &str, kind: NodeKind, start: usize, end: usize) -> ExtractedSymbol {
+    fn sample_sym(
+        file: &str,
+        name: &str,
+        kind: NodeKind,
+        start: usize,
+        end: usize,
+    ) -> ExtractedSymbol {
         ExtractedSymbol {
             file: file.to_string(),
             kind,
@@ -1733,7 +1754,13 @@ mod tests {
                 IndexedFile {
                     path: "crates/app/src/main.rs".to_string(),
                     lang: LanguageId::Rust,
-                    symbols: vec![sample_sym("crates/app/src/main.rs", "run", NodeKind::Function, 1, 5)],
+                    symbols: vec![sample_sym(
+                        "crates/app/src/main.rs",
+                        "run",
+                        NodeKind::Function,
+                        1,
+                        5,
+                    )],
                     imports: vec![ExtractedImport {
                         source: "crate::util::helper".to_string(),
                         span: SourceSpan {
@@ -1755,7 +1782,13 @@ mod tests {
                 IndexedFile {
                     path: "crates/app/src/util.rs".to_string(),
                     lang: LanguageId::Rust,
-                    symbols: vec![sample_sym("crates/app/src/util.rs", "helper", NodeKind::Function, 1, 3)],
+                    symbols: vec![sample_sym(
+                        "crates/app/src/util.rs",
+                        "helper",
+                        NodeKind::Function,
+                        1,
+                        3,
+                    )],
                     imports: Vec::new(),
                     calls: Vec::new(),
                     type_refs: Vec::new(),
@@ -1772,8 +1805,10 @@ mod tests {
 
         let hood = idx.symbol_neighborhood("helper", "both").unwrap();
         assert!(hood.contains("[calls] fn run"));
-        assert!(idx.symbol_neighborhood("sym:crates/app/src/util.rs:helper", "both").is_ok());
-        assert!(idx.symbol_neighborhood("sym:crates/app/src/util.rs#helper", "both").is_ok());
+        assert!(
+            idx.symbol_neighborhood("sym:crates/app/src/util.rs:helper", "both")
+                .is_ok()
+        );
 
         // Ranked/budgeted outline & package filter
         let ranked = idx.repo_outline_with_options(Some(5), Some(5), None);
@@ -1792,9 +1827,20 @@ mod tests {
         let cli_src = "fn dispatch() { let _ = topos_core::compute_delta(); }\n";
         let ts_src = "export interface SystemDelta { x: number }\nexport function compute_delta(): SystemDelta { return { x: 1 }; }\n";
 
-        let core_parsed = parse_file("crates/topos-core/src/engine.rs", LanguageId::Rust, core_src).unwrap();
-        let cli_parsed = parse_file("crates/topos-cli/src/mcp.rs", LanguageId::Rust, cli_src).unwrap();
-        let ts_parsed = parse_file("packages/topos-ui/src/types.ts", LanguageId::TypeScript, ts_src).unwrap();
+        let core_parsed = parse_file(
+            "crates/topos-core/src/engine.rs",
+            LanguageId::Rust,
+            core_src,
+        )
+        .unwrap();
+        let cli_parsed =
+            parse_file("crates/topos-cli/src/mcp.rs", LanguageId::Rust, cli_src).unwrap();
+        let ts_parsed = parse_file(
+            "packages/topos-ui/src/types.ts",
+            LanguageId::TypeScript,
+            ts_src,
+        )
+        .unwrap();
 
         let to_indexed = |p: crate::lang::ParsedFile| IndexedFile {
             path: p.path,
@@ -1811,7 +1857,11 @@ mod tests {
                 "crates/topos-cli".to_string(),
                 "packages/topos-ui".to_string(),
             ],
-            files: vec![to_indexed(core_parsed), to_indexed(cli_parsed), to_indexed(ts_parsed)],
+            files: vec![
+                to_indexed(core_parsed),
+                to_indexed(cli_parsed),
+                to_indexed(ts_parsed),
+            ],
         };
 
         // 1. Ambiguous name (2 matches) renders inline without erroring
@@ -1892,13 +1942,15 @@ fn main() {
         assert!(brief.contains("## Next Steps"));
         assert!(brief.contains("app::main (crates/app/src/main.rs)"));
         assert!(
-            brief.contains("`method AgentSession.new` (crates/app/src/session.rs:4-4, pub)\n  `pub fn new(id: i32) -> Self`\n  // 1 refs | callers: [boot_session]"),
+            brief.contains("method `AgentSession.new` (crates/app/src/session.rs:4-4, pub)\n  `pub fn new(id: i32) -> Self`\n  // 1 refs | callers: [boot_session]"),
             "AgentSession.new should only attribute boot_session, not OtherThing::new's caller:\n{brief}"
         );
-        assert!(!brief.contains("sym:crates/app/src/session.rs:inner"), "should not suggest module decl in Next Steps:\n{brief}");
+        assert!(
+            !brief.contains("sym:crates/app/src/session.rs:inner"),
+            "should not suggest module decl in Next Steps:\n{brief}"
+        );
         assert!(brief.lines().count() <= 60, "exceeded budget:\n{brief}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

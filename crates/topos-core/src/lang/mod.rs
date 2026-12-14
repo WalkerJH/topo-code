@@ -25,8 +25,7 @@ impl LanguageId {
     pub fn is_compatible_with(self, other: Self) -> bool {
         matches!(
             (self, other),
-            (Self::Rust, Self::Rust)
-                | (Self::TypeScript | Self::Tsx, Self::TypeScript | Self::Tsx)
+            (Self::Rust, Self::Rust) | (Self::TypeScript | Self::Tsx, Self::TypeScript | Self::Tsx)
         )
     }
 }
@@ -342,6 +341,7 @@ fn extract_symbols(
             "symbol.trait" => (NodeKind::Type, Some("trait".to_string())),
             "symbol.type_alias" => (NodeKind::Type, Some("type_alias".to_string())),
             "symbol.const" => (NodeKind::Variable, Some("const".to_string())),
+            "symbol.let" => (NodeKind::Variable, Some("let".to_string())),
             "symbol.static" => (NodeKind::Variable, Some("static".to_string())),
             "symbol.macro" => (NodeKind::Macro, None),
             "symbol.module" => (NodeKind::Module, None),

@@ -39,6 +39,20 @@ impl LanguageAdapter for TypeScriptAdapter {
         mut node: Node<'a>,
         sym_capture: &str,
     ) -> Option<(Node<'a>, bool)> {
+        // Arrow-function `const`/`let` bindings are already captured as `symbol.function`;
+        // skip them for `symbol.const`/`symbol.let` so they aren't misclassified or duplicated.
+        if matches!(sym_capture, "symbol.const" | "symbol.let") {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "variable_declarator"
+                    && child
+                        .child_by_field_name("value")
+                        .is_some_and(|v| v.kind() == "arrow_function")
+                {
+                    return None;
+                }
+            }
+        }
         let mut exported = false;
         if let Some(parent) = node.parent() {
             if parent.kind() == "export_statement" {
@@ -46,12 +60,15 @@ impl LanguageAdapter for TypeScriptAdapter {
                 node = parent;
             }
         }
-        // Skip nested local functions/closures (e.g. event handlers inside React components)
-        // so they don't fragment the enclosing component into sibling symbols.
-        if sym_capture == "symbol.function" {
-            let is_top_level = node.parent().is_some_and(|p| {
-                matches!(p.kind(), "program" | "module" | "internal_module")
-            });
+        // Skip nested local functions/closures and local `const`/`let` bindings inside
+        // functions/components so they don't fragment the enclosing symbol.
+        if matches!(
+            sym_capture,
+            "symbol.function" | "symbol.const" | "symbol.let"
+        ) {
+            let is_top_level = node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "program" | "module" | "internal_module"));
             if !is_top_level {
                 return None;
             }
@@ -101,8 +118,7 @@ impl LanguageAdapter for TypeScriptAdapter {
             if node.is_error() || node.is_missing() {
                 return !inside_jsx;
             }
-            let next_jsx =
-                inside_jsx || matches!(node.kind(), "jsx_element" | "jsx_fragment");
+            let next_jsx = inside_jsx || matches!(node.kind(), "jsx_element" | "jsx_fragment");
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
                 if has_non_jsx_error(child, next_jsx) {
@@ -175,9 +191,7 @@ impl LanguageAdapter for TypeScriptAdapter {
             let norm_imp = imp.trim_start_matches('@').replace(['/', '-'], "_");
             (!stem.is_empty() && stem != "index" && imp.contains(stem))
                 || pkg_ident.as_deref().is_some_and(|c| {
-                    imp.contains(c)
-                        || norm_imp == c
-                        || norm_imp.starts_with(&format!("{c}_"))
+                    imp.contains(c) || norm_imp == c || norm_imp.starts_with(&format!("{c}_"))
                 })
                 || imp.contains(symbol_name)
         })
@@ -224,7 +238,11 @@ fn collect_tsx_jsx_calls(
             let raw = node_text(name_node, source).trim();
             // Only treat capitalized JSX tags (components, not intrinsic HTML tags like `div`).
             let callee = raw.rsplit('.').next().unwrap_or(raw);
-            if callee.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            if callee
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+            {
                 let byte_offset = name_node.start_byte();
                 let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
                 out.push(ExtractedCall {

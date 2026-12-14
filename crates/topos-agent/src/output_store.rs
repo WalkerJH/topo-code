@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const MAX_CHUNK_BYTES: usize = 4_096;
 const RRF_K: f64 = 60.0;
@@ -26,7 +26,7 @@ pub struct SearchHit {
 }
 
 pub struct OutputStore {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     session_id: String,
 }
 
@@ -35,13 +35,19 @@ impl OutputStore {
         let conn = Connection::open_in_memory().context("failed to open in-memory output store")?;
         Self::init_schema(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             session_id: "default".to_string(),
         })
     }
 
-    pub fn open_default(session_id: impl Into<String>) -> Result<Self> {
-        Self::open(&crate::store::default_db_path(), session_id)
+    pub(crate) fn from_shared_conn(
+        conn: Arc<Mutex<Connection>>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            conn,
+            session_id: session_id.into(),
+        }
     }
 
     pub fn open(path: &Path, session_id: impl Into<String>) -> Result<Self> {
@@ -51,15 +57,17 @@ impl OutputStore {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open output store db {}", path.display()))?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+        )?;
         Self::init_schema(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             session_id: session_id.into(),
         })
     }
 
-    fn init_schema(conn: &Connection) -> Result<()> {
+    pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS output_sources (
@@ -80,7 +88,10 @@ impl OutputStore {
                 chunk_index INTEGER NOT NULL,
                 start_line INTEGER NOT NULL,
                 line_count INTEGER NOT NULL,
-                content TEXT NOT NULL
+                content TEXT NOT NULL,
+                FOREIGN KEY (session_id, source_id)
+                    REFERENCES output_sources(session_id, source_id)
+                    ON DELETE CASCADE
             );
 
             CREATE INDEX IF NOT EXISTS idx_output_chunks_sess_src
@@ -164,7 +175,12 @@ impl OutputStore {
                     chunk.content
                 ])?;
                 stmt_porter.execute(params![self.session_id, source_id, idx_i64, chunk.content])?;
-                stmt_trigram.execute(params![self.session_id, source_id, idx_i64, chunk.content])?;
+                stmt_trigram.execute(params![
+                    self.session_id,
+                    source_id,
+                    idx_i64,
+                    chunk.content
+                ])?;
             }
         }
 
@@ -326,7 +342,12 @@ impl OutputStore {
         )?;
 
         let rows = stmt.query_map(
-            params![self.session_id, source_id, start as i64, end_exclusive as i64],
+            params![
+                self.session_id,
+                source_id,
+                start as i64,
+                end_exclusive as i64
+            ],
             |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?)),
         )?;
 
@@ -391,7 +412,10 @@ impl OutputStore {
                 map_chunk_row,
             )
         } else {
-            stmt.query_map(params![fts_query, session_id, candidate_limit], map_chunk_row)
+            stmt.query_map(
+                params![fts_query, session_id, candidate_limit],
+                map_chunk_row,
+            )
         };
 
         let Ok(rows) = mapped else {

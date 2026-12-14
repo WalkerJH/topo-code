@@ -6,9 +6,10 @@
     "apps/topo-code"
   ],
   "scripts": {
-    "dev": "concurrently -n server,ui -c blue,green \"npm run dev:server\" \"npm run dev:ui\"",
+    "dev": "concurrently --kill-others -n server,ui -c blue,green \"npm run dev:server\" \"npm run dev:ui:wait\"",
     "dev:server": "cargo run -p topos-cli -- serve",
     "dev:ui": "npm --workspace @topos/topo-code run dev",
+    "dev:ui:wait": "node scripts/wait-for-server.mjs && npm run dev:ui",
     "build:ui": "npm --workspace @topos/topo-code run build"
   },
   "devDependencies": {

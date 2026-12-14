@@ -1,14 +1,49 @@
 use crate::checkpoint::GitCheckpoint;
+use crate::output_store::OutputStore;
 use crate::types::{AgentStatus, ChatMessage, PromptTimings, TokenUsage};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const SETTING_SUMMARY_MODEL: &str = "summary_model";
+
+#[derive(Debug, Clone)]
+pub struct PersistedSessionSummary {
+    pub session_id: String,
+    pub repo: String,
+    pub summary: Option<String>,
+    pub model: String,
+    pub status: AgentStatus,
+    pub checkpoint: Option<GitCheckpoint>,
+    pub usage: TokenUsage,
+    pub turn: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistedSessionMeta<'a> {
+    pub session_id: &'a str,
+    pub repo: &'a str,
+    pub summary: Option<&'a str>,
+    pub model: &'a str,
+    pub status: AgentStatus,
+    pub checkpoint: Option<&'a GitCheckpoint>,
+    pub usage: &'a TokenUsage,
+    pub turn: usize,
+    pub last_error: Option<&'a str>,
+    pub timings: &'a [PromptTimings],
+    pub inject_repo_outline: bool,
+    pub max_outline_lines: usize,
+    pub max_turns: Option<usize>,
+    pub model_provider_id: Option<&'a str>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
 
 #[derive(Debug, Clone)]
 pub struct PersistedSessionRecord {
@@ -26,7 +61,7 @@ pub struct PersistedSessionRecord {
     pub inject_repo_outline: bool,
     pub max_outline_lines: usize,
     pub max_turns: Option<usize>,
-    pub profile_id: Option<String>,
+    pub model_provider_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -34,7 +69,7 @@ pub struct PersistedSessionRecord {
 pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderProfileView {
+pub struct ModelProviderView {
     pub id: String,
     pub name: String,
     pub provider: String,
@@ -48,7 +83,7 @@ pub struct ProviderProfileView {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct UpsertProfileInput {
+pub struct UpsertModelProviderInput {
     #[serde(default)]
     pub id: Option<String>,
     pub name: String,
@@ -68,14 +103,106 @@ pub struct UpsertProfileInput {
 
 #[derive(Debug, Clone)]
 pub struct ResolvedProviderAuth {
-    pub profile_id: Option<String>,
+    pub model_provider_id: Option<String>,
     pub provider: String,
     pub api_key: String,
     pub base_url: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchProviderConfig {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub max_results: Option<usize>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchProviderView {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub has_api_key: bool,
+    pub api_key_preview: Option<String>,
+    pub base_url: Option<String>,
+    pub config: SearchProviderConfig,
+    pub is_active: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertSearchProviderInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: Option<bool>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub config: Option<SearchProviderConfig>,
+    #[serde(default)]
+    pub activate: Option<bool>,
+}
+
 #[derive(Debug, Clone)]
-struct ProfileRow {
+pub struct ResolvedSearchProvider {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub api_key: String,
+    pub base_url: String,
+    pub config: SearchProviderConfig,
+}
+
+#[derive(Debug, Clone)]
+struct SearchProviderRow {
+    id: String,
+    name: String,
+    provider: String,
+    api_key: Option<String>,
+    base_url: Option<String>,
+    config_json: String,
+    is_active: bool,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl SearchProviderRow {
+    fn into_view(self) -> SearchProviderView {
+        let trimmed_key = self
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let has_api_key = trimmed_key.is_some();
+        let api_key_preview = trimmed_key.map(mask_api_key);
+        let config: SearchProviderConfig =
+            serde_json::from_str(&self.config_json).unwrap_or_default();
+
+        SearchProviderView {
+            id: self.id,
+            name: self.name,
+            provider: self.provider,
+            has_api_key,
+            api_key_preview,
+            base_url: self.base_url,
+            config,
+            is_active: self.is_active,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ModelProviderRow {
     id: String,
     name: String,
     provider: String,
@@ -87,8 +214,8 @@ struct ProfileRow {
     updated_at: i64,
 }
 
-impl ProfileRow {
-    fn into_view(self) -> ProviderProfileView {
+impl ModelProviderRow {
+    fn into_view(self) -> ModelProviderView {
         let trimmed_key = self
             .api_key
             .as_deref()
@@ -97,7 +224,7 @@ impl ProfileRow {
         let has_api_key = trimmed_key.is_some();
         let api_key_preview = trimmed_key.map(mask_api_key);
 
-        ProviderProfileView {
+        ModelProviderView {
             id: self.id,
             name: self.name,
             provider: self.provider,
@@ -145,18 +272,22 @@ pub fn default_db_path() -> PathBuf {
     PathBuf::from(".topos").join("topos.db")
 }
 
-pub struct AuthStore {
-    conn: Mutex<Connection>,
+pub struct ToposStore {
+    conn: Arc<Mutex<Connection>>,
     db_path: PathBuf,
 }
 
-impl AuthStore {
+impl ToposStore {
     pub fn open_default() -> Result<Self> {
         Self::open(&default_db_path())
     }
 
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    pub fn output_store(&self, session_id: impl Into<String>) -> OutputStore {
+        OutputStore::from_shared_conn(Arc::clone(&self.conn), session_id)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -185,7 +316,8 @@ impl AuthStore {
             "
             PRAGMA journal_mode = WAL;
             PRAGMA busy_timeout = 5000;
-            CREATE TABLE IF NOT EXISTS provider_profiles (
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS model_providers (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 provider TEXT NOT NULL DEFAULT 'openrouter',
@@ -196,8 +328,22 @@ impl AuthStore {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_provider_profiles_active
-                ON provider_profiles (is_active);
+            CREATE INDEX IF NOT EXISTS idx_model_providers_active
+                ON model_providers (is_active);
+
+            CREATE TABLE IF NOT EXISTS search_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                api_key TEXT,
+                base_url TEXT,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                is_active INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_search_providers_active
+                ON search_providers (is_active);
 
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -211,38 +357,56 @@ impl AuthStore {
                 model TEXT NOT NULL,
                 status TEXT NOT NULL,
                 checkpoint_json TEXT,
-                messages_json TEXT NOT NULL,
                 usage_json TEXT NOT NULL,
                 turn INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT,
                 timings_json TEXT NOT NULL,
                 inject_repo_outline INTEGER NOT NULL DEFAULT 1,
                 max_outline_lines INTEGER NOT NULL DEFAULT 120,
-                max_turns INTEGER NOT NULL DEFAULT 0,
-                profile_id TEXT,
+                max_turns INTEGER,
+                model_provider_id TEXT REFERENCES model_providers(id) ON DELETE SET NULL,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo_updated
                 ON agent_sessions (repo, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS session_messages (
+                session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+                msg_index INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (session_id, msg_index)
+            );
             ",
         )
         .context("failed to initialize store schema")?;
 
+        OutputStore::init_schema(&conn)?;
+
+        // Remove search providers that are no longer supported.
+        conn.execute(
+            "DELETE FROM search_providers WHERE provider NOT IN ('exa', 'openrouter', 'tinyfish')",
+            [],
+        )
+        .context("failed to prune unsupported search providers")?;
+
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             db_path: path.to_path_buf(),
         })
     }
 
-    pub fn list_profiles(&self) -> Result<Vec<ProviderProfileView>> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+    pub fn list_model_providers(&self) -> Result<Vec<ModelProviderView>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
-             FROM provider_profiles
+             FROM model_providers
              ORDER BY is_active DESC, updated_at DESC, name ASC",
         )?;
-        let rows = stmt.query_map([], map_profile_row)?;
+        let rows = stmt.query_map([], map_model_provider_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?.into_view());
@@ -250,10 +414,13 @@ impl AuthStore {
         Ok(out)
     }
 
-    pub fn upsert_profile(&self, input: UpsertProfileInput) -> Result<ProviderProfileView> {
+    pub fn upsert_model_provider(
+        &self,
+        input: UpsertModelProviderInput,
+    ) -> Result<ModelProviderView> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
-            anyhow::bail!("profile name cannot be empty");
+            anyhow::bail!("model provider name cannot be empty");
         }
 
         let provider = input
@@ -264,7 +431,9 @@ impl AuthStore {
             .unwrap_or("openrouter")
             .to_lowercase();
         if provider != "openrouter" {
-            anyhow::bail!("unsupported provider '{provider}' (currently only 'openrouter' is supported)");
+            anyhow::bail!(
+                "unsupported provider '{provider}' (currently only 'openrouter' is supported)"
+            );
         }
 
         let base_url = input
@@ -282,30 +451,35 @@ impl AuthStore {
             .map(str::to_string);
 
         let now = unix_now();
-        let mut conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let tx = conn.transaction()?;
 
-        let target_id = if let Some(existing_id) = input
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let target_id = if let Some(existing_id) =
+            input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
-            let existing: Option<ProfileRow> = tx
+            let existing: Option<ModelProviderRow> = tx
                 .query_row(
                     "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
-                     FROM provider_profiles WHERE id = ?1",
+                     FROM model_providers WHERE id = ?1",
                     params![existing_id],
-                    map_profile_row,
+                    map_model_provider_row,
                 )
                 .optional()?;
             let Some(existing) = existing else {
-                anyhow::bail!("profile '{existing_id}' not found");
+                anyhow::bail!("model provider '{existing_id}' not found");
             };
 
             let next_api_key = if input.clear_api_key == Some(true) {
                 None
-            } else if let Some(k) = input.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            } else if let Some(k) = input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 Some(k.to_string())
             } else {
                 existing.api_key
@@ -314,7 +488,7 @@ impl AuthStore {
             let next_default_model = default_model.or(existing.default_model);
 
             if input.activate == Some(true) {
-                tx.execute("UPDATE provider_profiles SET is_active = 0", [])?;
+                tx.execute("UPDATE model_providers SET is_active = 0", [])?;
             }
             let next_active = if input.activate == Some(true) {
                 1i64
@@ -325,7 +499,7 @@ impl AuthStore {
             };
 
             tx.execute(
-                "UPDATE provider_profiles
+                "UPDATE model_providers
                  SET name = ?1, provider = ?2, api_key = ?3, base_url = ?4, default_model = ?5, is_active = ?6, updated_at = ?7
                  WHERE id = ?8",
                 params![
@@ -343,10 +517,10 @@ impl AuthStore {
         } else {
             let new_id = Uuid::new_v4().to_string();
             let count: i64 =
-                tx.query_row("SELECT COUNT(*) FROM provider_profiles", [], |r| r.get(0))?;
+                tx.query_row("SELECT COUNT(*) FROM model_providers", [], |r| r.get(0))?;
             let should_activate = input.activate == Some(true) || count == 0;
             if should_activate {
-                tx.execute("UPDATE provider_profiles SET is_active = 0", [])?;
+                tx.execute("UPDATE model_providers SET is_active = 0", [])?;
             }
             let api_key = input
                 .api_key
@@ -356,7 +530,7 @@ impl AuthStore {
                 .map(str::to_string);
 
             tx.execute(
-                "INSERT INTO provider_profiles
+                "INSERT INTO model_providers
                  (id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
@@ -376,52 +550,67 @@ impl AuthStore {
 
         let saved = tx.query_row(
             "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
-             FROM provider_profiles WHERE id = ?1",
+             FROM model_providers WHERE id = ?1",
             params![target_id],
-            map_profile_row,
+            map_model_provider_row,
         )?;
         tx.commit()?;
         Ok(saved.into_view())
     }
 
-    pub fn activate_profile(&self, id: &str) -> Result<ProviderProfileView> {
-        let mut conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+    pub fn activate_model_provider(&self, id: &str) -> Result<ModelProviderView> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let tx = conn.transaction()?;
 
         let exists: Option<String> = tx
             .query_row(
-                "SELECT id FROM provider_profiles WHERE id = ?1",
+                "SELECT id FROM model_providers WHERE id = ?1",
                 params![id],
                 |r| r.get(0),
             )
             .optional()?;
         if exists.is_none() {
-            anyhow::bail!("profile '{id}' not found");
+            anyhow::bail!("model provider '{id}' not found");
         }
 
-        tx.execute("UPDATE provider_profiles SET is_active = 0", [])?;
+        tx.execute("UPDATE model_providers SET is_active = 0", [])?;
         tx.execute(
-            "UPDATE provider_profiles SET is_active = 1, updated_at = ?1 WHERE id = ?2",
+            "UPDATE model_providers SET is_active = 1, updated_at = ?1 WHERE id = ?2",
             params![unix_now(), id],
         )?;
 
         let row = tx.query_row(
             "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
-             FROM provider_profiles WHERE id = ?1",
+             FROM model_providers WHERE id = ?1",
             params![id],
-            map_profile_row,
+            map_model_provider_row,
         )?;
         tx.commit()?;
         Ok(row.into_view())
     }
 
-    pub fn delete_profile(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+    pub fn deactivate_model_providers(&self) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        conn.execute("UPDATE model_providers SET is_active = 0", [])?;
+        Ok(())
+    }
+
+    pub fn delete_model_provider(&self, id: &str) -> Result<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let tx = conn.transaction()?;
 
         let was_active: Option<i64> = tx
             .query_row(
-                "SELECT is_active FROM provider_profiles WHERE id = ?1",
+                "SELECT is_active FROM model_providers WHERE id = ?1",
                 params![id],
                 |r| r.get(0),
             )
@@ -430,19 +619,19 @@ impl AuthStore {
             return Ok(false);
         };
 
-        tx.execute("DELETE FROM provider_profiles WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM model_providers WHERE id = ?1", params![id])?;
 
         if was_active != 0 {
             let next_id: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM provider_profiles ORDER BY updated_at DESC LIMIT 1",
+                    "SELECT id FROM model_providers ORDER BY updated_at DESC LIMIT 1",
                     [],
                     |r| r.get(0),
                 )
                 .optional()?;
             if let Some(nid) = next_id {
                 tx.execute(
-                    "UPDATE provider_profiles SET is_active = 1 WHERE id = ?1",
+                    "UPDATE model_providers SET is_active = 1 WHERE id = ?1",
                     params![nid],
                 )?;
             }
@@ -452,14 +641,17 @@ impl AuthStore {
         Ok(true)
     }
 
-    pub fn update_profile_model(&self, id: &str, model: &str) -> Result<()> {
+    pub fn update_model_provider_model(&self, id: &str, model: &str) -> Result<()> {
         let model = model.trim();
         if model.is_empty() {
             return Ok(());
         }
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         conn.execute(
-            "UPDATE provider_profiles SET default_model = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE model_providers SET default_model = ?1, updated_at = ?2 WHERE id = ?3",
             params![model, unix_now(), id],
         )?;
         Ok(())
@@ -467,17 +659,17 @@ impl AuthStore {
 
     pub fn resolve_auth(
         &self,
-        profile_id: Option<&str>,
+        model_provider_id: Option<&str>,
         api_key_override: Option<&str>,
         base_url_override: Option<&str>,
     ) -> Result<ResolvedProviderAuth> {
-        let profile = self.load_target_profile(profile_id)?;
+        let provider_row = self.load_target_model_provider(model_provider_id)?;
 
         let base_url = base_url_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                profile
+                provider_row
                     .as_ref()
                     .and_then(|p| p.base_url.as_deref())
                     .map(str::trim)
@@ -492,7 +684,7 @@ impl AuthStore {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| {
-                profile
+                provider_row
                     .as_ref()
                     .and_then(|p| p.api_key.as_deref())
                     .map(str::trim)
@@ -507,13 +699,13 @@ impl AuthStore {
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "OpenRouter API key not configured (save a profile, pass api_key, or set OPENROUTER_API_KEY)"
+                    "OpenRouter API key not configured (save a model provider, pass api_key, or set OPENROUTER_API_KEY)"
                 )
             })?;
 
         Ok(ResolvedProviderAuth {
-            profile_id: profile.as_ref().map(|p| p.id.clone()),
-            provider: profile
+            model_provider_id: provider_row.as_ref().map(|p| p.id.clone()),
+            provider: provider_row
                 .as_ref()
                 .map(|p| p.provider.clone())
                 .unwrap_or_else(|| "openrouter".to_string()),
@@ -524,16 +716,16 @@ impl AuthStore {
 
     pub fn resolve_catalog_auth(
         &self,
-        profile_id: Option<&str>,
+        model_provider_id: Option<&str>,
     ) -> Result<(String, String, Option<String>)> {
-        let profile = self.load_target_profile(profile_id)?;
+        let provider_row = self.load_target_model_provider(model_provider_id)?;
 
-        let provider = profile
+        let provider = provider_row
             .as_ref()
             .map(|p| p.provider.clone())
             .unwrap_or_else(|| "openrouter".to_string());
 
-        let base_url = profile
+        let base_url = provider_row
             .as_ref()
             .and_then(|p| p.base_url.as_deref())
             .map(str::trim)
@@ -542,7 +734,7 @@ impl AuthStore {
             .trim_end_matches('/')
             .to_string();
 
-        let api_key = profile
+        let api_key = provider_row
             .as_ref()
             .and_then(|p| p.api_key.as_deref())
             .map(str::trim)
@@ -558,19 +750,70 @@ impl AuthStore {
         Ok((provider, base_url, api_key))
     }
 
-    fn load_target_profile(&self, profile_id: Option<&str>) -> Result<Option<ProfileRow>> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
-        if let Some(pid) = profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+    /// Resolves the catalog (provider, base_url, api_key) for a specific search
+    /// provider by id. Falls back to per-provider env key and default base URL,
+    /// mirroring `resolve_catalog_auth` but reading from `search_providers`.
+    pub fn resolve_search_catalog_auth(
+        &self,
+        search_provider_id: &str,
+    ) -> Result<(String, String, Option<String>)> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let row = conn
+            .query_row(
+                "SELECT id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at
+                 FROM search_providers WHERE id = ?1",
+                params![search_provider_id],
+                map_search_provider_row,
+            )
+            .optional()?;
+        let Some(row) = row else {
+            anyhow::bail!("search provider '{search_provider_id}' not found");
+        };
+
+        let provider = row.provider;
+
+        let base_url = row
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_search_base_url(&provider))
+            .trim_end_matches('/')
+            .to_string();
+
+        let api_key = row
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| env_search_api_key(&provider));
+
+        Ok((provider, base_url, api_key))
+    }
+
+    fn load_target_model_provider(
+        &self,
+        model_provider_id: Option<&str>,
+    ) -> Result<Option<ModelProviderRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        if let Some(pid) = model_provider_id.map(str::trim).filter(|s| !s.is_empty()) {
             let row = conn
                 .query_row(
                     "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
-                     FROM provider_profiles WHERE id = ?1",
+                     FROM model_providers WHERE id = ?1",
                     params![pid],
-                    map_profile_row,
+                    map_model_provider_row,
                 )
                 .optional()?;
             if row.is_none() {
-                anyhow::bail!("profile '{pid}' not found");
+                anyhow::bail!("model provider '{pid}' not found");
             }
             return Ok(row);
         }
@@ -578,16 +821,268 @@ impl AuthStore {
         let row = conn
             .query_row(
                 "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
-                 FROM provider_profiles WHERE is_active = 1 LIMIT 1",
+                 FROM model_providers WHERE is_active = 1 LIMIT 1",
                 [],
-                map_profile_row,
+                map_model_provider_row,
             )
             .optional()?;
         Ok(row)
     }
 
+    pub fn list_search_providers(&self) -> Result<Vec<SearchProviderView>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at
+             FROM search_providers
+             ORDER BY is_active DESC, updated_at DESC, name ASC",
+        )?;
+        let rows = stmt.query_map([], map_search_provider_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?.into_view());
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_search_provider(
+        &self,
+        input: UpsertSearchProviderInput,
+    ) -> Result<SearchProviderView> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            anyhow::bail!("search provider name cannot be empty");
+        }
+        let provider = normalize_search_provider(&input.provider)?;
+        let base_url = input
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string());
+        let config_json = serde_json::to_string(&input.config.unwrap_or_default())?;
+        let now = unix_now();
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        let target_id = if let Some(existing_id) =
+            input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let existing: Option<SearchProviderRow> = tx
+                .query_row(
+                    "SELECT id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at
+                     FROM search_providers WHERE id = ?1",
+                    params![existing_id],
+                    map_search_provider_row,
+                )
+                .optional()?;
+            let Some(existing) = existing else {
+                anyhow::bail!("search provider '{existing_id}' not found");
+            };
+
+            let next_api_key = if input.clear_api_key == Some(true) {
+                None
+            } else if let Some(k) = input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(k.to_string())
+            } else {
+                existing.api_key
+            };
+
+            let next_active = match input.activate {
+                Some(true) => {
+                    tx.execute("UPDATE search_providers SET is_active = 0", [])?;
+                    1i64
+                }
+                Some(false) => 0i64,
+                None => {
+                    if existing.is_active {
+                        1i64
+                    } else {
+                        0i64
+                    }
+                }
+            };
+
+            tx.execute(
+                "UPDATE search_providers
+                 SET name = ?1, provider = ?2, api_key = ?3, base_url = ?4, config_json = ?5, is_active = ?6, updated_at = ?7
+                 WHERE id = ?8",
+                params![
+                    name,
+                    provider,
+                    next_api_key,
+                    base_url,
+                    config_json,
+                    next_active,
+                    now,
+                    existing_id
+                ],
+            )?;
+            existing_id.to_string()
+        } else {
+            let new_id = Uuid::new_v4().to_string();
+            let should_activate = input.activate == Some(true);
+            if should_activate {
+                tx.execute("UPDATE search_providers SET is_active = 0", [])?;
+            }
+            let api_key = input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            tx.execute(
+                "INSERT INTO search_providers
+                 (id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    new_id,
+                    name,
+                    provider,
+                    api_key,
+                    base_url,
+                    config_json,
+                    if should_activate { 1i64 } else { 0i64 },
+                    now,
+                    now
+                ],
+            )?;
+            new_id
+        };
+
+        let saved = tx.query_row(
+            "SELECT id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at
+             FROM search_providers WHERE id = ?1",
+            params![target_id],
+            map_search_provider_row,
+        )?;
+        tx.commit()?;
+        Ok(saved.into_view())
+    }
+
+    pub fn activate_search_provider(&self, id: &str) -> Result<SearchProviderView> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM search_providers WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            anyhow::bail!("search provider '{id}' not found");
+        }
+
+        tx.execute("UPDATE search_providers SET is_active = 0", [])?;
+        tx.execute(
+            "UPDATE search_providers SET is_active = 1, updated_at = ?1 WHERE id = ?2",
+            params![unix_now(), id],
+        )?;
+
+        let row = tx.query_row(
+            "SELECT id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at
+             FROM search_providers WHERE id = ?1",
+            params![id],
+            map_search_provider_row,
+        )?;
+        tx.commit()?;
+        Ok(row.into_view())
+    }
+
+    pub fn deactivate_search_providers(&self) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        conn.execute("UPDATE search_providers SET is_active = 0", [])?;
+        Ok(())
+    }
+
+    pub fn delete_search_provider(&self, id: &str) -> Result<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let tx = conn.transaction()?;
+        let affected = tx.execute("DELETE FROM search_providers WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(affected > 0)
+    }
+
+    pub fn resolve_active_search_provider(&self) -> Result<Option<ResolvedSearchProvider>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let row = conn
+            .query_row(
+                "SELECT id, name, provider, api_key, base_url, config_json, is_active, created_at, updated_at
+                 FROM search_providers WHERE is_active = 1 LIMIT 1",
+                [],
+                map_search_provider_row,
+            )
+            .optional()?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let api_key = row
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| env_search_api_key(&row.provider))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Search provider '{}' ({}) is active but has no API key configured",
+                    row.name,
+                    row.provider
+                )
+            })?;
+
+        let base_url = row
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_search_base_url(&row.provider))
+            .trim_end_matches('/')
+            .to_string();
+        let config: SearchProviderConfig =
+            serde_json::from_str(&row.config_json).unwrap_or_default();
+
+        Ok(Some(ResolvedSearchProvider {
+            id: row.id,
+            name: row.name,
+            provider: row.provider,
+            api_key,
+            base_url,
+            config,
+        }))
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let val = conn
             .query_row(
                 "SELECT value FROM app_settings WHERE key = ?1",
@@ -599,7 +1094,10 @@ impl AuthStore {
     }
 
     pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         match value.map(str::trim).filter(|s| !s.is_empty()) {
             Some(v) => {
                 conn.execute(
@@ -615,29 +1113,37 @@ impl AuthStore {
         Ok(())
     }
 
-    pub fn save_session(&self, rec: &PersistedSessionRecord) -> Result<()> {
-        let checkpoint_json = rec
-            .checkpoint
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-        let messages_json = serde_json::to_string(&rec.messages)?;
-        let usage_json = serde_json::to_string(&rec.usage)?;
-        let timings_json = serde_json::to_string(&rec.timings)?;
-        let status_str = serde_json::to_string(&rec.status)?;
+    /// Persists session metadata and appends only `messages[persisted_message_count..]`
+    /// to `session_messages`, returning the new persisted message count.
+    pub fn save_session_incremental(
+        &self,
+        meta: &PersistedSessionMeta<'_>,
+        messages: &[ChatMessage],
+        persisted_message_count: usize,
+    ) -> Result<usize> {
+        let start = persisted_message_count.min(messages.len());
+        let checkpoint_json = meta.checkpoint.map(serde_json::to_string).transpose()?;
+        let usage_json = serde_json::to_string(meta.usage)?;
+        let timings_json = serde_json::to_string(meta.timings)?;
+        let status_str = serde_json::to_string(&meta.status)?;
 
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
-        conn.execute(
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        tx.execute(
             "INSERT INTO agent_sessions (
                 session_id, repo, summary, model, status, checkpoint_json,
-                messages_json, usage_json, turn, last_error, timings_json,
-                inject_repo_outline, max_outline_lines, max_turns, profile_id,
+                usage_json, turn, last_error, timings_json,
+                inject_repo_outline, max_outline_lines, max_turns, model_provider_id,
                 created_at, updated_at
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10, ?11,
-                ?12, ?13, ?14, ?15,
-                ?16, ?17
+                ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14,
+                ?15, ?16
              )
              ON CONFLICT(session_id) DO UPDATE SET
                 repo = excluded.repo,
@@ -645,7 +1151,6 @@ impl AuthStore {
                 model = excluded.model,
                 status = excluded.status,
                 checkpoint_json = excluded.checkpoint_json,
-                messages_json = excluded.messages_json,
                 usage_json = excluded.usage_json,
                 turn = excluded.turn,
                 last_error = excluded.last_error,
@@ -653,33 +1158,49 @@ impl AuthStore {
                 inject_repo_outline = excluded.inject_repo_outline,
                 max_outline_lines = excluded.max_outline_lines,
                 max_turns = excluded.max_turns,
-                profile_id = excluded.profile_id,
+                model_provider_id = excluded.model_provider_id,
                 updated_at = excluded.updated_at",
             params![
-                rec.session_id,
-                rec.repo,
-                rec.summary,
-                rec.model,
+                meta.session_id,
+                meta.repo,
+                meta.summary,
+                meta.model,
                 status_str,
                 checkpoint_json,
-                messages_json,
                 usage_json,
-                rec.turn as i64,
-                rec.last_error,
+                meta.turn as i64,
+                meta.last_error,
                 timings_json,
-                if rec.inject_repo_outline { 1i64 } else { 0i64 },
-                rec.max_outline_lines as i64,
-                rec.max_turns.unwrap_or(0) as i64,
-                rec.profile_id,
-                rec.created_at,
-                rec.updated_at,
+                if meta.inject_repo_outline { 1i64 } else { 0i64 },
+                meta.max_outline_lines as i64,
+                meta.max_turns.map(|v| v as i64),
+                meta.model_provider_id,
+                meta.created_at,
+                meta.updated_at,
             ],
         )?;
-        Ok(())
+
+        if start < messages.len() {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO session_messages (session_id, msg_index, payload_json)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (offset, msg) in messages[start..].iter().enumerate() {
+                let idx = (start + offset) as i64;
+                let payload_json = serde_json::to_string(msg)?;
+                stmt.execute(params![meta.session_id, idx, payload_json])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(messages.len())
     }
 
     pub fn update_session_summary(&self, session_id: &str, summary: &str) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         conn.execute(
             "UPDATE agent_sessions SET summary = ?1 WHERE session_id = ?2",
             params![summary, session_id],
@@ -691,19 +1212,20 @@ impl AuthStore {
         &self,
         repo: &str,
         limit: usize,
-    ) -> Result<Vec<PersistedSessionRecord>> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+    ) -> Result<Vec<PersistedSessionSummary>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let mut stmt = conn.prepare(
             "SELECT session_id, repo, summary, model, status, checkpoint_json,
-                    messages_json, usage_json, turn, last_error, timings_json,
-                    inject_repo_outline, max_outline_lines, max_turns, profile_id,
-                    created_at, updated_at
+                    usage_json, turn, created_at, updated_at
              FROM agent_sessions
              WHERE repo = ?1
              ORDER BY updated_at DESC, created_at DESC
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![repo, limit as i64], map_session_row)?;
+        let rows = stmt.query_map(params![repo, limit as i64], map_session_summary_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -712,12 +1234,15 @@ impl AuthStore {
     }
 
     pub fn load_session(&self, session_id: &str) -> Result<Option<PersistedSessionRecord>> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let row = conn
             .query_row(
                 "SELECT session_id, repo, summary, model, status, checkpoint_json,
-                        messages_json, usage_json, turn, last_error, timings_json,
-                        inject_repo_outline, max_outline_lines, max_turns, profile_id,
+                        usage_json, turn, last_error, timings_json,
+                        inject_repo_outline, max_outline_lines, max_turns, model_provider_id,
                         created_at, updated_at
                  FROM agent_sessions
                  WHERE session_id = ?1",
@@ -725,11 +1250,32 @@ impl AuthStore {
                 map_session_row,
             )
             .optional()?;
-        Ok(row)
+
+        let Some(mut rec) = row else {
+            return Ok(None);
+        };
+
+        let mut stmt = conn.prepare(
+            "SELECT payload_json FROM session_messages
+             WHERE session_id = ?1
+             ORDER BY msg_index ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            let payload = r?;
+            if let Ok(msg) = serde_json::from_str::<ChatMessage>(&payload) {
+                rec.messages.push(msg);
+            }
+        }
+
+        Ok(Some(rec))
     }
 
     pub fn latest_session_id_for_repo(&self, repo: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let id = conn
             .query_row(
                 "SELECT session_id FROM agent_sessions
@@ -742,20 +1288,69 @@ impl AuthStore {
             .optional()?;
         Ok(id)
     }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<bool> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM output_chunks_porter WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM output_chunks_trigram WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM output_sources WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        let deleted = tx.execute(
+            "DELETE FROM agent_sessions WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
 }
 
-fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionRecord> {
+fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionSummary> {
     let status_str: String = row.get(4)?;
     let checkpoint_json: Option<String> = row.get(5)?;
-    let messages_json: String = row.get(6)?;
-    let usage_json: String = row.get(7)?;
-    let timings_json: String = row.get(10)?;
+    let usage_json: String = row.get(6)?;
 
     let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
     let checkpoint: Option<GitCheckpoint> = checkpoint_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
-    let messages: Vec<ChatMessage> = serde_json::from_str(&messages_json).unwrap_or_default();
+    let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
+
+    Ok(PersistedSessionSummary {
+        session_id: row.get(0)?,
+        repo: row.get(1)?,
+        summary: row.get(2)?,
+        model: row.get(3)?,
+        status,
+        checkpoint,
+        usage,
+        turn: row.get::<_, i64>(7)?.max(0) as usize,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
+}
+
+fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionRecord> {
+    let status_str: String = row.get(4)?;
+    let checkpoint_json: Option<String> = row.get(5)?;
+    let usage_json: String = row.get(6)?;
+    let timings_json: String = row.get(9)?;
+
+    let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
+    let checkpoint: Option<GitCheckpoint> = checkpoint_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
     let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
     let timings: Vec<PromptTimings> = serde_json::from_str(&timings_json).unwrap_or_default();
 
@@ -766,26 +1361,26 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
         model: row.get(3)?,
         status,
         checkpoint,
-        messages,
+        messages: Vec::new(),
         usage,
-        turn: row.get::<_, i64>(8)?.max(0) as usize,
-        last_error: row.get(9)?,
+        turn: row.get::<_, i64>(7)?.max(0) as usize,
+        last_error: row.get(8)?,
         timings,
-        inject_repo_outline: row.get::<_, i64>(11)? != 0,
-        max_outline_lines: row.get::<_, i64>(12)?.max(1) as usize,
-        max_turns: match row.get::<_, i64>(13)? {
-            v if v > 0 => Some(v as usize),
-            _ => None,
-        },
-        profile_id: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        inject_repo_outline: row.get::<_, i64>(10)? != 0,
+        max_outline_lines: row.get::<_, i64>(11)?.max(1) as usize,
+        max_turns: row
+            .get::<_, Option<i64>>(12)?
+            .filter(|&v| v > 0)
+            .map(|v| v as usize),
+        model_provider_id: row.get(13)?,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
     })
 }
 
-fn map_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRow> {
+fn map_model_provider_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelProviderRow> {
     let is_active_int: i64 = row.get(6)?;
-    Ok(ProfileRow {
+    Ok(ModelProviderRow {
         id: row.get(0)?,
         name: row.get(1)?,
         provider: row.get(2)?,
@@ -796,6 +1391,54 @@ fn map_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRow> {
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
     })
+}
+
+fn map_search_provider_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchProviderRow> {
+    let is_active_int: i64 = row.get(6)?;
+    Ok(SearchProviderRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        provider: row.get(2)?,
+        api_key: row.get(3)?,
+        base_url: row.get(4)?,
+        config_json: row.get(5)?,
+        is_active: is_active_int != 0,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn normalize_search_provider(raw: &str) -> Result<String> {
+    match raw.trim().to_lowercase().as_str() {
+        "exa" => Ok("exa".to_string()),
+        "openrouter" => Ok("openrouter".to_string()),
+        "tinyfish" => Ok("tinyfish".to_string()),
+        other => anyhow::bail!(
+            "unsupported search provider '{other}' (expected exa, openrouter, or tinyfish)"
+        ),
+    }
+}
+
+pub fn default_search_base_url(provider: &str) -> &'static str {
+    match provider {
+        "exa" => "https://api.exa.ai",
+        "openrouter" => DEFAULT_OPENROUTER_BASE_URL,
+        "tinyfish" => "https://api.search.tinyfish.ai",
+        _ => DEFAULT_OPENROUTER_BASE_URL,
+    }
+}
+
+fn env_search_api_key(provider: &str) -> Option<String> {
+    let var = match provider {
+        "exa" => "EXA_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
+        "tinyfish" => "TINYFISH_API_KEY",
+        _ => return None,
+    };
+    std::env::var(var)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn unix_now() -> i64 {

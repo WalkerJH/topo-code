@@ -240,7 +240,7 @@ export type AgentEvent =
 export interface AgentPromptRequest {
   repo?: string;
   model?: string;
-  profile_id?: string;
+  model_provider_id?: string;
   prompt: string;
   api_key?: string;
   base_url?: string;
@@ -270,7 +270,7 @@ export interface ModelsResponse {
   cached: boolean;
 }
 
-export interface ProviderProfile {
+export interface ModelProvider {
   id: string;
   name: string;
   provider: string;
@@ -283,12 +283,12 @@ export interface ProviderProfile {
   updated_at: number;
 }
 
-export interface ProfilesResponse {
-  profiles: ProviderProfile[];
+export interface ModelProvidersResponse {
+  model_providers: ModelProvider[];
   env_fallback_available: boolean;
 }
 
-export interface UpsertProfileRequest {
+export interface UpsertModelProviderRequest {
   id?: string;
   name: string;
   provider?: string;
@@ -296,6 +296,40 @@ export interface UpsertProfileRequest {
   clear_api_key?: boolean;
   base_url?: string;
   default_model?: string;
+  activate?: boolean;
+}
+
+export interface SearchProviderConfig {
+  mode?: string | null;
+  max_results?: number | null;
+  model?: string | null;
+}
+
+export interface SearchProvider {
+  id: string;
+  name: string;
+  provider: string;
+  has_api_key: boolean;
+  api_key_preview: string | null;
+  base_url: string | null;
+  config: SearchProviderConfig;
+  is_active: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SearchProvidersResponse {
+  search_providers: SearchProvider[];
+}
+
+export interface UpsertSearchProviderRequest {
+  id?: string;
+  name: string;
+  provider: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  base_url?: string;
+  config?: SearchProviderConfig;
   activate?: boolean;
 }
 
@@ -384,41 +418,99 @@ export async function resetAgent(): Promise<void> {
   if (!res.ok) throw new Error(await extractErr(res));
 }
 
-export async function fetchAgentProfiles(): Promise<ProfilesResponse> {
-  const res = await apiFetch("/api/agent/profiles");
+export async function fetchModelProviders(): Promise<ModelProvidersResponse> {
+  const res = await apiFetch("/api/agent/model-providers");
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
 
-export async function upsertAgentProfile(
-  req: UpsertProfileRequest,
-): Promise<ProviderProfile> {
-  const res = await apiFetch("/api/agent/profiles", {
+export async function upsertModelProvider(
+  req: UpsertModelProviderRequest,
+): Promise<ModelProvider> {
+  const res = await apiFetch("/api/agent/model-providers", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
   });
   if (!res.ok) throw new Error(await extractErr(res));
-  const data = (await res.json()) as { profile: ProviderProfile };
-  return data.profile;
+  const data = (await res.json()) as { model_provider: ModelProvider };
+  return data.model_provider;
 }
 
-export async function activateAgentProfile(
+export async function activateModelProvider(
   id: string,
-): Promise<ProviderProfile> {
+): Promise<ModelProvider> {
   const res = await apiFetch(
-    `/api/agent/profiles/${encodeURIComponent(id)}/activate`,
+    `/api/agent/model-providers/${encodeURIComponent(id)}/activate`,
     { method: "POST" },
   );
   if (!res.ok) throw new Error(await extractErr(res));
-  const data = (await res.json()) as { profile: ProviderProfile };
-  return data.profile;
+  const data = (await res.json()) as { model_provider: ModelProvider };
+  return data.model_provider;
 }
 
-export async function deleteAgentProfile(id: string): Promise<boolean> {
-  const res = await apiFetch(`/api/agent/profiles/${encodeURIComponent(id)}`, {
-    method: "DELETE",
+export async function deleteModelProvider(id: string): Promise<boolean> {
+  const res = await apiFetch(
+    `/api/agent/model-providers/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { deleted: boolean };
+  return data.deleted;
+}
+
+export async function deactivateModelProviders(): Promise<void> {
+  const res = await apiFetch("/api/agent/model-providers/deactivate", {
+    method: "POST",
   });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function fetchSearchProviders(): Promise<SearchProvidersResponse> {
+  const res = await apiFetch("/api/agent/search-providers");
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function upsertSearchProvider(
+  req: UpsertSearchProviderRequest,
+): Promise<SearchProvider> {
+  const res = await apiFetch("/api/agent/search-providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { search_provider: SearchProvider };
+  return data.search_provider;
+}
+
+export async function activateSearchProvider(
+  id: string,
+): Promise<SearchProvider> {
+  const res = await apiFetch(
+    `/api/agent/search-providers/${encodeURIComponent(id)}/activate`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { search_provider: SearchProvider };
+  return data.search_provider;
+}
+
+export async function deactivateSearchProviders(): Promise<void> {
+  const res = await apiFetch("/api/agent/search-providers/deactivate", {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function deleteSearchProvider(id: string): Promise<boolean> {
+  const res = await apiFetch(
+    `/api/agent/search-providers/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { deleted: boolean };
   return data.deleted;
@@ -427,11 +519,14 @@ export async function deleteAgentProfile(id: string): Promise<boolean> {
 export async function fetchAgentModels(opts?: {
   provider?: string;
   profileId?: string;
+  searchProviderId?: string;
   refresh?: boolean;
 }): Promise<ModelsResponse> {
   const params = new URLSearchParams();
   if (opts?.provider) params.set("provider", opts.provider);
-  if (opts?.profileId) params.set("profile_id", opts.profileId);
+  if (opts?.profileId) params.set("model_provider_id", opts.profileId);
+  if (opts?.searchProviderId)
+    params.set("search_provider_id", opts.searchProviderId);
   if (opts?.refresh) params.set("refresh", "true");
   const qs = params.toString();
   const res = await apiFetch(`/api/agent/models${qs ? `?${qs}` : ""}`);

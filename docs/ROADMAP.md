@@ -48,11 +48,20 @@ Upgrade `SystemDelta` `fidelity` from `syntax` to `semantic` incrementally witho
   - Re-exports, barrel files, and path aliases (`@/utils`).
   - Type-propagation blast radius (`EdgeKind::ReferencesType`, `EdgeKind::Implements`).
 - Start with **SCIP** index ingestion (`scip-typescript`, `rust-analyzer scip`, `scip-python`, `scip-go`) so compiler-grade resolution works without keeping multiple live IDE servers running.
+- Persist SCIP document occurrences (definitions and references with source ranges) in the repo index/store and expose a position-based query API (`file + line/column` → definitions/references) shared by delta enrichment and Topo Code navigation.
 - Gracefully degrade back to Tree-sitter `syntax` fidelity on WIP/uncompilable branches so agent feedback and UI review are never blocked by compile errors.
 
-## 4. Manual Code Editing Capabilities
+## 5. Code Editing & Navigation View
 
-Add a code editor to **Topo Code**, which can be opened in place of the diff viewer, allowing users to make manual edits and explore the codebase independently of AI agents as needed.
+Add a code editing view to **Topo Code**, opened in place of the diff viewer, allowing users to make manual edits and explore the codebase independently of AI agents as needed.
+
+- **Main-panel views & navigation:** Add a `Changes` / `Code` switch in the main panel. Remove the `NeighborhoodDrawer` overlay and route its jump/inspect actions into the Code view instead; keep caller/callee and reference browsing available from SCIP-backed semantic data.
+- **File picker & tabs:** Nested file tree on the left respecting `.gitignore` / `.topoignore` with lazy loading or response caps for large repos; multiple open files in tabs with dirty indicators, per-tab cursor/undo/scroll state, save shortcuts, and close confirmation.
+- **Editor surface:** Integrate a CodeMirror-based editor with syntax highlighting for supported languages, plain-text fallback for unindexed files, binary/large-file guards, and read-only handling where editing is unsafe.
+- **File I/O & conflict safety:** Add repo file-tree, full-file read, and save endpoints to `topos-server` (shared by browser and Tauri) with atomic writes, repo-containment checks, size/binary validation, and optimistic concurrency (hash/mtime) so external or agent edits prompt reload/keep-mine instead of silently clobbering open buffers.
+- **SCIP-backed goto definition & references:** Resolve the token under the cursor in the live buffer against the latest SCIP occurrence snapshot to jump to exact definitions and inspect references; degrade gracefully while reindexing or for languages without semantic coverage. Keep live unsaved-buffer LSP resolution as an optional later upgrade.
+- **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through SCIP when unambiguous.
+- **Index freshness:** Trigger debounced incremental reindexing of `RepoIndex` and SCIP data on manual saves and agent edits so delta review and semantic navigation stay in sync.
 
 ## 6. Ecosystem & Post-v1 Extensions
 

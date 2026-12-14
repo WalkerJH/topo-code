@@ -19,6 +19,7 @@ import {
   type SystemDelta,
 } from "@topos/ui";
 import { AgentPane } from "./AgentPane";
+import { SettingsModal } from "./SettingsModal";
 import {
   deleteMappedRepo,
   fetchBranches,
@@ -259,6 +260,9 @@ export const App: React.FC = () => {
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
   const [showAgent, setShowAgent] = useState(true);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [injectRepoOutline, setInjectRepoOutline] = useState(true);
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const [agentWidth, setAgentWidth] = useState(390);
   const [resizing, setResizing] = useState(false);
   const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(new Set());
@@ -589,6 +593,15 @@ export const App: React.FC = () => {
           >
             {showAgent ? "Hide Agent" : "Agent"}
           </button>
+
+          <button
+            type="button"
+            className={`${styles.btn} ${showSettingsModal ? styles.btnActive : ""}`}
+            onClick={() => setShowSettingsModal(true)}
+            title="App, Model & Search Settings"
+          >
+            Settings
+          </button>
         </div>
       </header>
 
@@ -600,6 +613,9 @@ export const App: React.FC = () => {
             <div className={styles.agentWrap} style={{ width: agentWidth }}>
               <AgentPane
                 repo={repo}
+                injectRepoOutline={injectRepoOutline}
+                settingsVersion={settingsVersion}
+                onOpenSettings={() => setShowSettingsModal(true)}
                 subscribeAgentEvents={subscribeAgentEvents}
                 onSendPrompt={({
                   prompt,
@@ -612,7 +628,7 @@ export const App: React.FC = () => {
                   sendAgentPrompt({
                     repo,
                     model,
-                    profile_id: profileId,
+                    model_provider_id: profileId,
                     prompt,
                     api_key: apiKey,
                     base_url: baseUrl,
@@ -703,6 +719,14 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+
+      <SettingsModal
+        open={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+        injectRepoOutline={injectRepoOutline}
+        onChangeInjectRepoOutline={setInjectRepoOutline}
+        onSettingsChanged={() => setSettingsVersion((v) => v + 1)}
+      />
     </div>
   );
 };

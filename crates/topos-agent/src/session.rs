@@ -4,8 +4,12 @@ use crate::checkpoint::{
 use crate::hooks::{format_boundary_warning_block, run_post_edit_hook};
 use crate::output_store::OutputStore;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
-use crate::store::{AuthStore, PersistedSessionRecord, SETTING_SUMMARY_MODEL};
-use crate::tools::{execute_tool_with_store, tool_definitions};
+use crate::store::{
+    PersistedSessionMeta, PersistedSessionRecord, SETTING_SUMMARY_MODEL, ToposStore,
+};
+use crate::tools::{
+    ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
+};
 use crate::types::{
     AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionListItem,
     SessionSnapshot, TokenUsage, TurnTimings,
@@ -24,7 +28,7 @@ const SYSTEM_PROMPT: &str = "\
 You are a concise, precise coding agent with structural code-intelligence tools.
 - Explore structurally first:
   - Use `repo_outline(package=...)` to inspect a package's files and symbols instead of `glob`.
-  - Use `read_symbol(symbol=\"...\")` to jump directly to a specific function, struct, interface, or component definition (includes callers/callees). If you need most of a file, use `read(path=...)` in one call instead of many individual `read_symbol` calls.
+  - Use `read_definition(name=\"...\")` to jump directly to a top-level function, method, struct, class, interface, type, component, or module-level constant definition (includes callers/callees), or `read_definition(path=\"...\")` for a file's definition outline. Do NOT use `read_definition` for imports, local variables, usages, CSS/config, or line ranges — use `read(path=..., offset=..., limit=...)` for imports, file headers, line ranges, or whenever you need most of a file.
   - Use `find_references(symbol=\"...\")` instead of `grep` to find callers, usages, and type references of a symbol.
   - Reserve `grep` for string literals, UI labels, comments, CSS, or config text.
 - Maximize throughput: batch independent read-only calls in parallel in a single turn (3–6 calls/turn when exploring), read complete relevant sections instead of tiny line slices, combine multiple changes to the same file into a single `edit(path, edits=[...])` call, and move to answering or editing as soon as you have enough context.
@@ -87,6 +91,7 @@ pub struct AgentSession {
     pub status: AgentStatus,
     pub checkpoint: Option<GitCheckpoint>,
     pub messages: Vec<ChatMessage>,
+    pub persisted_message_count: usize,
     pub usage: TokenUsage,
     pub turn: usize,
     pub last_error: Option<String>,
@@ -117,6 +122,7 @@ impl AgentSession {
             status: AgentStatus::Idle,
             checkpoint: None,
             messages: Vec::new(),
+            persisted_message_count: 0,
             usage: TokenUsage::default(),
             turn: 0,
             last_error: None,
@@ -170,18 +176,42 @@ impl AgentSession {
             inject_repo_outline: self.config.inject_repo_outline,
             max_outline_lines: self.config.max_outline_lines,
             max_turns: self.config.max_turns,
-            profile_id: self.config.profile_id.clone(),
+            model_provider_id: self.config.model_provider_id.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
+        }
+    }
+
+    pub fn persist_to(&mut self, store: &ToposStore) {
+        let repo_str = self.config.repo.to_string_lossy();
+        let meta = PersistedSessionMeta {
+            session_id: &self.session_id,
+            repo: &repo_str,
+            summary: self.summary.as_deref(),
+            model: &self.config.model,
+            status: self.status,
+            checkpoint: self.checkpoint.as_ref(),
+            usage: &self.usage,
+            turn: self.turn,
+            last_error: self.last_error.as_deref(),
+            timings: &self.timings,
+            inject_repo_outline: self.config.inject_repo_outline,
+            max_outline_lines: self.config.max_outline_lines,
+            max_turns: self.config.max_turns,
+            model_provider_id: self.config.model_provider_id.as_deref(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        };
+        if let Ok(new_count) =
+            store.save_session_incremental(&meta, &self.messages, self.persisted_message_count)
+        {
+            self.persisted_message_count = new_count;
         }
     }
 }
 
 fn truncate_summary(prompt: &str, max_chars: usize) -> String {
-    let single_line: String = prompt
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let single_line: String = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     let count = single_line.chars().count();
     if count <= max_chars {
         single_line
@@ -198,7 +228,7 @@ pub struct AgentRuntime {
     delta_sink: Option<DeltaSink>,
     cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     http_client: reqwest::Client,
-    auth_store: Option<Arc<AuthStore>>,
+    store: Option<Arc<ToposStore>>,
 }
 
 impl AgentRuntime {
@@ -206,14 +236,14 @@ impl AgentRuntime {
         index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
         delta_sink: Option<DeltaSink>,
     ) -> Self {
-        let auth_store = AuthStore::open_default().ok().map(Arc::new);
-        Self::with_auth_store(index_cache, delta_sink, auth_store)
+        let store = ToposStore::open_default().ok().map(Arc::new);
+        Self::with_store(index_cache, delta_sink, store)
     }
 
-    pub fn with_auth_store(
+    pub fn with_store(
         index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
         delta_sink: Option<DeltaSink>,
-        auth_store: Option<Arc<AuthStore>>,
+        store: Option<Arc<ToposStore>>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(256);
         Self {
@@ -223,12 +253,12 @@ impl AgentRuntime {
             delta_sink,
             cancel_tx: Arc::new(Mutex::new(None)),
             http_client: reqwest::Client::new(),
-            auth_store,
+            store,
         }
     }
 
-    pub fn auth_store(&self) -> Option<&Arc<AuthStore>> {
-        self.auth_store.as_ref()
+    pub fn store(&self) -> Option<&Arc<ToposStore>> {
+        self.store.as_ref()
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
@@ -253,7 +283,7 @@ impl AgentRuntime {
         if !can_revert_checkpoint(&sess.config.repo, cp) {
             return false;
         }
-        if let Some(store) = &self.auth_store {
+        if let Some(store) = &self.store {
             let repo_str = sess.config.repo.to_string_lossy();
             if let Ok(Some(latest_id)) = store.latest_session_id_for_repo(&repo_str)
                 && latest_id != sess.session_id
@@ -265,23 +295,21 @@ impl AgentRuntime {
     }
 
     fn open_output_store(&self, session_id: &str) -> Arc<OutputStore> {
-        if let Some(store) = &self.auth_store
-            && let Ok(os) = OutputStore::open(store.db_path(), session_id)
-        {
-            return Arc::new(os);
+        if let Some(store) = &self.store {
+            return Arc::new(store.output_store(session_id));
         }
         Arc::new(OutputStore::new_in_memory().expect("failed to initialize in-memory output store"))
     }
 
     fn persist_session(&self, sess: &mut AgentSession) {
         sess.updated_at = now_epoch_ms();
-        if let Some(store) = &self.auth_store {
-            let _ = store.save_session(&sess.to_persisted_record());
+        if let Some(store) = &self.store {
+            sess.persist_to(store);
         }
     }
 
     pub fn list_sessions(&self, repo: &Path) -> Result<Vec<SessionListItem>> {
-        let Some(store) = &self.auth_store else {
+        let Some(store) = &self.store else {
             return Ok(Vec::new());
         };
         let repo_str = repo.to_string_lossy().to_string();
@@ -333,12 +361,13 @@ impl AgentRuntime {
         }
 
         let store = self
-            .auth_store
+            .store
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("session store is not available"))?;
         let rec = store
             .load_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("session '{session_id}' not found"))?;
+        let persisted_message_count = rec.messages.len();
 
         let output_store = self.open_output_store(&rec.session_id);
         let status = if rec.status == AgentStatus::Running {
@@ -349,7 +378,7 @@ impl AgentRuntime {
         let config = AgentConfig {
             repo: std::path::PathBuf::from(&rec.repo),
             model: rec.model.clone(),
-            profile_id: rec.profile_id.clone(),
+            model_provider_id: rec.model_provider_id.clone(),
             api_key: None,
             base_url: None,
             inject_repo_outline: rec.inject_repo_outline,
@@ -364,6 +393,7 @@ impl AgentRuntime {
             status,
             checkpoint: rec.checkpoint,
             messages: rec.messages,
+            persisted_message_count,
             usage: rec.usage,
             turn: rec.turn,
             last_error: rec.last_error,
@@ -434,10 +464,10 @@ impl AgentRuntime {
         let prompt_started = Instant::now();
         let server_received_at_ms = now_epoch_ms();
 
-        let (provider_kind, api_key, base_url, resolved_profile_id) =
-            if let Some(store) = &self.auth_store {
+        let (provider_kind, api_key, base_url, resolved_model_provider_id) =
+            if let Some(store) = &self.store {
                 let resolved = store.resolve_auth(
-                    config.profile_id.as_deref(),
+                    config.model_provider_id.as_deref(),
                     config.api_key.as_deref(),
                     config.base_url.as_deref(),
                 )?;
@@ -445,7 +475,7 @@ impl AgentRuntime {
                     ProviderKind::from_str(&resolved.provider)?,
                     resolved.api_key,
                     resolved.base_url,
-                    resolved.profile_id,
+                    resolved.model_provider_id,
                 )
             } else {
                 (
@@ -456,8 +486,8 @@ impl AgentRuntime {
                 )
             };
 
-        if let (Some(store), Some(pid)) = (&self.auth_store, resolved_profile_id.as_deref()) {
-            let _ = store.update_profile_model(pid, &config.model);
+        if let (Some(store), Some(pid)) = (&self.store, resolved_model_provider_id.as_deref()) {
+            let _ = store.update_model_provider_model(pid, &config.model);
         }
         let auth_resolved_ms = Some(prompt_started.elapsed().as_millis() as u64);
 
@@ -494,11 +524,8 @@ impl AgentRuntime {
             if needs_new {
                 let session_id = Uuid::new_v4().to_string();
                 let output_store = self.open_output_store(&session_id);
-                let mut sess = AgentSession::new_with_output_store(
-                    session_id,
-                    config.clone(),
-                    output_store,
-                );
+                let mut sess =
+                    AgentSession::new_with_output_store(session_id, config.clone(), output_store);
                 sess.summary = Some(fallback_summary.clone());
                 sess.checkpoint = create_checkpoint(&config.repo).ok();
                 let checkpoint_ms = Some(prompt_started.elapsed().as_millis() as u64);
@@ -555,7 +582,7 @@ impl AgentRuntime {
             }
 
             // Spawn background summary generation if summary_model is configured.
-            if let Some(store) = self.auth_store.clone()
+            if let Some(store) = self.store.clone()
                 && let Ok(Some(summary_model)) = store.get_setting(SETTING_SUMMARY_MODEL)
             {
                 let summary_model = summary_model.trim().to_string();
@@ -616,7 +643,7 @@ impl AgentRuntime {
         let events_tx = self.events_tx.clone();
         let delta_sink = self.delta_sink.clone();
         let http_client = self.http_client.clone();
-        let auth_store = self.auth_store.clone();
+        let store = self.store.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
@@ -625,7 +652,7 @@ impl AgentRuntime {
                 events_tx.clone(),
                 delta_sink,
                 http_client,
-                auth_store.clone(),
+                store.clone(),
                 provider_kind,
                 base_url,
                 api_key,
@@ -654,8 +681,8 @@ impl AgentRuntime {
                 sess.status = final_status;
                 sess.last_error = err_msg.clone();
                 sess.updated_at = now_epoch_ms();
-                if let Some(store) = &auth_store {
-                    let _ = store.save_session(&sess.to_persisted_record());
+                if let Some(store) = &store {
+                    sess.persist_to(store);
                 }
             }
             let _ = events_tx.send(AgentEvent::StatusChanged {
@@ -675,7 +702,7 @@ async fn run_agent_loop(
     events_tx: broadcast::Sender<AgentEvent>,
     delta_sink: Option<DeltaSink>,
     http_client: reqwest::Client,
-    auth_store: Option<Arc<AuthStore>>,
+    store: Option<Arc<ToposStore>>,
     provider_kind: ProviderKind,
     base_url: String,
     api_key: String,
@@ -751,11 +778,19 @@ async fn run_agent_loop(
         }
     }
 
-    let tools = tool_definitions();
+    let has_search_provider = store
+        .as_ref()
+        .and_then(|s| s.resolve_active_search_provider().ok())
+        .flatten()
+        .is_some();
+    let tools = tool_definitions_with_options(has_search_provider);
     let mut active_boundary_warnings: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    let mut read_symbol_file_counts: std::collections::HashMap<String, usize> =
+    let mut read_def_file_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
+    let mut read_def_tipped_files: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut read_dedup = ReadDedupCache::default();
 
     let mut turn_count = 0usize;
     loop {
@@ -822,6 +857,7 @@ async fn run_agent_loop(
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
 
+        let mut turn_usage = completion.usage.clone();
         let session_usage = {
             let mut guard = session_arc
                 .lock()
@@ -840,7 +876,7 @@ async fn run_agent_loop(
         };
 
         let _ = events_tx.send(AgentEvent::UsageUpdated {
-            turn_usage: completion.usage,
+            turn_usage: turn_usage.clone(),
             session_usage,
         });
 
@@ -858,12 +894,8 @@ async fn run_agent_loop(
                 completed_ms: turn_started.elapsed().as_millis() as u64,
                 completed_at_ms: now_epoch_ms(),
             };
-            let updated_prompt_timings = record_turn_timings(
-                &session_arc,
-                &auth_store,
-                prompt_idx,
-                turn_timings.clone(),
-            );
+            let updated_prompt_timings =
+                record_turn_timings(&session_arc, &store, prompt_idx, turn_timings.clone());
             let _ = events_tx.send(AgentEvent::TurnCompleted {
                 turn,
                 finish_reason: completion.finish_reason.clone(),
@@ -898,39 +930,61 @@ async fn run_agent_loop(
             });
 
             let tool_started = Instant::now();
-            let mut result = execute_tool_with_store(
-                &repo,
-                &index_cache,
-                Some(&output_store),
-                &tc.function.name,
-                &tc.function.arguments,
-            )
-            .await;
+            let read_key = if tc.function.name == "read" {
+                ReadDedupCache::parse_read_key(&tc.function.arguments)
+            } else {
+                None
+            };
+            let mut result = if let Some(ref key) = read_key
+                && let Some(nudge) = read_dedup.check(key)
+            {
+                ToolExecResult {
+                    output: nudge,
+                    is_error: false,
+                    may_have_mutated: false,
+                    touched_files: Vec::new(),
+                    cost_usd: 0.0,
+                }
+            } else {
+                let search_provider = store
+                    .as_ref()
+                    .and_then(|s| s.resolve_active_search_provider().ok())
+                    .flatten();
+                execute_tool_with_context(
+                    &ToolContext {
+                        repo: &repo,
+                        index_cache: &index_cache,
+                        output_store: Some(&output_store),
+                        http_client: Some(&http_client),
+                        search_provider: search_provider.as_ref(),
+                    },
+                    &tc.function.name,
+                    &tc.function.arguments,
+                )
+                .await
+            };
             let tool_ms = tool_started.elapsed().as_millis() as u64;
             tools_ms_total += tool_ms;
 
             if !result.is_error {
-                if tc.function.name == "read_symbol" {
+                if let Some(key) = read_key {
+                    read_dedup.record(key, &result.output);
+                }
+                if tc.function.name == "read_definition" {
                     let mut bumped_files: std::collections::HashSet<String> =
                         std::collections::HashSet::new();
-                    for line in result.output.lines() {
-                        if let Some(rest) = line.strip_prefix("// ")
-                            && let Some((file_part, _)) = rest.split_once(':')
-                            && !file_part.contains(' ')
-                        {
-                            *read_symbol_file_counts
-                                .entry(file_part.to_string())
-                                .or_insert(0) += 1;
-                            bumped_files.insert(file_part.to_string());
-                        }
+                    for file in &result.touched_files {
+                        *read_def_file_counts.entry(file.clone()).or_insert(0) += 1;
+                        bumped_files.insert(file.clone());
                     }
                     let mut tips = Vec::new();
                     for f in bumped_files {
-                        if let Some(&cnt) = read_symbol_file_counts.get(&f)
+                        if let Some(&cnt) = read_def_file_counts.get(&f)
                             && cnt >= 3
+                            && read_def_tipped_files.insert(f.clone())
                         {
                             tips.push(format!(
-                                "// Tip: You've queried {cnt} symbols in `{f}`. Use `read(path=\"{f}\")` if you need the rest of the file."
+                                "// Tip: You've queried {cnt} definitions in `{f}`. Use `read(path=\"{f}\")` if you need the rest of the file."
                             ));
                         }
                     }
@@ -942,18 +996,22 @@ async fn run_agent_loop(
                     && let Ok(v) = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
                     && let Some(p) = v.get("path").and_then(|x| x.as_str())
                 {
-                    read_symbol_file_counts.remove(p);
+                    let norm = p.replace('\\', "/").trim_start_matches("./").to_string();
+                    read_def_file_counts.remove(&norm);
+                    read_def_tipped_files.remove(&norm);
                 }
             }
 
             let mut boundary_warning = None;
             let mut post_edit_hook_ms = None;
             if result.may_have_mutated && !result.is_error {
+                read_dedup.clear();
                 let hook_started = Instant::now();
                 let repo_c = repo.clone();
                 let cache_c = index_cache.clone();
                 let hook_res =
-                    tokio::task::spawn_blocking(move || run_post_edit_hook(&repo_c, &cache_c)).await;
+                    tokio::task::spawn_blocking(move || run_post_edit_hook(&repo_c, &cache_c))
+                        .await;
                 let h_ms = hook_started.elapsed().as_millis() as u64;
                 post_edit_hook_ms = Some(h_ms);
                 hook_ms_total = Some(hook_ms_total.unwrap_or(0) + h_ms);
@@ -981,6 +1039,7 @@ async fn run_agent_loop(
                 }
             }
 
+            let tool_cost_usd = result.cost_usd;
             let _ = events_tx.send(AgentEvent::ToolCallCompleted {
                 id: tc.id.clone(),
                 name: tc.function.name.clone(),
@@ -990,6 +1049,24 @@ async fn run_agent_loop(
                 post_edit_hook_ms,
                 boundary_warning,
             });
+
+            if tool_cost_usd > 0.0 && tool_cost_usd.is_finite() {
+                turn_usage.cost_usd += tool_cost_usd;
+                let session_usage = {
+                    let mut guard = session_arc
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+                    let sess = guard
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("session missing"))?;
+                    sess.usage.cost_usd += tool_cost_usd;
+                    sess.usage.clone()
+                };
+                let _ = events_tx.send(AgentEvent::UsageUpdated {
+                    turn_usage: turn_usage.clone(),
+                    session_usage,
+                });
+            }
 
             if let Ok(mut guard) = session_arc.lock()
                 && let Some(sess) = guard.as_mut()
@@ -1015,12 +1092,8 @@ async fn run_agent_loop(
             completed_ms: turn_started.elapsed().as_millis() as u64,
             completed_at_ms: now_epoch_ms(),
         };
-        let updated_prompt_timings = record_turn_timings(
-            &session_arc,
-            &auth_store,
-            prompt_idx,
-            turn_timings.clone(),
-        );
+        let updated_prompt_timings =
+            record_turn_timings(&session_arc, &store, prompt_idx, turn_timings.clone());
         let _ = events_tx.send(AgentEvent::TurnCompleted {
             turn,
             finish_reason: completion.finish_reason,
@@ -1034,7 +1107,7 @@ async fn run_agent_loop(
 
 fn record_turn_timings(
     session_arc: &Arc<Mutex<Option<AgentSession>>>,
-    auth_store: &Option<Arc<AuthStore>>,
+    store: &Option<Arc<ToposStore>>,
     prompt_idx: usize,
     turn_timings: TurnTimings,
 ) -> Option<PromptTimings> {
@@ -1045,10 +1118,164 @@ fn record_turn_timings(
         pt.turns.push(turn_timings);
         let cloned = pt.clone();
         sess.updated_at = now_epoch_ms();
-        if let Some(store) = auth_store {
-            let _ = store.save_session(&sess.to_persisted_record());
+        if let Some(store) = store {
+            sess.persist_to(store);
         }
         return Some(cloned);
     }
     None
+}
+
+#[derive(Debug, Clone)]
+struct CachedReadInfo {
+    start_line: usize,
+    end_line: usize,
+    next_offset: Option<usize>,
+    remaining_lines: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+struct ReadDedupCache {
+    entries: std::collections::HashMap<(String, usize, Option<usize>), CachedReadInfo>,
+}
+
+impl ReadDedupCache {
+    fn parse_read_key(args_json: &str) -> Option<(String, usize, Option<usize>)> {
+        let v: serde_json::Value = serde_json::from_str(args_json).ok()?;
+        // Let invalid `read` calls with symbol/name params pass through to `tool_read` for error reporting.
+        if v.get("symbol").is_some()
+            || v.get("symbols").is_some()
+            || v.get("name").is_some()
+            || v.get("names").is_some()
+            || v.get("definition").is_some()
+        {
+            return None;
+        }
+        let raw_path = v.get("path").and_then(|x| x.as_str())?.trim();
+        if raw_path.is_empty() {
+            return None;
+        }
+        let norm_path = raw_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        let offset = v
+            .get("offset")
+            .and_then(|x| x.as_u64())
+            .map(|x| (x as usize).max(1))
+            .unwrap_or(1);
+        let limit = v.get("limit").and_then(|x| x.as_u64()).map(|x| x as usize);
+        Some((norm_path, offset, limit))
+    }
+
+    fn check(&self, key: &(String, usize, Option<usize>)) -> Option<String> {
+        let info = self.entries.get(key)?;
+        if let (Some(next), Some(rem)) = (info.next_offset, info.remaining_lines) {
+            Some(format!(
+                "Already read lines {}-{} of `{}` (unchanged since last read). Pass `offset={next}` to read the remaining {rem} lines.",
+                info.start_line, info.end_line, key.0
+            ))
+        } else {
+            Some(format!(
+                "Already read `{}` (lines {}-{}, unchanged since last read); refer to the earlier tool output.",
+                key.0, info.start_line, info.end_line
+            ))
+        }
+    }
+
+    fn record(&mut self, key: (String, usize, Option<usize>), output: &str) {
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        let mut start_line: Option<usize> = None;
+        let mut end_line: Option<usize> = None;
+        for line in output.lines() {
+            if let Some((num_str, _)) = line.split_once(": ")
+                && !num_str.is_empty()
+                && num_str.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = num_str.parse::<usize>()
+            {
+                if start_line.is_none() {
+                    start_line = Some(n);
+                }
+                end_line = Some(n);
+            }
+        }
+        let (Some(start_line), Some(end_line)) = (start_line, end_line) else {
+            return;
+        };
+
+        let mut next_offset = None;
+        let mut remaining_lines = None;
+        if let Some(last_line) = output.lines().rev().find(|l| !l.trim().is_empty())
+            && last_line.starts_with("... (")
+        {
+            if let Some(rest) = last_line.split("pass offset=").nth(1)
+                && let Some(num) = rest.split_whitespace().next()
+                && let Ok(n) = num.parse::<usize>()
+            {
+                next_offset = Some(n);
+            }
+            if let Some(before) = last_line.split(" more lines;").next()
+                && let Some(num) = before
+                    .rsplit(|c: char| !c.is_ascii_digit())
+                    .find(|s| !s.is_empty())
+                && let Ok(n) = num.parse::<usize>()
+            {
+                remaining_lines = Some(n);
+            }
+        }
+
+        self.entries.insert(
+            key,
+            CachedReadInfo {
+                start_line,
+                end_line,
+                next_offset,
+                remaining_lines,
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReadDedupCache;
+
+    #[test]
+    fn read_dedup_cache_nudges_with_next_offset_and_clears_on_mutation() {
+        let mut cache = ReadDedupCache::default();
+        let key = ReadDedupCache::parse_read_key(r#"{"path": "./src/App.tsx"}"#).unwrap();
+        assert_eq!(key, ("src/App.tsx".to_string(), 1, None));
+        assert!(cache.check(&key).is_none());
+
+        let truncated_out = "1: import React from 'react';\n2000: export const X = 1;\n\nFile definitions:\n  fn X (L2000-2000)\n... (547 more lines; pass offset=2001 to continue)\n";
+        cache.record(key.clone(), truncated_out);
+
+        let nudge = cache.check(&key).expect("expected duplicate read nudge");
+        assert!(nudge.contains("lines 1-2000"), "got: {nudge}");
+        assert!(nudge.contains("offset=2001"), "got: {nudge}");
+        assert!(nudge.contains("547 lines"), "got: {nudge}");
+
+        // Different offset is not deduplicated.
+        let key2 =
+            ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "offset": 2001}"#).unwrap();
+        assert!(cache.check(&key2).is_none());
+
+        // Full (non-truncated) read nudge.
+        let full_key = ReadDedupCache::parse_read_key(r#"{"path": "src/small.ts"}"#).unwrap();
+        cache.record(full_key.clone(), "1: const a = 1;\n2: const b = 2;\n");
+        let full_nudge = cache.check(&full_key).expect("expected full read nudge");
+        assert!(full_nudge.contains("lines 1-2"), "got: {full_nudge}");
+        assert!(!full_nudge.contains("offset="), "got: {full_nudge}");
+
+        // Mutation clears cache.
+        cache.clear();
+        assert!(cache.check(&key).is_none());
+        assert!(cache.check(&full_key).is_none());
+    }
 }
