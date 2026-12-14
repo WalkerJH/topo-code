@@ -20,12 +20,16 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_symbol",
-                "description": "Jump straight to a code symbol's full definition (with its callers and callees) without needing its file path or line numbers. Supports both `Type::method` and `Type.method` qualified names, with fuzzy fallback if the exact name isn't found. Use `read(path)` instead if you need most of a file.",
+                "description": "Jump straight to one or more code symbols' full definitions (with callers and callees) without needing file paths or line numbers. Supports `Type::method` and `Type.method` qualified names, with fuzzy fallback. Pass `symbols: [...]` to fetch multiple symbols in one call. Use `read(path)` instead if you need most of a file.",
                 "parameters": {
                     "type": "object",
-                    "required": ["symbol"],
                     "properties": {
-                        "symbol": { "type": "string", "description": "Symbol or qualified name (e.g. `MyStruct::new`, `MyStruct.new`, `ImpactOutline`)." },
+                        "symbol": { "type": "string", "description": "Single symbol or qualified name (e.g. `MyStruct::new`, `MyStruct.new`, `ImpactOutline`)." },
+                        "symbols": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Batch of symbol names to fetch in a single call."
+                        },
                         "path": { "type": "string", "description": "Optional repo-relative file path to disambiguate." }
                     }
                 }
@@ -96,7 +100,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "grep",
-                "description": "Search file contents using regex or literal text matching, respecting .gitignore. Best for string literals, UI labels, CSS, comments, or config. For code symbol usages/callers, prefer `find_references`.",
+                "description": "Search file contents using regex or literal text matching, respecting .gitignore and .topoignore (pass `include_ignored: true` to search ignored/external/generated files). Best for string literals, UI labels, CSS, comments, or config. For code symbol usages/callers, prefer `find_references`.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -106,6 +110,7 @@ pub fn tool_definitions() -> Value {
                         "include": { "type": "string", "description": "Optional glob filter (e.g. '*.rs', '*.ts')" },
                         "case_sensitive": { "type": "boolean", "default": true },
                         "literal": { "type": "boolean", "default": false },
+                        "include_ignored": { "type": "boolean", "default": false, "description": "Search files matched by .gitignore or .topoignore (e.g. node_modules, target, vendor)." },
                         "limit": { "type": "integer", "default": 100 }
                     }
                 }
@@ -131,13 +136,14 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "glob",
-                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore. To inspect a package's files and symbols, prefer `repo_outline(package=...)`.",
+                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore and .topoignore (pass `include_ignored: true` to include ignored/external/generated files). To inspect a package's files and symbols, prefer `repo_outline(package=...)`.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
                     "properties": {
                         "pattern": { "type": "string" },
                         "path": { "type": "string", "description": "Optional subdirectory" },
+                        "include_ignored": { "type": "boolean", "default": false, "description": "Include files matched by .gitignore or .topoignore (e.g. node_modules, target, vendor)." },
                         "limit": { "type": "integer", "default": 100 }
                     }
                 }
@@ -316,6 +322,32 @@ async fn tool_read(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
+
+    if let Some(sym_arr) = args.get("symbols").and_then(|v| v.as_array()) {
+        let mut requested: Vec<&str> = Vec::new();
+        for item in sym_arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                && !requested.contains(&s)
+            {
+                requested.push(s);
+            }
+        }
+        if let Some(s) = symbol
+            && !requested.contains(&s)
+        {
+            requested.insert(0, s);
+        }
+        if !requested.is_empty() {
+            let mut parts = Vec::with_capacity(requested.len());
+            for sym_query in requested {
+                match tool_read_symbol(repo, index_cache, sym_query, raw_path).await {
+                    Ok(out) => parts.push(out),
+                    Err(e) => parts.push(format!("// Error for `{sym_query}`: {e:#}")),
+                }
+            }
+            return Ok(parts.join("\n\n"));
+        }
+    }
 
     if let Some(sym_query) = symbol {
         return tool_read_symbol(repo, index_cache, sym_query, raw_path).await;
@@ -826,6 +858,35 @@ fn tool_find_references(
     Ok(out)
 }
 
+fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
+    let root_owned = root.to_path_buf();
+    let mut builder = WalkBuilder::new(root);
+    builder.hidden(false);
+    if include_ignored {
+        builder
+            .git_ignore(false)
+            .git_global(false)
+            .git_exclude(false)
+            .ignore(false)
+            .parents(false);
+    } else {
+        builder.add_custom_ignore_filename(".topoignore");
+    }
+    builder
+        .filter_entry(move |entry| {
+            if entry.path() == root_owned {
+                return true;
+            }
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && entry.file_name().to_string_lossy() == ".git"
+            {
+                return false;
+            }
+            true
+        })
+        .build()
+}
+
 fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
     let pattern = args
         .get("pattern")
@@ -840,6 +901,10 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
         .get("case_sensitive")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    let include_ignored = args
+        .get("include_ignored")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
@@ -868,7 +933,7 @@ fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
 
     let mut hits = Vec::new();
-    for entry in WalkBuilder::new(&root).hidden(false).build().flatten() {
+    for entry in build_filtered_walker(&root, include_ignored).flatten() {
         if hits.len() >= limit {
             break;
         }
@@ -922,6 +987,10 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         .and_then(|v| v.as_u64())
         .map(|v| v as usize)
         .unwrap_or(100);
+    let include_ignored = args
+        .get("include_ignored")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let matcher = Glob::new(pattern)
         .context("invalid glob pattern")?
         .compile_matcher();
@@ -932,9 +1001,10 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
 
-    let mut matches = Vec::new();
-    for entry in WalkBuilder::new(&root).hidden(false).build().flatten() {
-        if matches.len() >= limit {
+    let collect_cap = limit.max(1000);
+    let mut matches: Vec<(usize, String)> = Vec::new();
+    for entry in build_filtered_walker(&root, include_ignored).flatten() {
+        if matches.len() >= collect_cap {
             break;
         }
         let path = entry.path();
@@ -946,15 +1016,18 @@ fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
             .or_else(|_| path.strip_prefix(repo))
             .unwrap_or(path);
         if matcher.is_match(rel) {
-            matches.push(rel.to_string_lossy().to_string());
+            let depth = rel.components().count();
+            matches.push((depth, rel.to_string_lossy().to_string()));
         }
     }
 
-    matches.sort();
-    if matches.is_empty() {
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    matches.truncate(limit);
+    let out_paths: Vec<String> = matches.into_iter().map(|(_, p)| p).collect();
+    if out_paths.is_empty() {
         Ok("No files matched.".to_string())
     } else {
-        Ok(matches.join("\n"))
+        Ok(out_paths.join("\n"))
     }
 }
 

@@ -459,7 +459,7 @@ impl RepoIndex {
     ///    centrality, each with signature text, compact callers/callees, and a source snippet.
     /// 3. **Next Steps** — task-specific navigation hints so the agent can drill in
     ///    immediately without fumbling.
-    pub fn prime(&self, _repo: &Path, task: &str, max_lines: Option<usize>) -> String {
+    pub fn prime(&self, repo: &Path, task: &str, max_lines: Option<usize>) -> String {
         let budget = max_lines.unwrap_or(220).max(40);
         let query_tokens = extract_query_tokens(task);
 
@@ -595,8 +595,12 @@ impl RepoIndex {
         let arch_budget = (budget / 4).max(12);
         lines_used += self.render_arch_layer(&mut out, lines_used, arch_budget);
 
+        // ── Layer 1b: Project Surface (docs, manifests, non-code dirs) ──
+        let surface_budget = (budget / 8).clamp(4, 12);
+        lines_used += Self::render_project_surface(repo, &query_tokens, &mut out, surface_budget);
+
         // ── Layer 2: Task Working Set (compact signatures + scoped neighborhoods) ──
-        let next_steps_reserve = 5usize;
+        let next_steps_reserve = 7usize;
         let _ = writeln!(out, "\n## Task Working Set");
         lines_used += 2;
         let mut seen_sym_ids: HashSet<String> = HashSet::new();
@@ -665,26 +669,243 @@ impl RepoIndex {
             if let Some(sym) = top {
                 let _ = writeln!(
                     out,
-                    "- \"trace callers\": read_symbol(symbol=\"{}\")",
+                    "- \"read definition\": read_symbol(symbol=\"{}\")",
                     sym.canonical_id()
                 );
                 lines_used += 1;
-                let _ = writeln!(
-                    out,
-                    "- \"drill into package\": repo_outline(package=\"{pkg}\")",
-                    pkg = match_package_root(&sym.file, &self.package_roots)
-                        .map(|(root, _, _)| root)
-                        .unwrap_or(&sym.file)
-                );
-                lines_used += 1;
+                if lines_used < budget {
+                    let _ = writeln!(
+                        out,
+                        "- \"find usages\": find_references(symbol=\"{}\")",
+                        sym.qualified_name
+                    );
+                    lines_used += 1;
+                }
+                if lines_used < budget {
+                    let _ = writeln!(
+                        out,
+                        "- \"drill into package\": repo_outline(package=\"{pkg}\")",
+                        pkg = match_package_root(&sym.file, &self.package_roots)
+                            .map(|(root, _, _)| root)
+                            .unwrap_or(&sym.file)
+                    );
+                    lines_used += 1;
+                }
+                if lines_used < budget {
+                    let _ = writeln!(
+                        out,
+                        "- \"read full file\": read(path=\"{}\")",
+                        sym.file
+                    );
+                    lines_used += 1;
+                }
             }
             if lines_used < budget {
-                let _ = writeln!(out, "- \"search the codebase\": grep(pattern=\"<keyword>\")");
+                let _ = writeln!(out, "- \"search text/literals\": grep(pattern=\"<keyword>\")");
             }
         }
 
         out
     }
+
+fn is_surface_skip_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "target"
+            | "node_modules"
+            | "dist"
+            | "build"
+            | ".next"
+            | ".turbo"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | ".cargo"
+    )
+}
+
+fn is_surface_manifest(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".lock") || lower.ends_with("-lock.json") || lower == "pnpm-lock.yaml" {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "cargo.toml"
+            | "package.json"
+            | "pyproject.toml"
+            | "go.mod"
+            | "tauri.conf.json"
+            | "tsconfig.json"
+            | "makefile"
+            | "dockerfile"
+            | "docker-compose.yml"
+            | "docker-compose.yaml"
+    )
+}
+
+fn read_md_heading(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 512];
+    let n = file.read(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let heading = rest.trim_start_matches('#').trim();
+            if !heading.is_empty() {
+                let truncated: String = heading.chars().take(72).collect();
+                return Some(truncated);
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn render_project_surface(
+    repo: &Path,
+    query_tokens: &[String],
+    out: &mut String,
+    max_lines: usize,
+) -> usize {
+    if !repo.is_dir() || max_lines < 3 {
+        return 0;
+    }
+
+    let mut docs: Vec<(usize, String, Option<String>)> = Vec::new();
+    let mut manifests: Vec<(usize, String)> = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(repo.to_path_buf(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 3 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !Self::is_surface_skip_dir(&name) && depth < 3 {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(repo)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let rel_lower = rel.to_ascii_lowercase();
+            let is_md = rel_lower.ends_with(".md") || rel_lower.ends_with(".mdx");
+            if is_md {
+                let heading = Self::read_md_heading(&path);
+                let mut score = 0usize;
+                let heading_lower = heading
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                for tok in query_tokens {
+                    if rel_lower.contains(tok.as_str()) {
+                        score += 3;
+                    }
+                    if heading_lower.contains(tok.as_str()) {
+                        score += 2;
+                    }
+                }
+                docs.push((score, rel, heading));
+            } else if Self::is_surface_manifest(&name) {
+                let mut score = 0usize;
+                for tok in query_tokens {
+                    if rel_lower.contains(tok.as_str()) {
+                        score += 2;
+                    }
+                }
+                manifests.push((score, rel));
+            }
+        }
+    }
+
+    if docs.is_empty() && manifests.is_empty() {
+        return 0;
+    }
+
+    docs.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.matches('/').count().cmp(&b.1.matches('/').count()))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    manifests.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.matches('/').count().cmp(&b.1.matches('/').count()))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut added = 0usize;
+    let _ = writeln!(out, "\n## Project Surface");
+    added += 2;
+
+    // Show top prompt-matched docs with headings first
+    let mut shown_docs: HashSet<String> = HashSet::new();
+    for (score, rel, heading) in &docs {
+        if *score == 0 || added + 2 >= max_lines {
+            break;
+        }
+        shown_docs.insert(rel.clone());
+        match heading {
+            Some(h) => {
+                let _ = writeln!(out, "- {rel} — {h}");
+            }
+            None => {
+                let _ = writeln!(out, "- {rel}");
+            }
+        }
+        added += 1;
+    }
+
+    let remaining_docs: Vec<&str> = docs
+        .iter()
+        .filter(|(_, rel, _)| !shown_docs.contains(rel))
+        .map(|(_, rel, _)| rel.as_str())
+        .take(6)
+        .collect();
+    if !remaining_docs.is_empty() && added < max_lines {
+        let more = docs
+            .len()
+            .saturating_sub(shown_docs.len() + remaining_docs.len());
+        let suffix = if more > 0 {
+            format!(" (+{more} more)")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "- Docs: {}{suffix}", remaining_docs.join(", "));
+        added += 1;
+    }
+
+    if !manifests.is_empty() && added < max_lines {
+        let shown_m: Vec<&str> = manifests.iter().map(|(_, r)| r.as_str()).take(6).collect();
+        let more = manifests.len().saturating_sub(shown_m.len());
+        let suffix = if more > 0 {
+            format!(" (+{more} more)")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "- Configs: {}{suffix}", shown_m.join(", "));
+        added += 1;
+    }
+
+    added
+}
 
     /// ── Architecture layer helpers ──
 

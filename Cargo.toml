@@ -4,6 +4,7 @@ members = [
     "crates/topos-protocol",
     "crates/topos-core",
     "crates/topos-agent",
+    "crates/topos-server",
     "crates/topos-cli",
 ]
 

@@ -1815,17 +1815,14 @@ name = "topos-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "clap",
- "notify-debouncer-mini",
  "serde",
  "serde_json",
  "tokio",
- "tokio-stream",
  "topos-agent",
  "topos-core",
  "topos-protocol",
- "tower-http",
+ "topos-server",
 ]
 
 [[package]]
@@ -1834,6 +1831,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "ignore",
  "postcard",
  "rayon",
  "rusqlite",
@@ -1853,6 +1851,23 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "topos-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "notify-debouncer-mini",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "topos-agent",
+ "topos-core",
+ "topos-protocol",
+ "tower-http",
 ]
 
 [[package]]

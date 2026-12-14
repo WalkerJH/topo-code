@@ -1,6 +1,4 @@
-mod mcp;
 mod run;
-mod server;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -92,13 +90,6 @@ enum Commands {
 
     /// Print the canonical JSON Schema for SystemDelta v0.1.
     Schema,
-
-    /// Run a JSON-RPC 2.0 MCP server over stdio for AI coding agents.
-    Mcp {
-        /// Default git repository path.
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-    },
 
     /// Run a local HTTP API / UI server for the Topo Code Inspector.
     Serve {
@@ -232,11 +223,8 @@ fn main() -> Result<()> {
             let schema = SystemDelta::json_schema();
             println!("{}", serde_json::to_string_pretty(&schema)?);
         }
-        Commands::Mcp { repo } => {
-            mcp::run_mcp_server(repo)?;
-        }
         Commands::Serve { repo, port, dist } => {
-            server::run_http_server(repo, port, dist)?;
+            topos_server::run_http_server(repo, port, dist)?;
         }
         Commands::Run {
             prompt,

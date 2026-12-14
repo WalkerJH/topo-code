@@ -78,11 +78,45 @@ pub fn run_http_server(
     rt.block_on(serve_async(default_repo, port, dist_dir))
 }
 
+/// Binds the HTTP + SSE server (pass `port = 0` for an ephemeral port) and spawns it
+/// on the current Tokio runtime, returning the bound port and server task handle.
+pub async fn spawn_server(
+    default_repo: PathBuf,
+    port: u16,
+    dist_dir: Option<PathBuf>,
+) -> Result<(u16, tokio::task::JoinHandle<Result<()>>)> {
+    let (listener, bound_port, app, watcher) =
+        prepare_server(default_repo, port, dist_dir).await?;
+    let handle = tokio::spawn(async move {
+        let _watcher = watcher;
+        axum::serve(listener, app).await?;
+        Ok(())
+    });
+    Ok((bound_port, handle))
+}
+
 async fn serve_async(
     default_repo: PathBuf,
     port: u16,
     dist_dir: Option<PathBuf>,
 ) -> Result<()> {
+    let (listener, bound_port, app, _watcher) =
+        prepare_server(default_repo, port, dist_dir).await?;
+    eprintln!("topos server listening on http://127.0.0.1:{bound_port}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn prepare_server(
+    default_repo: PathBuf,
+    port: u16,
+    dist_dir: Option<PathBuf>,
+) -> Result<(
+    tokio::net::TcpListener,
+    u16,
+    Router,
+    Option<RecommendedWatcher>,
+)> {
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
@@ -165,9 +199,8 @@ async fn serve_async(
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| anyhow::anyhow!("failed to bind {addr}: {e}"))?;
-    eprintln!("topos server listening on http://{addr}");
-    axum::serve(listener, app).await?;
-    Ok(())
+    let bound_port = listener.local_addr()?.port();
+    Ok((listener, bound_port, app, _watcher))
 }
 
 fn is_mutating_event(ev: &NotifyEvent) -> bool {

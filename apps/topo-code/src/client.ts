@@ -4,31 +4,36 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__?: {
       invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-      listen?: (
-        event: string,
-        handler: (e: { payload: unknown }) => void,
-      ) => Promise<() => void>;
     };
   }
 }
 
-const isTauri = () => typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
+let apiBasePromise: Promise<string> | null = null;
+
+function getApiBase(): Promise<string> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+    if (!apiBasePromise) {
+      apiBasePromise = window.__TAURI_INTERNALS__.invoke<string>("server_url");
+    }
+    return apiBasePromise;
+  }
+  return Promise.resolve("");
+}
+
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const base = await getApiBase();
+  return fetch(`${base}${path}`, init);
+}
 
 export async function fetchHealth(): Promise<{ default_repo: string }> {
-  if (isTauri()) {
-    return { default_repo: "." };
-  }
-  const res = await fetch("/api/health");
+  const res = await apiFetch("/api/health");
   if (!res.ok) throw new Error(`Health check failed (${res.status})`);
   return res.json();
 }
 
 export async function fetchBranches(repo: string): Promise<string[]> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<string[]>("list_branches", { repo });
-  }
   const q = new URLSearchParams({ repo });
-  const res = await fetch(`/api/branches?${q}`);
+  const res = await apiFetch(`/api/branches?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   const data = await res.json();
   return data.branches;
@@ -38,14 +43,8 @@ export async function fetchDelta(
   repo: string,
   base: string,
 ): Promise<SystemDelta> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<SystemDelta>("compute_delta", {
-      repo,
-      base,
-    });
-  }
   const q = new URLSearchParams({ repo, base });
-  const res = await fetch(`/api/delta?${q}`);
+  const res = await apiFetch(`/api/delta?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
@@ -55,14 +54,8 @@ export async function fetchNeighborhood(
   base: string,
   nodeId: string,
 ): Promise<NeighborhoodResponse> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<NeighborhoodResponse>(
-      "get_neighborhood",
-      { repo, base, nodeId },
-    );
-  }
   const q = new URLSearchParams({ repo, base, node_id: nodeId, direction: "both" });
-  const res = await fetch(`/api/neighborhood?${q}`);
+  const res = await apiFetch(`/api/neighborhood?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
@@ -74,15 +67,6 @@ export async function fetchFileLines(
   end: number,
   ref?: string,
 ): Promise<string[]> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<string[]>("read_file_lines", {
-      repo,
-      file,
-      start,
-      end,
-      gitRef: ref ?? null,
-    });
-  }
   const params: Record<string, string> = {
     repo,
     file,
@@ -91,7 +75,7 @@ export async function fetchFileLines(
   };
   if (ref) params.ref = ref;
   const q = new URLSearchParams(params);
-  const res = await fetch(`/api/file-lines?${q}`);
+  const res = await apiFetch(`/api/file-lines?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   const data = await res.json();
   return data.lines;
@@ -105,26 +89,15 @@ export interface MappedRepoInfo {
 }
 
 export async function fetchMappedRepos(): Promise<MappedRepoInfo[]> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<MappedRepoInfo[]>(
-      "list_mapped_repos",
-    );
-  }
-  const res = await fetch("/api/index/repos");
+  const res = await apiFetch("/api/index/repos");
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { repos: MappedRepoInfo[] };
   return data.repos;
 }
 
 export async function deleteMappedRepo(repoKey: string): Promise<void> {
-  if (isTauri()) {
-    await window.__TAURI_INTERNALS__!.invoke<void>("delete_mapped_repo", {
-      repoKey,
-    });
-    return;
-  }
   const q = new URLSearchParams({ repo_key: repoKey });
-  const res = await fetch(`/api/index/repos?${q}`, { method: "DELETE" });
+  const res = await apiFetch(`/api/index/repos?${q}`, { method: "DELETE" });
   if (!res.ok) throw new Error(await extractErr(res));
 }
 
@@ -327,10 +300,7 @@ export interface UpsertProfileRequest {
 }
 
 export async function fetchAgentState(): Promise<SessionSnapshot | null> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<SessionSnapshot | null>("agent_state");
-  }
-  const res = await fetch("/api/agent/state");
+  const res = await apiFetch("/api/agent/state");
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { session: SessionSnapshot | null };
   return data.session;
@@ -339,15 +309,10 @@ export async function fetchAgentState(): Promise<SessionSnapshot | null> {
 export async function fetchAgentSessions(
   repo?: string,
 ): Promise<SessionListItem[]> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<SessionListItem[]>("agent_sessions_list", {
-      repo: repo ?? ".",
-    });
-  }
   const params = new URLSearchParams();
   if (repo?.trim()) params.set("repo", repo.trim());
   const qs = params.toString();
-  const res = await fetch(`/api/agent/sessions${qs ? `?${qs}` : ""}`);
+  const res = await apiFetch(`/api/agent/sessions${qs ? `?${qs}` : ""}`);
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { sessions: SessionListItem[] };
   return data.sessions ?? [];
@@ -356,12 +321,7 @@ export async function fetchAgentSessions(
 export async function loadAgentSession(
   sessionId: string,
 ): Promise<SessionSnapshot> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<SessionSnapshot>("agent_session_load", {
-      id: sessionId,
-    });
-  }
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/agent/sessions/${encodeURIComponent(sessionId)}/load`,
     { method: "POST" },
   );
@@ -371,10 +331,7 @@ export async function loadAgentSession(
 }
 
 export async function fetchAgentSettings(): Promise<AgentSettings> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<AgentSettings>("agent_settings_get");
-  }
-  const res = await fetch("/api/agent/settings");
+  const res = await apiFetch("/api/agent/settings");
   if (!res.ok) throw new Error(await extractErr(res));
   return (await res.json()) as AgentSettings;
 }
@@ -382,12 +339,7 @@ export async function fetchAgentSettings(): Promise<AgentSettings> {
 export async function updateAgentSettings(
   settings: Partial<AgentSettings>,
 ): Promise<AgentSettings> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<AgentSettings>("agent_settings_put", {
-      summaryModel: settings.summary_model,
-    });
-  }
-  const res = await fetch("/api/agent/settings", {
+  const res = await apiFetch("/api/agent/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(settings),
@@ -403,10 +355,7 @@ export async function sendAgentPrompt(
     ...req,
     client_send_at_ms: req.client_send_at_ms ?? Date.now(),
   };
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<SessionSnapshot>("agent_prompt", payload);
-  }
-  const res = await fetch("/api/agent/prompt", {
+  const res = await apiFetch("/api/agent/prompt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -417,39 +366,26 @@ export async function sendAgentPrompt(
 }
 
 export async function stopAgent(): Promise<boolean> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<boolean>("agent_stop");
-  }
-  const res = await fetch("/api/agent/stop", { method: "POST" });
+  const res = await apiFetch("/api/agent/stop", { method: "POST" });
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { stopped: boolean };
   return data.stopped;
 }
 
 export async function revertAgent(): Promise<string> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<string>("agent_revert");
-  }
-  const res = await fetch("/api/agent/revert", { method: "POST" });
+  const res = await apiFetch("/api/agent/revert", { method: "POST" });
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { sha: string };
   return data.sha;
 }
 
 export async function resetAgent(): Promise<void> {
-  if (isTauri()) {
-    await window.__TAURI_INTERNALS__!.invoke<void>("agent_reset");
-    return;
-  }
-  const res = await fetch("/api/agent/reset", { method: "POST" });
+  const res = await apiFetch("/api/agent/reset", { method: "POST" });
   if (!res.ok) throw new Error(await extractErr(res));
 }
 
 export async function fetchAgentProfiles(): Promise<ProfilesResponse> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<ProfilesResponse>("agent_profiles_list");
-  }
-  const res = await fetch("/api/agent/profiles");
+  const res = await apiFetch("/api/agent/profiles");
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
@@ -457,14 +393,7 @@ export async function fetchAgentProfiles(): Promise<ProfilesResponse> {
 export async function upsertAgentProfile(
   req: UpsertProfileRequest,
 ): Promise<ProviderProfile> {
-  if (isTauri()) {
-    const data = await window.__TAURI_INTERNALS__!.invoke<{ profile: ProviderProfile }>(
-      "agent_profiles_upsert",
-      req,
-    );
-    return data.profile;
-  }
-  const res = await fetch("/api/agent/profiles", {
+  const res = await apiFetch("/api/agent/profiles", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
@@ -477,14 +406,7 @@ export async function upsertAgentProfile(
 export async function activateAgentProfile(
   id: string,
 ): Promise<ProviderProfile> {
-  if (isTauri()) {
-    const data = await window.__TAURI_INTERNALS__!.invoke<{ profile: ProviderProfile }>(
-      "agent_profiles_activate",
-      { id },
-    );
-    return data.profile;
-  }
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/agent/profiles/${encodeURIComponent(id)}/activate`,
     { method: "POST" },
   );
@@ -494,14 +416,7 @@ export async function activateAgentProfile(
 }
 
 export async function deleteAgentProfile(id: string): Promise<boolean> {
-  if (isTauri()) {
-    const data = await window.__TAURI_INTERNALS__!.invoke<{ deleted: boolean }>(
-      "agent_profiles_delete",
-      { id },
-    );
-    return data.deleted;
-  }
-  const res = await fetch(`/api/agent/profiles/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/agent/profiles/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error(await extractErr(res));
@@ -514,19 +429,12 @@ export async function fetchAgentModels(opts?: {
   profileId?: string;
   refresh?: boolean;
 }): Promise<ModelsResponse> {
-  if (isTauri()) {
-    return window.__TAURI_INTERNALS__!.invoke<ModelsResponse>("agent_models", {
-      provider: opts?.provider,
-      profileId: opts?.profileId,
-      refresh: opts?.refresh,
-    });
-  }
   const params = new URLSearchParams();
   if (opts?.provider) params.set("provider", opts.provider);
   if (opts?.profileId) params.set("profile_id", opts.profileId);
   if (opts?.refresh) params.set("refresh", "true");
   const qs = params.toString();
-  const res = await fetch(`/api/agent/models${qs ? `?${qs}` : ""}`);
+  const res = await apiFetch(`/api/agent/models${qs ? `?${qs}` : ""}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
@@ -545,107 +453,58 @@ export function subscribeDeltaEvents(
   onAgentEvent?: (event: AgentEvent) => void,
   onIndexProgress?: (event: IndexProgressEvent) => void,
 ): () => void {
-  if (isTauri()) {
-    const internals = window.__TAURI_INTERNALS__!;
-    // Try real-time Tauri events first, fall back to polling if listen isn't available.
-    if (internals.listen) {
-      let cancelled = false;
-      const unlisteners: (() => void)[] = [];
-      onStatus?.(true);
+  if (typeof EventSource === "undefined") {
+    return () => {};
+  }
 
-      internals.listen("delta_updated", (e) => {
-        if (cancelled) return;
+  let closed = false;
+  let es: EventSource | null = null;
+
+  getApiBase()
+    .then((base) => {
+      if (closed) return;
+      es = new EventSource(`${base}/api/events`);
+      es.onopen = () => onStatus?.(true);
+      es.onerror = () => onStatus?.(false);
+      es.addEventListener("delta_updated", (ev) => {
         try {
-          const data = e.payload as { repo?: string };
+          const data = JSON.parse((ev as MessageEvent).data) as { repo?: string };
           onDeltaUpdated(data.repo ?? ".");
         } catch {
           onDeltaUpdated(".");
         }
-      }).then((un) => unlisteners.push(un));
-
+      });
       if (onAgentEvent) {
-        internals.listen("agent_event", (e) => {
-          if (cancelled) return;
+        es.addEventListener("agent_event", (ev) => {
           try {
-            onAgentEvent(e.payload as AgentEvent);
+            const data = JSON.parse((ev as MessageEvent).data) as AgentEvent;
+            onAgentEvent(data);
           } catch {
             // Ignore malformed event payloads.
           }
-        }).then((un) => unlisteners.push(un));
+        });
       }
-
-      return () => {
-        cancelled = true;
-        onStatus?.(false);
-        for (const un of unlisteners) un();
-      };
-    }
-
-    // Fallback: poll is_delta_enriched.
-    let cancelled = false;
-    let attempts = 0;
-    const timer = window.setInterval(async () => {
-      if (cancelled || attempts >= 60) {
-        window.clearInterval(timer);
-        return;
+      if (onIndexProgress) {
+        es.addEventListener("index_progress", (ev) => {
+          try {
+            const data = JSON.parse(
+              (ev as MessageEvent).data,
+            ) as IndexProgressEvent;
+            onIndexProgress(data);
+          } catch {
+            // Ignore malformed progress payloads.
+          }
+        });
       }
-      attempts += 1;
-      try {
-        const enriched = await internals.invoke<boolean>(
-          "is_delta_enriched",
-          { repo: ".", base: "HEAD" },
-        );
-        if (enriched && !cancelled) {
-          window.clearInterval(timer);
-          onDeltaUpdated(".");
-        }
-      } catch {
-        // Ignore transient invoke errors during startup.
-      }
-    }, 500);
-    onStatus?.(true);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }
-  if (typeof EventSource === "undefined") {
-    return () => {};
-  }
-  const es = new EventSource("/api/events");
-  es.onopen = () => onStatus?.(true);
-  es.onerror = () => onStatus?.(false);
-  es.addEventListener("delta_updated", (ev) => {
-    try {
-      const data = JSON.parse((ev as MessageEvent).data) as { repo?: string };
-      onDeltaUpdated(data.repo ?? ".");
-    } catch {
-      onDeltaUpdated(".");
-    }
-  });
-  if (onAgentEvent) {
-    es.addEventListener("agent_event", (ev) => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as AgentEvent;
-        onAgentEvent(data);
-      } catch {
-        // Ignore malformed event payloads.
-      }
+    })
+    .catch(() => {
+      onStatus?.(false);
     });
-  }
-  if (onIndexProgress) {
-    es.addEventListener("index_progress", (ev) => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as IndexProgressEvent;
-        onIndexProgress(data);
-      } catch {
-        // Ignore malformed progress payloads.
-      }
-    });
-  }
+
   return () => {
+    closed = true;
     onStatus?.(false);
-    es.close();
+    es?.close();
   };
 }
 

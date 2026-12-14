@@ -1,0 +1,18 @@
+[package]
+name = "topos-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+notify-debouncer-mini.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower-http.workspace = true
+topos-agent = { path = "../topos-agent" }
+topos-core = { path = "../topos-core" }
+topos-protocol = { path = "../topos-protocol" }

@@ -606,3 +606,82 @@ fn session_persistence_output_store_and_can_revert_work() {
 
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn batch_read_symbol_and_filtered_glob_grep_work() {
+    let repo = init_temp_repo("batch_and_filter");
+    let cache = Mutex::new(topos_core::RepoIndexCache::default());
+
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(repo.join("sub/target/debug")).unwrap();
+    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(repo.join(".topoignore"), "package-lock.json\n").unwrap();
+    std::fs::write(
+        repo.join("src/lib.ts"),
+        "export function alpha() { return 1; }\nexport function beta() { return 2; }\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("README.md"), "# Project\n").unwrap();
+    std::fs::write(repo.join("package-lock.json"), "{\"integrity\": \"M3M4\"}\n").unwrap();
+    std::fs::write(
+        repo.join("sub/target/debug/fingerprint.json"),
+        "{\"hash\": \"M3M4\"}\n",
+    )
+    .unwrap();
+    commit_all(&repo, "init");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        // 1. Batch read_symbol(symbols=[...])
+        let res = execute_tool(
+            &repo,
+            &cache,
+            "read_symbol",
+            r#"{"symbols": ["alpha", "beta"]}"#,
+        )
+        .await;
+        assert!(!res.is_error, "batch read_symbol failed: {}", res.output);
+        assert!(res.output.contains("function alpha()"));
+        assert!(res.output.contains("function beta()"));
+
+        // 2. glob skips .gitignore (target/) and .topoignore (package-lock.json), and sorts shallow first
+        let glob_res = execute_tool(&repo, &cache, "glob", r#"{"pattern": "**/*.{md,json,ts}"}"#).await;
+        assert!(!glob_res.is_error);
+        assert!(glob_res.output.contains("README.md"));
+        assert!(glob_res.output.contains("src/lib.ts"));
+        assert!(!glob_res.output.contains("package-lock.json"));
+        assert!(!glob_res.output.contains("fingerprint.json"));
+        let lines: Vec<&str> = glob_res.output.lines().collect();
+        assert_eq!(lines[0], "README.md");
+
+        // 3. grep skips .gitignore and .topoignore by default
+        let grep_res = execute_tool(&repo, &cache, "grep", r#"{"pattern": "M3M4"}"#).await;
+        assert!(!grep_res.is_error);
+        assert_eq!(grep_res.output, "No matches found.");
+
+        // 4. include_ignored: true surfaces ignored files in both glob and grep
+        let glob_all = execute_tool(
+            &repo,
+            &cache,
+            "glob",
+            r#"{"pattern": "**/*.{md,json,ts}", "include_ignored": true}"#,
+        )
+        .await;
+        assert!(!glob_all.is_error);
+        assert!(glob_all.output.contains("package-lock.json"));
+        assert!(glob_all.output.contains("fingerprint.json"));
+
+        let grep_all = execute_tool(
+            &repo,
+            &cache,
+            "grep",
+            r#"{"pattern": "M3M4", "include_ignored": true}"#,
+        )
+        .await;
+        assert!(!grep_all.is_error);
+        assert!(grep_all.output.contains("package-lock.json"));
+        assert!(grep_all.output.contains("fingerprint.json"));
+    });
+
+    let _ = std::fs::remove_dir_all(&repo);
+}

@@ -5,6 +5,7 @@ use crate::lang::{
 };
 use crate::workspace::discover_package_roots;
 use anyhow::{Context, Result};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -72,6 +73,10 @@ impl RepoIndex {
             .par_iter()
             .filter_map(|(rel_path, lang)| {
                 let full_path = repo.join(rel_path);
+                let meta = std::fs::metadata(&full_path).ok()?;
+                if !meta.is_file() || meta.len() > MAX_INDEX_FILE_BYTES {
+                    return None;
+                }
                 let source = std::fs::read_to_string(&full_path).ok()?;
                 if let Some(names) = candidate_names {
                     if !names.iter().any(|name| source.contains(name.as_str())) {
@@ -352,6 +357,18 @@ fn index_changed_nodes_by_name(
     map
 }
 
+const MAX_INDEX_FILE_BYTES: u64 = 1024 * 1024;
+
+fn load_topoignore(repo: &Path) -> Option<Gitignore> {
+    let path = repo.join(".topoignore");
+    if !path.is_file() {
+        return None;
+    }
+    let mut builder = GitignoreBuilder::new(repo);
+    let _ = builder.add(&path);
+    builder.build().ok()
+}
+
 fn list_repo_files(repo: &Path) -> Result<Vec<String>> {
     let mut files = BTreeSet::new();
 
@@ -369,6 +386,13 @@ fn list_repo_files(repo: &Path) -> Result<Vec<String>> {
                 files.insert(String::from_utf8_lossy(raw).to_string());
             }
         }
+    }
+
+    if let Some(gi) = load_topoignore(repo) {
+        files.retain(|rel| {
+            !gi.matched_path_or_any_parents(repo.join(rel), false)
+                .is_ignore()
+        });
     }
 
     Ok(files.into_iter().collect())
@@ -490,7 +514,7 @@ impl CachedRepo {
                 let Ok(meta) = std::fs::metadata(&full_path) else {
                     continue;
                 };
-                if !meta.is_file() {
+                if !meta.is_file() || meta.len() > MAX_INDEX_FILE_BYTES {
                     continue;
                 }
                 let stamp = FileStamp::from_metadata(&meta);
@@ -1261,6 +1285,46 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         cache.delete_repo_by_key(&key).unwrap();
         assert!(cache.list_disk_repos().unwrap().is_empty());
         assert!(!cache.is_warm(&repo));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn topoignore_and_size_guard_filter_indexed_files() {
+        let repo = init_temp_repo("topoignore_and_size");
+        std::fs::create_dir_all(repo.join("vendor/keep")).unwrap();
+        std::fs::write(repo.join(".topoignore"), "vendor/\n!vendor/keep/\n").unwrap();
+        std::fs::write(repo.join("src/main.rs"), "pub fn main() {}\n").unwrap();
+        std::fs::write(repo.join("vendor/skip.rs"), "pub fn skipped() {}\n").unwrap();
+        std::fs::write(repo.join("vendor/keep/ok.rs"), "pub fn kept() {}\n").unwrap();
+
+        let big_body = format!("pub fn huge() {{ /* {} */ }}\n", "x".repeat(1024 * 1024 + 64));
+        std::fs::write(repo.join("src/huge.rs"), big_body).unwrap();
+
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let mut cache = RepoIndexCache::new();
+        let index = cache.get_or_refresh(&repo).unwrap();
+        let paths: Vec<&str> = index.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"src/main.rs"));
+        assert!(paths.contains(&"vendor/keep/ok.rs"));
+        assert!(!paths.contains(&"vendor/skip.rs"));
+        assert!(!paths.contains(&"src/huge.rs"));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

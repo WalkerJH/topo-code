@@ -754,6 +754,8 @@ async fn run_agent_loop(
     let tools = tool_definitions();
     let mut active_boundary_warnings: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let mut read_symbol_file_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
 
     let mut turn_count = 0usize;
     loop {
@@ -906,6 +908,43 @@ async fn run_agent_loop(
             .await;
             let tool_ms = tool_started.elapsed().as_millis() as u64;
             tools_ms_total += tool_ms;
+
+            if !result.is_error {
+                if tc.function.name == "read_symbol" {
+                    let mut bumped_files: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for line in result.output.lines() {
+                        if let Some(rest) = line.strip_prefix("// ")
+                            && let Some((file_part, _)) = rest.split_once(':')
+                            && !file_part.contains(' ')
+                        {
+                            *read_symbol_file_counts
+                                .entry(file_part.to_string())
+                                .or_insert(0) += 1;
+                            bumped_files.insert(file_part.to_string());
+                        }
+                    }
+                    let mut tips = Vec::new();
+                    for f in bumped_files {
+                        if let Some(&cnt) = read_symbol_file_counts.get(&f)
+                            && cnt >= 3
+                        {
+                            tips.push(format!(
+                                "// Tip: You've queried {cnt} symbols in `{f}`. Use `read(path=\"{f}\")` if you need the rest of the file."
+                            ));
+                        }
+                    }
+                    if !tips.is_empty() {
+                        result.output.push('\n');
+                        result.output.push_str(&tips.join("\n"));
+                    }
+                } else if tc.function.name == "read"
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
+                    && let Some(p) = v.get("path").and_then(|x| x.as_str())
+                {
+                    read_symbol_file_counts.remove(p);
+                }
+            }
 
             let mut boundary_warning = None;
             let mut post_edit_hook_ms = None;

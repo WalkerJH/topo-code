@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 dirs.workspace = true
+ignore = "0.4"
 postcard.workspace = true
 rayon.workspace = true
 rusqlite.workspace = true

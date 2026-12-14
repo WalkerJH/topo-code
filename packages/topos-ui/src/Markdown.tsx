@@ -101,6 +101,13 @@ const markdownComponents: Components = {
       </a>
     );
   },
+  table({ children }) {
+    return (
+      <div className={styles.tableWrap}>
+        <table>{children}</table>
+      </div>
+    );
+  },
 };
 
 export interface MarkdownProps {
