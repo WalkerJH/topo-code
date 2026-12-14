@@ -694,7 +694,7 @@ impl RepoIndex {
             if let Some(sym) = top {
                 let _ = writeln!(
                     out,
-                    "- \"read definition\": read_definition(name=\"{}\")",
+                    "- \"read definition\": read(symbol=\"{}\")",
                     sym.canonical_id()
                 );
                 lines_used += 1;

@@ -357,7 +357,7 @@ fn index_changed_nodes_by_name(
     map
 }
 
-const MAX_INDEX_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_INDEX_FILE_BYTES: u64 = 1024 * 1024;
 
 fn load_topoignore(repo: &Path) -> Option<Gitignore> {
     let path = repo.join(".topoignore");

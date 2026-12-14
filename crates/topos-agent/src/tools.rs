@@ -27,34 +27,23 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
         {
             "type": "function",
             "function": {
-                "name": "read_definition",
-                "description": "Read the full source of one or more top-level code definitions (functions, methods, structs, classes, interfaces, types, enums, module-level constants) along with their callers and callees. Supports qualified names like `Type::method` or `Type.method`, and batching via `names: [...]`. Pass `path` without `name`/`names` to get an outline of a file's top-level definitions and line ranges. Do NOT use for imports, local variables inside a function, usages, CSS/config, or line ranges — use `read(path=...)` for those, or whenever you need most of a file.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": "Top-level definition name or qualified name (e.g. `MyStruct::new`, `MyStruct.new`, `ModelSelect`)." },
-                        "names": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Batch of top-level definition names to fetch in a single call."
-                        },
-                        "path": { "type": "string", "description": "Optional repo-relative file path to disambiguate a definition, or list top-level definitions in that file when `name`/`names` are omitted." }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "read",
-                "description": "Read a file or directory by path (with optional 1-based `offset`/`limit`). Use this for full files, imports, file headers, CSS/config, local code inside a function, or specific line ranges. Use `read_definition` instead when you only want a specific top-level function, type, or constant definition.",
+                "description": "Read source from a repo by semantic or physical address, with composable facets. Address forms (Model C, tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_store`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). Facets include `signature`, `body` (default true), `imports`, `callers`, `callees`, `type_refs`, and `neighborhood` (`callers` + `callees`); requested sections are emitted in argument order. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range; only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
                 "parameters": {
                     "type": "object",
-                    "required": ["path"],
                     "properties": {
-                        "path": { "type": "string", "description": "Repo-relative or absolute path." },
-                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line number" },
-                        "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return (default 2000, capped at 64 KB)" }
+                        "path": { "type": "string", "description": "Repo-relative or absolute path, optionally with a `:line`/`:start-end` range or `::symbol` scope (Model C address string)." },
+                        "symbol": { "type": "string", "description": "Symbol name, qualified name, canonical id (`sym:path:name`), or file-scoped `path::symbol`." },
+                        "name": { "type": "string", "description": "Alias for `symbol`." },
+                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line for a whole-file read." },
+                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines for a whole-file read (default 2000, capped at 64 KB)." },
+                        "signature": { "type": "boolean", "description": "Include the symbol's signature text." },
+                        "body": { "type": "boolean", "description": "Include the symbol's body/code span (default true; set false for signature/imports/graph-only reads)." },
+                        "imports": { "type": "boolean", "description": "Include the file's import list." },
+                        "callers": { "type": "boolean", "description": "Include the symbol's callers/referencers." },
+                        "callees": { "type": "boolean", "description": "Include the symbol's callees/referenced types." },
+                        "type_refs": { "type": "boolean", "description": "Include type references (calls + type refs edges)." },
+                        "neighborhood": { "type": "boolean", "description": "Convenience: equivalent to `callers` + `callees`." }
                     }
                 }
             }
@@ -184,6 +173,21 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                         "package": { "type": "string", "description": "Optional package root filter (e.g. 'crates/topos-core')" },
                         "max_symbols_per_file": { "type": "integer" },
                         "max_lines": { "type": "integer" }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "review_changes",
+                "description": "Inspect uncommitted changes (or a git ref range) with Topos as a compact System Graph Delta: changed symbols and edit ops grouped into impact-ordered clusters, public boundary changes, added/removed calls and imports, unchanged-caller warnings, and unmapped files. Use this before writing a commit message for multiple changes landing in one commit or whenever a structural summary of what changed is useful; prefer it over raw `git diff`/`git status` for summary context. Skip it for trivial single-change commits where you already know the change, and don't use it for unrelated git operations like push. If only some working-tree changes are staged, scope the commit message to the staged set (check with git).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "base": { "type": "string", "description": "Base git ref to compare from (default: HEAD)." },
+                        "head": { "type": "string", "description": "Optional head git ref (branch, commit, etc.). Omit to inspect the working tree (staged + unstaged + untracked)." },
+                        "node": { "type": "string", "description": "Optional node handle from the manifest (e.g. 'n1') to inspect that node's detailed structural or text diff." }
                     }
                 }
             }
@@ -342,11 +346,7 @@ pub async fn execute_tool_with_context(
     };
 
     match name {
-        "read" => wrap(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
-        "read_definition" => wrap_with_files(
-            tool_read_definition_args(ctx.repo, ctx.index_cache, &args).await,
-            false,
-        ),
+        "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
         "edit" => wrap(tool_edit(ctx.repo, &args).await, true),
         "write" => wrap(tool_write(ctx.repo, &args).await, true),
         "grep" => wrap(tool_grep(ctx.repo, &args), false),
@@ -357,6 +357,7 @@ pub async fn execute_tool_with_context(
         "glob" => wrap(tool_glob(ctx.repo, &args), false),
         "shell" => wrap(tool_shell(ctx.repo, ctx.output_store, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),
+        "review_changes" => wrap(tool_review_changes(ctx.repo, ctx.index_cache, &args), false),
         "search_output" => wrap(tool_search_output(ctx.output_store, &args), false),
         "web_search" => wrap_with_cost(tool_web_search(ctx, &args).await, false),
         "web_fetch" => wrap(tool_web_fetch(ctx, &args).await, false),
@@ -560,321 +561,769 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
-async fn tool_read_definition_args(
+use std::fmt::Write;
+
+const READ_DEFAULT_LIMIT: usize = 2000;
+const READ_MAX_LIMIT: usize = 2000;
+const READ_TINY_TAIL_LINES: usize = 100;
+const READ_MAX_BYTES: usize = 64 * 1024;
+const READ_MAX_LINE_CHARS: usize = 2000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadSection {
+    Signature,
+    Body,
+    Imports,
+    Callers,
+    Callees,
+    TypeRefs,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ReadFacets {
+    body: bool,
+    imports: bool,
+    callers: bool,
+    callees: bool,
+    type_refs: bool,
+}
+
+impl ReadFacets {
+    fn wants_graph(&self) -> bool {
+        self.callers || self.callees || self.type_refs
+    }
+}
+
+fn push_section(out: &mut Vec<ReadSection>, section: ReadSection) {
+    if !out.contains(&section) {
+        out.push(section);
+    }
+}
+
+/// Preserve the order in which facet toggles appeared in the tool arguments.
+fn ordered_read_sections(args: &Value, facets: &ReadFacets) -> Vec<ReadSection> {
+    let mut out = Vec::new();
+    let mut body_mentioned = false;
+    if let Some(obj) = args.as_object() {
+        for (key, value) in obj {
+            let on = value.as_bool().unwrap_or(false);
+            match key.as_str() {
+                "signature" if on => push_section(&mut out, ReadSection::Signature),
+                "body" => {
+                    body_mentioned = true;
+                    if value.as_bool().unwrap_or(true) {
+                        push_section(&mut out, ReadSection::Body);
+                    }
+                }
+                "imports" if on => push_section(&mut out, ReadSection::Imports),
+                "callers" if on => push_section(&mut out, ReadSection::Callers),
+                "callees" if on => push_section(&mut out, ReadSection::Callees),
+                "type_refs" if on => push_section(&mut out, ReadSection::TypeRefs),
+                "neighborhood" if on => {
+                    push_section(&mut out, ReadSection::Callers);
+                    push_section(&mut out, ReadSection::Callees);
+                }
+                _ => {}
+            }
+        }
+    }
+    if !body_mentioned && facets.body {
+        // `body` defaults on as the primary lens; explicit facet flags keep their argument order.
+        out.insert(0, ReadSection::Body);
+    }
+    out
+}
+
+/// Unified `read` tool: a Model-C address (symbol / canonical id / `path::symbol` /
+/// `path:line` / `path:start-end` / whole file) plus composable facets.
+async fn tool_read(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     args: &Value,
 ) -> Result<(String, Vec<String>)> {
-    if args.get("offset").is_some() || args.get("limit").is_some() {
-        anyhow::bail!(
-            "`read_definition` does not accept `offset`/`limit`. Use `read(path=..., offset=..., limit=...)` to read a line range, or omit `offset`/`limit` to read a top-level definition."
-        );
-    }
+    let facet = |k: &str| args.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let want_body = args
+        .get("body")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let want_imports = facet("imports");
+    let want_callers = facet("callers") || facet("neighborhood");
+    let want_callees = facet("callees") || facet("neighborhood");
+    let want_typerefs = facet("type_refs");
+    let facets = ReadFacets {
+        body: want_body,
+        imports: want_imports,
+        callers: want_callers,
+        callees: want_callees,
+        type_refs: want_typerefs,
+    };
+    let ordered_sections = ordered_read_sections(args, &facets);
 
     let raw_path = args
         .get("path")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let single = args
-        .get("name")
-        .or_else(|| args.get("symbol"))
+    let raw_symbol = args
+        .get("symbol")
+        .or_else(|| args.get("name"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let has_offset_or_limit = args.get("offset").is_some() || args.get("limit").is_some();
 
-    if let Some(arr) = args
-        .get("names")
-        .or_else(|| args.get("symbols"))
-        .and_then(|v| v.as_array())
-    {
-        let mut requested: Vec<&str> = Vec::new();
-        for item in arr {
-            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
-                && !requested.contains(&s)
-            {
-                requested.push(s);
-            }
+    // Semantic address (explicit symbol), optionally scoped by a `path` literal.
+    if let Some(sym) = raw_symbol {
+        if has_offset_or_limit {
+            anyhow::bail!(
+                "`offset`/`limit` apply to file reads only; use `path=\"<file>:<start>-<end>\"` to read a line range."
+            );
         }
-        if let Some(s) = single
-            && !requested.contains(&s)
-        {
-            requested.insert(0, s);
-        }
-        if !requested.is_empty() {
-            let mut parts = Vec::with_capacity(requested.len());
-            let mut touched_files = Vec::new();
-            for def_query in requested {
-                match tool_read_definition(repo, index_cache, def_query, raw_path).await {
-                    Ok((out, files)) => {
-                        parts.push(out);
-                        touched_files.extend(files);
-                    }
-                    Err(e) => parts.push(format!("// Error for `{def_query}`: {e:#}")),
-                }
-            }
-            return Ok((parts.join("\n\n"), touched_files));
-        }
+        return read_symbol_bytes(
+            repo,
+            index_cache,
+            sym,
+            raw_path,
+            facets,
+            &ordered_sections,
+        )
+        .await;
     }
 
-    if let Some(def_query) = single {
-        return tool_read_definition(repo, index_cache, def_query, raw_path).await;
-    }
-
-    if let Some(p) = raw_path {
-        return tool_read_definition_file_outline(repo, index_cache, p).await;
-    }
-
-    anyhow::bail!("missing required parameter: `name` (or `names`, or `path` for a file outline)")
-}
-
-async fn tool_read(
-    repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
-    args: &Value,
-) -> Result<String> {
-    if args.get("symbol").is_some()
-        || args.get("symbols").is_some()
-        || args.get("name").is_some()
-        || args.get("names").is_some()
-        || args.get("definition").is_some()
-    {
+    let Some(path_str) = raw_path else {
         anyhow::bail!(
-            "`read` only reads file lines by `path` (with optional `offset`/`limit`). Omit `name`/`symbol` to read file lines, or use `read_definition(name=...)` to jump to a top-level code definition."
+            "missing required parameter: provide `path` (optionally with `:line`, `:start-end`, or `::symbol`) or `symbol`/`name`."
         );
-    }
+    };
 
-    let raw = args
-        .get("path")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("missing required parameter: `path`"))?;
-    let path = resolve_path(repo, raw)?;
-
-    if path.is_dir() {
-        let mut entries = Vec::new();
-        let mut rd = tokio::fs::read_dir(&path)
-            .await
-            .with_context(|| format!("failed to read directory {}", path.display()))?;
-        while let Some(entry) = rd.next_entry().await? {
-            let mut name = entry.file_name().to_string_lossy().to_string();
-            if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
-                name.push('/');
-            }
-            entries.push(name);
-        }
-        entries.sort();
-        return Ok(entries.join("\n"));
-    }
-
-    const READ_DEFAULT_LIMIT: usize = 2000;
-    const READ_MAX_LIMIT: usize = 2000;
-    const READ_TINY_TAIL_LINES: usize = 100;
-    const READ_MAX_BYTES: usize = 64 * 1024;
-    const READ_MAX_LINE_CHARS: usize = 2000;
-
-    let content = tokio::fs::read_to_string(&path)
-        .await
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let lines: Vec<&str> = content.lines().collect();
-    let explicit_offset = args.get("offset").is_some();
-    let explicit_limit = args.get("limit").is_some();
-    let offset = args
-        .get("offset")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).max(1))
-        .unwrap_or(1);
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).clamp(1, READ_MAX_LIMIT))
-        .unwrap_or(READ_DEFAULT_LIMIT);
-
-    let start_idx = offset.saturating_sub(1).min(lines.len());
-    let mut target_end_idx = (start_idx + limit).min(lines.len());
-    // Avoid truncating just to withhold a tiny tail when no explicit `limit` was requested.
-    if !explicit_limit
-        && target_end_idx < lines.len()
-        && lines.len() - target_end_idx <= READ_TINY_TAIL_LINES
-    {
-        target_end_idx = lines.len();
-    }
-
-    let mut out = String::new();
-    let mut actual_end_idx = start_idx;
-    let mut hit_byte_cap = false;
-    for (idx, line) in lines[start_idx..target_end_idx].iter().enumerate() {
-        use std::fmt::Write;
-        let line_no = start_idx + idx + 1;
-        let mut formatted = String::new();
-        if line.chars().count() > READ_MAX_LINE_CHARS {
-            let truncated: String = line.chars().take(READ_MAX_LINE_CHARS).collect();
-            let _ = writeln!(formatted, "{line_no}: {truncated}... [line truncated]");
-        } else {
-            let _ = writeln!(formatted, "{line_no}: {line}");
-        }
-        if idx > 0 && out.len() + formatted.len() > READ_MAX_BYTES {
-            hit_byte_cap = true;
-            break;
-        }
-        out.push_str(&formatted);
-        actual_end_idx = start_idx + idx + 1;
-    }
-
-    if actual_end_idx < lines.len() {
-        if !explicit_offset {
-            let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
-            let rel_path = path
-                .strip_prefix(&repo_canon)
-                .or_else(|_| path.strip_prefix(repo))
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
-                out.push_str(&outline);
-            }
-        }
-        use std::fmt::Write;
-        let remaining = lines.len() - actual_end_idx;
-        if hit_byte_cap {
-            let _ = writeln!(
-                out,
-                "... (output reached 64 KB cap; {remaining} more lines; pass offset={} to continue)",
-                actual_end_idx + 1
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "... ({remaining} more lines; pass offset={} to continue)",
-                actual_end_idx + 1
+    // `path::symbol` — file-scoped semantic address.
+    if let Some((file_part, sym_part)) = path_str.split_once("::") {
+        if has_offset_or_limit {
+            anyhow::bail!(
+                "`offset`/`limit` apply to file reads only; use `path=\"<file>:<start>-<end>\"` to read a line range."
             );
         }
+        return read_symbol_bytes(
+            repo,
+            index_cache,
+            sym_part,
+            Some(file_part),
+            facets,
+            &ordered_sections,
+        )
+        .await;
     }
-    Ok(out)
+
+    // `path:line` or `path:start-end` — coordinate address.
+    if let Some((file_part, range_part)) = split_file_range(path_str) {
+        let range_resolved = resolve_path(repo, file_part)?;
+        if !range_resolved.exists() {
+            return Ok((path_miss_message(repo, index_cache, file_part), Vec::new()));
+        }
+        let (start, end) = parse_range(range_part, args.get("offset"), args.get("limit"))?;
+        return read_file_lines(file_part, &range_resolved, start, end)
+            .map(|out| (out, Vec::new()));
+    }
+
+    // `path:symbol` sugar (only when the prefix is an existing file).
+    if let Some((file_part, sym_part)) = split_path_symbol_sugar(path_str) {
+        let file_resolved = resolve_path(repo, file_part)?;
+        if file_resolved.is_file() {
+            if has_offset_or_limit {
+                anyhow::bail!(
+                    "`offset`/`limit` apply to file reads only; use `path=\"<file>:<start>-<end>\"` to read a line range."
+                );
+            }
+            return read_symbol_bytes(
+                repo,
+                index_cache,
+                sym_part,
+                Some(file_part),
+                facets,
+                &ordered_sections,
+            )
+            .await;
+        }
+    }
+
+    // Whole file / directory.
+    let resolved = resolve_path(repo, path_str)?;
+    if !resolved.exists() {
+        return Ok((path_miss_message(repo, index_cache, path_str), Vec::new()));
+    }
+    read_path_target(repo, index_cache, &resolved, path_str, args).await
 }
 
-fn file_symbol_outline(
-    repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
-    rel_path: &str,
-) -> Option<String> {
-    let mut cache = index_cache.lock().ok()?;
-    let index = cache.get_or_refresh(repo).ok()?;
-    let file = index.files.iter().find(|f| f.path == rel_path)?;
-    if file.symbols.is_empty() {
+/// Split a trailing `:line` or `:start-end` suffix from a physical path.
+fn split_file_range(s: &str) -> Option<(&str, &str)> {
+    let idx = s.rfind(':')?;
+    let range = &s[idx + 1..];
+    if range.is_empty() || range.bytes().any(|b| !(b.is_ascii_digit() || b == b'-')) {
         return None;
     }
-
-    use std::fmt::Write;
-    let mut out = format!(
-        "\nFile definitions (use `read_definition(name=\"<name>\", path=\"{rel_path}\")` or `read(path=\"{rel_path}\", offset=..., limit=...)` to jump directly):\n"
-    );
-    let max_items = 40;
-    for sym in file.symbols.iter().take(max_items) {
-        let kind = sym.subkind.as_deref().unwrap_or_else(|| match sym.kind {
-            topos_protocol::NodeKind::Function => "fn",
-            topos_protocol::NodeKind::Type => "type",
-            topos_protocol::NodeKind::Module => "mod",
-            topos_protocol::NodeKind::Variable => "var",
-            _ => "sym",
-        });
-        let _ = writeln!(
-            out,
-            "  {} {} (L{}-{})",
-            kind, sym.qualified_name, sym.span.start_line, sym.span.end_line
-        );
-    }
-    if file.symbols.len() > max_items {
-        let _ = writeln!(
-            out,
-            "  ... ({} more symbols)",
-            file.symbols.len() - max_items
-        );
-    }
-    Some(out)
+    Some((&s[..idx], range))
 }
 
-async fn tool_read_definition_file_outline(
+fn parse_range(
+    range_str: &str,
+    offset: Option<&Value>,
+    limit: Option<&Value>,
+) -> Result<(usize, usize)> {
+    let explicit_offset = offset
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as usize).max(1));
+    let explicit_limit = limit.and_then(|v| v.as_u64()).map(|v| v as usize);
+    let (range_start, range_end) = if let Some((a_str, b_str)) = range_str.split_once('-') {
+        let (Ok(a), Ok(b)) = (
+            a_str.trim().parse::<usize>(),
+            b_str.trim().parse::<usize>(),
+        ) else {
+            anyhow::bail!("invalid range `{range_str}` (expected `start-end` of lines)");
+        };
+        (a.max(1), b.max(1))
+    } else {
+        let line = range_str
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| anyhow::anyhow!("invalid line range `{range_str}`"))?;
+        (line.max(1), line.max(1))
+    };
+    let start = explicit_offset.unwrap_or(range_start);
+    let end = explicit_limit
+        .map(|l| start.saturating_add(l.saturating_sub(1)))
+        .unwrap_or(range_end.max(start));
+    Ok((start, end.max(start)))
+}
+
+/// Resolve a symbol address (name / qualified / canonical / `path::symbol` /
+/// `path:symbol`) and render its requested facets.
+async fn read_symbol_bytes(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    symbol: &str,
+    scope_path: Option<&str>,
+    facets: ReadFacets,
+    ordered_sections: &[ReadSection],
+) -> Result<(String, Vec<String>)> {
+    let explicit_scope = resolve_scope(repo, scope_path)?;
+
+    let (selected, neighborhoods, imports_by_file) = {
+        let mut cache = index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let index = cache.get_or_refresh(repo)?;
+
+        let mut scope = explicit_scope;
+        let mut selected = resolve_index_symbols(&index, symbol, scope.as_deref());
+
+        // Support embedded `path::symbol` / `path:symbol` only when the full query does not
+        // resolve on its own (so `Type::method` stays a qualified symbol address).
+        if selected.is_empty()
+            && scope_path.is_none()
+            && let Some((file_part, sym_part)) = split_embedded_symbol_scope(repo, &index, symbol)
+            && let Some(rel) = resolve_scope(repo, Some(&file_part))?
+        {
+            let scoped = resolve_index_symbols(&index, &sym_part, Some(&rel));
+            if !scoped.is_empty() {
+                selected = scoped;
+                scope = Some(rel);
+            }
+        }
+
+        if selected.is_empty() {
+            return Ok((
+                symbol_miss_message(&index, symbol, scope.as_deref()),
+                Vec::new(),
+            ));
+        }
+
+        if selected.len() > 3 {
+            return Ok((ambiguity_message(symbol, &selected), Vec::new()));
+        }
+
+        let mut neighborhoods = std::collections::HashMap::new();
+        if facets.wants_graph() {
+            for sym in &selected {
+                let raw = index
+                    .symbol_neighborhood_with_file(
+                        &sym.canonical_id(),
+                        "both",
+                        Some(&sym.file),
+                    )
+                    .unwrap_or_default();
+                neighborhoods.insert(sym.canonical_id(), parse_neighborhood(&raw));
+            }
+        }
+
+        let mut imports_by_file: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        if facets.imports {
+            for sym in &selected {
+                if imports_by_file.contains_key(&sym.file) {
+                    continue;
+                }
+                let imports: Vec<&str> = index
+                    .files
+                    .iter()
+                    .find(|f| f.path == sym.file)
+                    .map(|f| {
+                        f.imports
+                            .iter()
+                            .map(|i| i.source.trim())
+                            .filter(|s| !s.is_empty())
+                            .take(25)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                imports_by_file.insert(sym.file.clone(), imports.join(", "));
+            }
+        }
+
+        (selected, neighborhoods, imports_by_file)
+    };
+
+    let mut sections = Vec::with_capacity(selected.len());
+    let mut touched_files = Vec::new();
+    for sym in &selected {
+        let abs_path = repo.join(&sym.file);
+        let content = tokio::fs::read_to_string(&abs_path)
+            .await
+            .with_context(|| format!("failed to read {}", sym.file))?;
+        let lines: Vec<&str> = content.lines().collect();
+        if !touched_files.contains(&sym.file) {
+            touched_files.push(sym.file.clone());
+        }
+        if lines.is_empty() {
+            continue;
+        }
+
+        let raw_start = sym.span.start_line.max(1).min(lines.len());
+        let start_line = expand_leading_docs_and_attrs(&lines, raw_start);
+        let end_line = sym.span.end_line.max(start_line).min(lines.len());
+
+        let mut sec = String::new();
+        let _ = writeln!(
+            sec,
+            "// {}:{}-{} ({})  id={}",
+            sym.file,
+            start_line,
+            end_line,
+            sym.qualified_name,
+            sym.canonical_id()
+        );
+
+        let neighborhood = neighborhoods.get(&sym.canonical_id());
+        for section in ordered_sections {
+            match section {
+                ReadSection::Signature => {
+                    let sig = sym.signature_text.trim();
+                    if sig.is_empty() {
+                        let _ = writeln!(sec, "// Signature: (unavailable)");
+                    } else {
+                        let mut sig_lines = sig.lines();
+                        if let Some(first) = sig_lines.next() {
+                            let _ = writeln!(sec, "// Signature: {first}");
+                        }
+                        for line in sig_lines {
+                            let _ = writeln!(sec, "//   {line}");
+                        }
+                    }
+                }
+                ReadSection::Body => {
+                    let _ = writeln!(sec, "// Body:");
+                    for line_no in start_line..=end_line {
+                        let _ = writeln!(sec, "{line_no}: {}", lines[line_no - 1]);
+                    }
+                }
+                ReadSection::Imports => {
+                    let imports = imports_by_file
+                        .get(&sym.file)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    if imports.is_empty() {
+                        let _ = writeln!(sec, "// Imports: none");
+                    } else {
+                        let _ = writeln!(sec, "// Imports: {imports}");
+                    }
+                }
+                ReadSection::Callers => {
+                    let callers = neighborhood.map(|n| n.callers.as_slice()).unwrap_or(&[]);
+                    sec.push_str(&format_neighbor_section("Callers", callers));
+                    if !callers.is_empty() {
+                        let _ = writeln!(
+                            sec,
+                            "// Tip: use `find_references({{ symbol: \"{}\" }})` for full caller spans.",
+                            sym.name
+                        );
+                    }
+                }
+                ReadSection::Callees => {
+                    let callees = neighborhood.map(|n| n.callees.as_slice()).unwrap_or(&[]);
+                    sec.push_str(&format_neighbor_section("Callees", callees));
+                }
+                ReadSection::TypeRefs => {
+                    let mut refs: Vec<NeighborEntry> = Vec::new();
+                    if let Some(n) = neighborhood {
+                        refs.extend(
+                            n.callers
+                                .iter()
+                                .filter(|e| e.edge_kind == "refs_type")
+                                .cloned(),
+                        );
+                        refs.extend(
+                            n.callees
+                                .iter()
+                                .filter(|e| e.edge_kind == "refs_type")
+                                .cloned(),
+                        );
+                    }
+                    sec.push_str(&format_neighbor_section("Type refs", &refs));
+                }
+            }
+        }
+        sections.push(sec.trim_end().to_string());
+    }
+
+    Ok((sections.join("\n"), touched_files))
+}
+
+/// Recognize `path:symbol` sugar (repo-relative paths contain `/`).
+fn split_path_symbol_sugar(s: &str) -> Option<(&str, &str)> {
+    if !s.contains('/') {
+        return None;
+    }
+    let idx = s.rfind(':')?;
+    let (file, sym) = (&s[..idx], &s[idx + 1..]);
+    if file.is_empty() || sym.is_empty() {
+        return None;
+    }
+    Some((file, sym))
+}
+
+fn split_embedded_symbol_scope(
+    repo: &Path,
+    index: &topos_core::RepoIndex,
+    symbol: &str,
+) -> Option<(String, String)> {
+    if symbol.starts_with("sym:") {
+        return None;
+    }
+    if let Some((file, sym)) = symbol.split_once("::")
+        && !file.is_empty()
+        && !sym.is_empty()
+        && symbol_prefix_is_file(repo, index, file)
+    {
+        return Some((file.to_string(), sym.to_string()));
+    }
+    if let Some((file, sym)) = split_path_symbol_sugar(symbol)
+        && symbol_prefix_is_file(repo, index, file)
+    {
+        return Some((file.to_string(), sym.to_string()));
+    }
+    None
+}
+
+fn symbol_prefix_is_file(repo: &Path, index: &topos_core::RepoIndex, prefix: &str) -> bool {
+    if prefix.contains('/') {
+        return true;
+    }
+    if index
+        .files
+        .iter()
+        .any(|f| f.path == prefix || f.path.ends_with(prefix))
+    {
+        return true;
+    }
+    resolve_path(repo, prefix)
+        .map(|p| p.is_file())
+        .unwrap_or(false)
+}
+
+fn resolve_index_symbols(
+    index: &topos_core::RepoIndex,
+    query: &str,
+    scope: Option<&str>,
+) -> Vec<topos_core::lang::ExtractedSymbol> {
+    let mut selected = match_symbols_in_index(index, query, scope);
+    if selected.is_empty()
+        && let Some(norm) = normalize_definition_query(query)
+    {
+        selected = match_symbols_in_index(index, &norm, scope);
+    }
+    selected.sort_by(|a, b| {
+        a.file
+            .cmp(&b.file)
+            .then_with(|| a.span.start_line.cmp(&b.span.start_line))
+            .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+    });
+    selected
+}
+
+fn ambiguity_message(symbol: &str, selected: &[topos_core::lang::ExtractedSymbol]) -> String {
+    let mut msg = format!(
+        "Multiple symbols match `{symbol}` ({} total). Specify a canonical id (`id=sym:<file>:<symbol>`) or `path::symbol` to disambiguate:\n",
+        selected.len()
+    );
+    for s in selected.iter().take(15) {
+        let _ = writeln!(
+            msg,
+            "  - {} ({}:{}-{})  id={}",
+            s.qualified_name,
+            s.file,
+            s.span.start_line,
+            s.span.end_line,
+            s.canonical_id()
+        );
+    }
+    if selected.len() > 15 {
+        let _ = writeln!(msg, "  ... ({} more)", selected.len() - 15);
+    }
+    msg
+}
+
+fn symbol_miss_message(
+    index: &topos_core::RepoIndex,
+    symbol: &str,
+    scope: Option<&str>,
+) -> String {
+    let mut out = format!("Symbol `{symbol}` not found in the repo index.\n");
+    if let Some(ff) = scope {
+        let mut all: Vec<&topos_core::lang::ExtractedSymbol> = Vec::new();
+        let mut ranked: Vec<(f32, &topos_core::lang::ExtractedSymbol)> = Vec::new();
+        for file in &index.files {
+            if file.path != ff && !file.path.ends_with(ff) {
+                continue;
+            }
+            for s in &file.symbols {
+                all.push(s);
+                let score = symbol_match_score(symbol, s);
+                if score >= 0.35 {
+                    ranked.push((score, s));
+                }
+            }
+        }
+        ranked.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.file.cmp(&b.1.file))
+                .then_with(|| a.1.span.start_line.cmp(&b.1.span.start_line))
+        });
+        let candidates: Vec<&topos_core::lang::ExtractedSymbol> = if !ranked.is_empty() {
+            let _ = writeln!(out, " Matching definitions in `{ff}` (disambiguate or refine):");
+            ranked.into_iter().take(10).map(|(_, s)| s).collect()
+        } else if !all.is_empty() {
+            let _ = writeln!(out, " Available definitions in `{ff}`:");
+            all.sort_by(|a, b| {
+                a.span
+                    .start_line
+                    .cmp(&b.span.start_line)
+                    .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+            });
+            all.into_iter().take(15).collect()
+        } else {
+            let _ = writeln!(out, " No indexed definitions in `{ff}`.");
+            Vec::new()
+        };
+        for s in candidates {
+            let _ = writeln!(
+                out,
+                "  - {} ({}:{}-{})  id={}",
+                s.qualified_name,
+                s.file,
+                s.span.start_line,
+                s.span.end_line,
+                s.canonical_id()
+            );
+        }
+    } else {
+        let mut ranked: Vec<(f32, &topos_core::lang::ExtractedSymbol)> = index
+            .files
+            .iter()
+            .flat_map(|f| f.symbols.iter())
+            .filter_map(|s| {
+                let score = symbol_match_score(symbol, s);
+                (score >= 0.35).then_some((score, s))
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.file.cmp(&b.1.file))
+                .then_with(|| a.1.span.start_line.cmp(&b.1.span.start_line))
+        });
+        if ranked.is_empty() {
+            let _ = writeln!(out, " No similar definitions found.");
+        } else {
+            let _ = writeln!(out, " Did you mean:");
+            for (_, s) in ranked.into_iter().take(8) {
+                let _ = writeln!(
+                    out,
+                    "  - {} ({}:{}-{})  id={}",
+                    s.qualified_name,
+                    s.file,
+                    s.span.start_line,
+                    s.span.end_line,
+                    s.canonical_id()
+                );
+            }
+        }
+    }
+    let _ = write!(
+        out,
+        "Use `read(symbol=\"sym:<file>:<symbol>\")`, `read(path=\"<file>\")`, or `grep` for text search."
+    );
+    out
+}
+
+fn symbol_match_score(query: &str, sym: &topos_core::lang::ExtractedSymbol) -> f32 {
+    let q = query.to_ascii_lowercase();
+    if q.is_empty() {
+        return 0.0;
+    }
+    let name = sym.name.to_ascii_lowercase();
+    let qname = sym.qualified_name.to_ascii_lowercase();
+    let file = sym.file.to_ascii_lowercase();
+    let mut score = string_similarity(&q, &name)
+        .max(string_similarity(&q, &qname))
+        .max(string_similarity(&q, &file));
+    // Compare against the path-stripped file name too.
+    if let Some(base) = file.rsplit('/').next() {
+        score = score.max(string_similarity(&q, base));
+    }
+    if name.contains(&q) || qname.contains(&q) {
+        score = score.max(0.8);
+    }
+    score
+}
+
+fn path_miss_message(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     raw_path: &str,
-) -> Result<(String, Vec<String>)> {
-    let resolved = resolve_path(repo, raw_path)?;
-    if resolved.is_dir() {
-        anyhow::bail!(
-            "`{raw_path}` is a directory. Use `read(path=\"{raw_path}\")` to list directory entries or `repo_outline` for a package overview."
-        );
+) -> String {
+    let mut candidates: Vec<(f32, String)> = Vec::new();
+    if let Ok(mut cache) = index_cache.lock()
+        && let Ok(index) = cache.get_or_refresh(repo)
+    {
+        for file in &index.files {
+            let score = path_match_score(raw_path, &file.path);
+            if score >= 0.35 {
+                candidates.push((score, file.path.clone()));
+            }
+        }
     }
-    if !resolved.exists() {
-        anyhow::bail!("File `{raw_path}` not found.");
+    candidates.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let mut out = format!("Path `{raw_path}` not found.\n");
+    if candidates.is_empty() {
+        let _ = writeln!(out, "Use `glob` or `grep` to locate files in the repo.");
+    } else {
+        let _ = writeln!(out, "Did you mean:");
+        for (_, path) in candidates.into_iter().take(5) {
+            let _ = writeln!(out, "  - read(path=\"{path}\")");
+        }
     }
+    out
+}
 
+fn path_match_score(query: &str, candidate: &str) -> f32 {
+    let q = query
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_ascii_lowercase();
+    let c = candidate.to_ascii_lowercase();
+    let q_base = q.rsplit('/').next().unwrap_or(&q);
+    let c_base = c.rsplit('/').next().unwrap_or(&c);
+    let mut score = string_similarity(&q, &c).max(string_similarity(q_base, c_base));
+    if c.contains(&q) || q.contains(&c) {
+        score = score.max(0.8);
+    }
+    score
+}
+
+fn string_similarity(a: &str, b: &str) -> f32 {
+    if a == b {
+        return 1.0;
+    }
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let max_len = a_chars.len().max(b_chars.len());
+    if max_len == 0 {
+        return 1.0;
+    }
+    let dist = levenshtein_chars(&a_chars, &b_chars);
+    1.0 - (dist as f32 / max_len as f32)
+}
+
+fn levenshtein_chars(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1)
+                .min(cur[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn resolve_scope(repo: &Path, scope: Option<&str>) -> Result<Option<String>> {
+    let Some(s) = scope else { return Ok(None) };
+    let resolved = resolve_path(repo, s)?;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
-    let rel_path = resolved
+    let rel = resolved
         .strip_prefix(&repo_canon)
         .or_else(|_| resolved.strip_prefix(repo))
         .unwrap_or(&resolved)
         .to_string_lossy()
         .replace('\\', "/");
+    Ok(Some(rel))
+}
 
-    let mut cache = index_cache
-        .lock()
-        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-    let index = cache.get_or_refresh(repo)?;
-    let file = index
-        .files
-        .iter()
-        .find(|f| f.path == rel_path)
-        .or_else(|| index.files.iter().find(|f| f.path.ends_with(&rel_path)));
-
-    let Some(file) = file.filter(|f| !f.symbols.is_empty()) else {
-        return Ok((
-            format!(
-                "No indexed definitions in `{rel_path}`. Use `read(path=\"{rel_path}\")` to inspect the file."
-            ),
-            Vec::new(),
+/// Read an explicit `start..=end` line range from a file with line numbers.
+fn read_file_lines(
+    display_path: &str,
+    path: &Path,
+    start: usize,
+    end: usize,
+) -> Result<String> {
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len();
+    let start = start.max(1);
+    if total == 0 || start > total {
+        return Ok(format!(
+            "// {display_path}:{start}-{start} (0 lines; file has {total} lines)"
         ));
-    };
-
-    use std::fmt::Write;
-    let mut out = format!(
-        "Definitions in `{}` ({} total):\n",
-        file.path,
-        file.symbols.len()
-    );
-    let max_items = 100;
-    for sym in file.symbols.iter().take(max_items) {
-        let kind = sym.subkind.as_deref().unwrap_or_else(|| match sym.kind {
-            topos_protocol::NodeKind::Function => "fn",
-            topos_protocol::NodeKind::Type => "type",
-            topos_protocol::NodeKind::Module => "mod",
-            topos_protocol::NodeKind::Variable => "var",
-            _ => "sym",
-        });
-        let _ = writeln!(
-            out,
-            "  {} {} (L{}-{})",
-            kind, sym.qualified_name, sym.span.start_line, sym.span.end_line
-        );
     }
-    if file.symbols.len() > max_items {
-        let _ = writeln!(
-            out,
-            "  ... ({} more symbols)",
-            file.symbols.len() - max_items
-        );
+    let end = end.max(start).min(total);
+    let mut out = String::new();
+    for line_no in start..=end {
+        let _ = writeln!(out, "{line_no}: {}", lines[line_no - 1]);
     }
     let _ = write!(
         out,
-        "Use `read_definition(name=\"<name>\", path=\"{}\")` to read a definition, or `read(path=\"{}\")` for full file contents.",
-        file.path, file.path
+        "// {}:{}-{} ({} lines)",
+        display_path,
+        start,
+        end,
+        end.saturating_sub(start) + 1
     );
-    Ok((out, Vec::new()))
+    Ok(out)
 }
 
-/// Language-agnostic fallback normalization for definition queries when exact
-/// matching finds nothing: strips ` @ file:lines` footer suffixes, takes the
-/// last whitespace-separated token (e.g. `Struct IndexedFile` -> `IndexedFile`,
-/// `static TS_ADAPTER` -> `TS_ADAPTER`), and trims backticks / trailing `()`.
+/// Language-agnostic fallback normalization for symbol queries when exact matching
+/// finds nothing: strips ` @ file:lines` footer suffixes, takes the last
+/// whitespace-separated token (e.g. `Struct IndexedFile` -> `IndexedFile`), and trims
+/// backticks / trailing `()`.
 fn normalize_definition_query(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let before_at = trimmed
@@ -890,15 +1339,34 @@ fn normalize_definition_query(raw: &str) -> Option<String> {
     }
 }
 
+/// Build the canonical-ID candidate form(s) for a query (`sym:{file}:{qualified_name}`).
+fn canonical_candidate_queries(query: &str) -> Vec<String> {
+    if query.starts_with("sym:") {
+        vec![query.to_string()]
+    } else if query.contains('/') && query.contains(':') {
+        vec![format!("sym:{query}")]
+    } else {
+        Vec::new()
+    }
+}
+
 fn match_symbols_in_index(
     index: &topos_core::RepoIndex,
     query: &str,
     file_filter: Option<&str>,
 ) -> Vec<topos_core::lang::ExtractedSymbol> {
-    let mut tier0 = Vec::new();
-    let mut tier1 = Vec::new();
     let dotted = query.replace("::", ".");
     let sym_lower = dotted.to_ascii_lowercase();
+    let canonical_candidates = canonical_candidate_queries(query);
+    let is_canonical = |s: &topos_core::lang::ExtractedSymbol| {
+        canonical_candidates
+            .iter()
+            .any(|c| s.canonical_id() == *c)
+    };
+
+    let mut canonical = Vec::new();
+    let mut tier0 = Vec::new();
+    let mut tier1 = Vec::new();
 
     for file in &index.files {
         if let Some(ff) = file_filter
@@ -908,8 +1376,9 @@ fn match_symbols_in_index(
             continue;
         }
         for s in &file.symbols {
-            if s.canonical_id() == query
-                || s.qualified_name == query
+            if is_canonical(s) {
+                canonical.push(s.clone());
+            } else if s.qualified_name == query
                 || s.qualified_name == dotted
                 || s.name == query
             {
@@ -922,182 +1391,17 @@ fn match_symbols_in_index(
         }
     }
 
-    if !tier0.is_empty() { tier0 } else { tier1 }
-}
-
-async fn tool_read_definition(
-    repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
-    symbol: &str,
-    raw_path: Option<&str>,
-) -> Result<(String, Vec<String>)> {
-    let file_filter = match raw_path {
-        Some(p) => {
-            let resolved = resolve_path(repo, p)?;
-            let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
-            let rel = resolved
-                .strip_prefix(&repo_canon)
-                .or_else(|_| resolved.strip_prefix(repo))
-                .unwrap_or(&resolved)
-                .to_string_lossy()
-                .replace('\\', "/");
-            Some(rel)
-        }
-        None => None,
-    };
-
-    let (matches, neighborhood_summaries) = {
-        let mut cache = index_cache
-            .lock()
-            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-        let index = cache.get_or_refresh(repo)?;
-
-        let mut selected = match_symbols_in_index(index, symbol, file_filter.as_deref());
-        let normalized = normalize_definition_query(symbol);
-        if selected.is_empty()
-            && let Some(ref norm) = normalized
-        {
-            selected = match_symbols_in_index(index, norm, file_filter.as_deref());
-        }
-
-        let effective_query = normalized.as_deref().unwrap_or(symbol);
-        let dotted = effective_query.replace("::", ".");
-        let sym_lower = dotted.to_ascii_lowercase();
-
-        if selected.is_empty() {
-            if let Some(ref ff) = file_filter {
-                let mut file_fuzzy: Vec<&topos_core::lang::ExtractedSymbol> = Vec::new();
-                let mut file_all: Vec<&topos_core::lang::ExtractedSymbol> = Vec::new();
-                for file in &index.files {
-                    if file.path != *ff && !file.path.ends_with(ff) {
-                        continue;
-                    }
-                    for s in &file.symbols {
-                        file_all.push(s);
-                        if s.name.to_ascii_lowercase().contains(&sym_lower)
-                            || s.qualified_name.to_ascii_lowercase().contains(&sym_lower)
-                        {
-                            file_fuzzy.push(s);
-                        }
-                    }
-                }
-                use std::fmt::Write;
-                let mut msg = format!("Definition `{symbol}` not found in `{ff}`.");
-                if !file_fuzzy.is_empty() {
-                    let _ = writeln!(
-                        msg,
-                        " Matching definitions in `{ff}` (call `read_definition(name=..., path=\"{ff}\")` with one of these):"
-                    );
-                    for s in file_fuzzy.iter().take(10) {
-                        let _ = writeln!(
-                            msg,
-                            "- {} ({}:{}-{})",
-                            s.qualified_name, s.file, s.span.start_line, s.span.end_line
-                        );
-                    }
-                } else if !file_all.is_empty() {
-                    let _ = writeln!(msg, " Available top-level definitions in `{ff}`:");
-                    for s in file_all.iter().take(15) {
-                        let _ = writeln!(
-                            msg,
-                            "- {} ({}:{}-{})",
-                            s.qualified_name, s.file, s.span.start_line, s.span.end_line
-                        );
-                    }
-                    if file_all.len() > 15 {
-                        let _ = writeln!(msg, "... ({} more)", file_all.len() - 15);
-                    }
-                }
-                let _ = write!(
-                    msg,
-                    "Note: imports, local variables, usages, and non-definition lines are not indexed; use `read(path=\"{ff}\", offset=1, limit=100)` to inspect lines directly, or omit `path` to search the whole repo."
-                );
-                anyhow::bail!("{msg}");
-            }
-
-            let candidates = index.find_symbol(&dotted, None, Some(10));
-            if !candidates.contains("No symbols found") {
-                return Ok((
-                    format!(
-                        "No exact definition `{symbol}` found. Matching definitions (call `read_definition(name=...)` with one of these):\n{candidates}"
-                    ),
-                    Vec::new(),
-                ));
-            }
-            anyhow::bail!(
-                "Definition `{symbol}` not found. Try `grep` for text search or `read(path=...)` to inspect a file directly."
-            );
-        }
-
-        if selected.len() > 3 {
-            use std::fmt::Write;
-            let mut msg = format!(
-                "Multiple symbols match `{symbol}` ({} total). Pass `path` or a qualified name to narrow down:\n",
-                selected.len()
-            );
-            for s in selected.iter().take(15) {
-                let _ = writeln!(
-                    msg,
-                    "- {} ({}:{}-{})",
-                    s.qualified_name, s.file, s.span.start_line, s.span.end_line
-                );
-            }
-            if selected.len() > 15 {
-                let _ = writeln!(msg, "... ({} more)", selected.len() - 15);
-            }
-            return Ok((msg, Vec::new()));
-        }
-
-        let summaries: Vec<Option<String>> = selected
-            .iter()
-            .map(|s| {
-                index
-                    .symbol_neighborhood_with_file(&s.canonical_id(), "both", Some(&s.file))
-                    .ok()
-                    .map(|raw| format_compact_neighborhood_footer(&raw, &s.name))
-            })
-            .collect();
-
-        (selected, summaries)
-    };
-
-    let mut sections = Vec::with_capacity(matches.len());
-    for (sym, footer) in matches.iter().zip(neighborhood_summaries.iter()) {
-        let abs_path = repo.join(&sym.file);
-        let content = tokio::fs::read_to_string(&abs_path)
-            .await
-            .with_context(|| format!("failed to read {}", sym.file))?;
-        let lines: Vec<&str> = content.lines().collect();
-        if lines.is_empty() {
-            continue;
-        }
-
-        let raw_start = sym.span.start_line.max(1).min(lines.len());
-        let start_line = expand_leading_docs_and_attrs(&lines, raw_start);
-        let end_line = sym.span.end_line.max(start_line).min(lines.len());
-
-        use std::fmt::Write;
-        let mut sec = String::new();
-        let _ = writeln!(
-            sec,
-            "// {}:{}-{} ({})",
-            sym.file, start_line, end_line, sym.qualified_name
-        );
-        for line_no in start_line..=end_line {
-            let _ = writeln!(sec, "{}: {}", line_no, lines[line_no - 1]);
-        }
-        if let Some(f) = footer
-            && !f.is_empty()
-        {
-            sec.push_str(f);
-        }
-        sections.push(sec);
+    if !canonical.is_empty() {
+        canonical
+    } else if !tier0.is_empty() {
+        tier0
+    } else {
+        tier1
     }
-
-    let touched_files: Vec<String> = matches.into_iter().map(|s| s.file).collect();
-    Ok((sections.join("\n"), touched_files))
 }
 
+/// Expand a symbol's definition span up to include leading doc-comments, `#[...]` attrs,
+/// and `@...` decorators so the rendered body carries its doc context.
 fn expand_leading_docs_and_attrs(lines: &[&str], start_line: usize) -> usize {
     let mut cur = start_line;
     let mut in_block_comment = false;
@@ -1130,83 +1434,237 @@ fn expand_leading_docs_and_attrs(lines: &[&str], start_line: usize) -> usize {
     cur
 }
 
-fn format_compact_neighborhood_footer(raw: &str, sym_name: &str) -> String {
-    let mut callers_header = None;
-    let mut callees_header = None;
-    let mut callers = Vec::new();
-    let mut callees = Vec::new();
+#[derive(Clone)]
+struct NeighborEntry {
+    edge_kind: String,
+    display: String,
+}
 
+#[derive(Default)]
+struct NeighborhoodData {
+    callers: Vec<NeighborEntry>,
+    callees: Vec<NeighborEntry>,
+}
+
+fn parse_neighborhood(raw: &str) -> NeighborhoodData {
     enum Section {
         None,
         Callers,
         Callees,
     }
     let mut sec = Section::None;
-
+    let mut out = NeighborhoodData::default();
     for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("## Callers / Referencers ") {
-            callers_header = Some(rest.trim_matches(|c| c == '(' || c == ')').to_string());
+        if line.starts_with("## Callers / Referencers ") {
             sec = Section::Callers;
             continue;
         }
-        if let Some(rest) = line.strip_prefix("## Callees / Referenced Types ") {
-            callees_header = Some(rest.trim_matches(|c| c == '(' || c == ')').to_string());
+        if line.starts_with("## Callees / Referenced Types ") {
             sec = Section::Callees;
             continue;
         }
         if let Some(item) = line.strip_prefix("- [")
-            && let Some((_, rest)) = item.split_once("] ")
+            && let Some((edge, rest)) = item.split_once("] ")
         {
-            let compact = rest.replace("  ", " @ ");
+            let display = rest.trim().replace("  ", " @ ");
+            let entry = NeighborEntry {
+                edge_kind: edge.to_string(),
+                display,
+            };
             match sec {
-                Section::Callers => callers.push(compact),
-                Section::Callees => callees.push(compact),
+                Section::Callers => out.callers.push(entry),
+                Section::Callees => out.callees.push(entry),
                 Section::None => {}
             }
         }
     }
-
-    let caller_count: usize = callers_header.and_then(|s| s.parse().ok()).unwrap_or(0);
-    let callee_count: usize = callees_header.and_then(|s| s.parse().ok()).unwrap_or(0);
-    if caller_count == 0 && callee_count == 0 {
-        return String::new();
-    }
-
-    use std::fmt::Write;
-    let mut out = String::new();
-    let callers_preview = if callers.is_empty() {
-        "none".to_string()
-    } else {
-        let shown: Vec<&str> = callers.iter().take(3).map(String::as_str).collect();
-        if callers.len() > 3 {
-            format!("{}, +{} more", shown.join(", "), callers.len() - 3)
-        } else {
-            shown.join(", ")
-        }
-    };
-    let callees_preview = if callees.is_empty() {
-        "none".to_string()
-    } else {
-        let shown: Vec<&str> = callees.iter().take(4).map(String::as_str).collect();
-        if callees.len() > 4 {
-            format!("{}, +{} more", shown.join(", "), callees.len() - 4)
-        } else {
-            shown.join(", ")
-        }
-    };
-
-    let _ = writeln!(
-        out,
-        "// Topos: Callers ({caller_count}): {callers_preview} | Callees ({callee_count}): {callees_preview}"
-    );
-    if caller_count > 0 {
-        let _ = writeln!(
-            out,
-            "// Tip: use `find_references({{ symbol: \"{sym_name}\" }})` for full caller spans."
-        );
-    }
     out
 }
+
+fn format_neighbor_section(label: &str, entries: &[NeighborEntry]) -> String {
+    let mut out = String::new();
+    if entries.is_empty() {
+        let _ = writeln!(out, "// Topos: {label} (0): none");
+        return out;
+    }
+    let max_shown = 5;
+    let shown: Vec<&str> = entries
+        .iter()
+        .take(max_shown)
+        .map(|e| e.display.as_str())
+        .collect();
+    let mut line = format!(
+        "// Topos: {label} ({}): {}",
+        entries.len(),
+        shown.join(", ")
+    );
+    if entries.len() > max_shown {
+        line.push_str(&format!(", +{} more", entries.len() - max_shown));
+    }
+    let _ = writeln!(out, "{line}");
+    out
+}
+
+/// Render a file's indexed top-level definitions as a jump-outline (used when a whole-file
+/// read is truncated).
+fn file_symbol_outline(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    rel_path: &str,
+) -> Option<String> {
+    let mut cache = index_cache.lock().ok()?;
+    let index = cache.get_or_refresh(repo).ok()?;
+    let file = index.files.iter().find(|f| f.path == rel_path)?;
+    if file.symbols.is_empty() {
+        return None;
+    }
+
+    let mut out = format!(
+        "\nFile definitions (use `read(symbol=\"<name>\", path=\"{rel_path}\")` or `read(path=\"{rel_path}\", offset=..., limit=...)` to jump directly):\n"
+    );
+    let max_items = 40;
+    for sym in file.symbols.iter().take(max_items) {
+        let kind = sym.subkind.as_deref().unwrap_or_else(|| match sym.kind {
+            topos_protocol::NodeKind::Function => "fn",
+            topos_protocol::NodeKind::Type => "type",
+            topos_protocol::NodeKind::Module => "mod",
+            topos_protocol::NodeKind::Variable => "var",
+            _ => "sym",
+        });
+        let _ = writeln!(
+            out,
+            "  {} {} (L{}-{})",
+            kind, sym.qualified_name, sym.span.start_line, sym.span.end_line
+        );
+    }
+    if file.symbols.len() > max_items {
+        let _ = writeln!(
+            out,
+            "  ... ({} more symbols)",
+            file.symbols.len() - max_items
+        );
+    }
+    Some(out)
+}
+
+/// Read a whole file (with optional 1-based `offset`/`limit`) or a directory listing,
+/// appending a file-symbol outline when truncated and a continuation `offset` hint last.
+async fn read_path_target(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    path: &Path,
+    raw_display: &str,
+    args: &Value,
+) -> Result<(String, Vec<String>)> {
+    if path.is_dir() {
+        let mut entries = Vec::new();
+        let mut rd = tokio::fs::read_dir(path)
+            .await
+            .with_context(|| format!("failed to read directory {}", path.display()))?;
+        while let Some(entry) = rd.next_entry().await? {
+            let mut name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                name.push('/');
+            }
+            entries.push(name);
+        }
+        entries.sort();
+        return Ok((entries.join("\n"), Vec::new()));
+    }
+
+    let file_bytes = tokio::fs::metadata(path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let content = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let lines: Vec<&str> = content.lines().collect();
+    let explicit_offset = args.get("offset").is_some();
+    let explicit_limit = args.get("limit").is_some();
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as usize).max(1))
+        .unwrap_or(1);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as usize).clamp(1, READ_MAX_LIMIT))
+        .unwrap_or(READ_DEFAULT_LIMIT);
+
+    let start_idx = offset.saturating_sub(1).min(lines.len());
+    let mut target_end_idx = (start_idx + limit).min(lines.len());
+    if !explicit_limit
+        && target_end_idx < lines.len()
+        && lines.len() - target_end_idx <= READ_TINY_TAIL_LINES
+    {
+        target_end_idx = lines.len();
+    }
+
+    let mut out = String::new();
+    let mut actual_end_idx = start_idx;
+    let mut hit_byte_cap = false;
+    for (idx, line) in lines[start_idx..target_end_idx].iter().enumerate() {
+        let line_no = start_idx + idx + 1;
+        let mut formatted = String::new();
+        if line.chars().count() > READ_MAX_LINE_CHARS {
+            let truncated: String = line.chars().take(READ_MAX_LINE_CHARS).collect();
+            let _ = writeln!(formatted, "{line_no}: {truncated}... [line truncated]");
+        } else {
+            let _ = writeln!(formatted, "{line_no}: {line}");
+        }
+        if idx > 0 && out.len() + formatted.len() > READ_MAX_BYTES {
+            hit_byte_cap = true;
+            break;
+        }
+        out.push_str(&formatted);
+        actual_end_idx = start_idx + idx + 1;
+    }
+
+    let huge_file = file_bytes > topos_core::MAX_INDEX_FILE_BYTES;
+    if huge_file && !explicit_offset && !explicit_limit {
+        let _ = writeln!(
+            out,
+            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
+            topos_core::MAX_INDEX_FILE_BYTES,
+            start_idx + 1,
+            actual_end_idx
+        );
+    }
+
+    if actual_end_idx < lines.len() {
+        if !explicit_offset {
+            let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+            let rel_path = path
+                .strip_prefix(&repo_canon)
+                .or_else(|_| path.strip_prefix(repo))
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
+                out.push_str(&outline);
+            }
+        }
+        let remaining = lines.len() - actual_end_idx;
+        if hit_byte_cap {
+            let _ = writeln!(
+                out,
+                "... (output reached 64 KB cap; {remaining} more lines; pass offset={} to continue)",
+                actual_end_idx + 1
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "... ({remaining} more lines; pass offset={} to continue)",
+                actual_end_idx + 1
+            );
+        }
+    }
+    Ok((out, Vec::new()))
+}
+
+// --- end read tool ---
 
 async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
     let raw = args
@@ -1884,6 +2342,53 @@ fn extract_snippet_window(
         }
     }
     out
+}
+
+fn validate_git_ref_arg(name: &str, raw: &str) -> Result<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        anyhow::bail!("`{name}` cannot be empty");
+    }
+    if value.starts_with('-') || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        anyhow::bail!("invalid `{name}` git ref: `{value}`");
+    }
+    Ok(value.to_string())
+}
+
+fn tool_review_changes(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    args: &Value,
+) -> Result<String> {
+    let base = match args.get("base").and_then(|v| v.as_str()) {
+        Some(raw) => validate_git_ref_arg("base", raw)?,
+        None => "HEAD".to_string(),
+    };
+    let head = match args.get("head").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_git_ref_arg("head", raw)?),
+        _ => None,
+    };
+    let node_target = args
+        .get("node")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let delta = {
+        let mut cache = index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let index = cache.get_or_refresh(repo)?;
+        topos_core::compute_delta_with_index(repo, &base, head.as_deref(), index)?
+    };
+
+    if let Some(target) = node_target {
+        let node = topos_core::find_node(&delta, target)
+            .ok_or_else(|| anyhow::anyhow!("node '{target}' not found in delta"))?;
+        return Ok(topos_protocol::manifest::format_node_diff(node, None));
+    }
+
+    Ok(delta.to_manifest())
 }
 
 fn tool_repo_outline(

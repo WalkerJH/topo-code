@@ -282,8 +282,14 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
 
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
 
-    // 1. `read_definition` includes doc comment, line numbers, and Topos caller/callee footer
-    let sym_read = execute_tool(&dir, &cache, "read_definition", r#"{"name":"add"}"#).await;
+    // 1. `read` includes doc comment, line numbers, and requested caller/callee sections
+    let sym_read = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"add","callers":true,"callees":true}"#,
+    )
+    .await;
     assert!(!sym_read.is_error, "{}", sym_read.output);
     assert!(sym_read.output.contains("1: /// Adds two numbers."));
     assert!(sym_read.output.contains("2: export function add"));
@@ -706,21 +712,13 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        // 1. Batch read_definition(names=[...])
-        let res = execute_tool(
-            &repo,
-            &cache,
-            "read_definition",
-            r#"{"names": ["alpha", "beta"]}"#,
-        )
-        .await;
-        assert!(
-            !res.is_error,
-            "batch read_definition failed: {}",
-            res.output
-        );
+        // 1. Symbol reads via `read(symbol=...)`
+        let res = execute_tool(&repo, &cache, "read", r#"{"symbol": "alpha"}"#).await;
+        assert!(!res.is_error, "read alpha failed: {}", res.output);
         assert!(res.output.contains("function alpha()"));
-        assert!(res.output.contains("function beta()"));
+        let res2 = execute_tool(&repo, &cache, "read", r#"{"symbol": "beta"}"#).await;
+        assert!(!res2.is_error, "read beta failed: {}", res2.output);
+        assert!(res2.output.contains("function beta()"));
 
         // 2. glob skips .gitignore (target/) and .topoignore (package-lock.json), and sorts shallow first
         let glob_res =
@@ -820,7 +818,7 @@ fn incremental_session_persistence_works() {
 }
 
 #[test]
-fn read_rejects_symbol_read_symbol_scopes_fallback_and_ts_module_const_let_are_indexed() {
+fn read_symbol_address_scopes_fallback_and_ts_module_const_let_are_indexed() {
     let repo = init_temp_repo("read_symbol_contract_and_ts_const");
     let cache = Mutex::new(topos_core::RepoIndexCache::default());
 
@@ -888,7 +886,7 @@ export const AgentPane = () => {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        // 1. `read` rejects `name`/`symbol`
+        // 1. Symbol reads reject offset/limit, and `name` is an alias for `symbol`.
         let bad_read = execute_tool(
             &repo,
             &cache,
@@ -896,42 +894,34 @@ export const AgentPane = () => {
             r#"{"path": "src/pane.tsx", "offset": 1, "symbol": "AgentPane"}"#,
         )
         .await;
-        assert!(bad_read.is_error, "read with symbol must error");
-        assert!(bad_read.output.contains("only reads file lines by `path`"));
-        assert!(bad_read.output.contains("read_definition"));
+        assert!(bad_read.is_error, "read with symbol+offset must error");
+        assert!(
+            bad_read
+                .output
+                .contains("`offset`/`limit` apply to file reads only")
+        );
 
-        let bad_read_name = execute_tool(
+        let name_res = execute_tool(
             &repo,
             &cache,
             "read",
             r#"{"path": "src/pane.tsx", "name": "AgentPane"}"#,
         )
         .await;
-        assert!(bad_read_name.is_error, "read with name must error");
-        assert!(bad_read_name.output.contains("read_definition"));
+        assert!(!name_res.is_error, "read with name alias failed: {}", name_res.output);
+        assert!(name_res.output.contains("const AgentPane"));
 
-        // 2. `read_definition` rejects `offset`/`limit`
-        let bad_sym = execute_tool(
-            &repo,
-            &cache,
-            "read_definition",
-            r#"{"path": "src/pane.tsx", "offset": 1, "name": "AgentPane"}"#,
-        )
-        .await;
-        assert!(bad_sym.is_error, "read_definition with offset must error");
-        assert!(bad_sym.output.contains("does not accept `offset`/`limit`"));
-
-        // 3. `read_definition` can read module-level `const` and `let`
+        // 2. Symbol reads can access module-level `const` and `let`.
         let const_res = execute_tool(
             &repo,
             &cache,
-            "read_definition",
-            r#"{"path": "src/pane.tsx", "name": "FALLBACK_MODELS"}"#,
+            "read",
+            r#"{"path": "src/pane.tsx", "symbol": "FALLBACK_MODELS"}"#,
         )
         .await;
         assert!(
             !const_res.is_error,
-            "read_definition FALLBACK_MODELS failed: {}",
+            "read FALLBACK_MODELS failed: {}",
             const_res.output
         );
         assert!(const_res.output.contains("const FALLBACK_MODELS"));
@@ -939,46 +929,43 @@ export const AgentPane = () => {
         let let_res = execute_tool(
             &repo,
             &cache,
-            "read_definition",
-            r#"{"path": "src/pane.tsx", "name": "activeCount"}"#,
+            "read",
+            r#"{"path": "src/pane.tsx", "symbol": "activeCount"}"#,
         )
         .await;
         assert!(
             !let_res.is_error,
-            "read_definition activeCount failed: {}",
+            "read activeCount failed: {}",
             let_res.output
         );
         assert!(let_res.output.contains("export let activeCount"));
 
-        // 4. `read_definition` with `path` scopes fallback to that file (does NOT leak `import_helper` from other.ts)
+        // 3. A scoped miss returns evidence without leaking symbols from other files.
         let miss_res = execute_tool(
             &repo,
             &cache,
-            "read_definition",
-            r#"{"path": "src/pane.tsx", "name": "import"}"#,
+            "read",
+            r#"{"path": "src/pane.tsx", "symbol": "import"}"#,
         )
         .await;
-        assert!(
-            miss_res.is_error,
-            "missing definition in scoped path should error"
-        );
+        assert!(!miss_res.is_error, "scoped miss should return evidence: {}", miss_res.output);
         assert!(
             !miss_res.output.contains("import_helper"),
-            "scoped read_definition miss must not leak symbols from other files: {}",
+            "scoped read miss must not leak symbols from other files: {}",
             miss_res.output
         );
         assert!(
             miss_res
                 .output
-                .contains("Available top-level definitions in `src/pane.tsx`"),
+                .contains("Available definitions in `src/pane.tsx`"),
             "expected available definitions in file, got: {}",
             miss_res.output
         );
         assert!(
             miss_res
                 .output
-                .contains("read(path=\"src/pane.tsx\", offset=1, limit=100)"),
-            "expected read(path=..., offset=1) hint, got: {}",
+                .contains("id=sym:src/pane.tsx:FALLBACK_MODELS"),
+            "expected canonical ids in evidence, got: {}",
             miss_res.output
         );
     });
@@ -1055,7 +1042,7 @@ async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
 }
 
 #[tokio::test]
-async fn read_definition_normalizes_prefixed_queries_and_reports_touched_files() {
+async fn read_symbol_normalizes_prefixed_queries_and_reports_touched_files() {
     let dir = init_temp_repo("read_def_norm_and_touched");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -1077,8 +1064,8 @@ async fn read_definition_normalizes_prefixed_queries_and_reports_touched_files()
         let res = execute_tool(
             &dir,
             &cache,
-            "read_definition",
-            &serde_json::json!({ "name": q }).to_string(),
+            "read",
+            &serde_json::json!({ "symbol": q }).to_string(),
         )
         .await;
         assert!(!res.is_error, "query `{q}` failed: {}", res.output);
@@ -1094,7 +1081,71 @@ async fn read_definition_normalizes_prefixed_queries_and_reports_touched_files()
 }
 
 #[tokio::test]
-async fn read_definition_path_only_returns_file_outline_and_handles_edge_cases() {
+async fn read_symbol_embedded_path_and_canonical_id_forms_disambiguate() {
+    let dir = init_temp_repo("read_def_embedded_path");
+    std::fs::create_dir_all(dir.join("src/disambig")).unwrap();
+    // Same symbol name in several files so bare `name` cannot disambiguate.
+    for (file, val) in [("one", 1), ("two", 2), ("three", 3), ("four", 4)] {
+        std::fs::write(
+            dir.join(format!("src/disambig/{file}.rs")),
+            format!("pub fn resolve() -> u32 {{ {val} }}\n"),
+        )
+        .unwrap();
+    }
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    // 1. Bare name is ambiguous and returns evidence with disambiguating forms.
+    let bare = execute_tool(&dir, &cache, "read", r#"{"symbol":"resolve"}"#).await;
+    assert!(!bare.is_error, "{}", bare.output);
+    assert!(bare.output.contains("Multiple symbols match `resolve`"));
+    assert!(bare.output.contains("sym:<file>:<symbol>"));
+    assert!(bare.output.contains("id=sym:src/disambig/two.rs:resolve"));
+
+    // 2. Embedded `path:symbol` sugar resolves to the right file.
+    let sugar =
+        execute_tool(&dir, &cache, "read", r#"{"symbol":"src/disambig/two.rs:resolve"}"#)
+            .await;
+    assert!(!sugar.is_error, "path:symbol sugar failed: {}", sugar.output);
+    assert!(sugar.output.contains("src/disambig/two.rs"));
+    assert!(sugar.output.contains("pub fn resolve() -> u32 { 2 }"));
+    assert_eq!(sugar.touched_files, vec!["src/disambig/two.rs".to_string()]);
+
+    // 3. Canonical `sym:path:symbol` form also resolves.
+    let canonical = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"sym:src/disambig/one.rs:resolve"}"#,
+    )
+    .await;
+    assert!(
+        !canonical.is_error,
+        "sym: form failed: {}",
+        canonical.output
+    );
+    assert!(canonical.output.contains("src/disambig/one.rs"));
+    assert!(canonical.output.contains("pub fn resolve() -> u32 { 1 }"));
+
+    // 4. Path-scoped miss returns evidence with available definitions and canonical ids.
+    let missing = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"nope","path":"src/disambig/one.rs"}"#,
+    )
+    .await;
+    assert!(!missing.is_error);
+    assert!(missing.output.contains("Symbol `nope` not found"));
+    assert!(missing.output.contains("id=sym:src/disambig/one.rs:resolve"));
+    assert!(!missing.output.contains("src/disambig/two.rs"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn read_path_targets_cover_files_dirs_ranges_path_symbols_and_misses() {
     let dir = init_temp_repo("read_def_path_only");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -1107,61 +1158,181 @@ async fn read_definition_path_only_returns_file_outline_and_handles_edge_cases()
 
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
 
-    // 1. Path-only on code file returns definition outline with line ranges and next-step hints.
-    let outline_res =
-        execute_tool(&dir, &cache, "read_definition", r#"{"path": "src/lib.rs"}"#).await;
-    assert!(!outline_res.is_error, "{}", outline_res.output);
-    assert!(
-        outline_res
-            .output
-            .contains("Definitions in `src/lib.rs` (2 total):")
-    );
-    assert!(outline_res.output.contains("Widget"));
-    assert!(outline_res.output.contains("make_widget"));
-    assert!(
-        outline_res
-            .output
-            .contains("read_definition(name=\"<name>\", path=\"src/lib.rs\")")
-    );
-    assert!(outline_res.output.contains("read(path=\"src/lib.rs\")"));
-    assert!(outline_res.touched_files.is_empty());
+    // 1. Whole-file read returns line-numbered source.
+    let file_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs"}"#).await;
+    assert!(!file_res.is_error, "{}", file_res.output);
+    assert!(file_res.output.contains("1: pub struct Widget"));
+    assert!(file_res.output.contains("make_widget"));
+    assert!(file_res.touched_files.is_empty());
 
-    // 2. Path-only on non-indexed file (CSS) returns helpful non-error hint to use `read`.
+    // 2. `path::symbol` addresses work through the path field.
+    let scoped = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path": "src/lib.rs::make_widget"}"#,
+    )
+    .await;
+    assert!(!scoped.is_error, "{}", scoped.output);
+    assert!(scoped.output.contains("fn make_widget"));
+    assert_eq!(scoped.touched_files, vec!["src/lib.rs".to_string()]);
+
+    // 3. Physical line and range addresses work.
+    let line_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs:1"}"#).await;
+    assert!(!line_res.is_error, "{}", line_res.output);
+    assert!(line_res.output.contains("1: pub struct Widget"));
+    let range_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs:5-7"}"#).await;
+    assert!(!range_res.is_error, "{}", range_res.output);
+    assert!(range_res.output.contains("5: pub fn make_widget"));
+    assert!(range_res.output.contains("6:     Widget { id: 1 }"));
+    assert!(!range_res.output.contains("1: pub struct Widget"));
+
+    // 4. Non-indexed CSS file also reads directly.
     let css_res = execute_tool(
         &dir,
         &cache,
-        "read_definition",
+        "read",
         r#"{"path": "src/styles.css"}"#,
     )
     .await;
     assert!(!css_res.is_error, "{}", css_res.output);
-    assert!(
-        css_res
-            .output
-            .contains("No indexed definitions in `src/styles.css`")
-    );
-    assert!(css_res.output.contains("read(path=\"src/styles.css\")"));
+    assert!(css_res.output.contains(".widget { color: red; }"));
 
-    // 3. Path-only on directory errors with guidance.
-    let dir_res = execute_tool(&dir, &cache, "read_definition", r#"{"path": "src"}"#).await;
-    assert!(dir_res.is_error);
-    assert!(dir_res.output.contains("is a directory"));
+    // 5. Directory read lists entries.
+    let dir_res = execute_tool(&dir, &cache, "read", r#"{"path": "src"}"#).await;
+    assert!(!dir_res.is_error, "{}", dir_res.output);
+    assert!(dir_res.output.contains("lib.rs"));
+    assert!(dir_res.output.contains("styles.css"));
 
-    // 4. Missing file errors cleanly.
+    // 6. Missing path returns evidence instead of a hard failure.
     let missing_res = execute_tool(
         &dir,
         &cache,
-        "read_definition",
+        "read",
         r#"{"path": "src/nope.rs"}"#,
     )
     .await;
-    assert!(missing_res.is_error);
+    assert!(!missing_res.is_error, "{}", missing_res.output);
     assert!(missing_res.output.contains("not found"));
 
-    // 5. Empty args still error cleanly.
-    let empty_res = execute_tool(&dir, &cache, "read_definition", r#"{}"#).await;
+    // 7. Empty args still error cleanly.
+    let empty_res = execute_tool(&dir, &cache, "read", r#"{}"#).await;
     assert!(empty_res.is_error);
     assert!(empty_res.output.contains("missing required parameter"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn read_facets_section_order_qualified_symbols_similarity_and_huge_files() {
+    let dir = init_temp_repo("read_facets");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/types.ts"),
+        "export interface Widget { id: number; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "import { Widget } from './types';\nexport function makeWidget(): Widget {\n  return { id: 1 };\n}\nexport function useWidget(w: Widget) {\n  return makeWidget();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct Widget { pub id: u32 }\nimpl Widget {\n    pub fn new(id: u32) -> Self { Self { id } }\n}\n",
+    )
+    .unwrap();
+    let mut huge = String::from("{\n");
+    for i in 0..12000 {
+        huge.push_str(&format!("  \"key{i:05}\": \"{}\",\n", "x".repeat(85)));
+    }
+    huge.push_str("  \"end\": true\n}\n");
+    std::fs::write(dir.join("src/huge.json"), huge).unwrap();
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    // Tool surface replaced the old read/read_definition split.
+    let defs = topos_agent::tools::tool_definitions();
+    let names: Vec<&str> = defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["function"]["name"].as_str())
+        .collect();
+    assert!(names.contains(&"read"));
+    assert!(!names.contains(&"read_definition"));
+
+    // Sections follow the order of facet arguments; body:false suppresses the body.
+    let res = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"makeWidget","callers":true,"imports":true,"signature":true,"body":false,"callees":true,"type_refs":true}"#,
+    )
+    .await;
+    assert!(!res.is_error, "{}", res.output);
+    let callers_pos = res.output.find("// Topos: Callers").unwrap();
+    let imports_pos = res.output.find("// Imports:").unwrap();
+    let signature_pos = res.output.find("// Signature:").unwrap();
+    let callees_pos = res.output.find("// Topos: Callees").unwrap();
+    let type_refs_pos = res.output.find("// Topos: Type refs").unwrap();
+    assert!(callers_pos < imports_pos);
+    assert!(imports_pos < signature_pos);
+    assert!(signature_pos < callees_pos);
+    assert!(callees_pos < type_refs_pos);
+    assert!(!res.output.contains("// Body:"));
+    assert!(res.output.contains("function makeWidget"));
+    assert!(res.output.contains("./types"));
+    assert!(res.output.contains("useWidget"));
+    assert!(res.output.contains("id=sym:src/api.ts:makeWidget"));
+
+    // Caller/callee and type-ref sections resolve through the engine graph.
+    let refs_res = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"useWidget","body":false,"type_refs":true}"#,
+    )
+    .await;
+    assert!(!refs_res.is_error, "{}", refs_res.output);
+    assert!(refs_res.output.contains("// Topos: Type refs"));
+    assert!(refs_res.output.contains("Widget"));
+
+    // Qualified Rust method addresses accept both `::` and `.` separators.
+    for query in ["Widget::new", "Widget.new"] {
+        let method = execute_tool(
+            &dir,
+            &cache,
+            "read",
+            &serde_json::json!({ "symbol": query }).to_string(),
+        )
+        .await;
+        assert!(!method.is_error, "{query} failed: {}", method.output);
+        assert!(method.output.contains("pub fn new"));
+        assert_eq!(method.touched_files, vec!["src/lib.rs".to_string()]);
+    }
+
+    // Unresolved symbol queries return ranked near-misses with canonical ids.
+    let typo = execute_tool(&dir, &cache, "read", r#"{"symbol":"makeWidgt"}"#).await;
+    assert!(!typo.is_error, "{}", typo.output);
+    assert!(typo.output.contains("Did you mean:"));
+    assert!(typo.output.contains("makeWidget"));
+    assert!(typo.output.contains("id=sym:src/api.ts:makeWidget"));
+
+    // Missing paths return candidate paths.
+    let path_typo = execute_tool(&dir, &cache, "read", r#"{"path":"src/apt.ts"}"#).await;
+    assert!(!path_typo.is_error, "{}", path_typo.output);
+    assert!(path_typo.output.contains("Did you mean:"));
+    assert!(path_typo.output.contains("src/api.ts"));
+
+    // Files above the 1 MiB index limit are truncated with a grep/range nudge.
+    let huge_res = execute_tool(&dir, &cache, "read", r#"{"path":"src/huge.json"}"#).await;
+    assert!(!huge_res.is_error, "{}", huge_res.output);
+    assert!(huge_res.output.contains("byte index limit"));
+    assert!(huge_res.output.contains("Use `grep`"));
+    assert!(huge_res.output.contains("pass offset="));
+    assert!(huge_res.output.len() < 200_000);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1309,6 +1480,97 @@ fn search_providers_crud_and_none_state() {
     assert_eq!(resolved_tf.base_url, "https://api.search.tinyfish.ai");
 
     let _ = std::fs::remove_dir_all(&db_dir);
+}
+
+#[test]
+fn tool_definitions_include_review_changes() {
+    let tools = topos_agent::tools::tool_definitions();
+    let def = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("review_changes"))
+        .expect("review_changes tool should be always available");
+    let description = def["function"]["description"].as_str().unwrap();
+    assert!(description.contains("commit message"));
+    assert!(description.contains("System Graph Delta"));
+    let props = def["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(props.contains_key("base"));
+    assert!(props.contains_key("head"));
+    assert!(props.contains_key("node"));
+}
+
+#[tokio::test]
+async fn review_changes_returns_manifest_node_detail_and_ref_ranges() {
+    let dir = init_temp_repo("review_changes");
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/ui.ts"),
+        "import { greet } from './api';\nexport function render() {\n  return greet('world');\n}\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\nexport function farewell(name: string): string {\n  return `bye ${name}`;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/ui.ts"),
+        "import { greet, farewell } from './api';\nexport function render() {\n  return `${greet('world')} ${farewell('world')}`;\n}\n",
+    )
+    .unwrap();
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let res = execute_tool(&dir, &cache, "review_changes", r#"{}"#).await;
+    assert!(!res.is_error, "unexpected error: {}", res.output);
+    assert!(res.output.contains("# System Delta (HEAD..working-tree)"));
+    assert!(res.output.contains("render"));
+    assert!(res.output.contains("farewell"));
+
+    let node_res = execute_tool(&dir, &cache, "review_changes", r#"{"node":"n1"}"#).await;
+    assert!(!node_res.is_error, "unexpected error: {}", node_res.output);
+    assert!(node_res.output.contains("Node:"));
+    assert!(node_res.output.contains("--- "));
+
+    commit_all(&dir, "add farewell");
+    let range_res = execute_tool(
+        &dir,
+        &cache,
+        "review_changes",
+        r#"{"base":"HEAD~1","head":"HEAD"}"#,
+    )
+    .await;
+    assert!(
+        !range_res.is_error,
+        "unexpected error: {}",
+        range_res.output
+    );
+    assert!(range_res.output.contains("# System Delta (HEAD~1..HEAD)"));
+    assert!(range_res.output.contains("farewell"));
+
+    let bad_ref = execute_tool(&dir, &cache, "review_changes", r#"{"base":"--stat"}"#).await;
+    assert!(bad_ref.is_error);
+    assert!(bad_ref.output.contains("invalid `base` git ref"));
+
+    let bad_node = execute_tool(
+        &dir,
+        &cache,
+        "review_changes",
+        r#"{"node":"does-not-exist"}"#,
+    )
+    .await;
+    assert!(bad_node.is_error);
+    assert!(bad_node.output.contains("not found in delta"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

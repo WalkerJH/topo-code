@@ -12,7 +12,7 @@ use crate::tools::{
 };
 use crate::types::{
     AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionListItem,
-    SessionSnapshot, TokenUsage, TurnTimings,
+    SessionSnapshot, TokenUsage, ToolCall, TurnTimings,
 };
 use anyhow::Result;
 use std::path::Path;
@@ -24,13 +24,27 @@ use uuid::Uuid;
 
 pub type DeltaSink = Arc<dyn Fn(&Path, SystemDelta) + Send + Sync>;
 
+const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
+
+fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
+    if tool_calls.len() > MAX_PARALLEL_TOOL_CALLS_PER_TURN {
+        anyhow::bail!(
+            "model requested {} parallel tool calls in one turn, exceeding the limit of {}; rejected the batch without executing any tools",
+            tool_calls.len(),
+            MAX_PARALLEL_TOOL_CALLS_PER_TURN
+        );
+    }
+    Ok(())
+}
+
 const SYSTEM_PROMPT: &str = "\
 You are a concise, precise coding agent with structural code-intelligence tools.
 - Explore structurally first:
   - Use `repo_outline(package=...)` to inspect a package's files and symbols instead of `glob`.
-  - Use `read_definition(name=\"...\")` to jump directly to a top-level function, method, struct, class, interface, type, component, or module-level constant definition (includes callers/callees), or `read_definition(path=\"...\")` for a file's definition outline. Do NOT use `read_definition` for imports, local variables, usages, CSS/config, or line ranges — use `read(path=..., offset=..., limit=...)` for imports, file headers, line ranges, or whenever you need most of a file.
+  - Use the unified `read` tool for all source reads. Address semantically with `symbol` (name, qualified `Type::method`, canonical `sym:path:name`, or file-scoped `path::symbol`) or physically with `path` (`file`, `file:line`, `file:start-end`, `path::symbol`). Combine facets in one call: `body` (default true), `signature`, `imports`, `callers`, `callees`, `type_refs`, `neighborhood`. Ambiguous or unresolved symbols return candidate canonical ids rather than guessing; re-issue `read` with the chosen id or `path::symbol`. Use `read(path=..., offset=..., limit=...)` for whole-file/line-range reads.
   - Use `find_references(symbol=\"...\")` instead of `grep` to find callers, usages, and type references of a symbol.
   - Reserve `grep` for string literals, UI labels, comments, CSS, or config text.
+  - Use `review_changes` when a structural summary of what changed is useful: especially before writing a commit message when multiple changes land in one commit, or when summarizing a substantial set of edits. It returns Topos's System Delta (impact clusters, changed symbols, boundary and unchanged-caller warnings). Skip it for trivial single-change commits where you already know the change, and don't use it for unrelated git operations like `git push`. Pass `node=\"n1\"` (a handle from the manifest) when you need one changed node's detailed diff.
 - Maximize throughput: batch independent read-only calls in parallel in a single turn (3–6 calls/turn when exploring), read complete relevant sections instead of tiny line slices, combine multiple changes to the same file into a single `edit(path, edits=[...])` call, and move to answering or editing as soon as you have enough context.
 - Prefer dedicated tools over `shell` for file inspection and edits. When `shell` output is externalized as a source ID (e.g. `s1`), use `search_output` instead of re-running the command.
 - After completing edits, skip verification commands (build, lint, test) unless the repo already has an existing test suite or CI configuration.
@@ -845,6 +859,8 @@ async fn run_agent_loop(
         )
         .await?;
 
+        validate_parallel_tool_call_batch(&completion.tool_calls)?;
+
         let llm_headers_ms = llm_request_sent_ms.map(|s| s + completion.headers_ms);
         let first_delta_ms = completion
             .first_delta_ms
@@ -970,35 +986,36 @@ async fn run_agent_loop(
                 if let Some(key) = read_key {
                     read_dedup.record(key, &result.output);
                 }
-                if tc.function.name == "read_definition" {
-                    let mut bumped_files: std::collections::HashSet<String> =
-                        std::collections::HashSet::new();
-                    for file in &result.touched_files {
-                        *read_def_file_counts.entry(file.clone()).or_insert(0) += 1;
-                        bumped_files.insert(file.clone());
-                    }
-                    let mut tips = Vec::new();
-                    for f in bumped_files {
-                        if let Some(&cnt) = read_def_file_counts.get(&f)
-                            && cnt >= 3
-                            && read_def_tipped_files.insert(f.clone())
-                        {
-                            tips.push(format!(
-                                "// Tip: You've queried {cnt} definitions in `{f}`. Use `read(path=\"{f}\")` if you need the rest of the file."
-                            ));
+                if tc.function.name == "read" {
+                    if !result.touched_files.is_empty() {
+                        let mut bumped_files: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        for file in &result.touched_files {
+                            *read_def_file_counts.entry(file.clone()).or_insert(0) += 1;
+                            bumped_files.insert(file.clone());
                         }
+                        let mut tips = Vec::new();
+                        for f in bumped_files {
+                            if let Some(&cnt) = read_def_file_counts.get(&f)
+                                && cnt >= 3
+                                && read_def_tipped_files.insert(f.clone())
+                            {
+                                tips.push(format!(
+                                    "// Tip: You've read {cnt} symbols in `{f}`. Use `read(path=\"{f}\")` if you need the rest of the file."
+                                ));
+                            }
+                        }
+                        if !tips.is_empty() {
+                            result.output.push('\n');
+                            result.output.push_str(&tips.join("\n"));
+                        }
+                    } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
+                        && let Some(p) = v.get("path").and_then(|x| x.as_str())
+                    {
+                        let norm = p.replace('\\', "/").trim_start_matches("./").to_string();
+                        read_def_file_counts.remove(&norm);
+                        read_def_tipped_files.remove(&norm);
                     }
-                    if !tips.is_empty() {
-                        result.output.push('\n');
-                        result.output.push_str(&tips.join("\n"));
-                    }
-                } else if tc.function.name == "read"
-                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
-                    && let Some(p) = v.get("path").and_then(|x| x.as_str())
-                {
-                    let norm = p.replace('\\', "/").trim_start_matches("./").to_string();
-                    read_def_file_counts.remove(&norm);
-                    read_def_tipped_files.remove(&norm);
                 }
             }
 
@@ -1142,17 +1159,25 @@ struct ReadDedupCache {
 impl ReadDedupCache {
     fn parse_read_key(args_json: &str) -> Option<(String, usize, Option<usize>)> {
         let v: serde_json::Value = serde_json::from_str(args_json).ok()?;
-        // Let invalid `read` calls with symbol/name params pass through to `tool_read` for error reporting.
+        // Only deduplicate plain whole-file/line-range path reads. Semantic/facet reads need
+        // their full output so provenance and candidates are always visible.
         if v.get("symbol").is_some()
             || v.get("symbols").is_some()
             || v.get("name").is_some()
             || v.get("names").is_some()
             || v.get("definition").is_some()
+            || v.get("signature").is_some()
+            || v.get("body").is_some()
+            || v.get("imports").is_some()
+            || v.get("callers").is_some()
+            || v.get("callees").is_some()
+            || v.get("type_refs").is_some()
+            || v.get("neighborhood").is_some()
         {
             return None;
         }
         let raw_path = v.get("path").and_then(|x| x.as_str())?.trim();
-        if raw_path.is_empty() {
+        if raw_path.is_empty() || raw_path.contains("::") || raw_path.contains(':') {
             return None;
         }
         let norm_path = raw_path
@@ -1244,7 +1269,37 @@ impl ReadDedupCache {
 
 #[cfg(test)]
 mod tests {
-    use super::ReadDedupCache;
+    use super::{
+        MAX_PARALLEL_TOOL_CALLS_PER_TURN, ReadDedupCache, validate_parallel_tool_call_batch,
+    };
+    use crate::types::{ToolCall, ToolCallFunction};
+
+    fn tool_call(idx: usize) -> ToolCall {
+        ToolCall {
+            id: format!("call_{idx}"),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: "read".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn parallel_tool_call_batch_rejects_more_than_sixteen_calls() {
+        let at_limit: Vec<ToolCall> = (0..MAX_PARALLEL_TOOL_CALLS_PER_TURN)
+            .map(tool_call)
+            .collect();
+        assert!(validate_parallel_tool_call_batch(&at_limit).is_ok());
+
+        let mut over_limit = at_limit;
+        over_limit.push(tool_call(MAX_PARALLEL_TOOL_CALLS_PER_TURN));
+        let err = validate_parallel_tool_call_batch(&over_limit)
+            .expect_err("17 parallel tool calls must be rejected")
+            .to_string();
+        assert!(err.contains("17 parallel tool calls"), "got: {err}");
+        assert!(err.contains("limit of 16"), "got: {err}");
+    }
 
     #[test]
     fn read_dedup_cache_nudges_with_next_offset_and_clears_on_mutation() {

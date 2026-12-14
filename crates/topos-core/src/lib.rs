@@ -13,7 +13,9 @@ pub use engine::{
     compute_delta, compute_delta_from_files, compute_delta_unriched, compute_delta_with_index,
 };
 pub use git::{ChangedFile, FileStatus, read_file_lines};
-pub use index::{IndexBatchStatus, IndexRefreshStats, RepoIndex, RepoIndexCache};
+pub use index::{
+    IndexBatchStatus, IndexRefreshStats, MAX_INDEX_FILE_BYTES, RepoIndex, RepoIndexCache,
+};
 pub use index_store::{CachedRepoInfo, default_index_cache_path};
 pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood, list_branches};
 pub use topos_protocol as protocol;
