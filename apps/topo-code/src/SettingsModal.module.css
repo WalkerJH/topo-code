@@ -199,3 +199,135 @@
   font-size: 0.82rem;
   cursor: pointer;
 }
+
+.dropdownWrap {
+  position: relative;
+}
+
+.caret {
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+.dropdownMenu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  min-width: 320px;
+  max-width: 420px;
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--bg-elevated, #0f172a);
+  border: 1px solid var(--border, #1e293b);
+  border-radius: 8px;
+  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.45);
+  padding: 4px;
+}
+
+.dropdownList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dropdownItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.dropdownItem:hover,
+.dropdownItem:focus-visible {
+  background: var(--bg-hover, #1e293b);
+  outline: none;
+}
+
+.dropdownItemActive {
+  background: rgba(88, 166, 255, 0.1);
+}
+
+.dropdownItemInfo {
+  min-width: 0;
+  flex: 1;
+}
+
+.dropdownItemHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dropdownItemName {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text, #e2e8f0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dropdownItemMeta {
+  font-size: 0.75rem;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dropdownItemPath {
+  font-size: 0.75rem;
+  color: var(--text-muted, #94a3b8);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+
+.dropdownDeleteBtn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  font-size: 0.9375rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dropdownDeleteBtn:hover:not(:disabled) {
+  background: var(--red-bg, rgba(248, 81, 73, 0.12));
+  border-color: rgba(248, 81, 73, 0.35);
+  color: var(--red, #f87171);
+}
+
+.dropdownDeleteBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.dropdownEmpty {
+  padding: 12px 10px;
+  font-size: 0.75rem;
+  color: var(--text-muted, #94a3b8);
+  text-align: center;
+}
+
+.dropdownError {
+  padding: 6px 8px;
+  margin-bottom: 4px;
+  border-radius: 4px;
+  background: var(--red-bg, rgba(248, 81, 73, 0.12));
+  color: var(--red, #f87171);
+  font-size: 0.75rem;
+}

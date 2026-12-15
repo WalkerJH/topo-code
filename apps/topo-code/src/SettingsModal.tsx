@@ -1,18 +1,21 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   activateModelProvider,
   activateSearchProvider,
   deactivateModelProviders,
   deactivateSearchProviders,
+  deleteMappedRepo,
   deleteModelProvider,
   deleteSearchProvider,
   fetchAgentModels,
   fetchAgentSettings,
+  fetchMappedRepos,
   fetchModelProviders,
   fetchSearchProviders,
   updateAgentSettings,
   upsertModelProvider,
   upsertSearchProvider,
+  type MappedRepoInfo,
   type ModelInfo,
   type ModelProvider,
   type SearchProvider,
@@ -20,12 +23,166 @@ import {
 import { ModelSelect } from "./ModelSelect";
 import styles from "./SettingsModal.module.css";
 
+interface MappedReposMenuProps {
+  currentRepo: string;
+  onSelectRepo: (repoPath: string) => void;
+}
+
+function repoBasename(repoKey: string): string {
+  const trimmed = repoKey.replace(/[\\/]+$/, "");
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return idx >= 0 ? trimmed.slice(idx + 1) || repoKey : repoKey;
+}
+
+const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
+  currentRepo,
+  onSelectRepo,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<MappedRepoInfo[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  const loadRepos = useCallback(async () => {
+    setListLoading(true);
+    setListError(null);
+    try {
+      const repos = await fetchMappedRepos();
+      setItems(repos);
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setListLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadRepos();
+  }, [open, loadRepos]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const handleDelete = async (e: React.MouseEvent, repoKey: string) => {
+    e.stopPropagation();
+    if (deletingKey) return;
+    setDeletingKey(repoKey);
+    setListError(null);
+    try {
+      await deleteMappedRepo(repoKey);
+      setItems((prev) => prev.filter((item) => item.repo_key !== repoKey));
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  return (
+    <div className={styles.dropdownWrap} ref={wrapRef}>
+      <button
+        type="button"
+        className={styles.btn}
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="View or delete repo indexes saved to disk"
+      >
+        Mapped Repos <span className={styles.caret}>▾</span>
+      </button>
+
+      {open && (
+        <div className={styles.dropdownMenu} role="menu" aria-label="Mapped Repos">
+          {listError && <div className={styles.dropdownError}>{listError}</div>}
+          {listLoading && items.length === 0 ? (
+            <div className={styles.dropdownEmpty}>Loading…</div>
+          ) : items.length === 0 ? (
+            <div className={styles.dropdownEmpty}>No mapped repos saved to disk</div>
+          ) : (
+            <div className={styles.dropdownList}>
+              {items.map((item) => {
+                const isCurrent = item.repo_key === currentRepo;
+                const isDeleting = deletingKey === item.repo_key;
+                return (
+                  <div
+                    key={item.repo_key}
+                    role="menuitem"
+                    tabIndex={0}
+                    className={`${styles.dropdownItem} ${isCurrent ? styles.dropdownItemActive : ""}`}
+                    onClick={() => {
+                      onSelectRepo(item.repo_key);
+                      setOpen(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectRepo(item.repo_key);
+                        setOpen(false);
+                      }
+                    }}
+                    title={item.repo_key}
+                  >
+                    <div className={styles.dropdownItemInfo}>
+                      <div className={styles.dropdownItemHeader}>
+                        <span className={styles.dropdownItemName}>
+                          {repoBasename(item.repo_key)}
+                        </span>
+                        <span className={styles.dropdownItemMeta}>
+                          {item.file_count.toLocaleString()} files
+                          {!item.complete ? " · partial" : ""}
+                        </span>
+                      </div>
+                      <div className={styles.dropdownItemPath}>{item.repo_key}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.dropdownDeleteBtn}
+                      disabled={isDeleting}
+                      onClick={(e) => void handleDelete(e, item.repo_key)}
+                      aria-label={`Delete ${item.repo_key}`}
+                      title="Delete saved repo index"
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   injectRepoOutline: boolean;
   onChangeInjectRepoOutline: (next: boolean) => void;
   onSettingsChanged: () => void;
+  currentRepo: string;
+  onSelectRepo: (repoPath: string) => void;
 }
 
 export function SettingsModal({
@@ -34,6 +191,8 @@ export function SettingsModal({
   injectRepoOutline,
   onChangeInjectRepoOutline,
   onSettingsChanged,
+  currentRepo,
+  onSelectRepo,
 }: SettingsModalProps) {
   // Model Providers
   const [modelProviders, setModelProviders] = useState<ModelProvider[]>([]);
@@ -685,6 +844,12 @@ export function SettingsModal({
               />
               <span>Push &lt;repo_outline&gt; at session start</span>
             </label>
+          </section>
+
+          {/* 4. Data */}
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>Data</h3>
+            <MappedReposMenu currentRepo={currentRepo} onSelectRepo={onSelectRepo} />
           </section>
         </div>
       </div>
