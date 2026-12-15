@@ -1750,6 +1750,7 @@ mod tests {
     fn outline_find_and_neighborhood_work() {
         let idx = RepoIndex {
             package_roots: vec!["crates/app".to_string()],
+            lookup: std::sync::OnceLock::new(),
             files: vec![
                 IndexedFile {
                     path: "crates/app/src/main.rs".to_string(),
@@ -1857,6 +1858,7 @@ mod tests {
                 "crates/topos-cli".to_string(),
                 "packages/topos-ui".to_string(),
             ],
+            lookup: std::sync::OnceLock::new(),
             files: vec![
                 to_indexed(core_parsed),
                 to_indexed(cli_parsed),
@@ -1929,6 +1931,7 @@ fn main() {
 
         let idx = RepoIndex {
             package_roots: vec!["crates/app".to_string()],
+            lookup: std::sync::OnceLock::new(),
             files: vec![
                 to_indexed("crates/app/src/session.rs", session_src),
                 to_indexed("crates/app/src/other.rs", other_src),

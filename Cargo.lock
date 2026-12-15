@@ -1836,6 +1836,7 @@ dependencies = [
  "rayon",
  "rusqlite",
  "serde",
+ "serde_json",
  "similar",
  "streaming-iterator",
  "topos-protocol",

@@ -1,7 +1,7 @@
 use super::{
     ExtractedCall, ExtractedSymbol, LanguageAdapter, LanguageId, find_enclosing_symbol, node_text,
 };
-use crate::workspace::package_ident_for_file;
+use crate::workspace::package_name_for_file;
 use topos_protocol::Visibility;
 use tree_sitter::{Language, Node};
 
@@ -185,13 +185,12 @@ impl LanguageAdapter for TypeScriptAdapter {
     ) -> bool {
         let path = std::path::Path::new(target_file);
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let pkg_ident = package_ident_for_file(target_file, package_roots);
+        let pkg_name = package_name_for_file(target_file, package_roots);
 
         imports.iter().any(|imp| {
-            let norm_imp = imp.trim_start_matches('@').replace(['/', '-'], "_");
             (!stem.is_empty() && stem != "index" && imp.contains(stem))
-                || pkg_ident.as_deref().is_some_and(|c| {
-                    imp.contains(c) || norm_imp == c || norm_imp.starts_with(&format!("{c}_"))
+                || pkg_name.is_some_and(|pkg| {
+                    imp_contains_pkg_ident(imp, pkg) || ts_imp_starts_with_pkg(imp, pkg)
                 })
                 || imp.contains(symbol_name)
         })
@@ -259,4 +258,36 @@ fn collect_tsx_jsx_calls(
     for child in node.children(&mut cursor) {
         collect_tsx_jsx_calls(child, source, symbols, out);
     }
+}
+
+fn imp_contains_pkg_ident(imp: &str, pkg: &str) -> bool {
+    if !pkg.contains('-') {
+        return imp.contains(pkg);
+    }
+    let pb = pkg.as_bytes();
+    let ib = imp.as_bytes();
+    if pb.len() > ib.len() {
+        return false;
+    }
+    ib.windows(pb.len()).any(|w| {
+        w.iter()
+            .zip(pb.iter())
+            .all(|(&a, &b)| a == if b == b'-' { b'_' } else { b })
+    })
+}
+
+fn ts_imp_starts_with_pkg(imp: &str, pkg: &str) -> bool {
+    let ib = imp.trim_start_matches('@').as_bytes();
+    let pb = pkg.as_bytes();
+    if ib.len() < pb.len() {
+        return false;
+    }
+    for i in 0..pb.len() {
+        let p = if pb[i] == b'-' { b'_' } else { pb[i] };
+        let c = if matches!(ib[i], b'/' | b'-') { b'_' } else { ib[i] };
+        if p != c {
+            return false;
+        }
+    }
+    ib.len() == pb.len() || matches!(ib[pb.len()], b'_' | b'/' | b'-')
 }

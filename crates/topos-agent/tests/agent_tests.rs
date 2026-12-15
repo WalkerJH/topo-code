@@ -886,20 +886,19 @@ export const AgentPane = () => {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        // 1. Symbol reads reject offset/limit, and `name` is an alias for `symbol`.
-        let bad_read = execute_tool(
+        // 1. Symbol reads accept offset/limit and window the body; `name` aliases `symbol`.
+        let sliced = execute_tool(
             &repo,
             &cache,
             "read",
-            r#"{"path": "src/pane.tsx", "offset": 1, "symbol": "AgentPane"}"#,
+            r#"{"path": "src/pane.tsx", "offset": 2, "limit": 2, "symbol": "AgentPane"}"#,
         )
         .await;
-        assert!(bad_read.is_error, "read with symbol+offset must error");
-        assert!(
-            bad_read
-                .output
-                .contains("`offset`/`limit` apply to file reads only")
-        );
+        assert!(!sliced.is_error, "read with symbol+offset failed: {}", sliced.output);
+        // offset=2 into the body: shows lines 10-11, skipping the declaration (line 9).
+        assert!(sliced.output.contains("10:") && sliced.output.contains("const localOnly = 42;"));
+        assert!(sliced.output.contains("11:") && sliced.output.contains("let localMut = 0;"));
+        assert!(!sliced.output.contains("9: export const AgentPane"));
 
         let name_res = execute_tool(
             &repo,
@@ -1220,6 +1219,132 @@ async fn read_path_targets_cover_files_dirs_ranges_path_symbols_and_misses() {
     assert!(empty_res.is_error);
     assert!(empty_res.output.contains("missing required parameter"));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
+    let dir = init_temp_repo("read_path_facets");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/types.ts"),
+        "export interface Widget { id: number; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "import { Widget } from './types';\nexport function makeWidget(): Widget {\n  return { id: 1 };\n}\nexport function useWidget(w: Widget) {\n  return makeWidget();\n}\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+
+    // Whole-file read + neighborhood: source body plus graph sections for every indexed symbol.
+    let whole = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/api.ts","neighborhood":true}"#,
+    )
+    .await;
+    assert!(!whole.is_error, "{}", whole.output);
+    assert!(whole.output.contains("1: import { Widget } from './types';"));
+    assert!(whole.output.contains("id=sym:src/api.ts:makeWidget"));
+    assert!(whole.output.contains("id=sym:src/api.ts:useWidget"));
+    assert!(whole.output.contains("// Topos: Callers"));
+    assert!(whole.output.contains("// Topos: Callees"));
+    assert!(whole.output.contains("file read; 2 indexed symbols in scope"));
+
+    // body:false gives a structural-only view with imports/signatures/graphs and no source lines.
+    let structural = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/api.ts","body":false,"signature":true,"imports":true,"neighborhood":true}"#,
+    )
+    .await;
+    assert!(!structural.is_error, "{}", structural.output);
+    assert!(!structural.output.contains("1: import"));
+    assert!(structural.output.contains("// Imports: ./types"));
+    assert!(structural.output.contains("// Signature:"));
+    assert!(structural.output.contains("export function makeWidget"));
+    assert!(structural.output.contains("id=sym:src/api.ts:useWidget"));
+    assert!(structural.output.contains("// Topos: Callers"));
+
+    // Explicit range facets resolve only symbols overlapping the selected window.
+    let range = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/api.ts:5-6","body":false,"type_refs":true}"#,
+    )
+    .await;
+    assert!(!range.is_error, "{}", range.output);
+    assert!(range.output.contains("id=sym:src/api.ts:useWidget"));
+    assert!(!range.output.contains("id=sym:src/api.ts:makeWidget"));
+    assert!(range.output.contains("// Topos: Type refs"));
+    assert!(range.output.contains("Widget"));
+    assert!(!range.output.contains("5: export function useWidget"));
+
+    // offset/limit narrows the symbol-overlap window as well as the source body.
+    let windowed = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/api.ts","offset":1,"limit":4,"body":false,"signature":true}"#,
+    )
+    .await;
+    assert!(!windowed.is_error, "{}", windowed.output);
+    assert!(windowed.output.contains("id=sym:src/api.ts:makeWidget"));
+    assert!(!windowed.output.contains("id=sym:src/api.ts:useWidget"));
+    assert!(windowed.output.contains("export function makeWidget"));
+
+    // imports-only read works without emitting source lines.
+    let imports_only = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/api.ts","body":false,"imports":true}"#,
+    )
+    .await;
+    assert!(!imports_only.is_error, "{}", imports_only.output);
+    assert!(imports_only.output.contains("// Imports: ./types"));
+    assert!(!imports_only.output.contains("1: import"));
+
+    // Directory reads reject file facets with a clear message instead of ignoring them.
+    let dir_res = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src","neighborhood":true}"#,
+    )
+    .await;
+    assert!(dir_res.is_error, "{}", dir_res.output);
+    assert!(
+        dir_res.output.contains("cannot be applied to a directory"),
+        "got: {}",
+        dir_res.output
+    );
+
+    // Non-indexed files still return their file facets with a 0-symbol note.
+    let css_dir = init_temp_repo("read_path_facets_css");
+    std::fs::write(css_dir.join("src/styles.css"), ".widget { color: red; }\n").unwrap();
+    commit_all(&css_dir, "init");
+    let css_cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let css = execute_tool(
+        &css_dir,
+        &css_cache,
+        "read",
+        r#"{"path":"src/styles.css","body":false,"neighborhood":true}"#,
+    )
+    .await;
+    assert!(!css.is_error, "{}", css.output);
+    assert!(css.output.contains("file read; 0 indexed symbols in scope"));
+    assert!(css.output.contains("// Topos: symbols in scope (0): none"));
+    assert!(!css.output.contains(".widget"));
+
+    let _ = std::fs::remove_dir_all(&css_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

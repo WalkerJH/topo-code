@@ -27,11 +27,18 @@ pub struct IndexedFile {
     pub type_refs: Vec<ExtractedTypeRef>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct InvertedLookup {
+    callers_by_callee: HashMap<String, Vec<usize>>,
+    type_refs_by_name: HashMap<String, Vec<usize>>,
+}
+
 /// Repo-wide index of unchanged files.
 #[derive(Debug, Default)]
 pub struct RepoIndex {
     pub files: Vec<IndexedFile>,
     pub package_roots: Vec<String>,
+    pub(crate) lookup: std::sync::OnceLock<InvertedLookup>,
 }
 
 impl RepoIndex {
@@ -93,6 +100,32 @@ impl RepoIndex {
         Ok(Self {
             files,
             package_roots,
+            lookup: std::sync::OnceLock::new(),
+        })
+    }
+
+    fn lookup(&self) -> &InvertedLookup {
+        self.lookup.get_or_init(|| {
+            let mut callers_by_callee: HashMap<String, Vec<usize>> = HashMap::new();
+            let mut type_refs_by_name: HashMap<String, Vec<usize>> = HashMap::new();
+            for (idx, file) in self.files.iter().enumerate() {
+                for call in &file.calls {
+                    let list = callers_by_callee.entry(call.callee.clone()).or_default();
+                    if list.last().copied() != Some(idx) {
+                        list.push(idx);
+                    }
+                }
+                for tref in &file.type_refs {
+                    let list = type_refs_by_name.entry(tref.type_name.clone()).or_default();
+                    if list.last().copied() != Some(idx) {
+                        list.push(idx);
+                    }
+                }
+            }
+            InvertedLookup {
+                callers_by_callee,
+                type_refs_by_name,
+            }
         })
     }
 
@@ -142,11 +175,25 @@ impl RepoIndex {
             .map(|e| (e.from.clone(), e.to.clone(), e.kind, e.change))
             .collect();
 
+        let lookup = self.lookup();
+        let mut candidate_file_indices: BTreeSet<usize> = BTreeSet::new();
+        for name in changed_by_name.keys() {
+            if let Some(indices) = lookup.callers_by_callee.get(name) {
+                candidate_file_indices.extend(indices.iter().copied());
+            }
+        }
+        for name in changed_types_by_name.keys() {
+            if let Some(indices) = lookup.type_refs_by_name.get(name) {
+                candidate_file_indices.extend(indices.iter().copied());
+            }
+        }
+
         let mut context_nodes: Vec<NodeDelta> = Vec::new();
         let mut new_edges: Vec<EdgeDelta> = Vec::new();
         let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
 
-        for file in &self.files {
+        for file_idx in candidate_file_indices {
+            let file = &self.files[file_idx];
             if exclude_paths.contains(&file.path) {
                 continue;
             }
@@ -538,9 +585,19 @@ impl CachedRepo {
                 .collect();
             removed_files = removed_paths.len();
 
+            // Any working-tree mutation (added/modified files to parse, or deleted files)
+            // invalidates cached working-tree deltas, which are keyed to current file contents.
+            let changed_files = removed_files > 0 || !to_parse.is_empty();
+            if changed_files
+                && let Some(store) = disk.as_deref_mut()
+            {
+                let _ = store.invalidate_worktree_deltas(repo_key);
+            }
+
             // Evict deleted files once at the start of the cycle instead of scanning
             // `self.index.files` on every warmup batch (avoids O(N^2) cold-start overhead).
             if removed_files > 0 {
+                self.index.lookup.take();
                 self.index.files.retain(|f| present_paths.contains(&f.path));
                 self.stamps.retain(|p, _| present_paths.contains(p.as_str()));
                 if let Some(store) = disk.as_deref_mut() {
@@ -612,6 +669,10 @@ impl CachedRepo {
 
         if let Some(store) = disk.as_deref_mut() {
             let _ = store.upsert_files(repo_key, &parsed_results, !has_more);
+        }
+
+        if !parsed_results.is_empty() {
+            self.index.lookup.take();
         }
 
         for (path, stamp, indexed) in parsed_results {
@@ -715,6 +776,7 @@ impl RepoIndexCache {
                         index: RepoIndex {
                             files,
                             package_roots,
+                            lookup: std::sync::OnceLock::new(),
                         },
                         stamps: loaded.stamps,
                         complete,
@@ -727,6 +789,15 @@ impl RepoIndexCache {
             }
             _ => false,
         }
+    }
+
+    /// Returns an already-loaded complete [`RepoIndex`] for `repo` without scanning disk.
+    pub fn get_cached_index(&self, repo: &Path) -> Option<&RepoIndex> {
+        let key = cache_key(repo);
+        self.repos
+            .get(&key)
+            .filter(|entry| entry.complete)
+            .map(|entry| &entry.index)
     }
 
     /// Returns an up-to-date [`RepoIndex`] for `repo`, re-parsing only modified or newly added
@@ -787,6 +858,38 @@ impl RepoIndexCache {
             store.delete_repo(repo_key)?;
         }
         Ok(())
+    }
+
+    /// Returns the cached enriched `SystemDelta` for `(repo, base_sha, head_sha)`, if a
+    /// disk-backed store is available and holds a schema-compatible entry.
+    pub fn get_cached_delta(
+        &mut self,
+        repo: &Path,
+        base_sha: &str,
+        head_sha: Option<&str>,
+    ) -> Result<Option<topos_protocol::SystemDelta>> {
+        let Some(store) = self.disk.as_mut() else {
+            return Ok(None);
+        };
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.load_delta(&key, base_sha, head_sha)
+    }
+
+    /// Persists an enriched `SystemDelta` for `(repo, base_sha, head_sha)` to the disk store.
+    pub fn store_delta(
+        &mut self,
+        repo: &Path,
+        base_sha: &str,
+        head_sha: Option<&str>,
+        base_ref: &str,
+        head_ref: Option<&str>,
+        delta: &topos_protocol::SystemDelta,
+    ) -> Result<()> {
+        let Some(store) = self.disk.as_mut() else {
+            return Ok(());
+        };
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.upsert_delta(&key, base_sha, head_sha, base_ref, head_ref, delta)
     }
 
     /// Drops cached index state for `repo` (both in-memory and on disk).
@@ -1285,6 +1388,123 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         cache.delete_repo_by_key(&key).unwrap();
         assert!(cache.list_disk_repos().unwrap().is_empty());
         assert!(!cache.is_warm(&repo));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    fn sample_delta(base: &str, head: Option<&str>) -> SystemDelta {
+        SystemDelta {
+            version: "test".to_string(),
+            base_ref: base.to_string(),
+            head_ref: head.unwrap_or("working-tree").to_string(),
+            fidelity: BTreeMap::new(),
+            nodes: vec![
+                NodeDelta {
+                    handle: "n1".to_string(),
+                    id: "sym:src/a.rs:alpha".to_string(),
+                    kind: NodeKind::Function,
+                    subkind: None,
+                    name: "alpha".to_string(),
+                    qualified_name: "alpha".to_string(),
+                    visibility: topos_protocol::Visibility::Public,
+                    role: NodeRole::Changed,
+                    ops: vec![topos_protocol::EditOp::BodyEdited],
+                    related_ids: BTreeMap::new(),
+                    preservation_ratio: None,
+                    fragmentation: None,
+                    recommended_view: topos_protocol::RecommendedView::TextDiff,
+                    before_span: None,
+                    after_span: None,
+                    structural_hunks: Vec::new(),
+                    text_diff: None,
+                },
+            ],
+            edges: Vec::new(),
+            clusters: Vec::new(),
+            unmapped_hunks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn delta_cache_persists_and_serves_enriched_across_restarts() {
+        let repo = init_temp_repo("delta_disk");
+        let db_path = repo.join(".test_delta_cache.db");
+        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "pub fn beta() -> i32 { 2 }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        // Warm the index so the disk store persists files, then store a delta.
+        let sha = crate::git::resolve_sha(&repo, "HEAD").unwrap();
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            cache.get_or_refresh(&repo).unwrap();
+            let delta = sample_delta("HEAD", None);
+            cache.store_delta(&repo, &sha, None, "HEAD", None, &delta).unwrap();
+        }
+
+        // Reopen (fresh process): serve the persisted enriched delta directly.
+        let mut cache = RepoIndexCache::open(&db_path).unwrap();
+        let loaded = cache.get_cached_delta(&repo, &sha, None).unwrap().expect("delta cached");
+        assert_eq!(loaded.nodes.len(), 1);
+        assert_eq!(loaded.nodes[0].id, "sym:src/a.rs:alpha");
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn worktree_delta_invalidated_when_any_file_changes() {
+        let repo = init_temp_repo("delta_worktree_inval");
+        let db_path = repo.join(".test_delta_worktree.db");
+        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let sha = crate::git::resolve_sha(&repo, "HEAD").unwrap();
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            cache.get_or_refresh(&repo).unwrap();
+            cache.store_delta(&repo, &sha, None, "HEAD", None, &sample_delta("HEAD", None)).unwrap();
+            assert!(cache.get_cached_delta(&repo, &sha, None).unwrap().is_some());
+        }
+
+        // Modify a working-tree file and bump mtime; the next refresh invalidates the worktree delta.
+        write_and_bump_mtime(&repo.join("src/a.rs"), "pub fn alpha_v2() -> i32 { 10 }\n", 5);
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            cache.get_or_refresh(&repo).unwrap();
+        }
+
+        let mut cache = RepoIndexCache::open(&db_path).unwrap();
+        assert!(cache.get_cached_delta(&repo, &sha, None).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn commit_range_delta_not_invalidated_by_worktree_change() {
+        let repo = init_temp_repo("delta_commit_range");
+        let db_path = repo.join(".test_delta_commit.db");
+        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let (base_sha, head_sha) = crate::git::resolve_delta_key(&repo, "HEAD", Some("HEAD")).unwrap();
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            cache.get_or_refresh(&repo).unwrap();
+            cache.store_delta(&repo, &base_sha, head_sha.as_deref(), "HEAD", Some("HEAD"), &sample_delta("HEAD", Some("HEAD"))).unwrap();
+        }
+
+        // A worktree edit invalidates *worktree* deltas only; the commit-range delta survives.
+        write_and_bump_mtime(&repo.join("src/a.rs"), "pub fn alpha_v2() -> i32 { 10 }\n", 5);
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            cache.get_or_refresh(&repo).unwrap();
+        }
+
+        let mut cache = RepoIndexCache::open(&db_path).unwrap();
+        assert!(cache.get_cached_delta(&repo, &base_sha, head_sha.as_deref()).unwrap().is_some());
 
         let _ = std::fs::remove_dir_all(&repo);
     }

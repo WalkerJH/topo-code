@@ -238,6 +238,22 @@ pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFi
     parse_file_with_options(path, lang, source, ParseOptions::default())
 }
 
+pub fn ensure_symbol_fingerprints(pf: &ParsedFile, sym: &mut ExtractedSymbol) {
+    if sym.normalized_ast_hash != 0 || !sym.body_tokens.is_empty() {
+        return;
+    }
+    let root = pf.tree.root_node();
+    if let Some(node) = root.descendant_for_byte_range(sym.span.start_byte, sym.span.end_byte) {
+        sym.normalized_ast_hash = hash_normalized_ast(node, &pf.source);
+        let body_node = sym
+            .body_span
+            .as_ref()
+            .and_then(|bs| root.descendant_for_byte_range(bs.start_byte, bs.end_byte));
+        sym.body_ast_hash = body_node.map(|b| hash_normalized_ast(b, &pf.source));
+        sym.body_tokens = collect_ast_tokens(body_node.unwrap_or(node), &pf.source);
+    }
+}
+
 pub fn parse_file_with_options(
     path: &str,
     lang: LanguageId,
@@ -518,10 +534,13 @@ pub(crate) fn find_enclosing_symbol(
     symbols: &[ExtractedSymbol],
     byte_offset: usize,
 ) -> Option<String> {
-    // Pick the innermost symbol containing this byte offset.
-    symbols
+    // `symbols` is sorted by `(span.start_byte, Reverse(span.end_byte))`.
+    // Any symbol starting after `byte_offset` cannot enclose it.
+    let cutoff = symbols.partition_point(|s| s.span.start_byte <= byte_offset);
+    symbols[..cutoff]
         .iter()
-        .filter(|s| s.span.start_byte <= byte_offset && byte_offset < s.span.end_byte)
+        .rev()
+        .filter(|s| byte_offset < s.span.end_byte)
         .min_by_key(|s| s.span.end_byte - s.span.start_byte)
         .map(|s| s.canonical_id())
 }

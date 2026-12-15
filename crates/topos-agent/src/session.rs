@@ -41,7 +41,7 @@ const SYSTEM_PROMPT: &str = "\
 You are a concise, precise coding agent with structural code-intelligence tools.
 - Explore structurally first:
   - Use `repo_outline(package=...)` to inspect a package's files and symbols instead of `glob`.
-  - Use the unified `read` tool for all source reads. Address semantically with `symbol` (name, qualified `Type::method`, canonical `sym:path:name`, or file-scoped `path::symbol`) or physically with `path` (`file`, `file:line`, `file:start-end`, `path::symbol`). Combine facets in one call: `body` (default true), `signature`, `imports`, `callers`, `callees`, `type_refs`, `neighborhood`. Ambiguous or unresolved symbols return candidate canonical ids rather than guessing; re-issue `read` with the chosen id or `path::symbol`. Use `read(path=..., offset=..., limit=...)` for whole-file/line-range reads.
+  - Use the unified `read` tool for all source reads. Address semantically with `symbol` (name, qualified `Type::method`, canonical `sym:path:name`, or file-scoped `path::symbol`) or physically with `path` (`file`, `file:line`, `file:start-end`, `path::symbol`). Combine facets in one call: `body` (default true), `signature`, `imports`, `callers`, `callees`, `type_refs`, `neighborhood`. Facets also compose with path/range addresses: `body`/`imports` apply to the file or selected window, while `signature` and graph facets apply to indexed symbols whose spans overlap that file/range/window (`body:false` gives a structural-only view). Ambiguous or unresolved symbols return candidate canonical ids rather than guessing; re-issue `read` with the chosen id or `path::symbol`. Use `read(path=..., offset=..., limit=...)` for whole-file/line-range reads.
   - Use `find_references(symbol=\"...\")` instead of `grep` to find callers, usages, and type references of a symbol.
   - Reserve `grep` for string literals, UI labels, comments, CSS, or config text.
   - Use `review_changes` when a structural summary of what changed is useful: especially before writing a commit message when multiple changes land in one commit, or when summarizing a substantial set of edits. It returns Topos's System Delta (impact clusters, changed symbols, boundary and unchanged-caller warnings). Skip it for trivial single-change commits where you already know the change, and don't use it for unrelated git operations like `git push`. Pass `node=\"n1\"` (a handle from the manifest) when you need one changed node's detailed diff.
@@ -443,6 +443,24 @@ impl AgentRuntime {
         if let Ok(mut guard) = self.session.lock() {
             *guard = None;
         }
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<bool> {
+        self.stop();
+        let is_active = {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+            guard.as_ref().is_some_and(|s| s.session_id == session_id)
+        };
+        if is_active {
+            self.reset();
+        }
+        let Some(store) = &self.store else {
+            return Ok(false);
+        };
+        store.delete_session(session_id)
     }
 
     pub fn revert(&self) -> Result<String> {
@@ -1151,28 +1169,29 @@ struct CachedReadInfo {
     remaining_lines: Option<usize>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReadDedupKey {
+    path: String,
+    offset: usize,
+    limit: Option<usize>,
+    facets: String,
+}
+
 #[derive(Debug, Default)]
 struct ReadDedupCache {
-    entries: std::collections::HashMap<(String, usize, Option<usize>), CachedReadInfo>,
+    entries: std::collections::HashMap<ReadDedupKey, CachedReadInfo>,
 }
 
 impl ReadDedupCache {
-    fn parse_read_key(args_json: &str) -> Option<(String, usize, Option<usize>)> {
+    fn parse_read_key(args_json: &str) -> Option<ReadDedupKey> {
         let v: serde_json::Value = serde_json::from_str(args_json).ok()?;
-        // Only deduplicate plain whole-file/line-range path reads. Semantic/facet reads need
-        // their full output so provenance and candidates are always visible.
+        // Symbol addresses need full output so provenance and candidates are always visible.
+        // Path reads (including facet reads, keyed by their facet configuration) are safe to dedup.
         if v.get("symbol").is_some()
             || v.get("symbols").is_some()
             || v.get("name").is_some()
             || v.get("names").is_some()
             || v.get("definition").is_some()
-            || v.get("signature").is_some()
-            || v.get("body").is_some()
-            || v.get("imports").is_some()
-            || v.get("callers").is_some()
-            || v.get("callees").is_some()
-            || v.get("type_refs").is_some()
-            || v.get("neighborhood").is_some()
         {
             return None;
         }
@@ -1190,25 +1209,43 @@ impl ReadDedupCache {
             .map(|x| (x as usize).max(1))
             .unwrap_or(1);
         let limit = v.get("limit").and_then(|x| x.as_u64()).map(|x| x as usize);
-        Some((norm_path, offset, limit))
+        let facet = |k: &str, default: bool| {
+            v.get(k).and_then(|x| x.as_bool()).unwrap_or(default)
+        };
+        let facets = format!(
+            "sig={} body={} imp={} callers={} callees={} trefs={} nbhd={}",
+            facet("signature", false),
+            facet("body", true),
+            facet("imports", false),
+            facet("callers", false),
+            facet("callees", false),
+            facet("type_refs", false),
+            facet("neighborhood", false),
+        );
+        Some(ReadDedupKey {
+            path: norm_path,
+            offset,
+            limit,
+            facets,
+        })
     }
 
-    fn check(&self, key: &(String, usize, Option<usize>)) -> Option<String> {
+    fn check(&self, key: &ReadDedupKey) -> Option<String> {
         let info = self.entries.get(key)?;
         if let (Some(next), Some(rem)) = (info.next_offset, info.remaining_lines) {
             Some(format!(
                 "Already read lines {}-{} of `{}` (unchanged since last read). Pass `offset={next}` to read the remaining {rem} lines.",
-                info.start_line, info.end_line, key.0
+                info.start_line, info.end_line, key.path
             ))
         } else {
             Some(format!(
                 "Already read `{}` (lines {}-{}, unchanged since last read); refer to the earlier tool output.",
-                key.0, info.start_line, info.end_line
+                key.path, info.start_line, info.end_line
             ))
         }
     }
 
-    fn record(&mut self, key: (String, usize, Option<usize>), output: &str) {
+    fn record(&mut self, key: ReadDedupKey, output: &str) {
         if self.entries.contains_key(&key) {
             return;
         }
@@ -1305,7 +1342,9 @@ mod tests {
     fn read_dedup_cache_nudges_with_next_offset_and_clears_on_mutation() {
         let mut cache = ReadDedupCache::default();
         let key = ReadDedupCache::parse_read_key(r#"{"path": "./src/App.tsx"}"#).unwrap();
-        assert_eq!(key, ("src/App.tsx".to_string(), 1, None));
+        assert_eq!(key.path, "src/App.tsx");
+        assert_eq!(key.offset, 1);
+        assert_eq!(key.limit, None);
         assert!(cache.check(&key).is_none());
 
         let truncated_out = "1: import React from 'react';\n2000: export const X = 1;\n\nFile definitions:\n  fn X (L2000-2000)\n... (547 more lines; pass offset=2001 to continue)\n";
@@ -1320,6 +1359,19 @@ mod tests {
         let key2 =
             ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "offset": 2001}"#).unwrap();
         assert!(cache.check(&key2).is_none());
+
+        // Path facet reads are deduplicated per facet configuration.
+        let facet_key =
+            ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "neighborhood": true}"#)
+                .unwrap();
+        let other_facet_key =
+            ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "callers": true}"#).unwrap();
+        assert_ne!(facet_key, other_facet_key);
+        assert_ne!(facet_key, key);
+        assert!(cache.check(&facet_key).is_none());
+        cache.record(facet_key.clone(), "1: a\n2: b\n");
+        assert!(cache.check(&facet_key).is_some());
+        assert!(cache.check(&other_facet_key).is_none());
 
         // Full (non-truncated) read nudge.
         let full_key = ReadDedupCache::parse_read_key(r#"{"path": "src/small.ts"}"#).unwrap();

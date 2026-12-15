@@ -2,7 +2,7 @@ use super::{
     ExtractedCall, ExtractedSymbol, LanguageAdapter, LanguageId, find_enclosing_symbol, node_text,
     normalize_ws,
 };
-use crate::workspace::package_ident_for_file;
+use crate::workspace::package_name_for_file;
 use topos_protocol::{NodeKind, Visibility};
 use tree_sitter::{Language, Node};
 
@@ -112,15 +112,12 @@ impl LanguageAdapter for RustAdapter {
     ) -> bool {
         let path = std::path::Path::new(target_file);
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let crate_ident = package_ident_for_file(target_file, package_roots);
+        let pkg_name = package_name_for_file(target_file, package_roots);
 
         imports.iter().any(|imp| {
-            let norm_imp = imp.replace("::", "_");
             (!stem.is_empty() && stem != "lib" && stem != "mod" && imp.contains(stem))
-                || crate_ident.as_deref().is_some_and(|c| {
-                    imp.contains(c)
-                        || norm_imp == c
-                        || norm_imp.starts_with(&format!("{c}_"))
+                || pkg_name.is_some_and(|pkg| {
+                    imp_contains_pkg_ident(imp, pkg) || rust_imp_starts_with_pkg(imp, pkg)
                 })
                 || imp.contains(symbol_name)
         })
@@ -220,6 +217,40 @@ fn expand_rust_use(raw: &str) -> Vec<String> {
         }
     }
     vec![trimmed.to_string()]
+}
+
+fn imp_contains_pkg_ident(imp: &str, pkg: &str) -> bool {
+    if !pkg.contains('-') {
+        return imp.contains(pkg);
+    }
+    let pb = pkg.as_bytes();
+    let ib = imp.as_bytes();
+    if pb.len() > ib.len() {
+        return false;
+    }
+    ib.windows(pb.len()).any(|w| {
+        w.iter()
+            .zip(pb.iter())
+            .all(|(&a, &b)| a == if b == b'-' { b'_' } else { b })
+    })
+}
+
+fn rust_imp_starts_with_pkg(imp: &str, pkg: &str) -> bool {
+    let mut ib = imp.as_bytes();
+    let mut pb = pkg.as_bytes();
+    while !pb.is_empty() {
+        let p = if pb[0] == b'-' { b'_' } else { pb[0] };
+        if p == b'_' && ib.starts_with(b"::") {
+            ib = &ib[2..];
+            pb = &pb[1..];
+        } else if !ib.is_empty() && ib[0] == p {
+            ib = &ib[1..];
+            pb = &pb[1..];
+        } else {
+            return false;
+        }
+    }
+    ib.is_empty() || ib.starts_with(b"_") || ib.starts_with(b"::")
 }
 
 fn split_top_level_commas(s: &str) -> Vec<&str> {

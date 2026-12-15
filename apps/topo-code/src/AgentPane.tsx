@@ -3,6 +3,7 @@ import { Markdown } from "@topos/ui";
 import { ModelSelect } from "./ModelSelect";
 import styles from "./AgentPane.module.css";
 import {
+  deleteAgentSession,
   fetchAgentModels,
   fetchAgentSessions,
   fetchAgentState,
@@ -174,6 +175,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(
+    null,
+  );
   const sessionsPickerRef = useRef<HTMLDivElement | null>(null);
 
   const activeModelProvider = useMemo(
@@ -555,6 +559,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
+  const handleDeleteSession = async (
+    e: React.MouseEvent,
+    sessionId: string,
+  ) => {
+    e.stopPropagation();
+    if (isRunning || deletingSessionId) return;
+    setDeletingSessionId(sessionId);
+    setSessionsError(null);
+    try {
+      await deleteAgentSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
+    } catch (err) {
+      setSessionsError(
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setDeletingSessionId(null);
+    }
+  };
+
   const statusClass =
     status === "running"
       ? styles.statusRunning
@@ -624,22 +648,46 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   </div>
                 ) : (
                   <div className={styles.sessionsList}>
-                    {sessions.map((s) => (
-                      <button
-                        key={s.session_id}
-                        type="button"
-                        className={styles.sessionOption}
-                        onClick={() => void handleSelectSession(s.session_id)}
-                      >
-                        <div className={styles.sessionOptionTitle}>{s.summary}</div>
-                        <div className={styles.sessionOptionMeta}>
-                          <span>{s.model}</span>
-                          <span>
-                            {s.turn} {s.turn === 1 ? "turn" : "turns"} · {formatRelativeTime(s.updated_at)}
-                          </span>
+                    {sessions.map((s) => {
+                      const isDeleting = deletingSessionId === s.session_id;
+                      const summary = s.summary || "Untitled session";
+                      return (
+                        <div
+                          key={s.session_id}
+                          className={styles.sessionOption}
+                        >
+                          <button
+                            type="button"
+                            className={styles.sessionSelectBtn}
+                            onClick={() => void handleSelectSession(s.session_id)}
+                            disabled={isRunning}
+                          >
+                            <div className={styles.sessionOptionTitle}>
+                              {summary}
+                            </div>
+                            <div className={styles.sessionOptionMeta}>
+                              <span>{s.model}</span>
+                              <span>
+                                {s.turn} {s.turn === 1 ? "turn" : "turns"} ·{" "}
+                                {formatRelativeTime(s.updated_at)}
+                              </span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.sessionDeleteBtn}
+                            disabled={isRunning || isDeleting}
+                            onClick={(e) =>
+                              void handleDeleteSession(e, s.session_id)
+                            }
+                            aria-label={`Delete session ${summary}`}
+                            title="Delete saved session"
+                          >
+                            ×
+                          </button>
                         </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -128,20 +128,36 @@ pub fn scope_bucket(file: &str, package_roots: &[String]) -> String {
     file.to_string()
 }
 
+/// Extracts the raw package/crate directory segment for `target_file` if it lives in a
+/// discovered package root or a `<container>/<pkg>/...` layout, without allocating.
+pub fn package_name_for_file<'a>(
+    target_file: &'a str,
+    package_roots: &[String],
+) -> Option<&'a str> {
+    if let Some((_, pkg, _)) = match_package_root(target_file, package_roots) {
+        return Some(pkg);
+    }
+    let mut iter = target_file.split('/');
+    let c0 = iter.next()?;
+    let c1 = iter.next()?;
+    let c2 = iter.next()?;
+    if c2 == "src" && iter.next().is_some() {
+        return Some(c1);
+    }
+    let mut prev = c0;
+    for cur in [c1, c2].into_iter().chain(target_file.split('/').skip(3)) {
+        if CONTAINER_DIRS.contains(&prev) {
+            return Some(cur);
+        }
+        prev = cur;
+    }
+    None
+}
+
 /// Extracts a package/crate identifier for `target_file` if it lives in a discovered
 /// package root or a `<container>/<pkg>/...` layout.
 pub fn package_ident_for_file(target_file: &str, package_roots: &[String]) -> Option<String> {
-    if let Some((_, pkg, _)) = match_package_root(target_file, package_roots) {
-        return Some(pkg.replace('-', "_"));
-    }
-    let comps: Vec<&str> = target_file.split('/').collect();
-    if comps.len() >= 4 && comps[2] == "src" {
-        return Some(comps[1].replace('-', "_"));
-    }
-    comps
-        .windows(2)
-        .find(|w| CONTAINER_DIRS.contains(&w[0]))
-        .map(|w| w[1].replace('-', "_"))
+    package_name_for_file(target_file, package_roots).map(|pkg| pkg.replace('-', "_"))
 }
 
 #[cfg(test)]

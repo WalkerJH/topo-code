@@ -162,7 +162,10 @@ async fn prepare_server(
         .route("/api/agent/stop", post(handle_agent_stop))
         .route("/api/agent/revert", post(handle_agent_revert))
         .route("/api/agent/reset", post(handle_agent_reset))
-        .route("/api/agent/sessions", get(handle_agent_sessions_list))
+        .route(
+            "/api/agent/sessions",
+            get(handle_agent_sessions_list).delete(handle_agent_session_delete),
+        )
         .route(
             "/api/agent/sessions/{id}/load",
             post(handle_agent_session_load),
@@ -411,6 +414,46 @@ async fn handle_delta(
             return Ok(serde_json::to_string(cached)?);
         }
 
+        // Disk-backed enriched-delta fast path. Only pursued when a prior session cached a
+        // complete index on disk, so cold first opens keep taking the fast path below.
+        let is_hydrated = state
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+            .hydrate_from_disk(&repo);
+
+        if is_hydrated
+            && let Some((base_sha, head_sha)) =
+                topos_core::resolve_delta_key(&repo, &base, head.as_deref())
+        {
+            let mut idx_cache = state
+                .index_cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+            let cached = idx_cache.get_cached_delta(&repo, &base_sha, head_sha.as_deref())?;
+
+            // Commit-range deltas are content-addressed by both SHAs and need no further
+            // validation. Working-tree deltas (`head_sha == None`) must confirm the current
+            // worktree still matches the index's last scan: `get_or_refresh` runs a cheap
+            // mtime re-scan and invalidates the worktree delta if the working tree changed.
+            let served = match head_sha {
+                Some(_) => cached,
+                None => {
+                    let _ = idx_cache.get_or_refresh(&repo)?;
+                    idx_cache.get_cached_delta(&repo, &base_sha, None)?
+                }
+            };
+
+            if let Some(served_delta) = served {
+                if let Ok(mut dcache) = state.delta_cache.lock() {
+                    dcache.key = Some(cache_key.clone());
+                    dcache.delta = Some(served_delta.clone());
+                    dcache.enriched = true;
+                }
+                return Ok(serde_json::to_string(&served_delta)?);
+            }
+        }
+
         let is_warm = state
             .index_cache
             .lock()
@@ -418,20 +461,47 @@ async fn handle_delta(
             .hydrate_from_disk(&repo);
 
         let (delta, enriched) = if is_warm {
-            let mut idx_cache = state
-                .index_cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            let index = idx_cache.get_or_refresh(&repo)?;
-            (
-                topos_core::compute_delta_with_index(&repo, &base, head.as_deref(), index)?,
-                true,
-            )
+            let mut delta = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
+            // New/untracked files cannot have unchanged callers. Skip the repository-wide
+            // index refresh for those updates so adding files does not trigger a full rescan.
+            if topos_core::delta_needs_enrichment(&delta) {
+                let mut idx_cache = state
+                    .index_cache
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                if head.is_none()
+                    && base == "HEAD"
+                    && let Some(index) = idx_cache.get_cached_index(&repo)
+                {
+                    index.enrich_cached_delta(&mut delta);
+                } else {
+                    let index = idx_cache.get_or_refresh(&repo)?;
+                    index.enrich_cached_delta(&mut delta);
+                }
+            }
+            (delta, true)
         } else {
             let fast = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
-            spawn_index_warmup(state_bg, repo, base, head);
+            spawn_index_warmup(state_bg, repo.clone(), base.clone(), head.clone());
             (fast, false)
         };
+
+        // Persist the *enriched* delta so future opens with an unchanged tree serve it
+        // directly from disk without re-parsing or re-enriching.
+        if enriched
+            && let Some((base_sha, head_sha)) =
+                topos_core::resolve_delta_key(&repo, &base, head.as_deref())
+            && let Ok(mut idx_cache) = state.index_cache.lock()
+        {
+            let _ = idx_cache.store_delta(
+                &repo,
+                &base_sha,
+                head_sha.as_deref(),
+                &base,
+                head.as_deref(),
+                &delta,
+            );
+        }
 
         let body = serde_json::to_string(&delta)?;
         if let Ok(mut dcache) = state.delta_cache.lock() {
@@ -620,14 +690,15 @@ async fn handle_neighborhood(
             return Ok(serde_json::to_string(&r)?);
         }
 
-        let delta = {
+        let mut delta = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
+        if topos_core::delta_needs_enrichment(&delta) {
             let mut idx_cache = state
                 .index_cache
                 .lock()
                 .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
             let index = idx_cache.get_or_refresh(&repo)?;
-            topos_core::compute_delta_with_index(&repo, &base, head.as_deref(), index)?
-        };
+            index.enrich_cached_delta(&mut delta);
+        }
         let r = topos_core::get_neighborhood(&delta, &repo, &node_id, &direction)?;
         if let Ok(mut dcache) = state.delta_cache.lock() {
             dcache.key = Some(req_key);
@@ -831,6 +902,16 @@ async fn handle_agent_session_load(
 ) -> Response {
     match state.agent.load_session(&id) {
         Ok(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_session_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.agent.delete_session(&id) {
+        Ok(deleted) => json_ok(json!({ "deleted": deleted, "session_id": id }).to_string()),
         Err(e) => json_err(e),
     }
 }

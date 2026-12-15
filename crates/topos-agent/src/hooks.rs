@@ -9,19 +9,23 @@ pub struct PostEditHookResult {
     pub boundary_warnings: Vec<String>,
 }
 
-/// Runs `compute_delta_with_index` after file edits and extracts compact Boundary warnings
-/// *only* when a changed `Boundary` node has unchanged `Context` callers.
+/// Runs the post-edit structural check and extracts compact Boundary warnings *only* when a
+/// changed `Boundary` node has unchanged `Context` callers.
+///
+/// The repository index is refreshed lazily: new/untracked files cannot have unchanged callers,
+/// so adding them does not trigger a repository-wide index scan.
 pub fn run_post_edit_hook(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
 ) -> Result<PostEditHookResult> {
-    let delta = {
+    let mut delta = topos_core::compute_delta_unriched(repo, "HEAD", None)?;
+    if topos_core::delta_needs_enrichment(&delta) {
         let mut cache = index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
         let index = cache.get_or_refresh(repo)?;
-        topos_core::compute_delta_with_index(repo, "HEAD", None, index)?
-    };
+        index.enrich_cached_delta(&mut delta);
+    }
 
     let boundary_warnings = extract_boundary_warnings(&delta);
     Ok(PostEditHookResult {

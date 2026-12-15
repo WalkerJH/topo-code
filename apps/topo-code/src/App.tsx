@@ -253,7 +253,6 @@ export const App: React.FC = () => {
   });
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
-  const [liveConnected, setLiveConnected] = useState(false);
   const [indexProgress, setIndexProgress] = useState<IndexProgressEvent | null>(null);
   const progressClearTimerRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -375,7 +374,6 @@ export const App: React.FC = () => {
       () => {
         refreshDelta(repo, base);
       },
-      setLiveConnected,
       (ev) => {
         for (const listener of agentEventListenersRef.current) {
           listener(ev);
@@ -490,19 +488,6 @@ export const App: React.FC = () => {
       <header className={styles.topbar}>
         <div className={styles.brand}>
           <strong>Topo Code</strong>
-          {liveConnected && (
-            <span
-              style={{
-                marginLeft: 8,
-                fontSize: "0.75rem",
-                fontWeight: 600,
-                color: "#16a34a",
-              }}
-              title="Live file-watcher SSE connected"
-            >
-              ● Live
-            </span>
-          )}
           {indexProgress && indexProgress.total > 0 && (() => {
             const pct = Math.min(
               100,

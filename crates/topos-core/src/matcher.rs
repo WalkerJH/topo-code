@@ -1,4 +1,4 @@
-use crate::lang::ExtractedSymbol;
+use crate::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use topos_protocol::NodeKind;
@@ -37,6 +37,32 @@ pub fn match_entities(
     after: &[ExtractedSymbol],
     renamed_files: &HashMap<String, String>,
 ) -> Vec<MatchedEntity> {
+    let mut before_buf = before.to_vec();
+    let mut after_buf = after.to_vec();
+    match_entities_inner(&mut before_buf, &mut after_buf, renamed_files, None)
+}
+
+pub fn match_entities_lazy(
+    before: &mut [ExtractedSymbol],
+    after: &mut [ExtractedSymbol],
+    renamed_files: &HashMap<String, String>,
+    before_parsed: &HashMap<String, ParsedFile>,
+    after_parsed: &HashMap<String, ParsedFile>,
+) -> Vec<MatchedEntity> {
+    match_entities_inner(
+        before,
+        after,
+        renamed_files,
+        Some((before_parsed, after_parsed)),
+    )
+}
+
+fn match_entities_inner(
+    before: &mut [ExtractedSymbol],
+    after: &mut [ExtractedSymbol],
+    renamed_files: &HashMap<String, String>,
+    parsed: Option<(&HashMap<String, ParsedFile>, &HashMap<String, ParsedFile>)>,
+) -> Vec<MatchedEntity> {
     let mut matched_before = HashSet::new();
     let mut matched_after = HashSet::new();
     let mut results = Vec::new();
@@ -68,6 +94,24 @@ pub fn match_entities(
                     moved,
                     renamed: false,
                 });
+            }
+        }
+    }
+
+    // Lazily compute AST fingerprints only for symbols that survived Pass 1 without an exact match.
+    if let Some((before_parsed, after_parsed)) = parsed {
+        for (b_idx, b) in before.iter_mut().enumerate() {
+            if !matched_before.contains(&b_idx)
+                && let Some(pf) = before_parsed.get(&b.file)
+            {
+                ensure_symbol_fingerprints(pf, b);
+            }
+        }
+        for (a_idx, a) in after.iter_mut().enumerate() {
+            if !matched_after.contains(&a_idx)
+                && let Some(pf) = after_parsed.get(&a.file)
+            {
+                ensure_symbol_fingerprints(pf, a);
             }
         }
     }
@@ -182,13 +226,26 @@ pub fn match_entities(
     }
 
     // Pass 4: Remaining unmatched — check if a deleted symbol was consolidated into an after symbol
+    let after_pass4_candidates: Vec<usize> = after
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, a)| {
+            if a.body_tokens.len() >= 4 || a.body_ast_hash.is_some() {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+        .collect();
+
     for &b_idx in &unmatched_before {
         if matched_before.contains(&b_idx) {
             continue;
         }
         let b = &before[b_idx];
         let mut best: Option<(usize, f32)> = None;
-        for (a_idx, a) in after.iter().enumerate() {
+        for &a_idx in &after_pass4_candidates {
+            let a = &after[a_idx];
             if !kinds_compatible(b.kind, a.kind) {
                 continue;
             }

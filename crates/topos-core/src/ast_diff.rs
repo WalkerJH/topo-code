@@ -72,17 +72,17 @@ pub(crate) fn compute_deleted_caller_data(
     let mut matched_before_entries: Vec<(usize, usize, usize)> = Vec::new();
 
     for b_entry in &before_entries {
-        if overlaps_any(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
+        if overlaps_sorted(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
             continue;
         }
         if let Some(candidates) = after_by_hash.get(&b_entry.hash) {
             for &a_idx in candidates {
                 let a_entry = &after_entries[a_idx];
-                if overlaps_any(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
+                if overlaps_sorted(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
                     continue;
                 }
-                matched_before_ranges.push((b_entry.start_byte, b_entry.end_byte));
-                matched_after_ranges.push((a_entry.start_byte, a_entry.end_byte));
+                insert_sorted_range(&mut matched_before_ranges, b_entry.start_byte, b_entry.end_byte);
+                insert_sorted_range(&mut matched_after_ranges, a_entry.start_byte, a_entry.end_byte);
                 matched_before_entries.push((b_entry.start_byte, b_entry.end_byte, b_entry.mass));
                 break;
             }
@@ -95,14 +95,14 @@ pub(crate) fn compute_deleted_caller_data(
     let a_stmts = named_non_comment_children(a_node);
     let mut a_stmt_hashes: HashMap<u64, usize> = HashMap::new();
     for &a_s in &a_stmts {
-        if !overlaps_any(&matched_after_ranges, a_s.start_byte(), a_s.end_byte()) {
+        if !overlaps_sorted(&matched_after_ranges, a_s.start_byte(), a_s.end_byte()) {
             *a_stmt_hashes
                 .entry(hash_normalized_ast(a_s, after_source))
                 .or_default() += 1;
         }
     }
     for &b_s in &b_stmts {
-        if overlaps_any(&matched_before_ranges, b_s.start_byte(), b_s.end_byte()) {
+        if overlaps_sorted(&matched_before_ranges, b_s.start_byte(), b_s.end_byte()) {
             continue;
         }
         let h = hash_normalized_ast(b_s, before_source);
@@ -110,13 +110,13 @@ pub(crate) fn compute_deleted_caller_data(
             && *cnt > 0
         {
             *cnt -= 1;
-            matched_before_ranges.push((b_s.start_byte(), b_s.end_byte()));
+            insert_sorted_range(&mut matched_before_ranges, b_s.start_byte(), b_s.end_byte());
         }
     }
 
     let mut deleted_subtrees = Vec::new();
     for b_entry in before_entries {
-        if is_contained_in_any(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
+        if is_contained_in_sorted(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
             continue;
         }
         let matched_inside: usize = matched_before_entries
@@ -182,17 +182,17 @@ pub(crate) fn score_extracted_body(
         let mut matched_mass = 0usize;
 
         for h_entry in &helper_entries {
-            if overlaps_any(&matched_helper_ranges, h_entry.start_byte, h_entry.end_byte) {
+            if overlaps_sorted(&matched_helper_ranges, h_entry.start_byte, h_entry.end_byte) {
                 continue;
             }
             if let Some(candidates) = deleted_by_hash.get(&h_entry.hash) {
                 for &d_idx in candidates {
                     let d_entry = &deleted.deleted_subtrees[d_idx];
-                    if overlaps_any(&used_deleted_ranges, d_entry.start_byte, d_entry.end_byte) {
+                    if overlaps_sorted(&used_deleted_ranges, d_entry.start_byte, d_entry.end_byte) {
                         continue;
                     }
-                    matched_helper_ranges.push((h_entry.start_byte, h_entry.end_byte));
-                    used_deleted_ranges.push((d_entry.start_byte, d_entry.end_byte));
+                    insert_sorted_range(&mut matched_helper_ranges, h_entry.start_byte, h_entry.end_byte);
+                    insert_sorted_range(&mut used_deleted_ranges, d_entry.start_byte, d_entry.end_byte);
                     matched_mass += h_entry.mass;
                     break;
                 }
@@ -230,10 +230,6 @@ pub(crate) fn score_extracted_body(
     None
 }
 
-fn is_contained_in_any(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
-    ranges.iter().any(|&(s, e)| s <= start && end <= e)
-}
-
 fn collect_tokens_outside_ranges(
     node: Node,
     source: &str,
@@ -243,7 +239,7 @@ fn collect_tokens_outside_ranges(
     if is_comment_kind(node.kind()) {
         return;
     }
-    if is_contained_in_any(excluded_ranges, node.start_byte(), node.end_byte()) {
+    if is_contained_in_sorted(excluded_ranges, node.start_byte(), node.end_byte()) {
         return;
     }
     if node.child_count() == 0 {
@@ -301,12 +297,14 @@ pub fn diff_symbol_nodes(
     before_body_span: Option<&SourceSpan>,
     before_sig: &str,
     before_hash: u64,
+    before_body_hash: Option<u64>,
     after_tree: &Tree,
     after_source: &str,
     after_span: &SourceSpan,
     after_body_span: Option<&SourceSpan>,
     after_sig: &str,
     after_hash: u64,
+    after_body_hash: Option<u64>,
 ) -> NodeDiffResult {
     let before_text = slice_span(before_source, before_span);
     let after_text = slice_span(after_source, after_span);
@@ -362,7 +360,10 @@ pub fn diff_symbol_nodes(
     // If bodies are identical and only signature changed:
     if before_body_span.is_some()
         && after_body_span.is_some()
-        && hash_normalized_ast(b_node, before_source) == hash_normalized_ast(a_node, after_source)
+        && match (before_body_hash, after_body_hash) {
+            (Some(bh), Some(ah)) => bh == ah,
+            _ => hash_normalized_ast(b_node, before_source) == hash_normalized_ast(a_node, after_source),
+        }
     {
         return NodeDiffResult {
             ops,
@@ -464,17 +465,17 @@ pub fn diff_symbol_nodes(
     let mut matched_mass = 0usize;
 
     for b_entry in &before_entries {
-        if overlaps_any(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
+        if overlaps_sorted(&matched_before_ranges, b_entry.start_byte, b_entry.end_byte) {
             continue;
         }
         if let Some(candidates) = after_by_hash.get(&b_entry.hash) {
             for &a_idx in candidates {
                 let a_entry = &after_entries[a_idx];
-                if overlaps_any(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
+                if overlaps_sorted(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
                     continue;
                 }
-                matched_before_ranges.push((b_entry.start_byte, b_entry.end_byte));
-                matched_after_ranges.push((a_entry.start_byte, a_entry.end_byte));
+                insert_sorted_range(&mut matched_before_ranges, b_entry.start_byte, b_entry.end_byte);
+                insert_sorted_range(&mut matched_after_ranges, a_entry.start_byte, a_entry.end_byte);
                 matched_mass += b_entry.mass;
                 matched_pairs.push((b_entry, a_entry));
                 break;
@@ -535,13 +536,11 @@ fn detect_wrapper(
         return None;
     }
 
-    let total_after_mass = subtree_mass(after_body).max(1);
-
     // Search descendant blocks inside `after_body` for a block containing the intact `before_stmts`.
-    let mut stack = Vec::new();
+    let mut stack: Vec<(Node, &'static str, Node)> = Vec::new();
     let mut cursor = after_body.walk();
     for child in after_body.named_children(&mut cursor) {
-        stack.push((child, child.kind().to_string(), child));
+        stack.push((child, child.kind(), child));
     }
 
     while let Some((node, wrapper_kind, wrapper_root)) = stack.pop() {
@@ -560,13 +559,14 @@ fn detect_wrapper(
                     let preserved_lines =
                         (last_a.end_position().row + 1).saturating_sub(first_a.start_position().row);
 
+                    let total_after_mass = subtree_mass(after_body).max(1);
                     let p_ratio = ((2.0 * before_mass as f32)
                         / (before_mass + total_after_mass) as f32)
                         .clamp(0.0, 1.0);
 
                     return Some((
                         StructuralHunk::Wrapper {
-                            wrapper_kind,
+                            wrapper_kind: wrapper_kind.to_string(),
                             outer_lines: (
                                 wrapper_root.start_position().row + 1,
                                 wrapper_root.end_position().row + 1,
@@ -590,9 +590,9 @@ fn detect_wrapper(
         let mut c = node.walk();
         for child in node.named_children(&mut c) {
             let next_wrapper = if adapter.is_wrapper_kind(child.kind()) {
-                (child.kind().to_string(), child)
+                (child.kind(), child)
             } else {
-                (wrapper_kind.clone(), wrapper_root)
+                (wrapper_kind, wrapper_root)
             };
             stack.push((child, next_wrapper.0, next_wrapper.1));
         }
@@ -656,19 +656,26 @@ fn compare_literals_only(
         return true;
     }
 
-    let b_children = non_comment_children(b);
-    let a_children = non_comment_children(a);
-    if b_children.len() != a_children.len() {
-        return false;
-    }
-    if b_children.is_empty() {
-        return node_text(b, b_src) == node_text(a, a_src);
-    }
+    let mut b_cursor = b.walk();
+    let mut a_cursor = a.walk();
+    let mut b_iter = b.children(&mut b_cursor).filter(|c| !is_comment_kind(c.kind()));
+    let mut a_iter = a.children(&mut a_cursor).filter(|c| !is_comment_kind(c.kind()));
+    let mut any_children = false;
 
-    for (bc, ac) in b_children.into_iter().zip(a_children.into_iter()) {
-        if !compare_literals_only(adapter, bc, b_src, ac, a_src, out) {
-            return false;
+    loop {
+        match (b_iter.next(), a_iter.next()) {
+            (Some(bc), Some(ac)) => {
+                any_children = true;
+                if !compare_literals_only(adapter, bc, b_src, ac, a_src, out) {
+                    return false;
+                }
+            }
+            (None, None) => break,
+            _ => return false,
         }
+    }
+    if !any_children {
+        return node_text(b, b_src) == node_text(a, a_src);
     }
     true
 }
@@ -831,13 +838,6 @@ fn named_non_comment_children(node: Node) -> Vec<Node> {
         .collect()
 }
 
-fn non_comment_children(node: Node) -> Vec<Node> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .filter(|c| !is_comment_kind(c.kind()))
-        .collect()
-}
-
 fn find_subslice(haystack: &[u64], needle: &[u64]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
@@ -845,8 +845,19 @@ fn find_subslice(haystack: &[u64], needle: &[u64]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn overlaps_any(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
-    ranges.iter().any(|&(s, e)| start < e && end > s)
+fn overlaps_sorted(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
+    let idx = ranges.partition_point(|&(s, _)| s < end);
+    idx > 0 && ranges[idx - 1].1 > start
+}
+
+fn is_contained_in_sorted(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
+    let idx = ranges.partition_point(|&(s, _)| s <= start);
+    idx > 0 && ranges[idx - 1].1 >= end
+}
+
+fn insert_sorted_range(ranges: &mut Vec<(usize, usize)>, start: usize, end: usize) {
+    let idx = ranges.partition_point(|&(s, _)| s < end);
+    ranges.insert(idx, (start, end));
 }
 
 pub fn slice_span<'a>(source: &'a str, span: &SourceSpan) -> &'a str {

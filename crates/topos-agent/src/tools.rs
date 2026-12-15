@@ -28,22 +28,22 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read source from a repo by semantic or physical address, with composable facets. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_store`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). Facets include `signature`, `body` (default true), `imports`, `callers`, `callees`, `type_refs`, and `neighborhood` (`callers` + `callees`); requested sections are emitted in argument order. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range; only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
+                "description": "Read source from a repo by semantic or physical address, with composable facets. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_store`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). Facets include `signature`, `body` (default true), `imports`, `callers`, `callees`, `type_refs`, and `neighborhood` (`callers` + `callees`); requested sections are emitted in argument order. For path/range reads, `body` and `imports` apply to the file/window, while `signature` and graph facets resolve to indexed symbols whose spans overlap the selected file/range/window; use `body:false` for a structural-only view. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range (and narrow the symbol-overlap window for facets); only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Repo-relative or absolute path, optionally with a `:line`/`:start-end` range or `::symbol` scope (address string)." },
                         "symbol": { "type": "string", "description": "Symbol name, qualified name, canonical id (`sym:path:name`), or file-scoped `path::symbol`." },
                         "name": { "type": "string", "description": "Alias for `symbol`." },
-                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line for a whole-file read." },
-                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines for a whole-file read (default 2000, capped at 64 KB)." },
-                        "signature": { "type": "boolean", "description": "Include the symbol's signature text." },
-                        "body": { "type": "boolean", "description": "Include the symbol's body/code span (default true; set false for signature/imports/graph-only reads)." },
+                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line; for whole files selects a line from the file head (and narrows the facet symbol window), for symbol reads it offsets into the symbol body (relative to its start)." },
+                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines; for whole files caps lines read from the offset (and narrows the facet symbol window), for symbol reads caps the body lines shown (default 2000, capped at 64 KB)." },
+                        "signature": { "type": "boolean", "description": "Include signature text (for path/range reads, for each overlapping indexed symbol)." },
+                        "body": { "type": "boolean", "description": "Include source body (default true; for path/range reads, the selected file/window; set false for signature/imports/graph-only structural reads)." },
                         "imports": { "type": "boolean", "description": "Include the file's import list." },
-                        "callers": { "type": "boolean", "description": "Include the symbol's callers/referencers." },
-                        "callees": { "type": "boolean", "description": "Include the symbol's callees/referenced types." },
-                        "type_refs": { "type": "boolean", "description": "Include type references (calls + type refs edges)." },
-                        "neighborhood": { "type": "boolean", "description": "Convenience: equivalent to `callers` + `callees`." }
+                        "callers": { "type": "boolean", "description": "Include callers/referencers (for path/range reads, for each overlapping indexed symbol)." },
+                        "callees": { "type": "boolean", "description": "Include callees/referenced types (for path/range reads, for each overlapping indexed symbol)." },
+                        "type_refs": { "type": "boolean", "description": "Include type references / calls + type refs edges (for path/range reads, for each overlapping indexed symbol)." },
+                        "neighborhood": { "type": "boolean", "description": "Convenience: equivalent to `callers` + `callees`; for path/range reads, applied to each overlapping indexed symbol." }
                     }
                 }
             }
@@ -568,6 +568,7 @@ const READ_MAX_LIMIT: usize = 2000;
 const READ_TINY_TAIL_LINES: usize = 100;
 const READ_MAX_BYTES: usize = 64 * 1024;
 const READ_MAX_LINE_CHARS: usize = 2000;
+const READ_MAX_FACET_SYMBOLS: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadSection {
@@ -581,6 +582,7 @@ enum ReadSection {
 
 #[derive(Clone, Copy, Default)]
 struct ReadFacets {
+    signature: bool,
     body: bool,
     imports: bool,
     callers: bool,
@@ -591,6 +593,15 @@ struct ReadFacets {
 impl ReadFacets {
     fn wants_graph(&self) -> bool {
         self.callers || self.callees || self.type_refs
+    }
+
+    fn wants_symbol_sections(&self) -> bool {
+        self.signature || self.callers || self.callees || self.type_refs
+    }
+
+    /// A path read needs the structured renderer when it asks for anything beyond plain file source.
+    fn wants_file_facets(&self) -> bool {
+        self.imports || self.wants_symbol_sections() || !self.body
     }
 }
 
@@ -642,6 +653,7 @@ async fn tool_read(
     args: &Value,
 ) -> Result<(String, Vec<String>)> {
     let facet = |k: &str| args.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let want_signature = facet("signature");
     let want_body = args
         .get("body")
         .and_then(|v| v.as_bool())
@@ -651,6 +663,7 @@ async fn tool_read(
     let want_callees = facet("callees") || facet("neighborhood");
     let want_typerefs = facet("type_refs");
     let facets = ReadFacets {
+        signature: want_signature,
         body: want_body,
         imports: want_imports,
         callers: want_callers,
@@ -670,15 +683,13 @@ async fn tool_read(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let has_offset_or_limit = args.get("offset").is_some() || args.get("limit").is_some();
+    // `offset`/`limit` select a 1-based line window. For symbol reads they slice the symbol
+    // body (relative to its start); for file reads they select lines from the file head.
+    let offset = args.get("offset").and_then(|v| v.as_u64()).map(|v| (v as usize).max(1));
+    let limit = args.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize);
 
     // Semantic address (explicit symbol), optionally scoped by a `path` literal.
     if let Some(sym) = raw_symbol {
-        if has_offset_or_limit {
-            anyhow::bail!(
-                "`offset`/`limit` apply to file reads only; use `path=\"<file>:<start>-<end>\"` to read a line range."
-            );
-        }
         return read_symbol_bytes(
             repo,
             index_cache,
@@ -686,6 +697,8 @@ async fn tool_read(
             raw_path,
             facets,
             &ordered_sections,
+            offset,
+            limit,
         )
         .await;
     }
@@ -698,11 +711,6 @@ async fn tool_read(
 
     // `path::symbol` — file-scoped semantic address.
     if let Some((file_part, sym_part)) = path_str.split_once("::") {
-        if has_offset_or_limit {
-            anyhow::bail!(
-                "`offset`/`limit` apply to file reads only; use `path=\"<file>:<start>-<end>\"` to read a line range."
-            );
-        }
         return read_symbol_bytes(
             repo,
             index_cache,
@@ -710,6 +718,8 @@ async fn tool_read(
             Some(file_part),
             facets,
             &ordered_sections,
+            offset,
+            limit,
         )
         .await;
     }
@@ -721,19 +731,23 @@ async fn tool_read(
             return Ok((path_miss_message(repo, index_cache, file_part), Vec::new()));
         }
         let (start, end) = parse_range(range_part, args.get("offset"), args.get("limit"))?;
-        return read_file_lines(file_part, &range_resolved, start, end)
-            .map(|out| (out, Vec::new()));
+        return read_file_lines(
+            repo,
+            index_cache,
+            file_part,
+            &range_resolved,
+            start,
+            end,
+            &facets,
+            &ordered_sections,
+        )
+        .map(|out| (out, Vec::new()));
     }
 
     // `path:symbol` sugar (only when the prefix is an existing file).
     if let Some((file_part, sym_part)) = split_path_symbol_sugar(path_str) {
         let file_resolved = resolve_path(repo, file_part)?;
         if file_resolved.is_file() {
-            if has_offset_or_limit {
-                anyhow::bail!(
-                    "`offset`/`limit` apply to file reads only; use `path=\"<file>:<start>-<end>\"` to read a line range."
-                );
-            }
             return read_symbol_bytes(
                 repo,
                 index_cache,
@@ -741,6 +755,8 @@ async fn tool_read(
                 Some(file_part),
                 facets,
                 &ordered_sections,
+                offset,
+                limit,
             )
             .await;
         }
@@ -751,7 +767,16 @@ async fn tool_read(
     if !resolved.exists() {
         return Ok((path_miss_message(repo, index_cache, path_str), Vec::new()));
     }
-    read_path_target(repo, index_cache, &resolved, path_str, args).await
+    read_path_target(
+        repo,
+        index_cache,
+        &resolved,
+        path_str,
+        args,
+        &facets,
+        &ordered_sections,
+    )
+    .await
 }
 
 /// Split a trailing `:line` or `:start-end` suffix from a physical path.
@@ -804,6 +829,8 @@ async fn read_symbol_bytes(
     scope_path: Option<&str>,
     facets: ReadFacets,
     ordered_sections: &[ReadSection],
+    offset: Option<usize>,
+    limit: Option<usize>,
 ) -> Result<(String, Vec<String>)> {
     let explicit_scope = resolve_scope(repo, scope_path)?;
 
@@ -901,6 +928,18 @@ async fn read_symbol_bytes(
         let start_line = expand_leading_docs_and_attrs(&lines, raw_start);
         let end_line = sym.span.end_line.max(start_line).min(lines.len());
 
+        // `offset`/`limit` (when provided) window the body lines relative to its start.
+        // They only trim the Body section: signature, imports, and graph sections are
+        // unaffected. With `body:false`, nothing is sliced and they are a silent no-op.
+        let body_start = offset
+            .map(|o| start_line.saturating_add(o.saturating_sub(1)))
+            .unwrap_or(start_line)
+            .min(end_line);
+        let body_end = match limit {
+            Some(l) => body_start.saturating_add(l.saturating_sub(1)).min(end_line),
+            None => end_line,
+        };
+
         let mut sec = String::new();
         let _ = writeln!(
             sec,
@@ -915,23 +954,15 @@ async fn read_symbol_bytes(
         let neighborhood = neighborhoods.get(&sym.canonical_id());
         for section in ordered_sections {
             match section {
-                ReadSection::Signature => {
-                    let sig = sym.signature_text.trim();
-                    if sig.is_empty() {
-                        let _ = writeln!(sec, "// Signature: (unavailable)");
-                    } else {
-                        let mut sig_lines = sig.lines();
-                        if let Some(first) = sig_lines.next() {
-                            let _ = writeln!(sec, "// Signature: {first}");
-                        }
-                        for line in sig_lines {
-                            let _ = writeln!(sec, "//   {line}");
-                        }
-                    }
+                ReadSection::Signature
+                | ReadSection::Callers
+                | ReadSection::Callees
+                | ReadSection::TypeRefs => {
+                    write_symbol_facet_section(&mut sec, sym, neighborhood, *section);
                 }
                 ReadSection::Body => {
                     let _ = writeln!(sec, "// Body:");
-                    for line_no in start_line..=end_line {
+                    for line_no in body_start..=body_end {
                         let _ = writeln!(sec, "{line_no}: {}", lines[line_no - 1]);
                     }
                 }
@@ -940,44 +971,7 @@ async fn read_symbol_bytes(
                         .get(&sym.file)
                         .map(String::as_str)
                         .unwrap_or("");
-                    if imports.is_empty() {
-                        let _ = writeln!(sec, "// Imports: none");
-                    } else {
-                        let _ = writeln!(sec, "// Imports: {imports}");
-                    }
-                }
-                ReadSection::Callers => {
-                    let callers = neighborhood.map(|n| n.callers.as_slice()).unwrap_or(&[]);
-                    sec.push_str(&format_neighbor_section("Callers", callers));
-                    if !callers.is_empty() {
-                        let _ = writeln!(
-                            sec,
-                            "// Tip: use `find_references({{ symbol: \"{}\" }})` for full caller spans.",
-                            sym.name
-                        );
-                    }
-                }
-                ReadSection::Callees => {
-                    let callees = neighborhood.map(|n| n.callees.as_slice()).unwrap_or(&[]);
-                    sec.push_str(&format_neighbor_section("Callees", callees));
-                }
-                ReadSection::TypeRefs => {
-                    let mut refs: Vec<NeighborEntry> = Vec::new();
-                    if let Some(n) = neighborhood {
-                        refs.extend(
-                            n.callers
-                                .iter()
-                                .filter(|e| e.edge_kind == "refs_type")
-                                .cloned(),
-                        );
-                        refs.extend(
-                            n.callees
-                                .iter()
-                                .filter(|e| e.edge_kind == "refs_type")
-                                .cloned(),
-                        );
-                    }
-                    sec.push_str(&format_neighbor_section("Type refs", &refs));
+                    sec.push_str(&format_imports_line(imports));
                 }
             }
         }
@@ -1289,27 +1283,74 @@ fn resolve_scope(repo: &Path, scope: Option<&str>) -> Result<Option<String>> {
 
 /// Read an explicit `start..=end` line range from a file with line numbers.
 fn read_file_lines(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
     display_path: &str,
     path: &Path,
     start: usize,
     end: usize,
+    facets: &ReadFacets,
+    ordered_sections: &[ReadSection],
 ) -> Result<String> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len();
     let start = start.max(1);
-    if total == 0 || start > total {
+    if start > total {
+        anyhow::bail!(
+            "range `{start}..={end}` is beyond end of file `{display_path}` (file has {total} lines); the last line is {total}"
+        );
+    }
+    if total == 0 {
+        if facets.wants_file_facets() {
+            let rel_path = repo_relative_path(repo, path);
+            let data = collect_file_facets(repo, index_cache, &rel_path, start, start, facets)?;
+            return Ok(render_structured_path_read(
+                display_path,
+                start,
+                start,
+                Some(""),
+                &data,
+                ordered_sections,
+            ));
+        }
         return Ok(format!(
             "// {display_path}:{start}-{start} (0 lines; file has {total} lines)"
         ));
     }
     let end = end.max(start).min(total);
-    let mut out = String::new();
-    for line_no in start..=end {
-        let _ = writeln!(out, "{line_no}: {}", lines[line_no - 1]);
+    if !facets.wants_file_facets() {
+        let mut out = String::new();
+        for line_no in start..=end {
+            let _ = writeln!(out, "{line_no}: {}", lines[line_no - 1]);
+        }
+        let _ = write!(
+            out,
+            "// {}:{}-{} ({} lines)",
+            display_path,
+            start,
+            end,
+            end.saturating_sub(start) + 1
+        );
+        return Ok(out);
     }
-    let _ = write!(
+
+    let rel_path = repo_relative_path(repo, path);
+    let data = collect_file_facets(repo, index_cache, &rel_path, start, end, facets)?;
+    let mut body_lines = String::new();
+    for line_no in start..=end {
+        let _ = writeln!(body_lines, "{line_no}: {}", lines[line_no - 1]);
+    }
+    let mut out = render_structured_path_read(
+        display_path,
+        start,
+        end,
+        Some(&body_lines),
+        &data,
+        ordered_sections,
+    );
+    let _ = writeln!(
         out,
         "// {}:{}-{} ({} lines)",
         display_path,
@@ -1318,6 +1359,227 @@ fn read_file_lines(
         end.saturating_sub(start) + 1
     );
     Ok(out)
+}
+
+fn repo_relative_path(repo: &Path, path: &Path) -> String {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let file_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    file_canon
+        .strip_prefix(&repo_canon)
+        .or_else(|_| path.strip_prefix(&repo_canon))
+        .or_else(|_| file_canon.strip_prefix(repo))
+        .or_else(|_| path.strip_prefix(repo))
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+struct FileFacetSymbol {
+    sym: topos_core::lang::ExtractedSymbol,
+    neighborhood: Option<NeighborhoodData>,
+}
+
+struct FileFacetData {
+    imports: String,
+    symbols: Vec<FileFacetSymbol>,
+    total_symbols: usize,
+}
+
+fn symbol_overlaps_window(
+    sym: &topos_core::lang::ExtractedSymbol,
+    start_line: usize,
+    end_line: usize,
+) -> bool {
+    let sym_start = sym.span.start_line.max(1);
+    let sym_end = sym.span.end_line.max(sym_start);
+    start_line <= sym_end && end_line >= sym_start
+}
+
+fn collect_file_facets(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    rel_path: &str,
+    start_line: usize,
+    end_line: usize,
+    facets: &ReadFacets,
+) -> Result<FileFacetData> {
+    let mut cache = index_cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+    let index = cache.get_or_refresh(repo)?;
+    let file = index.files.iter().find(|f| f.path == rel_path);
+    let imports = file
+        .map(|f| {
+            f.imports
+                .iter()
+                .map(|i| i.source.trim())
+                .filter(|s| !s.is_empty())
+                .take(25)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+
+    let mut selected: Vec<topos_core::lang::ExtractedSymbol> = file
+        .map(|f| {
+            f.symbols
+                .iter()
+                .filter(|s| symbol_overlaps_window(s, start_line, end_line))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    selected.sort_by(|a, b| {
+        a.span
+            .start_line
+            .cmp(&b.span.start_line)
+            .then_with(|| a.span.end_line.cmp(&b.span.end_line))
+            .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+    });
+    let total_symbols = selected.len();
+    selected.truncate(READ_MAX_FACET_SYMBOLS);
+
+    let mut symbols = Vec::with_capacity(selected.len());
+    for sym in selected {
+        let neighborhood = if facets.wants_graph() {
+            let raw = index
+                .symbol_neighborhood_with_file(&sym.canonical_id(), "both", Some(&sym.file))
+                .unwrap_or_default();
+            Some(parse_neighborhood(&raw))
+        } else {
+            None
+        };
+        symbols.push(FileFacetSymbol { sym, neighborhood });
+    }
+
+    Ok(FileFacetData {
+        imports,
+        symbols,
+        total_symbols,
+    })
+}
+
+fn render_structured_path_read(
+    display_path: &str,
+    start_line: usize,
+    end_line: usize,
+    body_lines: Option<&str>,
+    data: &FileFacetData,
+    ordered_sections: &[ReadSection],
+) -> String {
+    let symbol_sections: Vec<ReadSection> = ordered_sections
+        .iter()
+        .copied()
+        .filter(|s| {
+            matches!(
+                s,
+                ReadSection::Signature
+                    | ReadSection::Callers
+                    | ReadSection::Callees
+                    | ReadSection::TypeRefs
+            )
+        })
+        .collect();
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "// {}:{}-{} (file read; {} indexed symbol{} in scope)",
+        display_path,
+        start_line.max(1),
+        end_line.max(start_line.max(1)),
+        data.total_symbols,
+        if data.total_symbols == 1 { "" } else { "s" }
+    );
+
+    let mut symbols_emitted = false;
+    for section in ordered_sections {
+        match section {
+            ReadSection::Body => {
+                let _ = writeln!(out, "// Body:");
+                if let Some(body) = body_lines {
+                    out.push_str(body);
+                    if !body.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            }
+            ReadSection::Imports => {
+                out.push_str(&format_imports_line(&data.imports));
+            }
+            ReadSection::Signature
+            | ReadSection::Callers
+            | ReadSection::Callees
+            | ReadSection::TypeRefs => {
+                if symbols_emitted {
+                    continue;
+                }
+                symbols_emitted = true;
+                render_file_symbol_blocks(&mut out, &data.symbols, data.total_symbols, &symbol_sections);
+            }
+        }
+    }
+    if !symbols_emitted && !symbol_sections.is_empty() {
+        render_file_symbol_blocks(&mut out, &data.symbols, data.total_symbols, &symbol_sections);
+    }
+    if out.lines().count() <= 1 {
+        let _ = writeln!(
+            out,
+            "// Body omitted; no other facets requested. Add `signature`, `imports`, `callers`, `callees`, `type_refs`, or `neighborhood`, or set `body=true`."
+        );
+    }
+    out
+}
+
+fn render_file_symbol_blocks(
+    out: &mut String,
+    symbols: &[FileFacetSymbol],
+    total_symbols: usize,
+    sections: &[ReadSection],
+) {
+    if symbols.is_empty() {
+        let _ = writeln!(out, "// Topos: symbols in scope (0): none");
+        return;
+    }
+    let mut emitted = 0usize;
+    let mut truncated_by_bytes = false;
+    for entry in symbols {
+        let mut block = String::new();
+        let start = entry.sym.span.start_line.max(1);
+        let end = entry.sym.span.end_line.max(start);
+        let _ = writeln!(
+            block,
+            "// {}:{}-{} ({})  id={}",
+            entry.sym.file,
+            start,
+            end,
+            entry.sym.qualified_name,
+            entry.sym.canonical_id()
+        );
+        for section in sections {
+            write_symbol_facet_section(&mut block, &entry.sym, entry.neighborhood.as_ref(), *section);
+        }
+        let block = block.trim_end();
+        if emitted > 0 && out.len() + block.len() + 1 > READ_MAX_BYTES {
+            truncated_by_bytes = true;
+            break;
+        }
+        out.push_str(block);
+        out.push('\n');
+        emitted += 1;
+    }
+    let remaining = total_symbols.saturating_sub(emitted);
+    if remaining > 0 {
+        let reason = if truncated_by_bytes {
+            " (64 KB cap)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "// ... ({remaining} more symbol{} in scope{reason}; narrow with `path:start-end` or `read(symbol=...)`)",
+            if remaining == 1 { "" } else { "s" }
+        );
+    }
 }
 
 /// Language-agnostic fallback normalization for symbol queries when exact matching
@@ -1481,6 +1743,72 @@ fn parse_neighborhood(raw: &str) -> NeighborhoodData {
     out
 }
 
+fn write_symbol_facet_section(
+    out: &mut String,
+    sym: &topos_core::lang::ExtractedSymbol,
+    neighborhood: Option<&NeighborhoodData>,
+    section: ReadSection,
+) {
+    match section {
+        ReadSection::Signature => {
+            let sig = sym.signature_text.trim();
+            if sig.is_empty() {
+                let _ = writeln!(out, "// Signature: (unavailable)");
+            } else {
+                let mut sig_lines = sig.lines();
+                if let Some(first) = sig_lines.next() {
+                    let _ = writeln!(out, "// Signature: {first}");
+                }
+                for line in sig_lines {
+                    let _ = writeln!(out, "//   {line}");
+                }
+            }
+        }
+        ReadSection::Callers => {
+            let callers = neighborhood.map(|n| n.callers.as_slice()).unwrap_or(&[]);
+            out.push_str(&format_neighbor_section("Callers", callers));
+            if !callers.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "// Tip: use `find_references({{ symbol: \"{}\" }})` for full caller spans.",
+                    sym.name
+                );
+            }
+        }
+        ReadSection::Callees => {
+            let callees = neighborhood.map(|n| n.callees.as_slice()).unwrap_or(&[]);
+            out.push_str(&format_neighbor_section("Callees", callees));
+        }
+        ReadSection::TypeRefs => {
+            let mut refs: Vec<NeighborEntry> = Vec::new();
+            if let Some(n) = neighborhood {
+                refs.extend(
+                    n.callers
+                        .iter()
+                        .filter(|e| e.edge_kind == "refs_type")
+                        .cloned(),
+                );
+                refs.extend(
+                    n.callees
+                        .iter()
+                        .filter(|e| e.edge_kind == "refs_type")
+                        .cloned(),
+                );
+            }
+            out.push_str(&format_neighbor_section("Type refs", &refs));
+        }
+        ReadSection::Body | ReadSection::Imports => {}
+    }
+}
+
+fn format_imports_line(imports: &str) -> String {
+    if imports.is_empty() {
+        "// Imports: none\n".to_string()
+    } else {
+        format!("// Imports: {imports}\n")
+    }
+}
+
 fn format_neighbor_section(label: &str, entries: &[NeighborEntry]) -> String {
     let mut out = String::new();
     if entries.is_empty() {
@@ -1555,8 +1883,15 @@ async fn read_path_target(
     path: &Path,
     raw_display: &str,
     args: &Value,
+    facets: &ReadFacets,
+    ordered_sections: &[ReadSection],
 ) -> Result<(String, Vec<String>)> {
     if path.is_dir() {
+        if facets.wants_file_facets() {
+            anyhow::bail!(
+                "facets (`signature`, `imports`, `callers`, `callees`, `type_refs`, `neighborhood`, or `body:false`) cannot be applied to a directory; provide a file path or symbol."
+            );
+        }
         let mut entries = Vec::new();
         let mut rd = tokio::fs::read_dir(path)
             .await
@@ -1602,7 +1937,7 @@ async fn read_path_target(
         target_end_idx = lines.len();
     }
 
-    let mut out = String::new();
+    let mut body_out = String::new();
     let mut actual_end_idx = start_idx;
     let mut hit_byte_cap = false;
     for (idx, line) in lines[start_idx..target_end_idx].iter().enumerate() {
@@ -1614,51 +1949,106 @@ async fn read_path_target(
         } else {
             let _ = writeln!(formatted, "{line_no}: {line}");
         }
-        if idx > 0 && out.len() + formatted.len() > READ_MAX_BYTES {
+        if idx > 0 && body_out.len() + formatted.len() > READ_MAX_BYTES {
             hit_byte_cap = true;
             break;
         }
-        out.push_str(&formatted);
+        body_out.push_str(&formatted);
         actual_end_idx = start_idx + idx + 1;
     }
 
     let huge_file = file_bytes > topos_core::MAX_INDEX_FILE_BYTES;
-    if huge_file && !explicit_offset && !explicit_limit {
-        let _ = writeln!(
-            out,
-            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
-            topos_core::MAX_INDEX_FILE_BYTES,
-            start_idx + 1,
-            actual_end_idx
-        );
-    }
+    if !facets.wants_file_facets() {
+        let mut out = body_out;
+        if huge_file && !explicit_offset && !explicit_limit {
+            let _ = writeln!(
+                out,
+                "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
+                topos_core::MAX_INDEX_FILE_BYTES,
+                start_idx + 1,
+                actual_end_idx
+            );
+        }
 
-    if actual_end_idx < lines.len() {
-        if !explicit_offset {
-            let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
-            let rel_path = path
-                .strip_prefix(&repo_canon)
-                .or_else(|_| path.strip_prefix(repo))
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
-                out.push_str(&outline);
+        if actual_end_idx < lines.len() {
+            if !explicit_offset {
+                let rel_path = repo_relative_path(repo, path);
+                if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
+                    out.push_str(&outline);
+                }
+            }
+            let remaining = lines.len() - actual_end_idx;
+            if hit_byte_cap {
+                let _ = writeln!(
+                    out,
+                    "... (output reached 64 KB cap; {remaining} more lines; pass offset={} to continue)",
+                    actual_end_idx + 1
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "... ({remaining} more lines; pass offset={} to continue)",
+                    actual_end_idx + 1
+                );
             }
         }
-        let remaining = lines.len() - actual_end_idx;
-        if hit_byte_cap {
+        return Ok((out, Vec::new()));
+    }
+
+    let rel_path = repo_relative_path(repo, path);
+    let facet_start = start_idx + 1;
+    let facet_end = if !explicit_offset && !explicit_limit {
+        lines.len().max(facet_start)
+    } else {
+        target_end_idx.max(facet_start)
+    };
+    let data = collect_file_facets(
+        repo,
+        index_cache,
+        &rel_path,
+        facet_start,
+        facet_end,
+        facets,
+    )?;
+    let body_opt = facets.body.then_some(body_out.as_str());
+    let mut out = render_structured_path_read(
+        raw_display,
+        facet_start,
+        facet_end,
+        body_opt,
+        &data,
+        ordered_sections,
+    );
+    if facets.body {
+        if huge_file && !explicit_offset && !explicit_limit {
             let _ = writeln!(
                 out,
-                "... (output reached 64 KB cap; {remaining} more lines; pass offset={} to continue)",
-                actual_end_idx + 1
+                "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
+                topos_core::MAX_INDEX_FILE_BYTES,
+                facet_start,
+                actual_end_idx
             );
-        } else {
-            let _ = writeln!(
-                out,
-                "... ({remaining} more lines; pass offset={} to continue)",
-                actual_end_idx + 1
-            );
+        }
+        if actual_end_idx < lines.len() {
+            if !explicit_offset && data.symbols.is_empty() {
+                if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
+                    out.push_str(&outline);
+                }
+            }
+            let remaining = lines.len() - actual_end_idx;
+            if hit_byte_cap {
+                let _ = writeln!(
+                    out,
+                    "... (output reached 64 KB cap; {remaining} more lines; pass offset={} to continue)",
+                    actual_end_idx + 1
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "... ({remaining} more lines; pass offset={} to continue)",
+                    actual_end_idx + 1
+                );
+            }
         }
     }
     Ok((out, Vec::new()))

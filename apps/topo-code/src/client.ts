@@ -364,6 +364,16 @@ export async function loadAgentSession(
   return data.session;
 }
 
+export async function deleteAgentSession(sessionId: string): Promise<boolean> {
+  const res = await apiFetch(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { deleted: boolean };
+  return data.deleted;
+}
+
 export async function fetchAgentSettings(): Promise<AgentSettings> {
   const res = await apiFetch("/api/agent/settings");
   if (!res.ok) throw new Error(await extractErr(res));
@@ -544,7 +554,6 @@ export interface IndexProgressEvent {
 
 export function subscribeDeltaEvents(
   onDeltaUpdated: (repo: string) => void,
-  onStatus?: (connected: boolean) => void,
   onAgentEvent?: (event: AgentEvent) => void,
   onIndexProgress?: (event: IndexProgressEvent) => void,
 ): () => void {
@@ -559,8 +568,6 @@ export function subscribeDeltaEvents(
     .then((base) => {
       if (closed) return;
       es = new EventSource(`${base}/api/events`);
-      es.onopen = () => onStatus?.(true);
-      es.onerror = () => onStatus?.(false);
       es.addEventListener("delta_updated", (ev) => {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as { repo?: string };
@@ -593,12 +600,11 @@ export function subscribeDeltaEvents(
       }
     })
     .catch(() => {
-      onStatus?.(false);
+      // Ignore: SSE connection failure is surfaced via onerror/readyState.
     });
 
   return () => {
     closed = true;
-    onStatus?.(false);
     es?.close();
   };
 }

@@ -5,9 +5,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use topos_protocol::SystemDelta;
 
 /// Bump whenever `IndexedFile`, tree-sitter grammars, or extraction queries change.
 pub(crate) const INDEX_SCHEMA_VERSION: u32 = 1;
+
+/// Bump whenever the `SystemDelta` cache payload (postcard) changes shape.
+pub(crate) const DELTA_CACHE_SCHEMA_VERSION: u32 = 1;
 
 pub fn default_index_cache_path() -> PathBuf {
     if let Ok(p) = std::env::var("TOPOS_INDEX_CACHE_PATH")
@@ -89,6 +93,17 @@ impl IndexDiskStore {
                 payload BLOB,
                 PRIMARY KEY (repo_key, rel_path)
             );
+            CREATE TABLE IF NOT EXISTS delta_cache (
+                repo_key TEXT NOT NULL,
+                base_sha TEXT NOT NULL,
+                head_sha TEXT,
+                schema_version INTEGER NOT NULL,
+                base_ref TEXT NOT NULL,
+                head_ref TEXT,
+                stored_at INTEGER NOT NULL,
+                delta BLOB NOT NULL,
+                PRIMARY KEY (repo_key, base_sha, head_sha)
+            );
             ",
         )
         .context("failed to initialize index cache schema")?;
@@ -167,6 +182,78 @@ impl IndexDiskStore {
             files,
             complete: complete_flag != 0,
         }))
+    }
+
+    /// Loads a cached enriched `SystemDelta` for `(repo_key, base_sha, head_sha)`.
+    /// `head_sha == None` denotes the working-tree (`git diff {base_sha}`) delta.
+    pub fn load_delta(
+        &mut self,
+        repo_key: &str,
+        base_sha: &str,
+        head_sha: Option<&str>,
+    ) -> Result<Option<SystemDelta>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT schema_version, delta FROM delta_cache
+                 WHERE repo_key = ?1 AND base_sha = ?2 AND head_sha IS ?3",
+                params![repo_key, base_sha, head_sha],
+                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        let Some((version, bytes)) = row else {
+            return Ok(None);
+        };
+        if version != DELTA_CACHE_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        serde_json::from_slice(&bytes).map(Some).map_err(Into::into)
+    }
+
+    /// Persists an enriched `SystemDelta` under `(repo_key, base_sha, head_sha)`.
+    /// `head_sha == None` denotes the working-tree delta.
+    pub fn upsert_delta(
+        &mut self,
+        repo_key: &str,
+        base_sha: &str,
+        head_sha: Option<&str>,
+        base_ref: &str,
+        head_ref: Option<&str>,
+        delta: &SystemDelta,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec(delta)?;
+        self.conn.execute(
+            "INSERT INTO delta_cache (repo_key, base_sha, head_sha, schema_version,
+                                      base_ref, head_ref, stored_at, delta)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(repo_key, base_sha, head_sha) DO UPDATE SET
+                schema_version = excluded.schema_version,
+                base_ref = excluded.base_ref,
+                head_ref = excluded.head_ref,
+                stored_at = excluded.stored_at,
+                delta = excluded.delta",
+            params![
+                repo_key,
+                base_sha,
+                head_sha,
+                DELTA_CACHE_SCHEMA_VERSION,
+                base_ref,
+                head_ref,
+                now_unix_secs(),
+                bytes
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Drops all working-tree deltas (`head_sha IS NULL`) for `repo_key`. Called when the
+    /// file scan detects any working-tree change, since those deltas depend on current files.
+    pub fn invalidate_worktree_deltas(&mut self, repo_key: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM delta_cache WHERE repo_key = ?1 AND head_sha IS NULL",
+            params![repo_key],
+        )?;
+        Ok(())
     }
 
     pub fn upsert_files(
@@ -291,6 +378,10 @@ impl IndexDiskStore {
             "DELETE FROM cached_repos WHERE repo_key = ?1",
             params![repo_key],
         )?;
+        tx.execute(
+            "DELETE FROM delta_cache WHERE repo_key = ?1",
+            params![repo_key],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -299,6 +390,7 @@ impl IndexDiskStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM indexed_files", [])?;
         tx.execute("DELETE FROM cached_repos", [])?;
+        tx.execute("DELETE FROM delta_cache", [])?;
         tx.commit()?;
         Ok(())
     }

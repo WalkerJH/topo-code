@@ -3,10 +3,14 @@ use crate::ast_diff::{
     slice_span, unified_diff,
 };
 use crate::git::{ChangedFile, read_changed_files};
-use crate::lang::{ExtractedSymbol, LanguageId, ParsedFile, parse_file};
-use crate::matcher::{MatchedEntity, match_entities};
+use crate::lang::{
+    ExtractedSymbol, LanguageId, ParseOptions, ParsedFile, ensure_symbol_fingerprints,
+    parse_file_with_options,
+};
+use crate::matcher::{MatchedEntity, match_entities_lazy};
 use crate::workspace::{compact_file_label, discover_package_roots, scope_bucket};
 use anyhow::Result;
+use rayon::prelude::*;
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -63,6 +67,18 @@ pub fn compute_delta_unriched(
     compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)
 }
 
+/// Returns `true` when `delta` can gain unchanged-caller context from a [`RepoIndex`].
+///
+/// Newly created/unmapped files have no pre-existing callers, so deltas consisting only of those
+/// changes do not need to scan or refresh the repository index.
+pub fn delta_needs_enrichment(delta: &SystemDelta) -> bool {
+    delta.nodes.iter().any(|node| {
+        node.role == NodeRole::Changed
+            && node.before_span.is_some()
+            && !node.ops.contains(&EditOp::Created)
+    })
+}
+
 /// Computes a `SystemDelta` using a pre-built/cached [`RepoIndex`] for unchanged caller enrichment,
 /// avoiding a full repository disk scan.
 pub fn compute_delta_with_index(
@@ -108,52 +124,100 @@ pub fn compute_delta_from_files_with_roots(
     let mut unmapped_hunks: Vec<RawFileDiff> = Vec::new();
     let mut renamed_files: HashMap<String, String> = HashMap::new();
 
-    for cf in changed_files {
-        if let Some(old_p) = &cf.before_path {
-            renamed_files.insert(old_p.clone(), cf.path.clone());
-        }
+    let parse_opts = ParseOptions {
+        compute_diff_fingerprints: false,
+    };
 
-        let lang = LanguageId::from_path(&cf.path)
-            .or_else(|| cf.before_path.as_deref().and_then(LanguageId::from_path));
+    enum ParsedChangeItem<'a> {
+        Parsed {
+            cf: &'a ChangedFile,
+            lang: LanguageId,
+            before_pf: Option<(String, ParsedFile)>,
+            after_pf: Option<(String, ParsedFile)>,
+        },
+        Unmapped {
+            cf: &'a ChangedFile,
+            reason: &'static str,
+        },
+    }
 
-        let Some(lang) = lang else {
-            unmapped_hunks.push(make_raw_file_diff(cf, "unsupported_language"));
-            continue;
-        };
+    let parsed_items: Vec<ParsedChangeItem<'_>> = changed_files
+        .par_iter()
+        .map(|cf| {
+            let lang = LanguageId::from_path(&cf.path)
+                .or_else(|| cf.before_path.as_deref().and_then(LanguageId::from_path));
 
-        let mut parse_failed = false;
-        let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
+            let Some(lang) = lang else {
+                return ParsedChangeItem::Unmapped {
+                    cf,
+                    reason: "unsupported_language",
+                };
+            };
 
-        if let Some(before_src) = &cf.before_content {
-            match parse_file(b_path, lang, before_src) {
-                Ok(pf) if !pf.has_errors => {
-                    before_parsed.insert(b_path.to_string(), pf);
+            let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
+            let before_pf = if let Some(before_src) = &cf.before_content {
+                match parse_file_with_options(b_path, lang, before_src, parse_opts) {
+                    Ok(pf) if !pf.has_errors => Some((b_path.to_string(), pf)),
+                    _ => {
+                        return ParsedChangeItem::Unmapped {
+                            cf,
+                            reason: "parse_error",
+                        };
+                    }
                 }
-                _ => {
-                    parse_failed = true;
+            } else {
+                None
+            };
+
+            let after_pf = if let Some(after_src) = &cf.after_content {
+                match parse_file_with_options(&cf.path, lang, after_src, parse_opts) {
+                    Ok(pf) if !pf.has_errors => Some((cf.path.clone(), pf)),
+                    _ => {
+                        return ParsedChangeItem::Unmapped {
+                            cf,
+                            reason: "parse_error",
+                        };
+                    }
                 }
+            } else {
+                None
+            };
+
+            ParsedChangeItem::Parsed {
+                cf,
+                lang,
+                before_pf,
+                after_pf,
+            }
+        })
+        .collect();
+
+    for item in parsed_items {
+        match item {
+            ParsedChangeItem::Unmapped { cf, reason } => {
+                if let Some(old_p) = &cf.before_path {
+                    renamed_files.insert(old_p.clone(), cf.path.clone());
+                }
+                unmapped_hunks.push(make_raw_file_diff(cf, reason));
+            }
+            ParsedChangeItem::Parsed {
+                cf,
+                lang,
+                before_pf,
+                after_pf,
+            } => {
+                if let Some(old_p) = &cf.before_path {
+                    renamed_files.insert(old_p.clone(), cf.path.clone());
+                }
+                if let Some((k, pf)) = before_pf {
+                    before_parsed.insert(k, pf);
+                }
+                if let Some((k, pf)) = after_pf {
+                    after_parsed.insert(k, pf);
+                }
+                fidelity.insert(lang.key().to_string(), Fidelity::Syntax);
             }
         }
-
-        if let Some(after_src) = &cf.after_content {
-            match parse_file(&cf.path, lang, after_src) {
-                Ok(pf) if !pf.has_errors => {
-                    after_parsed.insert(cf.path.clone(), pf);
-                }
-                _ => {
-                    parse_failed = true;
-                }
-            }
-        }
-
-        if parse_failed {
-            before_parsed.remove(b_path);
-            after_parsed.remove(&cf.path);
-            unmapped_hunks.push(make_raw_file_diff(cf, "parse_error"));
-            continue;
-        }
-
-        fidelity.insert(lang.key().to_string(), Fidelity::Syntax);
     }
 
     // Collect all symbols across parsed files
@@ -167,11 +231,17 @@ pub fn compute_delta_from_files_with_roots(
     }
 
     // Deterministic entity matching
-    let mut matched = match_entities(&before_symbols, &after_symbols, &renamed_files);
+    let mut matched = match_entities_lazy(
+        &mut before_symbols,
+        &mut after_symbols,
+        &renamed_files,
+        &before_parsed,
+        &after_parsed,
+    );
     let precomputed_after_call_edges = detect_extracted_functions(
         &mut matched,
-        &before_symbols,
-        &after_symbols,
+        &mut before_symbols,
+        &mut after_symbols,
         &before_parsed,
         &after_parsed,
         package_roots,
@@ -190,18 +260,21 @@ pub fn compute_delta_from_files_with_roots(
                 moved,
                 renamed,
             } => {
-                let b = &before_symbols[before_idx];
-                let a = &after_symbols[after_idx];
-                let b_pf = &before_parsed[&b.file];
-                let a_pf = &after_parsed[&a.file];
+                let b_pf = &before_parsed[&before_symbols[before_idx].file];
+                let a_pf = &after_parsed[&after_symbols[after_idx].file];
 
-                let b_text = slice_span(&b_pf.source, &b.span);
-                let a_text = slice_span(&a_pf.source, &a.span);
+                let b_text = slice_span(&b_pf.source, &before_symbols[before_idx].span);
+                let a_text = slice_span(&a_pf.source, &after_symbols[after_idx].span);
 
                 // Skip completely identical, unmoved, unrenamed symbols
                 if !moved && !renamed && b_text == a_text {
                     continue;
                 }
+
+                ensure_symbol_fingerprints(b_pf, &mut before_symbols[before_idx]);
+                ensure_symbol_fingerprints(a_pf, &mut after_symbols[after_idx]);
+                let b = &before_symbols[before_idx];
+                let a = &after_symbols[after_idx];
 
                 let diff_res = diff_symbol_nodes(
                     a_pf.lang.adapter(),
@@ -211,12 +284,14 @@ pub fn compute_delta_from_files_with_roots(
                     b.body_span.as_ref(),
                     &b.signature_text,
                     b.normalized_ast_hash,
+                    b.body_ast_hash,
                     &a_pf.tree,
                     &a_pf.source,
                     &a.span,
                     a.body_span.as_ref(),
                     &a.signature_text,
                     a.normalized_ast_hash,
+                    a.body_ast_hash,
                 );
 
                 let mut ops = Vec::new();
@@ -432,12 +507,13 @@ pub fn compute_delta_from_files_with_roots(
 /// Returns the computed `after_call_edges` if evaluated, so `compute_edges` can reuse them.
 fn detect_extracted_functions(
     matched: &mut [MatchedEntity],
-    before_symbols: &[ExtractedSymbol],
-    after_symbols: &[ExtractedSymbol],
+    before_symbols: &mut [ExtractedSymbol],
+    after_symbols: &mut [ExtractedSymbol],
     before_parsed: &HashMap<String, ParsedFile>,
     after_parsed: &HashMap<String, ParsedFile>,
     package_roots: &[String],
 ) -> Option<BTreeSet<(String, String)>> {
+    let mut helper_indices = Vec::new();
     let candidate_helpers: HashSet<String> = matched
         .iter()
         .filter_map(|entry| match entry {
@@ -446,6 +522,7 @@ fn detect_extracted_functions(
                 if matches!(sym.kind, NodeKind::Function | NodeKind::Method)
                     && sym.body_span.is_some()
                 {
+                    helper_indices.push(*after_idx);
                     Some(sym.canonical_id())
                 } else {
                     None
@@ -459,6 +536,12 @@ fn detect_extracted_functions(
         return None;
     }
 
+    for after_idx in helper_indices {
+        if let Some(pf) = after_parsed.get(&after_symbols[after_idx].file) {
+            ensure_symbol_fingerprints(pf, &mut after_symbols[after_idx]);
+        }
+    }
+
     // Index modified matched callers by their `after` canonical id
     let mut modified_callers: HashMap<String, (usize, usize)> = HashMap::new();
     for entry in matched.iter() {
@@ -468,11 +551,22 @@ fn detect_extracted_functions(
             ..
         } = *entry
         {
-            let b = &before_symbols[before_idx];
-            let a = &after_symbols[after_idx];
-            if b.body_span.is_none() || a.body_span.is_none() {
+            if before_symbols[before_idx].body_span.is_none()
+                || after_symbols[after_idx].body_span.is_none()
+            {
                 continue;
             }
+            let b_pf = &before_parsed[&before_symbols[before_idx].file];
+            let a_pf = &after_parsed[&after_symbols[after_idx].file];
+            if slice_span(&b_pf.source, &before_symbols[before_idx].span)
+                == slice_span(&a_pf.source, &after_symbols[after_idx].span)
+            {
+                continue;
+            }
+            ensure_symbol_fingerprints(b_pf, &mut before_symbols[before_idx]);
+            ensure_symbol_fingerprints(a_pf, &mut after_symbols[after_idx]);
+            let b = &before_symbols[before_idx];
+            let a = &after_symbols[after_idx];
             if b.normalized_ast_hash == a.normalized_ast_hash {
                 continue;
             }
