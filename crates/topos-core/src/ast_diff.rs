@@ -552,8 +552,10 @@ fn detect_wrapper(
                     .map(|n| hash_normalized_ast(*n, after_source))
                     .collect();
                 if let Some(pos) = find_subslice(&inner_hashes, &before_stmt_hashes) {
-                    let first_b = before_stmts.first().unwrap();
-                    let last_b = before_stmts.last().unwrap();
+                    // `before_stmts` is non-empty here (guarded above), but degrade
+                    // gracefully instead of panicking if that invariant ever shifts.
+                    let first_b = before_stmts.first()?;
+                    let last_b = before_stmts.last()?;
                     let first_a = inner_stmts[pos];
                     let last_a = inner_stmts[pos + before_stmt_hashes.len() - 1];
                     let preserved_lines =

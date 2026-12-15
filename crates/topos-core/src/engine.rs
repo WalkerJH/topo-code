@@ -1338,7 +1338,9 @@ fn build_clusters(
             }
         }
         if consumer_comps.len() == 1 {
-            let target_idx = *consumer_comps.iter().next().unwrap();
+            let Some(&target_idx) = consumer_comps.iter().next() else {
+                continue;
+            };
             if raw_comps[target_idx].len() >= 2 {
                 raw_comps[hub_comp_idx].clear();
                 raw_comps[target_idx].push(hub_id.to_string());

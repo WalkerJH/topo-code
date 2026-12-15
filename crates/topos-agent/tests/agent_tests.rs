@@ -289,7 +289,7 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
         &dir,
         &cache,
         "read",
-        r#"{"symbol":"add","callers":true,"callees":true}"#,
+        r#"{"symbol":"add","include":["body","callers","callees"]}"#,
     )
     .await;
     assert!(!sym_read.is_error, "{}", sym_read.output);
@@ -312,6 +312,10 @@ async fn unified_read_symbol_truncated_outline_and_grep_symbol_mode_work() {
     assert!(
         last_line.contains("pass offset=2001 to continue"),
         "continuation hint must be the last line, got: {last_line}"
+    );
+    assert!(
+        last_line.contains("read(path=\"src/big.ts\", offset=2001)"),
+        "continuation hint must restate the path, got: {last_line}"
     );
 
     // 3. `find_references` returns import-scoped callers
@@ -896,7 +900,11 @@ export const AgentPane = () => {
             r#"{"path": "src/pane.tsx", "offset": 2, "limit": 2, "symbol": "AgentPane"}"#,
         )
         .await;
-        assert!(!sliced.is_error, "read with symbol+offset failed: {}", sliced.output);
+        assert!(
+            !sliced.is_error,
+            "read with symbol+offset failed: {}",
+            sliced.output
+        );
         // offset=2 into the body: shows lines 10-11, skipping the declaration (line 9).
         assert!(sliced.output.contains("10:") && sliced.output.contains("const localOnly = 42;"));
         assert!(sliced.output.contains("11:") && sliced.output.contains("let localMut = 0;"));
@@ -909,7 +917,11 @@ export const AgentPane = () => {
             r#"{"path": "src/pane.tsx", "name": "AgentPane"}"#,
         )
         .await;
-        assert!(!name_res.is_error, "read with name alias failed: {}", name_res.output);
+        assert!(
+            !name_res.is_error,
+            "read with name alias failed: {}",
+            name_res.output
+        );
         assert!(name_res.output.contains("const AgentPane"));
 
         // 2. Symbol reads can access module-level `const` and `let`.
@@ -949,7 +961,11 @@ export const AgentPane = () => {
             r#"{"path": "src/pane.tsx", "symbol": "import"}"#,
         )
         .await;
-        assert!(!miss_res.is_error, "scoped miss should return evidence: {}", miss_res.output);
+        assert!(
+            !miss_res.is_error,
+            "scoped miss should return evidence: {}",
+            miss_res.output
+        );
         assert!(
             !miss_res.output.contains("import_helper"),
             "scoped read miss must not leak symbols from other files: {}",
@@ -1105,10 +1121,18 @@ async fn read_symbol_embedded_path_and_canonical_id_forms_disambiguate() {
     assert!(bare.output.contains("id=sym:src/disambig/two.rs:resolve"));
 
     // 2. Embedded `path:symbol` sugar resolves to the right file.
-    let sugar =
-        execute_tool(&dir, &cache, "read", r#"{"symbol":"src/disambig/two.rs:resolve"}"#)
-            .await;
-    assert!(!sugar.is_error, "path:symbol sugar failed: {}", sugar.output);
+    let sugar = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"src/disambig/two.rs:resolve"}"#,
+    )
+    .await;
+    assert!(
+        !sugar.is_error,
+        "path:symbol sugar failed: {}",
+        sugar.output
+    );
     assert!(sugar.output.contains("src/disambig/two.rs"));
     assert!(sugar.output.contains("pub fn resolve() -> u32 { 2 }"));
     assert_eq!(sugar.touched_files, vec!["src/disambig/two.rs".to_string()]);
@@ -1139,7 +1163,11 @@ async fn read_symbol_embedded_path_and_canonical_id_forms_disambiguate() {
     .await;
     assert!(!missing.is_error);
     assert!(missing.output.contains("Symbol `nope` not found"));
-    assert!(missing.output.contains("id=sym:src/disambig/one.rs:resolve"));
+    assert!(
+        missing
+            .output
+            .contains("id=sym:src/disambig/one.rs:resolve")
+    );
     assert!(!missing.output.contains("src/disambig/two.rs"));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1189,13 +1217,7 @@ async fn read_path_targets_cover_files_dirs_ranges_path_symbols_and_misses() {
     assert!(!range_res.output.contains("1: pub struct Widget"));
 
     // 4. Non-indexed CSS file also reads directly.
-    let css_res = execute_tool(
-        &dir,
-        &cache,
-        "read",
-        r#"{"path": "src/styles.css"}"#,
-    )
-    .await;
+    let css_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/styles.css"}"#).await;
     assert!(!css_res.is_error, "{}", css_res.output);
     assert!(css_res.output.contains(".widget { color: red; }"));
 
@@ -1206,13 +1228,7 @@ async fn read_path_targets_cover_files_dirs_ranges_path_symbols_and_misses() {
     assert!(dir_res.output.contains("styles.css"));
 
     // 6. Missing path returns evidence instead of a hard failure.
-    let missing_res = execute_tool(
-        &dir,
-        &cache,
-        "read",
-        r#"{"path": "src/nope.rs"}"#,
-    )
-    .await;
+    let missing_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/nope.rs"}"#).await;
     assert!(!missing_res.is_error, "{}", missing_res.output);
     assert!(missing_res.output.contains("not found"));
 
@@ -1221,12 +1237,31 @@ async fn read_path_targets_cover_files_dirs_ranges_path_symbols_and_misses() {
     assert!(empty_res.is_error);
     assert!(empty_res.output.contains("missing required parameter"));
 
+    // 8. Options without an address fail with a repair hint that preserves them.
+    let options_only = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"offset":5,"limit":7,"include":["callers"]}"#,
+    )
+    .await;
+    assert!(options_only.is_error);
+    assert!(options_only.output.contains("missing required parameter"));
+    assert!(options_only.output.contains("`path` or `symbol`"));
+    assert!(options_only.output.contains("\"include\":[\"callers\"]"));
+    assert!(options_only.output.contains("\"offset\":5"));
+    assert!(
+        options_only
+            .output
+            .contains("do not drop previously requested `include`")
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
-async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
-    let dir = init_temp_repo("read_path_facets");
+async fn read_path_and_range_sections_apply_to_overlapping_symbols() {
+    let dir = init_temp_repo("read_path_sections");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
         dir.join("src/types.ts"),
@@ -1242,28 +1277,36 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
 
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
 
-    // Whole-file read + neighborhood: source body plus graph sections for every indexed symbol.
+    // Whole-file read + callers/callees: source body plus graph sections for every indexed symbol.
     let whole = execute_tool(
         &dir,
         &cache,
         "read",
-        r#"{"path":"src/api.ts","neighborhood":true}"#,
+        r#"{"path":"src/api.ts","include":["body","callers","callees"]}"#,
     )
     .await;
     assert!(!whole.is_error, "{}", whole.output);
-    assert!(whole.output.contains("1: import { Widget } from './types';"));
+    assert!(
+        whole
+            .output
+            .contains("1: import { Widget } from './types';")
+    );
     assert!(whole.output.contains("id=sym:src/api.ts:makeWidget"));
     assert!(whole.output.contains("id=sym:src/api.ts:useWidget"));
     assert!(whole.output.contains("// Topos: Callers"));
     assert!(whole.output.contains("// Topos: Callees"));
-    assert!(whole.output.contains("file read; 2 indexed symbols in scope"));
+    assert!(
+        whole
+            .output
+            .contains("file read; 2 indexed symbols in scope")
+    );
 
-    // body:false gives a structural-only view with imports/signatures/graphs and no source lines.
+    // Omitting body from include gives a structural-only view with imports/signatures/graphs and no source lines.
     let structural = execute_tool(
         &dir,
         &cache,
         "read",
-        r#"{"path":"src/api.ts","body":false,"signature":true,"imports":true,"neighborhood":true}"#,
+        r#"{"path":"src/api.ts","include":["signature","imports","callers","callees"]}"#,
     )
     .await;
     assert!(!structural.is_error, "{}", structural.output);
@@ -1274,12 +1317,12 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
     assert!(structural.output.contains("id=sym:src/api.ts:useWidget"));
     assert!(structural.output.contains("// Topos: Callers"));
 
-    // Explicit range facets resolve only symbols overlapping the selected window.
+    // Explicit range sections resolve only symbols overlapping the selected window.
     let range = execute_tool(
         &dir,
         &cache,
         "read",
-        r#"{"path":"src/api.ts:5-6","body":false,"type_refs":true}"#,
+        r#"{"path":"src/api.ts:5-6","include":["type_refs"]}"#,
     )
     .await;
     assert!(!range.is_error, "{}", range.output);
@@ -1294,7 +1337,7 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
         &dir,
         &cache,
         "read",
-        r#"{"path":"src/api.ts","offset":1,"limit":4,"body":false,"signature":true}"#,
+        r#"{"path":"src/api.ts","offset":1,"limit":4,"include":["signature"]}"#,
     )
     .await;
     assert!(!windowed.is_error, "{}", windowed.output);
@@ -1307,19 +1350,19 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
         &dir,
         &cache,
         "read",
-        r#"{"path":"src/api.ts","body":false,"imports":true}"#,
+        r#"{"path":"src/api.ts","include":["imports"]}"#,
     )
     .await;
     assert!(!imports_only.is_error, "{}", imports_only.output);
     assert!(imports_only.output.contains("// Imports: ./types"));
     assert!(!imports_only.output.contains("1: import"));
 
-    // Directory reads reject file facets with a clear message instead of ignoring them.
+    // Directory reads reject file sections with a clear message instead of ignoring them.
     let dir_res = execute_tool(
         &dir,
         &cache,
         "read",
-        r#"{"path":"src","neighborhood":true}"#,
+        r#"{"path":"src","include":["callers","callees"]}"#,
     )
     .await;
     assert!(dir_res.is_error, "{}", dir_res.output);
@@ -1329,8 +1372,8 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
         dir_res.output
     );
 
-    // Non-indexed files still return their file facets with a 0-symbol note.
-    let css_dir = init_temp_repo("read_path_facets_css");
+    // Non-indexed files still return their file sections with a 0-symbol note.
+    let css_dir = init_temp_repo("read_path_sections_css");
     std::fs::write(css_dir.join("src/styles.css"), ".widget { color: red; }\n").unwrap();
     commit_all(&css_dir, "init");
     let css_cache = Mutex::new(topos_core::RepoIndexCache::new());
@@ -1338,7 +1381,7 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
         &css_dir,
         &css_cache,
         "read",
-        r#"{"path":"src/styles.css","body":false,"neighborhood":true}"#,
+        r#"{"path":"src/styles.css","include":["callers","callees"]}"#,
     )
     .await;
     assert!(!css.is_error, "{}", css.output);
@@ -1351,8 +1394,8 @@ async fn read_path_and_range_facets_apply_to_overlapping_symbols() {
 }
 
 #[tokio::test]
-async fn read_facets_section_order_qualified_symbols_similarity_and_huge_files() {
-    let dir = init_temp_repo("read_facets");
+async fn read_include_sections_order_qualified_symbols_similarity_and_huge_files() {
+    let dir = init_temp_repo("read_sections");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
         dir.join("src/types.ts"),
@@ -1390,12 +1433,12 @@ async fn read_facets_section_order_qualified_symbols_similarity_and_huge_files()
     assert!(names.contains(&"read"));
     assert!(!names.contains(&"read_definition"));
 
-    // Sections follow the order of facet arguments; body:false suppresses the body.
+    // Sections follow canonical order regardless of include array order; omitting body suppresses it.
     let res = execute_tool(
         &dir,
         &cache,
         "read",
-        r#"{"symbol":"makeWidget","callers":true,"imports":true,"signature":true,"body":false,"callees":true,"type_refs":true}"#,
+        r#"{"symbol":"makeWidget","include":["type_refs","callers","imports","signature","callees"]}"#,
     )
     .await;
     assert!(!res.is_error, "{}", res.output);
@@ -1404,9 +1447,9 @@ async fn read_facets_section_order_qualified_symbols_similarity_and_huge_files()
     let signature_pos = res.output.find("// Signature:").unwrap();
     let callees_pos = res.output.find("// Topos: Callees").unwrap();
     let type_refs_pos = res.output.find("// Topos: Type refs").unwrap();
-    assert!(callers_pos < imports_pos);
-    assert!(imports_pos < signature_pos);
-    assert!(signature_pos < callees_pos);
+    assert!(signature_pos < imports_pos);
+    assert!(imports_pos < callers_pos);
+    assert!(callers_pos < callees_pos);
     assert!(callees_pos < type_refs_pos);
     assert!(!res.output.contains("// Body:"));
     assert!(res.output.contains("function makeWidget"));
@@ -1419,12 +1462,41 @@ async fn read_facets_section_order_qualified_symbols_similarity_and_huge_files()
         &dir,
         &cache,
         "read",
-        r#"{"symbol":"useWidget","body":false,"type_refs":true}"#,
+        r#"{"symbol":"useWidget","include":["type_refs"]}"#,
     )
     .await;
     assert!(!refs_res.is_error, "{}", refs_res.output);
     assert!(refs_res.output.contains("// Topos: Type refs"));
     assert!(refs_res.output.contains("Widget"));
+
+    // Invalid and empty include lists fail with actionable validation messages.
+    let bad_section = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"useWidget","include":["bogus"]}"#,
+    )
+    .await;
+    assert!(bad_section.is_error);
+    assert!(
+        bad_section
+            .output
+            .contains("unknown `include` section `bogus`")
+    );
+    assert!(
+        bad_section
+            .output
+            .contains("body, signature, imports, callers, callees, type_refs")
+    );
+    let empty_include = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"symbol":"useWidget","include":[]}"#,
+    )
+    .await;
+    assert!(empty_include.is_error);
+    assert!(empty_include.output.contains("`include` must not be empty"));
 
     // Qualified Rust method addresses accept both `::` and `.` separators.
     for query in ["Widget::new", "Widget.new"] {
@@ -1734,6 +1806,64 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
         .unwrap();
     assert_eq!(req.len(), 1);
     assert_eq!(req[0].as_str(), Some("url"));
+}
+
+#[test]
+fn read_tool_schema_requires_an_address() {
+    let tools = topos_agent::tools::tool_definitions();
+    let read = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("read"))
+        .unwrap();
+    let params = &read["function"]["parameters"];
+    let description = read["function"]["description"].as_str().unwrap();
+    assert!(description.contains("Every call MUST include an address"));
+    assert!(description.contains("Omit `include` to get only the source body"));
+    assert!(description.contains("Prefer a single `read` call to combine related sections"));
+    let any_of = params["anyOf"].as_array().unwrap();
+    let required: Vec<&str> = any_of
+        .iter()
+        .filter_map(|branch| branch["required"].as_array()?.first()?.as_str())
+        .collect();
+    assert_eq!(required, vec!["path", "symbol", "name"]);
+
+    let props = params["properties"].as_object().unwrap();
+    for removed in [
+        "signature",
+        "body",
+        "imports",
+        "callers",
+        "callees",
+        "type_refs",
+        "neighborhood",
+    ] {
+        assert!(
+            !props.contains_key(removed),
+            "`{removed}` should be folded into `include`"
+        );
+    }
+    let include = &props["include"];
+    assert_eq!(include["type"].as_str(), Some("array"));
+    assert_eq!(include["uniqueItems"].as_bool(), Some(true));
+    let enum_values: Vec<&str> = include["items"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(
+        enum_values,
+        vec![
+            "body",
+            "signature",
+            "imports",
+            "callers",
+            "callees",
+            "type_refs"
+        ]
+    );
 }
 
 #[test]

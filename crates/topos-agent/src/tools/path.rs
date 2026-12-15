@@ -1,0 +1,48 @@
+use anyhow::Result;
+use std::path::{Component, Path, PathBuf};
+
+/// Resolve a path string against the repository root. Relative paths
+/// are anchored to the repo; absolute paths are used as-is. No boundary
+/// check is applied — callers that mutate should check `is_outside_repo`
+/// if they want to surface a warning.
+pub(super) fn resolve_path(repo: &Path, raw: &str) -> Result<PathBuf> {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        repo_canon.join(raw)
+    };
+    Ok(lexical_normalize(&candidate))
+}
+
+pub(super) fn is_outside_repo(repo: &Path, path: &Path) -> bool {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    !path.starts_with(&repo_canon)
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+pub(super) fn repo_relative_path(repo: &Path, path: &Path) -> String {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let file_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    file_canon
+        .strip_prefix(&repo_canon)
+        .or_else(|_| path.strip_prefix(&repo_canon))
+        .or_else(|_| file_canon.strip_prefix(repo))
+        .or_else(|_| path.strip_prefix(repo))
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}

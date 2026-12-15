@@ -373,6 +373,15 @@ fn json_err(err: anyhow::Error) -> Response {
         .into_response()
 }
 
+/// Serializes `value` to a JSON response, mapping serialization failures to a
+/// client error instead of panicking inside an HTTP handler.
+fn serialize_json<T: serde::Serialize>(value: &T) -> Response {
+    match serde_json::to_string(value) {
+        Ok(body) => json_ok(body),
+        Err(e) => json_err(anyhow::anyhow!("response serialization failed: {e}")),
+    }
+}
+
 async fn handle_health(State(state): State<Arc<AppState>>) -> Response {
     json_ok(
         json!({
@@ -828,7 +837,7 @@ struct AgentPromptRequest {
 
 async fn handle_agent_state(State(state): State<Arc<AppState>>) -> Response {
     match state.agent.snapshot() {
-        Some(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        Some(snap) => serialize_json(&json!({ "session": snap })),
         None => json_ok(json!({ "session": null }).to_string()),
     }
 }
@@ -863,7 +872,7 @@ async fn handle_agent_prompt(
     };
 
     match state.agent.start_prompt(config, req.prompt) {
-        Ok(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        Ok(snap) => serialize_json(&json!({ "session": snap })),
         Err(e) => json_err(e),
     }
 }
@@ -908,7 +917,7 @@ async fn handle_agent_sessions_list(
         .map(PathBuf::from)
         .unwrap_or_else(|| state.default_repo.clone());
     match state.agent.list_sessions(&repo) {
-        Ok(sessions) => json_ok(serde_json::to_string(&json!({ "sessions": sessions })).unwrap()),
+        Ok(sessions) => serialize_json(&json!({ "sessions": sessions })),
         Err(e) => json_err(e),
     }
 }
@@ -918,7 +927,7 @@ async fn handle_agent_session_load(
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     match state.agent.load_session(&id) {
-        Ok(snap) => json_ok(serde_json::to_string(&json!({ "session": snap })).unwrap()),
+        Ok(snap) => serialize_json(&json!({ "session": snap })),
         Err(e) => json_err(e),
     }
 }
