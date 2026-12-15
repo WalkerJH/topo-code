@@ -74,7 +74,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           className={`${styles.modeTab} ${mode === "module" ? styles.modeTabActive : ""}`}
           onClick={() => onModeChange("module")}
         >
-          By Module
+          By File
         </button>
       </div>
 

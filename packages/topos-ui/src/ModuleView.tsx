@@ -126,7 +126,7 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(function ModuleV
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
           <span className={styles.scopeTitle}>
-            <strong>By Module</strong>
+            <strong>By File</strong>
             <span className={styles.stats}>
               {modDoc.packages.length}{" "}
               {modDoc.packages.length === 1 ? "package" : "packages"} ·{" "}
