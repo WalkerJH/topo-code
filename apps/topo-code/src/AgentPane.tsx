@@ -79,6 +79,10 @@ export type TimelineItem =
       running: boolean;
     };
 
+type TimelineSegment =
+  | { kind: "item"; index: number; item: TimelineItem }
+  | { kind: "run"; id: string; items: TimelineItem[] };
+
 export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolIndexById = new Map<string, number>();
@@ -198,6 +202,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
 
   const hasLiveEventsRef = useRef(false);
   const turnStartedAtRef = useRef<number | null>(null);
@@ -447,6 +452,123 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const isRunning = status === "running";
 
+  // Group consecutive reasoning/tool items into collapsible runs.
+  const segments = useMemo<TimelineSegment[]>(() => {
+    const segs: TimelineSegment[] = [];
+    let runStart = -1;
+    for (let i = 0; i < timeline.length; i++) {
+      const item = timeline[i];
+      const isRunItem = item.kind === "reasoning" || item.kind === "tool";
+      if (isRunItem) {
+        if (runStart === -1) runStart = i;
+        continue;
+      }
+      if (runStart !== -1) {
+        segs.push({
+          kind: "run",
+          id: timeline[runStart].id,
+          items: timeline.slice(runStart, i),
+        });
+        runStart = -1;
+      }
+      segs.push({ kind: "item", index: i, item });
+    }
+    if (runStart !== -1) {
+      segs.push({
+        kind: "run",
+        id: timeline[runStart].id,
+        items: timeline.slice(runStart),
+      });
+    }
+    return segs;
+  }, [timeline]);
+
+  const renderThoughtOrTool = (item: TimelineItem): React.ReactNode => {
+    if (item.kind === "reasoning") {
+      const isExpanded = Boolean(expandedTools[item.id]);
+      return (
+        <div key={item.id} className={styles.reasoningCard}>
+          <button
+            type="button"
+            className={styles.toolHeader}
+            onClick={() =>
+              setExpandedTools((prev) => ({
+                ...prev,
+                [item.id]: !prev[item.id],
+              }))
+            }
+          >
+            <span className={styles.toolTitle}>
+              <span>{isExpanded ? "▾" : "▸"}</span>
+              <span className={styles.reasoningLabel}>
+                {item.active ? "Thinking…" : "Thought process"}
+              </span>
+            </span>
+            <span className={styles.toolMeta}>
+              {item.active ? "streaming" : `${item.text.length} chars`}
+            </span>
+          </button>
+          {isExpanded && (
+            <pre className={styles.reasoningBody}>{item.text}</pre>
+          )}
+        </div>
+      );
+    }
+    if (item.kind !== "tool") return null;
+    const isExpanded = Boolean(expandedTools[item.id]);
+    const cardCls = [
+      styles.toolCard,
+      item.isError ? styles.toolCardError : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return (
+      <div key={item.id} className={cardCls}>
+        <button
+          type="button"
+          className={styles.toolHeader}
+          onClick={() =>
+            setExpandedTools((prev) => ({
+              ...prev,
+              [item.id]: !prev[item.id],
+            }))
+          }
+        >
+          <span className={styles.toolTitle}>
+            <span>{isExpanded ? "▾" : "▸"}</span>
+            <span className={styles.toolName}>{item.name}</span>
+            <span className={styles.toolArgPreview}>
+              {formatArgPreview(item.arguments)}
+            </span>
+          </span>
+          <span className={styles.toolMeta}>
+            {item.isError && <span className={styles.errBadge}>error</span>}
+            <span>
+              {item.running
+                ? "running…"
+                : item.durationMs !== undefined
+                  ? `${item.durationMs}ms`
+                  : "done"}
+            </span>
+          </span>
+        </button>
+
+        {isExpanded && (
+          <div className={styles.toolBody}>
+            <div className={styles.toolSectionLabel}>Arguments</div>
+            <pre className={styles.toolPre}>{prettyJson(item.arguments)}</pre>
+            {item.output !== undefined && (
+              <>
+                <div className={styles.toolSectionLabel}>Output</div>
+                <pre className={styles.toolPre}>{item.output}</pre>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const contextLength = useMemo(() => {
     const info =
       models.find((m) => m.id === model) ??
@@ -530,6 +652,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       setLastError(null);
       setTimeline([]);
       setExpandedTools({});
+      setExpandedRuns({});
       setPromptTimings([]);
       turnStartedAtRef.current = null;
       setLiveTurnMs(0);
@@ -569,6 +692,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       setLastError(snap.last_error);
       setTimeline(snapshotToTimeline(snap.messages));
       setExpandedTools({});
+      setExpandedRuns({});
       setPromptTimings(snap.timings ?? []);
       turnStartedAtRef.current = null;
       setLiveTurnMs(0);
@@ -750,41 +874,55 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           </div>
         )}
 
-        {timeline.map((item, idx) => {
+        {segments.map((segment) => {
+          if (segment.kind === "run") {
+            const runExpanded = Boolean(expandedRuns[segment.id]);
+            const thoughts = segment.items.filter(
+              (i) => i.kind === "reasoning",
+            ).length;
+            const tools = segment.items.length - thoughts;
+            const label = [
+              thoughts > 0
+                ? `${thoughts} ${thoughts === 1 ? "thought" : "thoughts"}`
+                : "",
+              tools > 0 ? `${tools} ${tools === 1 ? "tool" : "tools"}` : "",
+            ]
+              .filter(Boolean)
+              .join(", ");
+            return (
+              <div key={segment.id} className={styles.runGroup}>
+                <button
+                  type="button"
+                  className={
+                    runExpanded
+                      ? `${styles.runHeader} ${styles.runHeaderExpanded}`
+                      : styles.runHeader
+                  }
+                  onClick={() =>
+                    setExpandedRuns((prev) => ({
+                      ...prev,
+                      [segment.id]: !prev[segment.id],
+                    }))
+                  }
+                  aria-expanded={runExpanded}
+                >
+                  <span>{runExpanded ? "▾" : "▸"}</span>
+                  <span>{label}</span>
+                </button>
+                {runExpanded && (
+                  <div className={styles.runBody}>
+                    {segment.items.map((item) => renderThoughtOrTool(item))}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          const { item, index: idx } = segment;
           if (item.kind === "user") {
             return (
               <div key={item.id} className={styles.userMsg}>
                 {item.text}
-              </div>
-            );
-          }
-          if (item.kind === "reasoning") {
-            const isExpanded = Boolean(expandedTools[item.id]);
-            return (
-              <div key={item.id} className={styles.reasoningCard}>
-                <button
-                  type="button"
-                  className={styles.toolHeader}
-                  onClick={() =>
-                    setExpandedTools((prev) => ({
-                      ...prev,
-                      [item.id]: !prev[item.id],
-                    }))
-                  }
-                >
-                  <span className={styles.toolTitle}>
-                    <span>{isExpanded ? "▾" : "▸"}</span>
-                    <span className={styles.reasoningLabel}>
-                      {item.active ? "Thinking…" : "Thought process"}
-                    </span>
-                  </span>
-                  <span className={styles.toolMeta}>
-                    {item.active ? "streaming" : `${item.text.length} chars`}
-                  </span>
-                </button>
-                {isExpanded && (
-                  <pre className={styles.reasoningBody}>{item.text}</pre>
-                )}
               </div>
             );
           }
@@ -804,60 +942,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               </div>
             );
           }
-
-          const isExpanded = Boolean(expandedTools[item.id]);
-          const cardCls = [
-            styles.toolCard,
-            item.isError ? styles.toolCardError : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
-
-          return (
-            <div key={item.id} className={cardCls}>
-              <button
-                type="button"
-                className={styles.toolHeader}
-                onClick={() =>
-                  setExpandedTools((prev) => ({
-                    ...prev,
-                    [item.id]: !prev[item.id],
-                  }))
-                }
-              >
-                <span className={styles.toolTitle}>
-                  <span>{isExpanded ? "▾" : "▸"}</span>
-                  <span className={styles.toolName}>{item.name}</span>
-                  <span className={styles.toolArgPreview}>
-                    {formatArgPreview(item.arguments)}
-                  </span>
-                </span>
-                <span className={styles.toolMeta}>
-                  {item.isError && <span className={styles.errBadge}>error</span>}
-                  <span>
-                    {item.running
-                      ? "running…"
-                      : item.durationMs !== undefined
-                        ? `${item.durationMs}ms`
-                        : "done"}
-                  </span>
-                </span>
-              </button>
-
-              {isExpanded && (
-                <div className={styles.toolBody}>
-                  <div className={styles.toolSectionLabel}>Arguments</div>
-                  <pre className={styles.toolPre}>{prettyJson(item.arguments)}</pre>
-                  {item.output !== undefined && (
-                    <>
-                      <div className={styles.toolSectionLabel}>Output</div>
-                      <pre className={styles.toolPre}>{item.output}</pre>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          );
+          return renderThoughtOrTool(item);
         })}
 
         {lastError && <div className={styles.errorBanner}>{lastError}</div>}
