@@ -747,7 +747,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           <div className={styles.emptyState}>
             Ask Topo Code to implement a change in <strong>{repo}</strong>.
             <br />
-            Edits stream live into the Topos Inspector on the right.
           </div>
         )}
 
@@ -932,7 +931,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   ? "Configure a Model Provider in Settings to start…"
                   : isRunning
                     ? "Agent is running…"
-                    : "Describe a task… (Enter to send, Shift+Enter for newline)"
+                    : "Describe a task…"
             }
             disabled={!snapshotReady || !hasModelProvider || isRunning || submitting}
           />
