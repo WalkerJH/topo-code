@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 const ARTIFACT_NOTE: &str =
-    "Large outputs are saved to a scratch file; use `read_text` or `grep` on that path to inspect more.";
+    "Large outputs are saved to a scratch file; use `read` or `grep` on that path to inspect more.";
 
 pub fn tool_definitions() -> Value {
     tool_definitions_with_options(false)
@@ -12,34 +12,8 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
         {
             "type": "function",
             "function": {
-                "name": "read_symbol",
-                "description": "Read a code symbol (function, method, struct, class, type, etc.) by name or id. Returns the symbol's source body with line numbers plus a compact reference summary (callers, callees, type_refs). Pass `include` to expand full `signature`, `imports`, `callers`, `callees`, or `type_refs` sections alongside the body. Supports symbol names (`NodeDelta`, `Type::method`, `Type.method`), canonical ids (`sym:path:name`), or file-scoped addresses (`path::symbol`).",
-                "parameters": {
-                    "type": "object",
-                    "required": ["symbol"],
-                    "properties": {
-                        "symbol": { "type": "string", "description": "Symbol name, qualified name (`Type::method` or `Type.method`), canonical id (`sym:path:name`), or file-scoped `path::symbol`." },
-                        "path": { "type": "string", "description": "Optional file path to disambiguate if multiple files define this symbol." },
-                        "offset": { "type": "integer", "minimum": 1, "description": "1-based line offset within the symbol body." },
-                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines of the symbol body to show (default 2000, capped at 64 KB)." },
-                        "include": {
-                            "type": "array",
-                            "uniqueItems": true,
-                            "items": {
-                                "type": "string",
-                                "enum": ["body", "signature", "imports", "callers", "callees", "type_refs"]
-                            },
-                            "description": "Additional sections to expand alongside the source body (e.g. `[\"callers\", \"callees\"]`). Omit for body + compact reference summary."
-                        }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "read_text",
-                "description": "Read raw file contents or a directory listing by file path. Use for non-indexed files, configs, scratch files, imports/module headers, or exact line ranges before editing; for code symbols, prefer `read_symbol`. Supports `path` (optionally with `:line` or `:start-end`), `offset`, and `limit`.",
+                "name": "read",
+                "description": "Read file contents or a directory listing by file path. Supports `path` (optionally with `:line` or `:start-end`), `offset`, and `limit`. For codebase structure and symbol locations, use `repo_outline` or `grep`.",
                 "parameters": {
                     "type": "object",
                     "required": ["path"],

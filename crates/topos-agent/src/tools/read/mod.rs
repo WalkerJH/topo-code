@@ -1,18 +1,14 @@
 use super::path::{reject_agent_hidden, repo_relative_path, resolve_path};
-use topos_core::FileClassifier;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::Mutex;
+use topos_core::FileClassifier;
 
-mod sections;
 mod suggest;
-mod symbol;
 
-use sections::{canonical_read_sections, parse_sections};
 use suggest::path_miss_message;
-use symbol::read_symbol_bytes;
 
 const READ_DEFAULT_LIMIT: usize = 2000;
 const READ_MAX_LIMIT: usize = 2000;
@@ -20,58 +16,9 @@ const READ_TINY_TAIL_LINES: usize = 100;
 const READ_MAX_BYTES: usize = 64 * 1024;
 const READ_MAX_LINE_CHARS: usize = 2000;
 
-/// Read a code symbol by name, qualified name, canonical id, or `path::symbol`.
-/// Always returns the source body plus a compact reference summary, and expands any
-/// requested `include` sections.
-pub(super) async fn tool_read_symbol(
-    repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
-    args: &Value,
-) -> Result<(String, Vec<String>)> {
-    let mut selection = parse_sections(args)?;
-    selection.body = true;
-    let ordered_sections = canonical_read_sections(&selection);
-
-    let raw_path = args
-        .get("path")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let raw_symbol = args
-        .get("symbol")
-        .or_else(|| args.get("name"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let offset = args
-        .get("offset")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).max(1));
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as usize);
-
-    let Some(sym) = raw_symbol else {
-        anyhow::bail!("{}", missing_symbol_address_error(args));
-    };
-
-    read_symbol_bytes(
-        repo,
-        index_cache,
-        sym,
-        raw_path,
-        selection,
-        &ordered_sections,
-        offset,
-        limit,
-    )
-    .await
-}
-
-/// Bog-standard file/directory reader: `path` (optionally `:line` / `:start-end`),
+/// File/directory reader: `path` (optionally `:line` / `:start-end`),
 /// `offset`, and `limit`.
-pub(super) async fn tool_read_text(
+pub(super) async fn tool_read(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     args: &Value,
@@ -91,7 +38,7 @@ pub(super) async fn tool_read_text(
         .map(|v| v as usize);
 
     let Some(path_str) = raw_path else {
-        anyhow::bail!("{}", missing_text_path_error(args));
+        anyhow::bail!("{}", missing_path_error(args));
     };
 
     // `path:line` or `path:start-end` — coordinate address.
@@ -199,7 +146,7 @@ fn file_symbol_outline(
     }
 
     let mut out = format!(
-        "\nFile definitions (use `read_symbol(symbol=\"<name>\", path=\"{rel_path}\")` or `read_text(path=\"{rel_path}\", offset=..., limit=...)` to jump directly):\n"
+        "\nFile definitions (use `read(path=\"{rel_path}\", offset=<line>)` to jump to a definition):\n"
     );
     let max_items = 40;
     for sym in file.symbols.iter().take(max_items) {
@@ -313,7 +260,7 @@ async fn read_path_target(
     if huge_file && !explicit_offset && !explicit_limit {
         let _ = writeln!(
             out,
-            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read_text(path=\"{raw_display}:start-end\")` to target a region.",
+            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
             topos_core::MAX_INDEX_FILE_BYTES,
             start_idx + 1,
             actual_end_idx
@@ -353,43 +300,11 @@ fn read_continuation_footer(
         ""
     };
     format!(
-        "... ({cap}{remaining} more lines; pass offset={next_offset} to continue with `read_text(path={shown_path}, offset={next_offset})`)\n"
+        "... ({cap}{remaining} more lines; pass offset={next_offset} to continue with `read(path={shown_path}, offset={next_offset})`)\n"
     )
 }
 
-fn missing_symbol_address_error(args: &Value) -> String {
-    let mut preserved = serde_json::Map::new();
-    if let Some(obj) = args.as_object() {
-        for (key, value) in obj {
-            if matches!(key.as_str(), "symbol" | "name") || value.is_null() {
-                continue;
-            }
-            preserved.insert(key.clone(), value.clone());
-        }
-    }
-
-    let mut msg = String::from(
-        "missing required parameter: `read_symbol` requires `symbol` (e.g. `read_symbol(symbol=\"MyType::method\")`).",
-    );
-    if !preserved.is_empty() {
-        let mut example = serde_json::Map::new();
-        example.insert(
-            "symbol".to_string(),
-            Value::String("<symbol name or id>".to_string()),
-        );
-        for (key, value) in &preserved {
-            example.insert(key.clone(), value.clone());
-        }
-        let example_json = serde_json::to_string(&Value::Object(example))
-            .unwrap_or_else(|_| "{\"symbol\":\"<symbol>\"}".to_string());
-        msg.push_str(&format!(
-            " Re-issue with `symbol`, e.g. `read_symbol({example_json})`."
-        ));
-    }
-    msg
-}
-
-fn missing_text_path_error(args: &Value) -> String {
+fn missing_path_error(args: &Value) -> String {
     let mut preserved = serde_json::Map::new();
     if let Some(obj) = args.as_object() {
         for (key, value) in obj {
@@ -401,7 +316,7 @@ fn missing_text_path_error(args: &Value) -> String {
     }
 
     let mut msg = String::from(
-        "missing required parameter: `read_text` requires `path` (e.g. `read_text(path=\"src/lib.rs\")` or `read_text(path=\"src/lib.rs:40-80\")`).",
+        "missing required parameter: `read` requires `path` (e.g. `read(path=\"src/lib.rs\")` or `read(path=\"src/lib.rs:40-80\")`).",
     );
     if !preserved.is_empty() {
         let mut example = serde_json::Map::new();
@@ -415,7 +330,7 @@ fn missing_text_path_error(args: &Value) -> String {
         let example_json = serde_json::to_string(&Value::Object(example))
             .unwrap_or_else(|_| "{\"path\":\"<file>\"}".to_string());
         msg.push_str(&format!(
-            " Re-issue with `path`, e.g. `read_text({example_json})`."
+            " Re-issue with `path`, e.g. `read({example_json})`."
         ));
     }
     msg

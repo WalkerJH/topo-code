@@ -17,7 +17,7 @@ mod web;
 pub use schema::{tool_definitions, tool_definitions_with_options};
 
 use edit::{tool_edit, tool_write};
-use read::{tool_read_symbol, tool_read_text};
+use read::tool_read;
 use repo::{tool_find_references, tool_repo_outline, tool_review_changes};
 use search::{tool_glob, tool_grep};
 use shell::tool_shell;
@@ -88,14 +88,7 @@ pub async fn execute_tool_with_context(
     };
 
     match name {
-        "read_symbol" => wrap_with_files(
-            tool_read_symbol(ctx.repo, ctx.index_cache, &args).await,
-            false,
-        ),
-        "read_text" => wrap_with_files(
-            tool_read_text(ctx.repo, ctx.index_cache, &args).await,
-            false,
-        ),
+        "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
         "edit" => {
             let res = wrap_with_files(tool_edit(ctx.repo, &args).await, true);
             record_touched_files(ctx, &res);

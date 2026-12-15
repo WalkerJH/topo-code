@@ -36,15 +36,23 @@ fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
 const SYSTEM_PROMPT: &str = "\
 You are a coding agent equipped with codebase intelligence tools. Be efficient and concise.
 
-Use `read_symbol` to read functions, types, and methods (it includes reference counts and supports `include` for callers, callees, signatures, imports, and type_refs). Use `read_text` for non-indexed files, configs, scratch files, or exact line ranges when preparing an `edit`.
-Use `find_references` over `grep` for symbol usages.
+Use `read` to inspect files and exact line ranges.
+Use `repo_outline` or `grep` to locate code and files.
+Use `find_references` whenever you need to get the references to a symbol. Only fall back to `grep` if `find_references` is insufficient.
 
-Do not use shell for reading files, searching, or listing files -- use read_symbol, read_text, grep, and glob instead.
+Do not use `shell` for reading files, searching, or listing files. Use your other tools instead.
 
-Batch independent `read_symbol`, `read_text`, and `edit` calls in parallel in a single turn where appropriate (up to 16 calls).
+Batch independent `read`, `grep`, and `edit` calls in parallel in a single turn where appropriate (up to 16 calls).
 
-For code modification tasks, start implementing the moment you have sufficient information. For research and exploration tasks, give the user a concise answer the moment you have sufficient information.
-Don't over-research edge cases -- instead, find the main information you need, and then move forward.
+Switch from exploration to editing (for code change tasks) or responding (for research tasks) once you have sufficient information. Sufficient information means:
+1. the symptom or requirement,
+2. the files/functions involved, and
+3. where the relevant state/data flows or is owned.
+Once you know those three things, do not continue checking every possible edge case, mechanism, or adjacent subsystem. Stop exploring, state any assumption you are making, and start editing. 
+
+If a requirement has multiple reasonable interpretations, pick the smallest interpretation consistent with local precedent, note the assumption briefly, and implement it.
+
+After you finish editing code, 
 ";
 
 fn current_utc_date() -> String {
@@ -775,10 +783,6 @@ async fn run_agent_loop(
         .flatten()
         .is_some();
     let tools = tool_definitions_with_options(has_search_provider);
-    let mut read_def_file_counts: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    let mut read_def_tipped_files: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
     let mut read_dedup = ReadDedupCache::default();
 
     let mut turn_count = 0usize;
@@ -920,12 +924,12 @@ async fn run_agent_loop(
             });
 
             let tool_started = Instant::now();
-            let read_key = if tc.function.name == "read_text" {
+            let read_key = if tc.function.name == "read" {
                 ReadDedupCache::parse_read_key(&tc.function.arguments)
             } else {
                 None
             };
-            let mut result = if let Some(ref key) = read_key
+            let result = if let Some(ref key) = read_key
                 && let Some(nudge) = read_dedup.check(key)
             {
                 ToolExecResult {
@@ -956,41 +960,10 @@ async fn run_agent_loop(
             let tool_ms = tool_started.elapsed().as_millis() as u64;
             tools_ms_total += tool_ms;
 
-            if !result.is_error {
-                if let Some(key) = read_key {
-                    read_dedup.record(key, &result.output);
-                }
-                if tc.function.name == "read_symbol" && !result.touched_files.is_empty() {
-                    let mut bumped_files: std::collections::HashSet<String> =
-                        std::collections::HashSet::new();
-                    for file in &result.touched_files {
-                        *read_def_file_counts.entry(file.clone()).or_insert(0) += 1;
-                        bumped_files.insert(file.clone());
-                    }
-                    let mut tips = Vec::new();
-                    for f in bumped_files {
-                        if let Some(&cnt) = read_def_file_counts.get(&f)
-                            && cnt >= 3
-                            && read_def_tipped_files.insert(f.clone())
-                        {
-                            tips.push(format!(
-                                "// Tip: You've read {cnt} symbols in `{f}`. Use `read_text(path=\"{f}\")` if you need the rest of the file."
-                            ));
-                        }
-                    }
-                    if !tips.is_empty() {
-                        result.output.push('\n');
-                        result.output.push_str(&tips.join("\n"));
-                    }
-                } else if tc.function.name == "read_text"
-                    && let Ok(v) =
-                        serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
-                    && let Some(p) = v.get("path").and_then(|x| x.as_str())
-                {
-                    let norm = p.replace('\\', "/").trim_start_matches("./").to_string();
-                    read_def_file_counts.remove(&norm);
-                    read_def_tipped_files.remove(&norm);
-                }
+            if !result.is_error
+                && let Some(key) = read_key
+            {
+                read_dedup.record(key, &result.output);
             }
 
             if result.may_have_mutated && !result.is_error {
@@ -1094,7 +1067,6 @@ struct ReadDedupKey {
     path: String,
     offset: usize,
     limit: Option<usize>,
-    sections: String,
 }
 
 #[derive(Debug, Default)]
@@ -1105,18 +1077,8 @@ struct ReadDedupCache {
 impl ReadDedupCache {
     fn parse_read_key(args_json: &str) -> Option<ReadDedupKey> {
         let v: serde_json::Value = serde_json::from_str(args_json).ok()?;
-        // Symbol addresses need full output so provenance and candidates are always visible.
-        // Path reads (including structured `include` reads, keyed by their section set) are safe to dedup.
-        if v.get("symbol").is_some()
-            || v.get("symbols").is_some()
-            || v.get("name").is_some()
-            || v.get("names").is_some()
-            || v.get("definition").is_some()
-        {
-            return None;
-        }
         let raw_path = v.get("path").and_then(|x| x.as_str())?.trim();
-        if raw_path.is_empty() || raw_path.contains("::") || raw_path.contains(':') {
+        if raw_path.is_empty() || raw_path.contains(':') {
             return None;
         }
         let norm_path = raw_path
@@ -1129,40 +1091,10 @@ impl ReadDedupCache {
             .map(|x| (x as usize).max(1))
             .unwrap_or(1);
         let limit = v.get("limit").and_then(|x| x.as_u64()).map(|x| x as usize);
-        const CANONICAL_SECTIONS: [&str; 6] = [
-            "body",
-            "signature",
-            "imports",
-            "callers",
-            "callees",
-            "type_refs",
-        ];
-        let sections = match v.get("include") {
-            None => "body".to_string(),
-            Some(include) => {
-                let items = include.as_array()?;
-                if items.is_empty()
-                    || items.iter().any(|item| {
-                        !item
-                            .as_str()
-                            .is_some_and(|name| CANONICAL_SECTIONS.contains(&name))
-                    })
-                {
-                    return None;
-                }
-                CANONICAL_SECTIONS
-                    .iter()
-                    .copied()
-                    .filter(|name| items.iter().any(|item| item.as_str() == Some(*name)))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            }
-        };
         Some(ReadDedupKey {
             path: norm_path,
             offset,
             limit,
-            sections,
         })
     }
 
@@ -1170,7 +1102,7 @@ impl ReadDedupCache {
         let info = self.entries.get(key)?;
         if let (Some(next), Some(rem)) = (info.next_offset, info.remaining_lines) {
             Some(format!(
-                "Already read lines {}-{} of `{}` (unchanged since last read). To read the remaining {rem} lines, call `read_text(path=\"{}\", offset={next})`.",
+                "Already read lines {}-{} of `{}` (unchanged since last read). To read the remaining {rem} lines, call `read(path=\"{}\", offset={next})`.",
                 info.start_line, info.end_line, key.path, key.path
             ))
         } else {
@@ -1252,7 +1184,7 @@ mod tests {
             id: format!("call_{idx}"),
             kind: "function".to_string(),
             function: ToolCallFunction {
-                name: "read_text".to_string(),
+                name: "read".to_string(),
                 arguments: "{}".to_string(),
             },
         }
@@ -1297,29 +1229,8 @@ mod tests {
             ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "offset": 2001}"#).unwrap();
         assert!(cache.check(&key2).is_none());
 
-        // Path include reads are deduplicated per section set, independent of array order.
-        let section_key = ReadDedupCache::parse_read_key(
-            r#"{"path": "src/App.tsx", "include": ["callers", "callees"]}"#,
-        )
-        .unwrap();
-        let reordered_section_key = ReadDedupCache::parse_read_key(
-            r#"{"path": "src/App.tsx", "include": ["callees", "callers"]}"#,
-        )
-        .unwrap();
-        let other_section_key =
-            ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "include": ["callers"]}"#)
-                .unwrap();
-        assert_eq!(section_key, reordered_section_key);
-        assert_ne!(section_key, other_section_key);
-        assert_ne!(section_key, key);
-        assert!(cache.check(&section_key).is_none());
-        cache.record(section_key.clone(), "1: a\n2: b\n");
-        assert!(cache.check(&section_key).is_some());
-        assert!(cache.check(&other_section_key).is_none());
-        let body_key =
-            ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "include": ["body"]}"#)
-                .unwrap();
-        assert_eq!(body_key, key);
+        // Path line-range reads are not deduplicated.
+        assert!(ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx:1-20"}"#).is_none());
 
         // Full (non-truncated) read nudge.
         let full_key = ReadDedupCache::parse_read_key(r#"{"path": "src/small.ts"}"#).unwrap();

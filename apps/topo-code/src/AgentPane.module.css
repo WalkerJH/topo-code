@@ -110,6 +110,11 @@
   background: var(--bg-hover);
 }
 
+.reasoningSelect option {
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
 .reasoningSelect:disabled {
   opacity: 0.6;
   cursor: default;

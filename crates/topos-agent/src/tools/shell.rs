@@ -70,7 +70,7 @@ pub(super) async fn tool_shell(
             res.push('\n');
         }
         res.push_str(&format!(
-            "\n... ({} bytes, {} lines; full output saved to \"{}\" — use `read_text` or `grep` on that path to inspect more) ...\n\n",
+            "\n... ({} bytes, {} lines; full output saved to \"{}\" — use `read` or `grep` on that path to inspect more) ...\n\n",
             saved.raw_bytes,
             saved.total_lines,
             saved.display_path()

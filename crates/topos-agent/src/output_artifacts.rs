@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Session-scoped directory of full tool outputs that were too large to inline.
-/// Artifacts are plain text files so existing `read_text` and `grep` tools can inspect them.
+/// Artifacts are plain text files so existing `read` and `grep` tools can inspect them.
 #[derive(Debug, Clone)]
 pub struct OutputArtifacts {
     dir: PathBuf,
