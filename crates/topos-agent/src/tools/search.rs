@@ -5,6 +5,7 @@ use ignore::WalkBuilder;
 use regex::RegexBuilder;
 use serde_json::Value;
 use std::path::Path;
+use topos_core::FileClassifier;
 
 fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
     let root_owned = root.to_path_buf();
@@ -16,9 +17,10 @@ fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
             .git_global(false)
             .git_exclude(false)
             .ignore(false)
-            .parents(false);
+            .parents(false)
+            .add_custom_ignore_filename(".topoagentignore");
     } else {
-        builder.add_custom_ignore_filename(".topoignore");
+        builder.add_custom_ignore_filename(".topoagentignore");
     }
     builder
         .filter_entry(move |entry| {
@@ -33,6 +35,28 @@ fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
             true
         })
         .build()
+}
+
+fn search_visible(
+    classifier: &FileClassifier,
+    repo: &Path,
+    path: &Path,
+    include_ignored: bool,
+) -> bool {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let rel = path
+        .strip_prefix(&repo_canon)
+        .or_else(|_| path.strip_prefix(repo))
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if !rel.is_empty() && classifier.is_agent_hidden(&rel) {
+        return false;
+    }
+    if !include_ignored && !rel.is_empty() && classifier.is_gitignored(&rel) {
+        return false;
+    }
+    true
 }
 
 pub(super) fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
@@ -79,12 +103,16 @@ pub(super) fn tool_grep(repo: &Path, args: &Value) -> Result<String> {
         None => repo.to_path_buf(),
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let classifier = FileClassifier::new(repo);
 
     let mut hits = Vec::new();
     let mut truncated = false;
     'walk: for entry in build_filtered_walker(&root, include_ignored).flatten() {
         let path = entry.path();
         if !path.is_file() {
+            continue;
+        }
+        if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
         if let Some(ref matcher) = include {
@@ -152,6 +180,7 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         None => repo.to_path_buf(),
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let classifier = FileClassifier::new(repo);
 
     let collect_cap = limit.max(1000);
     let mut matches: Vec<(usize, String)> = Vec::new();
@@ -159,6 +188,9 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     for entry in build_filtered_walker(&root, include_ignored).flatten() {
         let path = entry.path();
         if !path.is_file() {
+            continue;
+        }
+        if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
         let rel = path

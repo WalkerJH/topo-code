@@ -1,3 +1,4 @@
+use crate::boundary::{ContentHash, WorkingManifest};
 use crate::index::{FileStamp, IndexedFile};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -8,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use topos_protocol::SystemDelta;
 
 /// Bump whenever `IndexedFile`, tree-sitter grammars, or extraction queries change.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 2;
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 3;
 
 /// Bump whenever the `SystemDelta` cache payload (postcard) changes shape.
 pub(crate) const DELTA_CACHE_SCHEMA_VERSION: u32 = 2;
@@ -41,6 +42,8 @@ pub struct CachedRepoInfo {
 
 pub(crate) struct LoadedRepo {
     pub stamps: HashMap<String, FileStamp>,
+    pub hashes: HashMap<String, ContentHash>,
+    pub manifest: WorkingManifest,
     pub files: Vec<IndexedFile>,
     pub complete: bool,
 }
@@ -90,8 +93,16 @@ impl IndexDiskStore {
                 mtime_secs INTEGER NOT NULL,
                 mtime_nanos INTEGER NOT NULL,
                 file_len INTEGER NOT NULL,
+                content_hash BLOB,
                 payload BLOB,
                 PRIMARY KEY (repo_key, rel_path)
+            );
+            CREATE TABLE IF NOT EXISTS working_manifests (
+                repo_key TEXT PRIMARY KEY,
+                schema_version INTEGER NOT NULL,
+                complete INTEGER NOT NULL,
+                generation INTEGER NOT NULL,
+                payload BLOB NOT NULL
             );
             CREATE TABLE IF NOT EXISTS delta_cache (
                 repo_key TEXT NOT NULL,
@@ -107,6 +118,9 @@ impl IndexDiskStore {
             ",
         )
         .context("failed to initialize index cache schema")?;
+
+        // Migrate pre-manifest databases in place; schema-version checks invalidate stale rows.
+        let _ = conn.execute("ALTER TABLE indexed_files ADD COLUMN content_hash BLOB", []);
 
         Ok(Self {
             path: path.to_path_buf(),
@@ -139,12 +153,13 @@ impl IndexDiskStore {
         );
 
         let mut stmt = self.conn.prepare(
-            "SELECT rel_path, mtime_secs, mtime_nanos, file_len, payload
+            "SELECT rel_path, mtime_secs, mtime_nanos, file_len, content_hash, payload
              FROM indexed_files
              WHERE repo_key = ?1",
         )?;
 
         let mut stamps = HashMap::new();
+        let mut hashes = HashMap::new();
         let mut files = Vec::new();
 
         let rows = stmt.query_map(params![repo_key], |row| {
@@ -154,34 +169,155 @@ impl IndexDiskStore {
                 row.get::<_, u32>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, Option<Vec<u8>>>(4)?,
+                row.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;
 
         for row in rows {
-            let (rel_path, mtime_secs, mtime_nanos, file_len, payload) = row?;
+            let (rel_path, mtime_secs, mtime_nanos, file_len, hash_bytes, payload) = row?;
             let stamp = FileStamp {
                 modified: decode_system_time(mtime_secs, mtime_nanos),
                 len: file_len.max(0) as u64,
             };
+            let content_hash = hash_bytes.and_then(|bytes| {
+                if bytes.len() == 32 {
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(&bytes);
+                    Some(ContentHash(arr))
+                } else {
+                    None
+                }
+            });
             match payload {
                 Some(bytes) => {
                     if let Ok(indexed) = postcard::from_bytes::<IndexedFile>(&bytes) {
-                        stamps.insert(rel_path, stamp);
+                        stamps.insert(rel_path.clone(), stamp);
+                        if let Some(hash) = content_hash {
+                            hashes.insert(rel_path, hash);
+                        }
                         files.push(indexed);
                     }
                 }
                 None => {
-                    // Negative cache entry for files that had fatal parse errors.
-                    stamps.insert(rel_path, stamp);
+                    // Analyzed negative cache entry (parse/decode error or no symbols).
+                    stamps.insert(rel_path.clone(), stamp);
+                    if let Some(hash) = content_hash {
+                        hashes.insert(rel_path, hash);
+                    }
                 }
             }
         }
 
+        let manifest = self.load_manifest(repo_key)?.unwrap_or_default();
+
         Ok(Some(LoadedRepo {
             stamps,
+            hashes,
+            manifest,
             files,
             complete: complete_flag != 0,
         }))
+    }
+
+    fn load_manifest(&self, repo_key: &str) -> Result<Option<WorkingManifest>> {
+        let row: Option<(u32, Vec<u8>)> = self
+            .conn
+            .query_row(
+                "SELECT schema_version, payload FROM working_manifests WHERE repo_key = ?1",
+                params![repo_key],
+                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        let Some((version, payload)) = row else {
+            return Ok(None);
+        };
+        if version != INDEX_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        match postcard::from_bytes::<WorkingManifest>(&payload) {
+            Ok(manifest) => Ok(Some(manifest)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Atomically persists the working manifest (path -> content hash, completeness, generation),
+    /// indexed-file extraction rows (including content hashes), deletions, and context completeness.
+    pub fn apply_state(
+        &mut self,
+        repo_key: &str,
+        manifest: &WorkingManifest,
+        upsert_items: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
+        delete_paths: &[String],
+        context_complete: bool,
+    ) -> Result<()> {
+        let manifest_payload = postcard::to_allocvec(manifest)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO cached_repos (repo_key, schema_version, complete, last_accessed_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(repo_key) DO UPDATE SET
+                schema_version = excluded.schema_version,
+                complete = excluded.complete,
+                last_accessed_at = excluded.last_accessed_at",
+            params![
+                repo_key,
+                INDEX_SCHEMA_VERSION,
+                i64::from(context_complete),
+                now_unix_secs()
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO working_manifests (repo_key, schema_version, complete, generation, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(repo_key) DO UPDATE SET
+                schema_version = excluded.schema_version,
+                complete = excluded.complete,
+                generation = excluded.generation,
+                payload = excluded.payload",
+            params![
+                repo_key,
+                INDEX_SCHEMA_VERSION,
+                i64::from(manifest.complete),
+                manifest.generation as i64,
+                manifest_payload
+            ],
+        )?;
+
+        if !delete_paths.is_empty() {
+            let mut stmt = tx.prepare(
+                "DELETE FROM indexed_files WHERE repo_key = ?1 AND rel_path = ?2",
+            )?;
+            for rel_path in delete_paths {
+                stmt.execute(params![repo_key, rel_path])?;
+            }
+        }
+
+        if !upsert_items.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO indexed_files
+                 (repo_key, rel_path, mtime_secs, mtime_nanos, file_len, content_hash, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (rel_path, stamp, content_hash, indexed) in upsert_items {
+                let (mtime_secs, mtime_nanos) = encode_system_time(stamp.modified);
+                let payload = match indexed {
+                    Some(file) => Some(postcard::to_allocvec(file)?),
+                    None => None,
+                };
+                stmt.execute(params![
+                    repo_key,
+                    rel_path,
+                    mtime_secs,
+                    mtime_nanos,
+                    stamp.len as i64,
+                    content_hash.0.as_slice(),
+                    payload,
+                ])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
     }
 
     /// Loads a cached enriched `SystemDelta` for `(repo_key, base_sha, head_sha)`.
@@ -256,91 +392,6 @@ impl IndexDiskStore {
         Ok(())
     }
 
-    pub fn upsert_files(
-        &mut self,
-        repo_key: &str,
-        items: &[(String, FileStamp, Option<IndexedFile>)],
-        complete: bool,
-    ) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO cached_repos (repo_key, schema_version, complete, last_accessed_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(repo_key) DO UPDATE SET
-                schema_version = excluded.schema_version,
-                complete = excluded.complete,
-                last_accessed_at = excluded.last_accessed_at",
-            params![
-                repo_key,
-                INDEX_SCHEMA_VERSION,
-                i64::from(complete),
-                now_unix_secs()
-            ],
-        )?;
-
-        if !items.is_empty() {
-            let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO indexed_files
-                 (repo_key, rel_path, mtime_secs, mtime_nanos, file_len, payload)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-
-            for (rel_path, stamp, indexed) in items {
-                let (mtime_secs, mtime_nanos) = encode_system_time(stamp.modified);
-                let payload = match indexed {
-                    Some(file) => Some(postcard::to_allocvec(file)?),
-                    None => None,
-                };
-                stmt.execute(params![
-                    repo_key,
-                    rel_path,
-                    mtime_secs,
-                    mtime_nanos,
-                    stamp.len as i64,
-                    payload,
-                ])?;
-            }
-        }
-
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn set_complete(&mut self, repo_key: &str, complete: bool) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO cached_repos (repo_key, schema_version, complete, last_accessed_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(repo_key) DO UPDATE SET
-                schema_version = excluded.schema_version,
-                complete = excluded.complete,
-                last_accessed_at = excluded.last_accessed_at",
-            params![
-                repo_key,
-                INDEX_SCHEMA_VERSION,
-                i64::from(complete),
-                now_unix_secs()
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn delete_files(&mut self, repo_key: &str, paths: &[String]) -> Result<()> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                "DELETE FROM indexed_files WHERE repo_key = ?1 AND rel_path = ?2",
-            )?;
-            for rel_path in paths {
-                stmt.execute(params![repo_key, rel_path])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     pub fn list_repos(&self) -> Result<Vec<CachedRepoInfo>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.repo_key, r.complete, r.last_accessed_at,
@@ -382,6 +433,10 @@ impl IndexDiskStore {
             "DELETE FROM delta_cache WHERE repo_key = ?1",
             params![repo_key],
         )?;
+        tx.execute(
+            "DELETE FROM working_manifests WHERE repo_key = ?1",
+            params![repo_key],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -391,6 +446,7 @@ impl IndexDiskStore {
         tx.execute("DELETE FROM indexed_files", [])?;
         tx.execute("DELETE FROM cached_repos", [])?;
         tx.execute("DELETE FROM delta_cache", [])?;
+        tx.execute("DELETE FROM working_manifests", [])?;
         tx.commit()?;
         Ok(())
     }

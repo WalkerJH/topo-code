@@ -15,6 +15,7 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1"
 axum = "0.8"
+blake3 = "1"
 dirs = "6"
 notify-debouncer-mini = "0.5"
 postcard = { version = "1", features = ["alloc"] }

@@ -1,4 +1,5 @@
-use super::path::{repo_relative_path, resolve_path};
+use super::path::{reject_agent_hidden, repo_relative_path, resolve_path};
+use topos_core::FileClassifier;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fmt::Write;
@@ -92,6 +93,7 @@ pub(super) async fn tool_read(
     // `path:line` or `path:start-end` — coordinate address.
     if let Some((file_part, range_part)) = split_file_range(path_str) {
         let range_resolved = resolve_path(repo, file_part)?;
+        reject_agent_hidden(repo, &range_resolved)?;
         if !range_resolved.exists() {
             return Ok((path_miss_message(repo, index_cache, file_part), Vec::new()));
         }
@@ -112,6 +114,7 @@ pub(super) async fn tool_read(
     // `path:symbol` sugar (only when the prefix is an existing file).
     if let Some((file_part, sym_part)) = split_path_symbol_sugar(path_str) {
         let file_resolved = resolve_path(repo, file_part)?;
+        reject_agent_hidden(repo, &file_resolved)?;
         if file_resolved.is_file() {
             return read_symbol_bytes(
                 repo,
@@ -129,6 +132,7 @@ pub(super) async fn tool_read(
 
     // Whole file / directory.
     let resolved = resolve_path(repo, path_str)?;
+    reject_agent_hidden(repo, &resolved)?;
     if !resolved.exists() {
         return Ok((path_miss_message(repo, index_cache, path_str), Vec::new()));
     }
@@ -189,6 +193,7 @@ fn read_file_lines(
     selection: &SectionSelection,
     ordered_sections: &[ReadSection],
 ) -> Result<String> {
+    reject_agent_hidden(repo, path)?;
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
     let lines: Vec<&str> = content.lines().collect();
@@ -300,11 +305,17 @@ async fn read_path_target(
                 "`include` sections beyond source body (`signature`, `imports`, `callers`, `callees`, `type_refs`) cannot be applied to a directory; provide a file path or symbol."
             );
         }
+        reject_agent_hidden(repo, path)?;
+        let classifier = FileClassifier::new(repo);
         let mut entries = Vec::new();
         let mut rd = tokio::fs::read_dir(path)
             .await
             .with_context(|| format!("failed to read directory {}", path.display()))?;
         while let Some(entry) = rd.next_entry().await? {
+            let rel = repo_relative_path(repo, &entry.path());
+            if classifier.is_agent_hidden(&rel) {
+                continue;
+            }
             let mut name = entry.file_name().to_string_lossy().to_string();
             if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
                 name.push('/');
@@ -315,6 +326,7 @@ async fn read_path_target(
         return Ok((entries.join("\n"), Vec::new()));
     }
 
+    reject_agent_hidden(repo, path)?;
     let file_bytes = tokio::fs::metadata(path)
         .await
         .map(|m| m.len())

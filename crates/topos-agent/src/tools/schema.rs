@@ -86,7 +86,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "grep",
-                "description": "Search file contents using regex or literal text matching, respecting .gitignore and .topoignore (pass `include_ignored: true` to search ignored/external/generated files). Best for string literals, UI labels, CSS, comments, or config. For code symbol usages/callers, prefer `find_references`.",
+                "description": "Search file contents using regex or literal text matching, respecting .gitignore and .topoagentignore (pass `include_ignored: true` to search gitignored/external/generated files; .topoagentignore paths always stay hidden). Best for string literals, UI labels, CSS, comments, or config. For code symbol usages/callers, prefer `find_references`.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -96,7 +96,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                         "include": { "type": "string", "description": "Optional glob filter (e.g. '*.rs', '*.ts')" },
                         "case_sensitive": { "type": "boolean", "default": true },
                         "literal": { "type": "boolean", "default": false },
-                        "include_ignored": { "type": "boolean", "default": false, "description": "Search files matched by .gitignore or .topoignore (e.g. node_modules, target, vendor)." },
+                        "include_ignored": { "type": "boolean", "default": false, "description": "Search files matched by .gitignore (e.g. node_modules, target, vendor). Paths in .topoagentignore always remain hidden." },
                         "limit": { "type": "integer", "default": 100 }
                     }
                 }
@@ -122,14 +122,14 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "glob",
-                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore and .topoignore (pass `include_ignored: true` to include ignored/external/generated files). To inspect a package's files and symbols, prefer `repo_outline(package=...)`.",
+                "description": "Find file paths matching a glob pattern (e.g. 'crates/**/*.rs'), respecting .gitignore and .topoagentignore (pass `include_ignored: true` to include gitignored/external/generated files; .topoagentignore paths always stay hidden). To inspect a package's files and symbols, prefer `repo_outline(package=...)`.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
                     "properties": {
                         "pattern": { "type": "string" },
                         "path": { "type": "string", "description": "Optional subdirectory" },
-                        "include_ignored": { "type": "boolean", "default": false, "description": "Include files matched by .gitignore or .topoignore (e.g. node_modules, target, vendor)." },
+                        "include_ignored": { "type": "boolean", "default": false, "description": "Include files matched by .gitignore (e.g. node_modules, target, vendor). Paths in .topoagentignore always remain hidden." },
                         "limit": { "type": "integer", "default": 100 }
                     }
                 }

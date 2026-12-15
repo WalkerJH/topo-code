@@ -1,3 +1,5 @@
+use crate::boundary::{FileClassifier, MAX_INDEX_FILE_BYTES};
+use crate::lang::LanguageId;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -41,9 +43,44 @@ pub fn read_changed_files(
     base_ref: &str,
     head_ref: Option<&str>,
 ) -> Result<Vec<ChangedFile>> {
-    match head_ref {
-        Some(head) => read_commit_range(repo, base_ref, head),
-        None => read_working_tree(repo, base_ref),
+    let files = match head_ref {
+        Some(head) => read_commit_range(repo, base_ref, head)?,
+        None => read_working_tree(repo, base_ref)?,
+    };
+    let classifier = FileClassifier::new(repo);
+    Ok(files
+        .into_iter()
+        .filter(|cf| changed_file_is_supported(repo, &classifier, cf))
+        .collect())
+}
+
+fn changed_file_is_supported(
+    repo: &Path,
+    classifier: &FileClassifier,
+    cf: &ChangedFile,
+) -> bool {
+    if cf.status == FileStatus::Deleted {
+        let path = cf.before_path.as_deref().unwrap_or(&cf.path);
+        if LanguageId::from_path(path).is_none() || classifier.is_indexed_ignored(path) {
+            return false;
+        }
+        match cf.before_content.as_deref() {
+            Some(text) => text.len() as u64 <= MAX_INDEX_FILE_BYTES,
+            // Undecodable fields still belong to a supported-language file and degrade to a
+            // file-level decode-error entry.
+            None => true,
+        }
+    } else {
+        let path = &cf.path;
+        if LanguageId::from_path(path).is_none() || classifier.is_indexed_ignored(path) {
+            return false;
+        }
+        match cf.after_content.as_deref() {
+            Some(text) => text.len() as u64 <= MAX_INDEX_FILE_BYTES,
+            None => std::fs::metadata(repo.join(path))
+                .map(|meta| meta.is_file() && meta.len() <= MAX_INDEX_FILE_BYTES)
+                .unwrap_or(true),
+        }
     }
 }
 
@@ -221,6 +258,13 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 fn git_show_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<String>> {
+    let Some(bytes) = git_show_bytes_optional(repo, rev, path)? else {
+        return Ok(None);
+    };
+    Ok(String::from_utf8(bytes).ok())
+}
+
+fn git_show_bytes_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>> {
     let spec = format!("{rev}:{path}");
     let output = Command::new("git")
         .current_dir(repo)
@@ -230,7 +274,7 @@ fn git_show_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<String
     if !output.status.success() {
         return Ok(None);
     }
-    Ok(String::from_utf8(output.stdout).ok())
+    Ok(Some(output.stdout))
 }
 
 /// Reads multiple `<rev>:<path>` blobs in a single `git cat-file --batch` invocation,
@@ -365,9 +409,19 @@ pub fn read_file_lines(
     }
     let count = (end_line - start + 1).min(MAX_CONTEXT_LINES);
 
-    let content = match git_ref.filter(|r| !r.is_empty() && *r != "working-tree") {
-        Some(rev) => git_show_optional(repo, rev, file)?
-            .ok_or_else(|| anyhow::anyhow!("file not found at {rev}:{file}"))?,
+    let classifier = FileClassifier::new(repo);
+    if classifier.is_agent_hidden(file) {
+        bail!("path is hidden by .topoagentignore: {file}");
+    }
+
+    let bytes = match git_ref.filter(|r| !r.is_empty() && *r != "working-tree") {
+        Some("HEAD") => git_show_bytes_optional(repo, "HEAD", file)?
+            .ok_or_else(|| anyhow::anyhow!("file not found at HEAD:{file}"))?,
+        Some(other) => {
+            bail!(
+                "unsupported ref `{other}` for file-lines; only current working tree or HEAD is supported"
+            );
+        }
         None => {
             let full = repo.join(rel);
             let canonical_repo = std::fs::canonicalize(repo)
@@ -377,10 +431,12 @@ pub fn read_file_lines(
             if !canonical_file.starts_with(&canonical_repo) {
                 bail!("file path escapes repository: {file}");
             }
-            std::fs::read_to_string(&canonical_file)
+            std::fs::read(&canonical_file)
                 .with_context(|| format!("failed to read {file}"))?
         }
     };
+    let content = String::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("cannot display binary or non-UTF-8 file: {file}"))?;
 
     let lines = content
         .lines()
@@ -394,6 +450,91 @@ pub fn read_file_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_changed_files_filters_to_supported_non_ignored_files() {
+        let dir = std::env::temp_dir().join(format!("topos_changed_filter_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@topos.dev"][..],
+            &["config", "user.name", "Topos Test"][..],
+        ] {
+            assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+        }
+        std::fs::write(dir.join("src/keep.ts"), "export const keep = 1;\n").unwrap();
+        std::fs::write(dir.join("package.json"), "{\"version\":\"1.0.0\"}\n").unwrap();
+        std::fs::write(dir.join("src/ignored.ts"), "export const ignored = 1;\n").unwrap();
+        std::fs::write(dir.join("src/hidden.ts"), "export const hidden = 1;\n").unwrap();
+        std::fs::write(dir.join(".topoindexignore"), "src/ignored.ts\n").unwrap();
+        std::fs::write(dir.join(".topoagentignore"), "src/hidden.ts\n").unwrap();
+        assert!(Command::new("git").current_dir(&dir).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&dir).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        std::fs::write(dir.join("src/keep.ts"), "export const keep = 2;\n").unwrap();
+        std::fs::write(dir.join("package.json"), "{\"version\":\"1.0.1\"}\n").unwrap();
+        std::fs::write(dir.join("src/ignored.ts"), "export const ignored = 2;\n").unwrap();
+        std::fs::write(dir.join("src/hidden.ts"), "export const hidden = 2;\n").unwrap();
+        std::fs::write(dir.join("src/new.ts"), "export const fresh = 1;\n").unwrap();
+
+        let changed = read_changed_files(&dir, "HEAD", None).unwrap();
+        let paths: Vec<&str> = changed.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"src/keep.ts"));
+        assert!(paths.contains(&"src/new.ts"));
+        assert!(!paths.contains(&"package.json"));
+        assert!(!paths.contains(&"src/ignored.ts"));
+        assert!(!paths.contains(&"src/hidden.ts"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_lines_serves_current_worktree_and_head_for_unsupported_files() {
+        let dir = std::env::temp_dir().join(format!("topos_file_lines_head_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@topos.dev"][..],
+            &["config", "user.name", "Topos Test"][..],
+        ] {
+            assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+        }
+        std::fs::write(dir.join("notes.txt"), "head1\nhead2\n").unwrap();
+        assert!(Command::new("git").current_dir(&dir).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&dir).args(["commit", "-m", "init"]).status().unwrap().success());
+        std::fs::write(dir.join("notes.txt"), "work1\nwork2\n").unwrap();
+
+        assert_eq!(
+            read_file_lines(&dir, "notes.txt", 1, 2, None).unwrap(),
+            vec!["work1", "work2"]
+        );
+        assert_eq!(
+            read_file_lines(&dir, "notes.txt", 1, 2, Some("HEAD")).unwrap(),
+            vec!["head1", "head2"]
+        );
+        assert!(read_file_lines(&dir, "notes.txt", 1, 2, Some("HEAD~1")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_lines_rejects_binary_and_agent_hidden_paths() {
+        let dir = std::env::temp_dir().join(format!("topos_file_lines_bin_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bin.dat"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(dir.join("secret.ts"), "export const secret = 1;\n").unwrap();
+        std::fs::write(dir.join(".topoagentignore"), "secret.ts\n").unwrap();
+
+        let err = read_file_lines(&dir, "bin.dat", 1, 2, None).unwrap_err();
+        assert!(err.to_string().contains("binary or non-UTF-8"));
+        let err = read_file_lines(&dir, "secret.ts", 1, 2, None).unwrap_err();
+        assert!(err.to_string().contains(".topoagentignore"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn read_file_lines_slices_1_based_inclusive_and_rejects_traversal() {

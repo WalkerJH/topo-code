@@ -558,6 +558,7 @@ export async function fetchAgentModels(opts?: {
 
 export interface IndexProgressEvent {
   repo: string;
+  phase?: string;
   done: number;
   total: number;
   elapsed_ms: number;

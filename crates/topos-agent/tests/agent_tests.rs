@@ -688,14 +688,21 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
 
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join("sub/target/debug")).unwrap();
-    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
-    std::fs::write(repo.join(".topoignore"), "package-lock.json\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "target/\npackage-lock.json\n").unwrap();
+    // `.topoignore` is not recognized anymore; `.topoindexignore` stays visible to standard
+    // tools; `.topoagentignore` is always hidden, even with `include_ignored`.
+    std::fs::write(repo.join(".topoignore"), "legacy-visible.json\n").unwrap();
+    std::fs::write(repo.join(".topoindexignore"), "indexed-ignored.ts\n").unwrap();
+    std::fs::write(repo.join(".topoagentignore"), "src/secret.ts\n").unwrap();
     std::fs::write(
         repo.join("src/lib.ts"),
         "export function alpha() { return 1; }\nexport function beta() { return 2; }\n",
     )
     .unwrap();
+    std::fs::write(repo.join("src/secret.ts"), "export const M3M4 = 'secret';\n").unwrap();
+    std::fs::write(repo.join("indexed-ignored.ts"), "export const IND = 1;\n").unwrap();
     std::fs::write(repo.join("README.md"), "# Project\n").unwrap();
+    std::fs::write(repo.join("legacy-visible.json"), "{\"legacy\": \"M3M4\"}\n").unwrap();
     std::fs::write(
         repo.join("package-lock.json"),
         "{\"integrity\": \"M3M4\"}\n",
@@ -718,23 +725,29 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
         assert!(!res2.is_error, "read beta failed: {}", res2.output);
         assert!(res2.output.contains("function beta()"));
 
-        // 2. glob skips .gitignore (target/) and .topoignore (package-lock.json), and sorts shallow first
+        // 2. glob skips .gitignore (target/, package-lock.json), keeps `.topoignore` absent,
+        // keeps `.topoindexignore` visible, and always hides `.topoagentignore` paths.
         let glob_res =
             execute_tool(&repo, &cache, "glob", r#"{"pattern": "**/*.{md,json,ts}"}"#).await;
         assert!(!glob_res.is_error);
         assert!(glob_res.output.contains("README.md"));
         assert!(glob_res.output.contains("src/lib.ts"));
+        assert!(glob_res.output.contains("legacy-visible.json"));
+        assert!(glob_res.output.contains("indexed-ignored.ts"));
         assert!(!glob_res.output.contains("package-lock.json"));
         assert!(!glob_res.output.contains("fingerprint.json"));
+        assert!(!glob_res.output.contains("src/secret.ts"));
         let lines: Vec<&str> = glob_res.output.lines().collect();
         assert_eq!(lines[0], "README.md");
 
-        // 3. grep skips .gitignore and .topoignore by default
+        // 3. grep skips gitignored files by default and always skips agent-hidden paths.
         let grep_res = execute_tool(&repo, &cache, "grep", r#"{"pattern": "M3M4"}"#).await;
         assert!(!grep_res.is_error);
-        assert_eq!(grep_res.output, "No matches found.");
+        assert!(grep_res.output.contains("legacy-visible.json"));
+        assert!(!grep_res.output.contains("package-lock.json"));
+        assert!(!grep_res.output.contains("src/secret.ts"));
 
-        // 4. include_ignored: true surfaces ignored files in both glob and grep
+        // 4. include_ignored: true surfaces gitignored files but never `.topoagentignore` paths.
         let glob_all = execute_tool(
             &repo,
             &cache,
@@ -745,6 +758,7 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
         assert!(!glob_all.is_error);
         assert!(glob_all.output.contains("package-lock.json"));
         assert!(glob_all.output.contains("fingerprint.json"));
+        assert!(!glob_all.output.contains("src/secret.ts"));
 
         let grep_all = execute_tool(
             &repo,
@@ -756,6 +770,36 @@ fn batch_read_symbol_and_filtered_glob_grep_work() {
         assert!(!grep_all.is_error);
         assert!(grep_all.output.contains("package-lock.json"));
         assert!(grep_all.output.contains("fingerprint.json"));
+        assert!(!grep_all.output.contains("src/secret.ts"));
+
+        // 5. Explicit read/edit/write on agent-hidden paths are rejected with a clear error.
+        let secret_rel = execute_tool(
+            &repo,
+            &cache,
+            "read",
+            r#"{"path": "src/secret.ts"}"#,
+        )
+        .await;
+        assert!(secret_rel.is_error);
+        assert!(secret_rel.output.contains(".topoagentignore"));
+        let secret_edit = execute_tool(
+            &repo,
+            &cache,
+            "edit",
+            r#"{"path": "src/secret.ts", "old_string": "secret", "new_string": "other"}"#,
+        )
+        .await;
+        assert!(secret_edit.is_error);
+        assert!(secret_edit.output.contains(".topoagentignore"));
+        let secret_write = execute_tool(
+            &repo,
+            &cache,
+            "write",
+            r#"{"path": "src/secret.ts", "content": "new"}"#,
+        )
+        .await;
+        assert!(secret_write.is_error);
+        assert!(secret_write.output.contains(".topoagentignore"));
     });
 
     let _ = std::fs::remove_dir_all(&repo);

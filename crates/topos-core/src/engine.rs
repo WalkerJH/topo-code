@@ -2,7 +2,7 @@ use crate::ast_diff::{
     DeletedCallerData, compute_deleted_caller_data, diff_symbol_nodes, score_extracted_body,
     slice_span, unified_diff,
 };
-use crate::git::{ChangedFile, read_changed_files};
+use crate::git::{ChangedFile, FileStatus, read_changed_files};
 use crate::lang::{
     ExtractedSymbol, LanguageId, ParseOptions, ParsedFile, call_matches_symbol,
     canonical_owner_name, ensure_symbol_fingerprints, parse_file_with_options,
@@ -292,9 +292,20 @@ fn compute_delta_from_files_with_roots_cached(
             if let Some(old_p) = &cf.before_path {
                 renamed_files.insert(old_p.clone(), cf.path.clone());
             }
-            unmapped_hunks.push(make_raw_file_diff(cf, "unsupported_language"));
+            // Unsupported files are outside the indexed boundary and produce no delta entry.
             continue;
         };
+        let before_expected = cf.status != FileStatus::Added;
+        let after_expected = cf.status != FileStatus::Deleted;
+        if (before_expected && info.before_src.is_none())
+            || (after_expected && info.after_src.is_none())
+        {
+            if let Some(old_p) = &cf.before_path {
+                renamed_files.insert(old_p.clone(), cf.path.clone());
+            }
+            unmapped_hunks.push(make_decode_error_diff(cf));
+            continue;
+        }
         let before_pf = if let Some(src) = info.before_src {
             match cached_parsed(&parse_cache.before, info.b_path, lang, src) {
                 Some(pf) => Some((info.b_path.to_string(), pf)),
@@ -1902,6 +1913,16 @@ fn count_lines_fast(text: &str) -> usize {
         newlines
     } else {
         newlines + 1
+    }
+}
+
+fn make_decode_error_diff(cf: &ChangedFile) -> RawFileDiff {
+    RawFileDiff {
+        file: cf.path.clone(),
+        reason: "decode_error".to_string(),
+        added_lines: 0,
+        removed_lines: 0,
+        unified_diff: String::new(),
     }
 }
 

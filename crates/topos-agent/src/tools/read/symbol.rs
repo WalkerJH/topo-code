@@ -1,4 +1,4 @@
-use super::super::path::resolve_path;
+use super::super::path::{reject_agent_hidden, resolve_path};
 use super::sections::{
     ReadSection, SectionSelection, format_imports_line, parse_neighborhood, write_symbol_section,
 };
@@ -20,6 +20,10 @@ pub(super) async fn read_symbol_bytes(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<(String, Vec<String>)> {
+    if let Some(scope) = scope_path {
+        let resolved = resolve_path(repo, scope)?;
+        reject_agent_hidden(repo, &resolved)?;
+    }
     let explicit_scope = resolve_scope(repo, scope_path)?;
 
     let (selected, neighborhoods, imports_by_file) = {

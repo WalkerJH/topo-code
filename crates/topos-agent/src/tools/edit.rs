@@ -1,4 +1,4 @@
-use super::path::{is_outside_repo, repo_relative_path, resolve_path};
+use super::path::{is_outside_repo, reject_agent_hidden, repo_relative_path, resolve_path};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::Path;
@@ -58,6 +58,7 @@ pub(super) async fn tool_edit(repo: &Path, args: &Value) -> Result<(String, Vec<
     }
 
     let path = resolve_path(repo, raw)?;
+    reject_agent_hidden(repo, &path)?;
     let mut updated = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
@@ -127,6 +128,7 @@ pub(super) async fn tool_write(repo: &Path, args: &Value) -> Result<(String, Vec
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: content"))?;
 
     let path = resolve_path(repo, raw)?;
+    reject_agent_hidden(repo, &path)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }

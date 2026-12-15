@@ -320,9 +320,30 @@ fn conserves_unsupported_and_unparseable_files_in_unmapped_hunks() {
     )
     .unwrap();
 
-    assert_eq!(delta.unmapped_hunks.len(), 2);
-    assert!(delta.unmapped_hunks.iter().any(|u| u.file == "package.json" && u.reason == "unsupported_language"));
+    // Unsupported files are outside the indexed boundary; parse errors still degrade to raw data.
+    assert_eq!(delta.unmapped_hunks.len(), 1);
+    assert!(delta.unmapped_hunks.iter().all(|u| u.file != "package.json"));
     assert!(delta.unmapped_hunks.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
+}
+
+#[test]
+fn decode_error_produces_distinct_raw_entry_without_textual_hunks() {
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "src/bin.ts".into(),
+            before_path: None,
+            status: FileStatus::Added,
+            before_content: None,
+            after_content: None,
+        }],
+    )
+    .unwrap();
+    assert!(delta.nodes.is_empty());
+    assert_eq!(delta.unmapped_hunks.len(), 1);
+    assert_eq!(delta.unmapped_hunks[0].reason, "decode_error");
+    assert!(delta.unmapped_hunks[0].unified_diff.is_empty());
 }
 
 #[test]

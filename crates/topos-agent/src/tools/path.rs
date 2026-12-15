@@ -1,5 +1,6 @@
 use anyhow::Result;
 use std::path::{Component, Path, PathBuf};
+use topos_core::FileClassifier;
 
 /// Resolve a path string against the repository root. Relative paths
 /// are anchored to the repo; absolute paths are used as-is. No boundary
@@ -45,4 +46,20 @@ pub(super) fn repo_relative_path(repo: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+pub(super) fn reject_agent_hidden(repo: &Path, path: &Path) -> Result<()> {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    if let Ok(rel) = path.strip_prefix(&repo_canon) {
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if !rel.is_empty() {
+            let classifier = FileClassifier::new(repo);
+            if classifier.is_agent_hidden(&rel) {
+                anyhow::bail!(
+                    "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

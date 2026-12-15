@@ -1,4 +1,5 @@
 pub mod ast_diff;
+pub mod boundary;
 pub mod engine;
 pub mod explore;
 pub mod git;
@@ -9,14 +10,17 @@ pub mod matcher;
 pub mod query;
 pub mod workspace;
 
+pub use boundary::{
+    ContentHash, FileClassifier, PathClassification, WorkingManifest, canonical_git_repo,
+    is_structural_path,
+};
 pub use engine::{
     DeltaParseCache, compute_delta, compute_delta_from_files, compute_delta_unriched,
     compute_delta_unriched_with_cache, compute_delta_with_index, delta_needs_enrichment,
 };
 pub use git::{ChangedFile, FileStatus, read_file_lines, resolve_delta_key};
-pub use index::{
-    IndexBatchStatus, IndexRefreshStats, MAX_INDEX_FILE_BYTES, RepoIndex, RepoIndexCache,
-};
+pub use boundary::MAX_INDEX_FILE_BYTES;
+pub use index::{IndexBatchStatus, IndexRefreshStats, RepoIndex, RepoIndexCache};
 pub use index_store::{CachedRepoInfo, default_index_cache_path};
 pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood, list_branches};
 pub use topos_protocol as protocol;

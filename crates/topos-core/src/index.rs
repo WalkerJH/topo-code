@@ -4,13 +4,11 @@ use crate::lang::{
     call_matches_symbol, canonical_owner_name, parse_file_with_options, type_ref_matches_symbol,
 };
 use crate::workspace::discover_package_roots;
-use anyhow::{Context, Result};
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use anyhow::Result;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 use topos_protocol::{
     EdgeChange, EdgeDelta, EdgeKind, NodeDelta, NodeKind, NodeRole, RecommendedView, Resolution,
@@ -101,11 +99,11 @@ impl RepoIndex {
         exclude_paths: &HashSet<String>,
         candidate_names: Option<&HashSet<String>>,
     ) -> Result<Self> {
-        let paths = list_repo_files(repo)?;
-        let target_files: Vec<(String, LanguageId)> = paths
+        let classifier = FileClassifier::new(repo);
+        let target_files: Vec<(String, LanguageId)> = classifier
+            .list_supported_files()?
             .into_iter()
-            .filter(|p| !exclude_paths.contains(p))
-            .filter_map(|p| LanguageId::from_path(&p).map(|lang| (p, lang)))
+            .filter(|(p, _)| !exclude_paths.contains(p))
             .collect();
 
         let parse_opts = ParseOptions {
@@ -116,10 +114,6 @@ impl RepoIndex {
             .par_iter()
             .filter_map(|(rel_path, lang)| {
                 let full_path = repo.join(rel_path);
-                let meta = std::fs::metadata(&full_path).ok()?;
-                if !meta.is_file() || meta.len() > MAX_INDEX_FILE_BYTES {
-                    return None;
-                }
                 let source = std::fs::read_to_string(&full_path).ok()?;
                 if let Some(names) = candidate_names {
                     if !names.iter().any(|name| source.contains(name.as_str())) {
@@ -428,46 +422,9 @@ fn index_changed_nodes_by_name(
     map
 }
 
-pub const MAX_INDEX_FILE_BYTES: u64 = 1024 * 1024;
-
-fn load_topoignore(repo: &Path) -> Option<Gitignore> {
-    let path = repo.join(".topoignore");
-    if !path.is_file() {
-        return None;
-    }
-    let mut builder = GitignoreBuilder::new(repo);
-    let _ = builder.add(&path);
-    builder.build().ok()
-}
-
-fn list_repo_files(repo: &Path) -> Result<Vec<String>> {
-    let mut files = BTreeSet::new();
-
-    for args in [
-        &["ls-files", "-z"][..],
-        &["ls-files", "--others", "--exclude-standard", "-z"][..],
-    ] {
-        let out = Command::new("git")
-            .current_dir(repo)
-            .args(args)
-            .output()
-            .with_context(|| format!("failed to run git {:?}", args))?;
-        if out.status.success() {
-            for raw in out.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-                files.insert(String::from_utf8_lossy(raw).to_string());
-            }
-        }
-    }
-
-    if let Some(gi) = load_topoignore(repo) {
-        files.retain(|rel| {
-            !gi.matched_path_or_any_parents(repo.join(rel), false)
-                .is_ignore()
-        });
-    }
-
-    Ok(files.into_iter().collect())
-}
+use crate::boundary::{
+    ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES, WorkingManifest, is_structural_path,
+};
 
 fn parse_indexed_file_from_source(
     rel_path: &str,
@@ -527,14 +484,41 @@ pub struct IndexBatchStatus {
     pub stats: IndexRefreshStats,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone)]
+struct PendingFile {
+    rel_path: String,
+    lang: LanguageId,
+    stamp: FileStamp,
+    content_hash: ContentHash,
+}
+
+#[derive(Debug)]
 struct CachedRepo {
     index: RepoIndex,
     stamps: HashMap<String, FileStamp>,
+    analyzed_hashes: HashMap<String, ContentHash>,
+    manifest: WorkingManifest,
     complete: bool,
-    pending_to_parse: Vec<(String, LanguageId, FileStamp)>,
+    full_hash_verify: bool,
+    pending_to_parse: Vec<PendingFile>,
     pending_total: usize,
     pending_done: usize,
+}
+
+impl Default for CachedRepo {
+    fn default() -> Self {
+        Self {
+            index: RepoIndex::default(),
+            stamps: HashMap::new(),
+            analyzed_hashes: HashMap::new(),
+            manifest: WorkingManifest::default(),
+            complete: false,
+            full_hash_verify: true,
+            pending_to_parse: Vec::new(),
+            pending_total: 0,
+            pending_done: 0,
+        }
+    }
 }
 
 impl CachedRepo {
@@ -546,6 +530,31 @@ impl CachedRepo {
     ) -> Result<IndexRefreshStats> {
         let status = self.refresh_inner(repo, repo_key, None, disk)?;
         Ok(status.stats)
+    }
+
+    /// Verifies the working manifest (hashing every supported file on cold start/restart) and
+    /// queues only changed/new files for parsing. Does not parse any file.
+    fn verify_manifest(
+        &mut self,
+        repo: &Path,
+        repo_key: &str,
+        disk: Option<&mut IndexDiskStore>,
+    ) -> Result<IndexBatchStatus> {
+        if self.pending_to_parse.is_empty() {
+            let stats = self.scan_and_prepare(repo, repo_key, disk)?;
+            return Ok(IndexBatchStatus {
+                has_more: !self.pending_to_parse.is_empty(),
+                done_files: 0,
+                total_files: self.pending_to_parse.len(),
+                stats,
+            });
+        }
+        Ok(IndexBatchStatus {
+            has_more: true,
+            done_files: self.pending_done,
+            total_files: self.pending_total,
+            stats: IndexRefreshStats::default(),
+        })
     }
 
     /// Refreshes at most `batch_size` uncached/modified files, scanning the directory tree only
@@ -560,9 +569,147 @@ impl CachedRepo {
         self.refresh_inner(repo, repo_key, Some(batch_size.max(1)), disk)
     }
 
+    /// Scans supported files, verifies content hashes, reuses unchanged persisted extraction,
+    /// and queues changed/new files for parsing.
+    fn scan_and_prepare(
+        &mut self,
+        repo: &Path,
+        repo_key: &str,
+        mut disk: Option<&mut IndexDiskStore>,
+    ) -> Result<IndexRefreshStats> {
+        let classifier = FileClassifier::new(repo);
+        let supported = classifier.list_supported_files()?;
+        let verify_all = self.full_hash_verify;
+        let old_manifest = self.manifest.clone();
+
+        let mut new_entries: BTreeMap<String, ContentHash> = BTreeMap::new();
+        let mut present: HashSet<String> = HashSet::with_capacity(supported.len());
+        let mut reused_files = 0usize;
+        let mut to_parse: Vec<PendingFile> = Vec::new();
+
+        for (rel, lang) in supported {
+            let full = repo.join(&rel);
+            let meta = match std::fs::metadata(&full) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "failed to stat supported file {rel}: {e}"
+                    ));
+                }
+            };
+            if !meta.is_file() || meta.len() > MAX_INDEX_FILE_BYTES {
+                continue;
+            }
+            let stamp = FileStamp::from_metadata(&meta);
+            let prev_hash = old_manifest.entries.get(&rel).copied();
+            let stamp_matches = self.stamps.get(&rel).is_some_and(|prev| prev.matches(&stamp));
+            let analyzed_matches_prev = prev_hash.is_some()
+                && self.analyzed_hashes.get(&rel).copied() == prev_hash;
+
+            if !verify_all && stamp_matches && analyzed_matches_prev {
+                present.insert(rel.clone());
+                new_entries.insert(rel, prev_hash.expect("checked above"));
+                reused_files += 1;
+                continue;
+            }
+
+            let bytes = match std::fs::read(&full) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "failed to read supported file {rel} while verifying manifest: {e}"
+                    ));
+                }
+            };
+            let hash = ContentHash::hash_bytes(&bytes);
+            present.insert(rel.clone());
+            new_entries.insert(rel.clone(), hash);
+            self.stamps.insert(rel.clone(), stamp);
+            if self.analyzed_hashes.get(&rel).copied() == Some(hash) {
+                reused_files += 1;
+            } else {
+                to_parse.push(PendingFile {
+                    rel_path: rel,
+                    lang,
+                    stamp,
+                    content_hash: hash,
+                });
+            }
+        }
+
+        let known_paths: HashSet<String> = self
+            .stamps
+            .keys()
+            .cloned()
+            .chain(self.manifest.entries.keys().cloned())
+            .chain(self.analyzed_hashes.keys().cloned())
+            .collect();
+        let removed_paths: Vec<String> = known_paths
+            .into_iter()
+            .filter(|p| !present.contains(p))
+            .collect();
+        let removed_files = removed_paths.len();
+
+        if !removed_paths.is_empty() {
+            self.index.lookup.take();
+            self.index.files.retain(|f| present.contains(&f.path));
+            for path in &removed_paths {
+                self.stamps.remove(path);
+                self.analyzed_hashes.remove(path);
+            }
+        }
+
+        let manifest_changed =
+            old_manifest.entries != new_entries || !old_manifest.complete;
+        let generation = old_manifest.generation + u64::from(manifest_changed);
+        self.manifest = WorkingManifest {
+            entries: new_entries,
+            complete: true,
+            generation,
+        };
+        self.full_hash_verify = false;
+
+        if to_parse.is_empty() {
+            self.pending_to_parse.clear();
+            self.pending_total = 0;
+            self.pending_done = 0;
+            if !self.complete || removed_files > 0 || manifest_changed {
+                self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
+                self.index.package_roots =
+                    discover_package_roots(repo, self.index.files.iter().map(|f| f.path.as_str()));
+                self.complete = true;
+            }
+        } else {
+            self.pending_total = to_parse.len();
+            self.pending_done = 0;
+            self.pending_to_parse = to_parse;
+            self.complete = false;
+        }
+
+        if let Some(store) = disk.as_deref_mut() {
+            if manifest_changed || removed_files > 0 || !self.pending_to_parse.is_empty() {
+                let _ = store.invalidate_worktree_deltas(repo_key);
+            }
+            store.apply_state(
+                repo_key,
+                &self.manifest,
+                &[],
+                &removed_paths,
+                self.complete,
+            )?;
+        }
+
+        Ok(IndexRefreshStats {
+            reused_files,
+            parsed_files: 0,
+            removed_files,
+        })
+    }
+
     /// Applies known working-tree touches without listing or stat-ing the rest of the
-    /// repository. Used by the post-edit hook so an edit updates one index entry and its
-    /// inverted postings instead of triggering a full repo scan/lookup rebuild.
+    /// repository. Explicit path sync always re-hashes the touched files.
     fn sync_paths(
         &mut self,
         repo: &Path,
@@ -581,117 +728,170 @@ impl CachedRepo {
         if paths.is_empty() {
             return Ok(IndexRefreshStats::default());
         }
-        if paths
-            .iter()
-            .any(|p| p == ".topoignore" || crate::workspace::is_package_marker_path(p))
-        {
+        if paths.iter().any(|p| is_structural_path(p)) {
             return self.refresh(repo, repo_key, disk);
         }
 
-        let topoignore = load_topoignore(repo);
+        let classifier = FileClassifier::new(repo);
         let parse_opts = ParseOptions {
             compute_diff_fingerprints: false,
         };
+        let old_manifest = self.manifest.clone();
+        let mut new_entries = old_manifest.entries.clone();
         let mut stats = IndexRefreshStats::default();
         let mut changed = false;
         let mut package_roots_dirty = false;
-        let mut to_upsert: Vec<(String, FileStamp, Option<IndexedFile>)> = Vec::new();
+        let mut to_upsert: Vec<(String, FileStamp, ContentHash, Option<IndexedFile>)> = Vec::new();
         let mut to_delete: Vec<String> = Vec::new();
 
         for rel in paths {
             let full_path = repo.join(&rel);
-            let ignored = topoignore.as_ref().is_some_and(|gi| {
-                gi.matched_path_or_any_parents(&full_path, false).is_ignore()
-            });
-            let meta = if ignored {
-                None
-            } else {
-                std::fs::metadata(&full_path).ok()
-            };
-            let present = meta.filter(|m| m.is_file() && m.len() <= MAX_INDEX_FILE_BYTES);
-            let lang = LanguageId::from_path(&rel);
-
-            match (present, lang) {
-                (Some(meta), Some(lang)) => {
-                    let stamp = FileStamp::from_metadata(&meta);
-                    // Explicitly synced paths are reparsed even when mtime/length look
-                    // unchanged, since same-length edits can land within coarse mtime ticks.
-                    let source = std::fs::read_to_string(&full_path).ok();
-                    let indexed = source.and_then(|s| {
-                        parse_indexed_file_from_source(&rel, lang, &s, parse_opts)
-                    });
-                    let stored_indexed = indexed.clone();
-                    self.stamps.insert(rel.clone(), stamp);
-                    let existing_pos = self
-                        .index
-                        .files
-                        .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
-                        .ok();
-                    if let Some(indexed) = indexed {
-                        match existing_pos {
-                            Some(idx) => {
-                                let old = std::mem::replace(&mut self.index.files[idx], indexed);
-                                if let Some(lookup) = self.index.lookup.get_mut() {
-                                    lookup.remove_file(idx, &old);
-                                    lookup.add_file(idx, &self.index.files[idx]);
-                                }
-                            }
-                            None => {
-                                let pos = self
-                                    .index
-                                    .files
-                                    .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
-                                    .unwrap_or_else(|p| p);
-                                self.index.lookup.take();
-                                self.index.files.insert(pos, indexed);
-                                package_roots_dirty = true;
-                            }
-                        }
-                    } else if let Some(idx) = existing_pos {
-                        self.index.files.remove(idx);
-                        self.index.lookup.take();
-                        package_roots_dirty = true;
-                    }
-                    stats.parsed_files += 1;
-                    changed = true;
-                    to_upsert.push((rel, stamp, stored_indexed));
+            let supported = classifier.is_supported(&rel);
+            if !supported {
+                let had_manifest = new_entries.remove(&rel).is_some();
+                let had_stamp = self.stamps.remove(&rel).is_some();
+                let had_analysis = self.analyzed_hashes.remove(&rel).is_some();
+                let existing_pos = self
+                    .index
+                    .files
+                    .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
+                    .ok();
+                if let Some(idx) = existing_pos {
+                    self.index.files.remove(idx);
+                    self.index.lookup.take();
+                    package_roots_dirty = true;
                 }
-                _ => {
+                if had_manifest || had_stamp || had_analysis || existing_pos.is_some() {
+                    stats.removed_files += 1;
+                    changed = true;
+                    to_delete.push(rel);
+                }
+                continue;
+            }
+
+            let lang = LanguageId::from_path(&rel).expect("supported path has language");
+            let meta = match std::fs::metadata(&full_path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    new_entries.remove(&rel);
+                    let had_stamp = self.stamps.remove(&rel).is_some();
+                    let had_analysis = self.analyzed_hashes.remove(&rel).is_some();
                     let existing_pos = self
                         .index
                         .files
                         .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
                         .ok();
-                    let had_stamp = self.stamps.remove(&rel).is_some();
                     if let Some(idx) = existing_pos {
                         self.index.files.remove(idx);
                         self.index.lookup.take();
                         package_roots_dirty = true;
                     }
-                    if existing_pos.is_some() || had_stamp {
+                    if had_stamp || had_analysis || existing_pos.is_some() {
                         stats.removed_files += 1;
                         changed = true;
                         to_delete.push(rel);
                     }
+                    continue;
                 }
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "failed to stat supported file {rel} during sync: {e}"
+                    ));
+                }
+            };
+            let stamp = FileStamp::from_metadata(&meta);
+            let bytes = match std::fs::read(&full_path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "failed to read supported file {rel} during sync: {e}"
+                    ));
+                }
+            };
+            let hash = ContentHash::hash_bytes(&bytes);
+            if new_entries.insert(rel.clone(), hash) != Some(hash) {
+                changed = true;
             }
+            self.stamps.insert(rel.clone(), stamp);
+            let existing_pos = self
+                .index
+                .files
+                .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
+                .ok();
+
+            if self.analyzed_hashes.get(&rel).copied() == Some(hash) {
+                stats.reused_files += 1;
+                continue;
+            }
+
+            let indexed = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|source| parse_indexed_file_from_source(&rel, lang, source, parse_opts));
+            let stored_indexed = indexed.clone();
+            match (existing_pos, indexed) {
+                (Some(idx), Some(indexed)) => {
+                    let old = std::mem::replace(&mut self.index.files[idx], indexed);
+                    if let Some(lookup) = self.index.lookup.get_mut() {
+                        lookup.remove_file(idx, &old);
+                        lookup.add_file(idx, &self.index.files[idx]);
+                    }
+                }
+                (Some(idx), None) => {
+                    self.index.files.remove(idx);
+                    self.index.lookup.take();
+                    package_roots_dirty = true;
+                }
+                (None, Some(indexed)) => {
+                    let pos = self
+                        .index
+                        .files
+                        .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
+                        .unwrap_or_else(|p| p);
+                    self.index.lookup.take();
+                    self.index.files.insert(pos, indexed);
+                    package_roots_dirty = true;
+                }
+                (None, None) => {}
+            }
+            self.analyzed_hashes.insert(rel.clone(), hash);
+            stats.parsed_files += 1;
+            to_upsert.push((rel, stamp, hash, stored_indexed));
         }
 
-        if changed {
-            if let Some(store) = disk.as_deref_mut() {
-                let _ = store.invalidate_worktree_deltas(repo_key);
-                if !to_upsert.is_empty() {
-                    let _ = store.upsert_files(repo_key, &to_upsert, self.complete);
-                }
-                if !to_delete.is_empty() {
-                    let _ = store.delete_files(repo_key, &to_delete);
+        let manifest_changed = old_manifest.entries != new_entries;
+        if changed
+            || manifest_changed
+            || !to_upsert.is_empty()
+            || !to_delete.is_empty()
+            || !self.manifest.complete
+        {
+            let generation = old_manifest.generation + u64::from(manifest_changed || !old_manifest.complete);
+            self.manifest = WorkingManifest {
+                entries: new_entries,
+                complete: true,
+                generation,
+            };
+            if !to_delete.is_empty() || !to_upsert.is_empty() || package_roots_dirty {
+                self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
+                if self.complete {
+                    self.index.package_roots = discover_package_roots(
+                        repo,
+                        self.index.files.iter().map(|f| f.path.as_str()),
+                    );
                 }
             }
-            if package_roots_dirty && self.complete {
-                self.index.package_roots = discover_package_roots(
-                    repo,
-                    self.index.files.iter().map(|f| f.path.as_str()),
-                );
+            if let Some(store) = disk.as_deref_mut() {
+                if manifest_changed || changed {
+                    let _ = store.invalidate_worktree_deltas(repo_key);
+                }
+                store.apply_state(
+                    repo_key,
+                    &self.manifest,
+                    &to_upsert,
+                    &to_delete,
+                    self.complete,
+                )?;
             }
         }
         Ok(stats)
@@ -708,74 +908,11 @@ impl CachedRepo {
         let mut removed_files = 0usize;
 
         if self.pending_to_parse.is_empty() {
-            let paths = list_repo_files(repo)?;
-            let target_files: Vec<(String, LanguageId)> = paths
-                .into_iter()
-                .filter_map(|p| LanguageId::from_path(&p).map(|lang| (p, lang)))
-                .collect();
+            let scan_stats = self.scan_and_prepare(repo, repo_key, disk.as_deref_mut())?;
+            reused_files = scan_stats.reused_files;
+            removed_files = scan_stats.removed_files;
 
-            let mut present_paths: HashSet<String> = HashSet::with_capacity(target_files.len());
-            let mut to_parse: Vec<(String, LanguageId, FileStamp)> = Vec::new();
-
-            for (rel_path, lang) in target_files {
-                let full_path = repo.join(&rel_path);
-                let Ok(meta) = std::fs::metadata(&full_path) else {
-                    continue;
-                };
-                if !meta.is_file() || meta.len() > MAX_INDEX_FILE_BYTES {
-                    continue;
-                }
-                let stamp = FileStamp::from_metadata(&meta);
-                let is_unchanged = self
-                    .stamps
-                    .get(&rel_path)
-                    .is_some_and(|prev| prev.matches(&stamp));
-                present_paths.insert(rel_path.clone());
-                if is_unchanged {
-                    reused_files += 1;
-                } else {
-                    to_parse.push((rel_path, lang, stamp));
-                }
-            }
-
-            let removed_paths: Vec<String> = self
-                .stamps
-                .keys()
-                .filter(|p| !present_paths.contains(p.as_str()))
-                .cloned()
-                .collect();
-            removed_files = removed_paths.len();
-
-            // Any working-tree mutation (added/modified files to parse, or deleted files)
-            // invalidates cached working-tree deltas, which are keyed to current file contents.
-            let changed_files = removed_files > 0 || !to_parse.is_empty();
-            if changed_files
-                && let Some(store) = disk.as_deref_mut()
-            {
-                let _ = store.invalidate_worktree_deltas(repo_key);
-            }
-
-            // Evict deleted files once at the start of the cycle instead of scanning
-            // `self.index.files` on every warmup batch (avoids O(N^2) cold-start overhead).
-            if removed_files > 0 {
-                self.index.lookup.take();
-                self.index.files.retain(|f| present_paths.contains(&f.path));
-                self.stamps.retain(|p, _| present_paths.contains(p.as_str()));
-                if let Some(store) = disk.as_deref_mut() {
-                    let _ = store.delete_files(repo_key, &removed_paths);
-                }
-            }
-
-            if to_parse.is_empty() {
-                if !self.complete || removed_files > 0 {
-                    self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
-                    self.index.package_roots =
-                        discover_package_roots(repo, self.index.files.iter().map(|f| f.path.as_str()));
-                    self.complete = true;
-                    if let Some(store) = disk.as_deref_mut() {
-                        let _ = store.set_complete(repo_key, true);
-                    }
-                }
+            if self.pending_to_parse.is_empty() {
                 return Ok(IndexBatchStatus {
                     has_more: false,
                     done_files: 0,
@@ -787,58 +924,55 @@ impl CachedRepo {
                     },
                 });
             }
-
-            self.pending_total = to_parse.len();
-            self.pending_done = 0;
-            self.pending_to_parse = to_parse;
         }
 
         let take_count = match batch_limit {
             Some(limit) => limit.min(self.pending_to_parse.len()),
             None => self.pending_to_parse.len(),
         };
-        let batch: Vec<(String, LanguageId, FileStamp)> =
-            self.pending_to_parse.drain(..take_count).collect();
+        let batch: Vec<PendingFile> = self.pending_to_parse.drain(..take_count).collect();
         let has_more = !self.pending_to_parse.is_empty();
 
         let parse_opts = ParseOptions {
             compute_diff_fingerprints: false,
         };
 
-        let parsed_results: Vec<(String, FileStamp, Option<IndexedFile>)> = batch
+        let parsed_results: Vec<(String, FileStamp, ContentHash, Option<IndexedFile>)> = batch
             .par_iter()
-            .filter_map(|(rel_path, lang, stamp)| {
-                let full_path = repo.join(rel_path);
-                let source = std::fs::read_to_string(&full_path).ok()?;
-                let indexed = parse_indexed_file_from_source(rel_path, *lang, &source, parse_opts);
-                Some((rel_path.clone(), *stamp, indexed))
+            .map(|pending| {
+                let full_path = repo.join(&pending.rel_path);
+                let bytes = std::fs::read(&full_path).ok();
+                let indexed = bytes
+                    .as_deref()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|source| {
+                        parse_indexed_file_from_source(
+                            &pending.rel_path,
+                            pending.lang,
+                            source,
+                            parse_opts,
+                        )
+                    });
+                (
+                    pending.rel_path.clone(),
+                    pending.stamp,
+                    pending.content_hash,
+                    indexed,
+                )
             })
             .collect();
 
         let parsed_files = parsed_results.len();
-        let any_existing = batch.iter().any(|(p, _, _)| self.stamps.contains_key(p.as_str()));
+        let reparsed_paths: HashSet<&str> = batch.iter().map(|p| p.rel_path.as_str()).collect();
+        self.index
+            .files
+            .retain(|f| !reparsed_paths.contains(f.path.as_str()));
+        self.index.lookup.take();
 
-        if any_existing {
-            let reparsed_paths: HashSet<&str> = batch.iter().map(|(p, _, _)| p.as_str()).collect();
-            self.index
-                .files
-                .retain(|f| !reparsed_paths.contains(f.path.as_str()));
-            for (p, _, _) in &batch {
-                self.stamps.remove(p.as_str());
-            }
-        }
-
-        if let Some(store) = disk.as_deref_mut() {
-            let _ = store.upsert_files(repo_key, &parsed_results, !has_more);
-        }
-
-        if !parsed_results.is_empty() {
-            self.index.lookup.take();
-        }
-
-        for (path, stamp, indexed) in parsed_results {
-            self.stamps.insert(path, stamp);
-            if let Some(file) = indexed {
+        for (path, stamp, hash, indexed) in parsed_results.iter() {
+            self.stamps.insert(path.clone(), *stamp);
+            self.analyzed_hashes.insert(path.clone(), *hash);
+            if let Some(file) = indexed.clone() {
                 self.index.files.push(file);
             }
         }
@@ -856,6 +990,16 @@ impl CachedRepo {
             self.complete = true;
             self.pending_total = 0;
             self.pending_done = 0;
+        }
+
+        if let Some(store) = disk.as_deref_mut() {
+            store.apply_state(
+                repo_key,
+                &self.manifest,
+                &parsed_results,
+                &[],
+                self.complete,
+            )?;
         }
 
         Ok(IndexBatchStatus {
@@ -942,7 +1086,10 @@ impl RepoIndexCache {
                             lookup: std::sync::OnceLock::new(),
                         },
                         stamps: loaded.stamps,
+                        analyzed_hashes: loaded.hashes,
+                        manifest: loaded.manifest,
                         complete,
+                        full_hash_verify: true,
                         pending_to_parse: Vec::new(),
                         pending_total: 0,
                         pending_done: 0,
@@ -954,12 +1101,42 @@ impl RepoIndexCache {
         }
     }
 
+    /// Forces the next manifest refresh for `repo` to re-read and hash every supported file,
+    /// even if it was previously verified in this process (used when a repo becomes active again).
+    pub fn require_hash_verification(&mut self, repo: &Path) {
+        let key = cache_key(repo);
+        if let Some(entry) = self.repos.get_mut(&key) {
+            entry.full_hash_verify = true;
+        }
+    }
+
+    /// Returns the working manifest for `repo` if its state has been loaded into memory.
+    pub fn working_manifest(&self, repo: &Path) -> Option<&WorkingManifest> {
+        let key = cache_key(repo);
+        self.repos.get(&key).map(|entry| &entry.manifest)
+    }
+
+    /// Returns the current working-snapshot generation for `repo`.
+    pub fn working_generation(&self, repo: &Path) -> Option<u64> {
+        self.working_manifest(repo).map(|m| m.generation)
+    }
+
+    /// Verifies every supported working-tree file by content hash and queues only changed/new
+    /// files for parsing. Does not parse files; use [`Self::refresh_batch`] afterwards.
+    pub fn verify_manifest(&mut self, repo: &Path) -> Result<IndexBatchStatus> {
+        self.hydrate_from_disk(repo);
+        let key = cache_key(repo);
+        let key_str = key.to_string_lossy().to_string();
+        let entry = self.repos.entry(key).or_default();
+        entry.verify_manifest(repo, &key_str, self.disk.as_mut())
+    }
+
     /// Returns an already-loaded complete [`RepoIndex`] for `repo` without scanning disk.
     pub fn get_cached_index(&self, repo: &Path) -> Option<&RepoIndex> {
         let key = cache_key(repo);
         self.repos
             .get(&key)
-            .filter(|entry| entry.complete)
+            .filter(|entry| entry.complete && entry.manifest.complete)
             .map(|entry| &entry.index)
     }
 
@@ -1025,7 +1202,9 @@ impl RepoIndexCache {
     /// Returns `true` if `repo` already has a complete cached index in memory.
     pub fn is_warm(&self, repo: &Path) -> bool {
         let key = cache_key(repo);
-        self.repos.get(&key).is_some_and(|entry| entry.complete)
+        self.repos
+            .get(&key)
+            .is_some_and(|entry| entry.complete && entry.manifest.complete)
     }
 
     /// Incrementally parses up to `batch_size` uncached/modified files for `repo`.
@@ -1123,6 +1302,7 @@ fn cache_key(repo: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -1598,6 +1778,141 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
+    #[test]
+    fn restart_verifies_all_hashes_and_reuses_unchanged_extraction() {
+        let repo = init_temp_repo("hash_verify");
+        let db_path = repo.join(".test_manifest_hash.db");
+        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "pub fn beta() -> i32 { 2 }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let gen1;
+        let hash_a_v1;
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let (_, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(stats.parsed_files, 2);
+            let manifest = cache.working_manifest(&repo).unwrap();
+            assert!(manifest.complete);
+            assert_eq!(manifest.entries.len(), 2);
+            gen1 = manifest.generation;
+            hash_a_v1 = manifest.entries["src/a.rs"];
+            assert!(gen1 > 0);
+        }
+
+        // Restart with unchanged files: every supported file is re-hashed, but persisted
+        // extraction is reused with zero re-parses.
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let status = cache.verify_manifest(&repo).unwrap();
+            assert!(!status.has_more);
+            assert_eq!(status.stats.reused_files, 2);
+            assert_eq!(status.stats.parsed_files, 0);
+            let (_, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(stats.reused_files, 2);
+            assert_eq!(stats.parsed_files, 0);
+            let manifest = cache.working_manifest(&repo).unwrap();
+            assert_eq!(manifest.generation, gen1);
+            assert_eq!(manifest.entries["src/a.rs"], hash_a_v1);
+        }
+
+        // Same-size edit that preserves the old mtime must still be caught by restart hashing.
+        let full_a = repo.join("src/a.rs");
+        let old_mtime = std::fs::metadata(&full_a).unwrap().modified().unwrap();
+        std::fs::write(&full_a, "pub fn alpha() -> i32 { 2 }\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&full_a)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let status = cache.verify_manifest(&repo).unwrap();
+            assert!(status.has_more);
+            assert_eq!(status.stats.reused_files, 1); // b.rs hash matched
+            assert_eq!(status.stats.parsed_files, 0);
+            loop {
+                let step = cache.refresh_batch(&repo, 10).unwrap();
+                if !step.has_more {
+                    break;
+                }
+            }
+            let manifest = cache.working_manifest(&repo).unwrap();
+            assert_ne!(manifest.entries["src/a.rs"], hash_a_v1);
+            assert!(manifest.generation > gen1);
+            let outline = cache.get_or_refresh(&repo).unwrap().repo_outline(Some(10));
+            assert!(outline.contains("alpha"));
+        }
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn invalid_utf8_is_supported_but_degrades_and_reuses_hash_outcome() {
+        let repo = init_temp_repo("invalid_utf8");
+        let db_path = repo.join(".test_invalid_utf8.db");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/ok.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(repo.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let (idx, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(stats.parsed_files, 2);
+            assert!(idx.files.iter().any(|f| f.path == "src/ok.rs"));
+            assert!(!idx.files.iter().any(|f| f.path == "src/bad.rs"));
+            assert!(cache.working_manifest(&repo).unwrap().entries.contains_key("src/bad.rs"));
+        }
+        {
+            let mut cache = RepoIndexCache::open(&db_path).unwrap();
+            let (_, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();
+            assert_eq!(stats.reused_files, 2);
+            assert_eq!(stats.parsed_files, 0);
+        }
+
+        // Working-tree delta degrades invalid UTF-8 to a file-level decode_error entry.
+        std::fs::write(repo.join("src/new_bad.ts"), [0xff, 0xfe, 0x00]).unwrap();
+        let delta = crate::compute_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta.nodes.is_empty());
+        assert!(delta
+            .unmapped_hunks
+            .iter()
+            .any(|u| u.file == "src/new_bad.ts" && u.reason == "decode_error"));
+        assert!(delta.unmapped_hunks.iter().all(|u| u.unified_diff.is_empty()));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn manifest_completes_while_partial_context_warms() {
+        let repo = init_temp_repo("partial_manifest");
+        std::fs::write(repo.join("src/one.rs"), "pub fn one() {}\n").unwrap();
+        std::fs::write(repo.join("src/two.rs"), "pub fn two() {}\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        let status = cache.verify_manifest(&repo).unwrap();
+        assert!(status.has_more);
+        assert!(cache.working_manifest(&repo).unwrap().complete);
+        assert!(!cache.is_warm(&repo));
+        assert!(cache.get_cached_index(&repo).is_none());
+
+        let step = cache.refresh_batch(&repo, 1).unwrap();
+        assert!(step.has_more);
+        assert!(!cache.is_warm(&repo));
+        let step = cache.refresh_batch(&repo, 1).unwrap();
+        assert!(!step.has_more);
+        assert!(cache.is_warm(&repo));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
     fn sample_delta(base: &str, head: Option<&str>) -> SystemDelta {
         SystemDelta {
             version: "test".to_string(),
@@ -1846,9 +2161,11 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         assert_eq!(stats.removed_files, 1);
         assert!(!cache.get_cached_index(&repo).unwrap().files.iter().any(|f| f.path == "src/a.rs"));
 
-        // Editing .topoignore is structural and falls back to a full reconcile.
-        std::fs::write(repo.join(".topoignore"), "src/new.rs\n").unwrap();
-        let stats = cache.sync_paths(&repo, &[".topoignore".to_string()]).unwrap();
+        // Editing .topoindexignore is structural and falls back to a full reconcile.
+        std::fs::write(repo.join(".topoindexignore"), "src/new.rs\n").unwrap();
+        let stats = cache
+            .sync_paths(&repo, &[".topoindexignore".to_string()])
+            .unwrap();
         assert_eq!(stats.removed_files, 1);
         assert!(!cache.get_cached_index(&repo).unwrap().files.iter().any(|f| f.path == "src/new.rs"));
 
@@ -1856,10 +2173,12 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
     }
 
     #[test]
-    fn topoignore_and_size_guard_filter_indexed_files() {
-        let repo = init_temp_repo("topoignore_and_size");
+    fn topoindexignore_and_size_guard_filter_indexed_files() {
+        let repo = init_temp_repo("topoindexignore_and_size");
         std::fs::create_dir_all(repo.join("vendor/keep")).unwrap();
-        std::fs::write(repo.join(".topoignore"), "vendor/\n!vendor/keep/\n").unwrap();
+        std::fs::write(repo.join(".topoindexignore"), "vendor/\n!vendor/keep/\n").unwrap();
+        // `.topoignore` is no longer recognized.
+        std::fs::write(repo.join(".topoignore"), "src/main.rs\n").unwrap();
         std::fs::write(repo.join("src/main.rs"), "pub fn main() {}\n").unwrap();
         std::fs::write(repo.join("vendor/skip.rs"), "pub fn skipped() {}\n").unwrap();
         std::fs::write(repo.join("vendor/keep/ok.rs"), "pub fn kept() {}\n").unwrap();

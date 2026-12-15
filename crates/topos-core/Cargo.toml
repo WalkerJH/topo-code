@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+blake3.workspace = true
 dirs.workspace = true
 ignore = "0.4"
 postcard.workspace = true
