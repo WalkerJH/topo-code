@@ -22,7 +22,10 @@ pub(super) fn tool_find_references(
     let mut cache = index_cache
         .lock()
         .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-    let index = cache.get_or_refresh(repo)?;
+    cache.reconcile_for_snapshot_read(repo)?;
+    let index = cache
+        .get_cached_index(repo)
+        .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
     let mut out = index.symbol_neighborhood_with_file(symbol, direction, file_filter)?;
     out.push_str("\n(Import-scoped across all indexed source & test files in the repository.)");
     Ok(out)
@@ -62,16 +65,8 @@ pub(super) fn tool_review_changes(
         let mut cache = index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-        let mut delta = cache.compute_delta_unriched_cached(repo, &base, head.as_deref())?;
-        let index = cache.get_or_refresh(repo)?;
-        if delta
-            .nodes
-            .iter()
-            .any(|n| n.role == topos_protocol::NodeRole::Changed)
-        {
-            index.enrich_cached_delta(&mut delta);
-        }
-        delta
+        cache.reconcile_for_snapshot_read(repo)?;
+        cache.compute_snapshot_delta(repo, &base, head.as_deref())?
     };
 
     if let Some(target) = node_target {
@@ -101,6 +96,9 @@ pub(super) fn tool_repo_outline(
     let mut cache = index_cache
         .lock()
         .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-    let index = cache.get_or_refresh(repo)?;
+    cache.reconcile_for_snapshot_read(repo)?;
+    let index = cache
+        .get_cached_index(repo)
+        .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
     Ok(index.repo_outline_with_options(max_syms, max_lines, package))
 }

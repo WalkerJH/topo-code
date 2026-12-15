@@ -7,6 +7,7 @@ pub mod index;
 pub mod index_store;
 pub mod lang;
 pub mod matcher;
+pub mod parsed;
 pub mod query;
 pub mod workspace;
 
@@ -15,9 +16,11 @@ pub use boundary::{
     is_structural_path,
 };
 pub use engine::{
-    DeltaParseCache, compute_delta, compute_delta_from_files, compute_delta_unriched,
-    compute_delta_unriched_with_cache, compute_delta_with_index, delta_needs_enrichment,
+    compute_delta, compute_delta_from_files, compute_delta_unified_with_cache,
+    compute_delta_with_index, delta_needs_enrichment,
 };
+pub use engine::compute_delta_unriched;
+pub use parsed::{ParsedOutcome, ParsedStateCache};
 pub use git::{ChangedFile, FileStatus, read_file_lines, resolve_delta_key};
 pub use boundary::MAX_INDEX_FILE_BYTES;
 pub use index::{IndexBatchStatus, IndexRefreshStats, RepoIndex, RepoIndexCache};

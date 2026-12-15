@@ -2,11 +2,12 @@ use crate::ast_diff::{
     DeletedCallerData, compute_deleted_caller_data, diff_symbol_nodes, score_extracted_body,
     slice_span, unified_diff,
 };
+use crate::boundary::ContentHash;
+use crate::parsed::{ParsedOutcome, ParsedStateCache};
 use crate::git::{ChangedFile, FileStatus, read_changed_files};
 use crate::lang::{
     ExtractedSymbol, LanguageId, ParseOptions, ParsedFile, call_matches_symbol,
-    canonical_owner_name, ensure_symbol_fingerprints, parse_file_with_options,
-    type_ref_matches_symbol,
+    canonical_owner_name, ensure_symbol_fingerprints, type_ref_matches_symbol,
 };
 use crate::matcher::{MatchedEntity, match_entities_lazy};
 use crate::workspace::{compact_file_label, discover_package_roots, scope_bucket};
@@ -53,37 +54,6 @@ pub fn compute_delta(
     Ok(delta)
 }
 
-/// Per-repository cache of parsed before/after file trees for dirty working-tree files.
-/// Reused across successive edits so only the touched file's before/after source is reparsed.
-#[derive(Default)]
-pub struct DeltaParseCache {
-    before: HashMap<String, Arc<ParsedFile>>,
-    after: HashMap<String, Arc<ParsedFile>>,
-}
-
-impl std::fmt::Debug for DeltaParseCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeltaParseCache")
-            .field("before_files", &self.before.len())
-            .field("after_files", &self.after.len())
-            .finish()
-    }
-}
-
-fn cached_parsed(
-    map: &HashMap<String, Arc<ParsedFile>>,
-    path: &str,
-    lang: LanguageId,
-    source: &str,
-) -> Option<Arc<ParsedFile>> {
-    let pf = map.get(path)?;
-    if !pf.has_errors && pf.lang == lang && pf.source == source {
-        Some(Arc::clone(pf))
-    } else {
-        None
-    }
-}
-
 /// Computes a `SystemDelta` from only the changed files, without scanning or parsing the rest
 /// of the repository for unchanged callers. Useful for fast, low-CPU initial loads.
 pub fn compute_delta_unriched(
@@ -91,16 +61,16 @@ pub fn compute_delta_unriched(
     base_ref: &str,
     head_ref: Option<&str>,
 ) -> Result<SystemDelta> {
-    let mut cache = DeltaParseCache::default();
-    compute_delta_unriched_with_cache(repo, base_ref, head_ref, &mut cache)
+    let mut cache = ParsedStateCache::default();
+    compute_delta_unified_with_cache(repo, base_ref, head_ref, &mut cache)
 }
 
-/// Like [`compute_delta_unriched`], reusing parsed dirty-file trees across calls via `cache`.
-pub fn compute_delta_unriched_with_cache(
+/// Computes a delta from changed files while reusing the shared parsed-state cache.
+pub fn compute_delta_unified_with_cache(
     repo: &Path,
     base_ref: &str,
     head_ref: Option<&str>,
-    cache: &mut DeltaParseCache,
+    cache: &mut ParsedStateCache,
 ) -> Result<SystemDelta> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
@@ -168,7 +138,7 @@ pub fn compute_delta_from_files_with_roots(
     changed_files: &[ChangedFile],
     package_roots: &[String],
 ) -> Result<SystemDelta> {
-    let mut cache = DeltaParseCache::default();
+    let mut cache = ParsedStateCache::default();
     compute_delta_from_files_with_roots_cached(
         base_ref,
         head_ref,
@@ -183,7 +153,7 @@ fn compute_delta_from_files_with_roots_cached(
     head_ref: &str,
     changed_files: &[ChangedFile],
     package_roots: &[String],
-    parse_cache: &mut DeltaParseCache,
+    parse_cache: &mut ParsedStateCache,
 ) -> Result<SystemDelta> {
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
     let mut before_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
@@ -204,12 +174,10 @@ fn compute_delta_from_files_with_roots_cached(
     }
 
     let mut infos: Vec<ChangeInfo<'_>> = Vec::with_capacity(changed_files.len());
-    let mut before_present: HashSet<String> = HashSet::new();
-    let mut after_present: HashSet<String> = HashSet::new();
-    let mut before_misses: Vec<(usize, String, LanguageId, &str)> = Vec::new();
-    let mut after_misses: Vec<(usize, String, LanguageId, &str)> = Vec::new();
+    let mut before_misses: Vec<(String, LanguageId, ContentHash, &str)> = Vec::new();
+    let mut after_misses: Vec<(String, LanguageId, ContentHash, &str)> = Vec::new();
 
-    for (idx, cf) in changed_files.iter().enumerate() {
+    for cf in changed_files.iter() {
         let lang = LanguageId::from_path(&cf.path)
             .or_else(|| cf.before_path.as_deref().and_then(LanguageId::from_path));
         let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
@@ -217,15 +185,15 @@ fn compute_delta_from_files_with_roots_cached(
         let after_src = cf.after_content.as_deref();
         if let Some(lang) = lang {
             if let Some(src) = before_src {
-                before_present.insert(b_path.to_string());
-                if cached_parsed(&parse_cache.before, b_path, lang, src).is_none() {
-                    before_misses.push((idx, b_path.to_string(), lang, src));
+                let hash = ContentHash::hash_bytes(src.as_bytes());
+                if parse_cache.get(b_path, hash).is_none() {
+                    before_misses.push((b_path.to_string(), lang, hash, src));
                 }
             }
             if let Some(src) = after_src {
-                after_present.insert(cf.path.clone());
-                if cached_parsed(&parse_cache.after, &cf.path, lang, src).is_none() {
-                    after_misses.push((idx, cf.path.clone(), lang, src));
+                let hash = ContentHash::hash_bytes(src.as_bytes());
+                if parse_cache.get(&cf.path, hash).is_none() {
+                    after_misses.push((cf.path.clone(), lang, hash, src));
                 }
             }
         }
@@ -238,53 +206,48 @@ fn compute_delta_from_files_with_roots_cached(
         });
     }
 
-    let parsed_before_misses: Vec<(String, Option<Arc<ParsedFile>>)> = before_misses
+    let parsed_before_misses: Vec<(String, ContentHash, ParsedOutcome)> = before_misses
         .par_iter()
-        .map(|(_, path, lang, src)| {
-            let parsed = parse_file_with_options(path, *lang, src, parse_opts)
-                .ok()
-                .filter(|pf| !pf.has_errors)
-                .map(Arc::new);
-            (path.clone(), parsed)
+        .map(|(path, lang, hash, src)| {
+            (
+                path.clone(),
+                *hash,
+                crate::parsed::parse_source_outcome_uncached(path, *lang, src, parse_opts),
+            )
         })
         .collect();
-    for (path, parsed) in parsed_before_misses {
-        match parsed {
-            Some(pf) => {
-                parse_cache.before.insert(path, pf);
-            }
-            None => {
-                parse_cache.before.remove(&path);
-            }
-        }
+    for (path, hash, outcome) in parsed_before_misses {
+        parse_cache.insert(path, hash, outcome);
     }
 
-    let parsed_after_misses: Vec<(String, Option<Arc<ParsedFile>>)> = after_misses
+    let parsed_after_misses: Vec<(String, ContentHash, ParsedOutcome)> = after_misses
         .par_iter()
-        .map(|(_, path, lang, src)| {
-            let parsed = parse_file_with_options(path, *lang, src, parse_opts)
-                .ok()
-                .filter(|pf| !pf.has_errors)
-                .map(Arc::new);
-            (path.clone(), parsed)
+        .map(|(path, lang, hash, src)| {
+            (
+                path.clone(),
+                *hash,
+                crate::parsed::parse_source_outcome_uncached(path, *lang, src, parse_opts),
+            )
         })
         .collect();
-    for (path, parsed) in parsed_after_misses {
-        match parsed {
-            Some(pf) => {
-                parse_cache.after.insert(path, pf);
+    for (path, hash, outcome) in parsed_after_misses {
+        parse_cache.insert(path, hash, outcome);
+    }
+
+    fn cached_parsed_from_state(
+        parse_cache: &ParsedStateCache,
+        path: &str,
+        lang: LanguageId,
+        source: &str,
+    ) -> Option<Arc<ParsedFile>> {
+        let hash = ContentHash::hash_bytes(source.as_bytes());
+        match parse_cache.get(path, hash) {
+            Some(ParsedOutcome::Parsed(pf)) if pf.lang == lang && pf.source == source => {
+                Some(Arc::clone(pf))
             }
-            None => {
-                parse_cache.after.remove(&path);
-            }
+            _ => None,
         }
     }
-    parse_cache
-        .before
-        .retain(|path, _| before_present.contains(path));
-    parse_cache
-        .after
-        .retain(|path, _| after_present.contains(path));
 
     for info in infos {
         let cf = info.cf;
@@ -307,7 +270,7 @@ fn compute_delta_from_files_with_roots_cached(
             continue;
         }
         let before_pf = if let Some(src) = info.before_src {
-            match cached_parsed(&parse_cache.before, info.b_path, lang, src) {
+            match cached_parsed_from_state(parse_cache, info.b_path, lang, src) {
                 Some(pf) => Some((info.b_path.to_string(), pf)),
                 None => {
                     if let Some(old_p) = &cf.before_path {
@@ -321,7 +284,7 @@ fn compute_delta_from_files_with_roots_cached(
             None
         };
         let after_pf = if let Some(src) = info.after_src {
-            match cached_parsed(&parse_cache.after, &cf.path, lang, src) {
+            match cached_parsed_from_state(parse_cache, &cf.path, lang, src) {
                 Some(pf) => Some((cf.path.clone(), pf)),
                 None => {
                     if let Some(old_p) = &cf.before_path {
@@ -2094,7 +2057,7 @@ mod tests {
         let b_before = "export function beta(x: number) { return x * 2; }\n";
         let b_after = "export function beta(x: number) { return x * 3; }\n";
 
-        let mut cache = DeltaParseCache::default();
+        let mut cache = ParsedStateCache::default();
         let files_v1 = vec![
             mk("src/a.ts", Some(a_before), Some(a_after_v1)),
             mk("src/b.ts", Some(b_before), Some(b_after)),
@@ -2108,8 +2071,15 @@ mod tests {
             serde_json::to_value(&fresh_v1).unwrap()
         );
 
-        let b_arc = Arc::clone(cache.after.get("src/b.ts").unwrap());
-        let a_arc = Arc::clone(cache.after.get("src/a.ts").unwrap());
+        let hash = |s: &str| ContentHash::hash_bytes(s.as_bytes());
+        let extract_arc = |cache: &ParsedStateCache, path: &str, src: &str| match cache
+            .get(path, hash(src))
+        {
+            Some(ParsedOutcome::Parsed(pf)) => Arc::clone(pf),
+            _ => panic!("expected cached parsed tree for {path}"),
+        };
+        let b_arc = extract_arc(&cache, "src/b.ts", b_after);
+        let a_arc = extract_arc(&cache, "src/a.ts", a_after_v1);
         let files_v2 = vec![
             mk("src/a.ts", Some(a_before), Some(a_after_v2)),
             mk("src/b.ts", Some(b_before), Some(b_after)),
@@ -2124,8 +2094,12 @@ mod tests {
         );
 
         // Touched a.ts was reparsed; untouched dirty b.ts reused its cached parse.
-        assert!(!Arc::ptr_eq(&a_arc, cache.after.get("src/a.ts").unwrap()));
-        assert!(Arc::ptr_eq(&b_arc, cache.after.get("src/b.ts").unwrap()));
+        let a_v2 = extract_arc(&cache, "src/a.ts", a_after_v2);
+        let b_v2 = extract_arc(&cache, "src/b.ts", b_after);
+        assert!(!Arc::ptr_eq(&a_arc, &a_v2));
+        assert!(Arc::ptr_eq(&b_arc, &b_v2));
+        let a_v1 = extract_arc(&cache, "src/a.ts", a_after_v1);
+        assert!(Arc::ptr_eq(&a_arc, &a_v1));
     }
 
     #[test]

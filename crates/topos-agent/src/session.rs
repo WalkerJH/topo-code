@@ -471,6 +471,10 @@ impl AgentRuntime {
         };
 
         let sha = revert_checkpoint(&repo, &cp)?;
+        if let Ok(mut cache) = self.index_cache.lock() {
+            // Revert mutates the working tree directly; reconcile through the normal refresh path.
+            let _ = cache.get_or_refresh(&repo);
+        }
         let _ = self
             .events_tx
             .send(AgentEvent::Reverted { sha: sha.clone() });

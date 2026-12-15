@@ -1734,6 +1734,127 @@ fn search_providers_crud_and_none_state() {
     let _ = std::fs::remove_dir_all(&db_dir);
 }
 
+#[tokio::test]
+async fn edit_followed_immediately_by_review_changes_and_find_references_sees_edit() {
+    let dir = init_temp_repo("freshness_barrier");
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/caller.ts"),
+        "import { greet } from './api';\nexport function run() {\n  return greet('world');\n}\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    // Warm the snapshot, but there is no watcher in this test: only the freshness barrier can
+    // make the edits visible to the very next snapshot-backed tool call.
+    execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
+
+    let edit_api = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/api.ts","old_string":"export function greet(name: string): string {\n  return `hi ${name}`;\n}","new_string":"export function greet(name: string): string {\n  return `hi ${name}`;\n}\nexport function farewell(name: string): string {\n  return `bye ${name}`;\n}"}"#,
+    )
+    .await;
+    assert!(!edit_api.is_error, "{}", edit_api.output);
+
+    let review = execute_tool(&dir, &cache, "review_changes", r#"{}"#).await;
+    assert!(!review.is_error, "{}", review.output);
+    assert!(review.output.contains("farewell"), "{}", review.output);
+    assert!(review.output.contains("System Delta"), "{}", review.output);
+
+    let edit_caller = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/caller.ts","edits":[{"old_string":"import { greet } from './api';","new_string":"import { greet, farewell } from './api';"},{"old_string":"return greet('world');","new_string":"return `${greet('world')} ${farewell('world')}`;"}]}"#,
+    )
+    .await;
+    assert!(!edit_caller.is_error, "{}", edit_caller.output);
+
+    let refs = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"farewell"}"#).await;
+    assert!(!refs.is_error, "{}", refs.output);
+    assert!(refs.output.contains("run"), "{}", refs.output);
+    assert!(refs.output.contains("caller.ts"), "{}", refs.output);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runtime_revert_refreshes_snapshot_index() {
+    use std::sync::Arc;
+    use topos_agent::checkpoint::create_checkpoint;
+    use topos_agent::session::AgentRuntime;
+    use topos_agent::store::PersistedSessionMeta;
+    use topos_agent::types::{AgentStatus, ChatMessage, TokenUsage};
+
+    let repo = init_temp_repo("revert_refresh");
+    std::fs::write(repo.join("src/lib.rs"), "pub fn old_fn() {}\n").unwrap();
+    commit_all(&repo, "init");
+
+    let checkpoint = create_checkpoint(&repo).unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn new_fn() {}\n").unwrap();
+
+    let cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
+    {
+        let mut guard = cache.lock().unwrap();
+        guard.get_or_refresh(&repo).unwrap();
+        let outline = guard
+            .get_cached_index(&repo)
+            .unwrap()
+            .repo_outline(Some(10));
+        assert!(outline.contains("new_fn"));
+        assert!(!outline.contains("old_fn"));
+    }
+
+    let db_path = repo.join("revert_store.db");
+    let store = Arc::new(ToposStore::open(&db_path).unwrap());
+    let repo_str = repo.to_string_lossy().to_string();
+    let usage = TokenUsage::default();
+    store
+        .save_session_incremental(
+            &PersistedSessionMeta {
+                session_id: "sess-revert",
+                repo: &repo_str,
+                summary: Some("revert"),
+                model: "anthropic/claude-sonnet-4.5",
+                status: AgentStatus::Completed,
+                checkpoint: Some(&checkpoint),
+                usage: &usage,
+                turn: 1,
+                last_error: None,
+                timings: &[],
+                inject_repo_outline: true,
+                max_outline_lines: 120,
+                max_turns: None,
+                model_provider_id: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            &[ChatMessage::user("prompt")],
+            0,
+        )
+        .unwrap();
+    let runtime = AgentRuntime::with_store(cache.clone(), Some(store));
+    runtime.load_session("sess-revert").unwrap();
+    runtime.revert().unwrap();
+
+    let guard = cache.lock().unwrap();
+    let outline = guard
+        .get_cached_index(&repo)
+        .unwrap()
+        .repo_outline(Some(10));
+    assert!(outline.contains("old_fn"), "{outline}");
+    assert!(!outline.contains("new_fn"), "{outline}");
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
 #[test]
 fn tool_definitions_include_review_changes() {
     let tools = topos_agent::tools::tool_definitions();

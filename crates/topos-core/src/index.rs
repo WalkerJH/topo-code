@@ -1,7 +1,7 @@
 use crate::index_store::{IndexDiskStore, default_index_cache_path};
 use crate::lang::{
     ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId, ParseOptions,
-    call_matches_symbol, canonical_owner_name, parse_file_with_options, type_ref_matches_symbol,
+    call_matches_symbol, canonical_owner_name, type_ref_matches_symbol,
 };
 use crate::workspace::discover_package_roots;
 use anyhow::Result;
@@ -425,6 +425,28 @@ fn index_changed_nodes_by_name(
 use crate::boundary::{
     ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES, WorkingManifest, is_structural_path,
 };
+use crate::parsed::{ParsedOutcome, ParsedStateCache, parse_outcome_uncached, parse_source_outcome_uncached};
+
+fn indexed_file_from_outcome(
+    rel_path: &str,
+    lang: LanguageId,
+    outcome: &ParsedOutcome,
+) -> Option<IndexedFile> {
+    let ParsedOutcome::Parsed(pf) = outcome else {
+        return None;
+    };
+    if pf.has_errors {
+        return None;
+    }
+    Some(IndexedFile {
+        path: rel_path.to_string(),
+        lang,
+        symbols: pf.symbols.clone(),
+        imports: pf.imports.clone(),
+        calls: pf.calls.clone(),
+        type_refs: pf.type_refs.clone(),
+    })
+}
 
 fn parse_indexed_file_from_source(
     rel_path: &str,
@@ -432,18 +454,8 @@ fn parse_indexed_file_from_source(
     source: &str,
     parse_opts: ParseOptions,
 ) -> Option<IndexedFile> {
-    let pf = parse_file_with_options(rel_path, lang, source, parse_opts).ok()?;
-    if pf.has_errors {
-        return None;
-    }
-    Some(IndexedFile {
-        path: rel_path.to_string(),
-        lang,
-        symbols: pf.symbols,
-        imports: pf.imports,
-        calls: pf.calls,
-        type_refs: pf.type_refs,
-    })
+    let outcome = parse_source_outcome_uncached(rel_path, lang, source, parse_opts);
+    indexed_file_from_outcome(rel_path, lang, &outcome)
 }
 
 /// Summary of an incremental [`RepoIndexCache`] refresh.
@@ -498,6 +510,7 @@ struct CachedRepo {
     stamps: HashMap<String, FileStamp>,
     analyzed_hashes: HashMap<String, ContentHash>,
     manifest: WorkingManifest,
+    parsed_cache: ParsedStateCache,
     complete: bool,
     full_hash_verify: bool,
     pending_to_parse: Vec<PendingFile>,
@@ -512,6 +525,7 @@ impl Default for CachedRepo {
             stamps: HashMap::new(),
             analyzed_hashes: HashMap::new(),
             manifest: WorkingManifest::default(),
+            parsed_cache: ParsedStateCache::default(),
             complete: false,
             full_hash_verify: true,
             pending_to_parse: Vec::new(),
@@ -825,9 +839,8 @@ impl CachedRepo {
                 continue;
             }
 
-            let indexed = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|source| parse_indexed_file_from_source(&rel, lang, source, parse_opts));
+            let outcome = self.parsed_cache.parse_raw(&rel, lang, &bytes, parse_opts);
+            let indexed = indexed_file_from_outcome(&rel, lang, &outcome);
             let stored_indexed = indexed.clone();
             match (existing_pos, indexed) {
                 (Some(idx), Some(indexed)) => {
@@ -937,44 +950,57 @@ impl CachedRepo {
             compute_diff_fingerprints: false,
         };
 
-        let parsed_results: Vec<(String, FileStamp, ContentHash, Option<IndexedFile>)> = batch
+        let parsed_outcomes: Vec<(String, LanguageId, FileStamp, ContentHash, ParsedOutcome)> = batch
             .par_iter()
             .map(|pending| {
                 let full_path = repo.join(&pending.rel_path);
-                let bytes = std::fs::read(&full_path).ok();
-                let indexed = bytes
-                    .as_deref()
-                    .and_then(|b| std::str::from_utf8(b).ok())
-                    .and_then(|source| {
-                        parse_indexed_file_from_source(
-                            &pending.rel_path,
-                            pending.lang,
-                            source,
-                            parse_opts,
-                        )
-                    });
+                let outcome = match std::fs::read(&full_path) {
+                    Ok(bytes) => {
+                        if ContentHash::hash_bytes(&bytes) == pending.content_hash {
+                            parse_outcome_uncached(
+                                &pending.rel_path,
+                                pending.lang,
+                                &bytes,
+                                parse_opts,
+                            )
+                        } else {
+                            // Content changed between manifest scan and parse batch; the
+                            // following refresh pass will observe the new hash.
+                            ParsedOutcome::DecodeError
+                        }
+                    }
+                    Err(_) => ParsedOutcome::DecodeError,
+                };
                 (
                     pending.rel_path.clone(),
+                    pending.lang,
                     pending.stamp,
                     pending.content_hash,
-                    indexed,
+                    outcome,
                 )
             })
             .collect();
 
-        let parsed_files = parsed_results.len();
+        let parsed_files = parsed_outcomes.len();
         let reparsed_paths: HashSet<&str> = batch.iter().map(|p| p.rel_path.as_str()).collect();
         self.index
             .files
             .retain(|f| !reparsed_paths.contains(f.path.as_str()));
         self.index.lookup.take();
 
-        for (path, stamp, hash, indexed) in parsed_results.iter() {
-            self.stamps.insert(path.clone(), *stamp);
-            self.analyzed_hashes.insert(path.clone(), *hash);
+        let mut parsed_results: Vec<(String, FileStamp, ContentHash, Option<IndexedFile>)> =
+            Vec::with_capacity(parsed_outcomes.len());
+        for (path, lang, stamp, hash, outcome) in parsed_outcomes {
+            if self.parsed_cache.get(&path, hash).is_none() {
+                self.parsed_cache.insert_counted(path.clone(), hash, outcome.clone());
+            }
+            let indexed = indexed_file_from_outcome(&path, lang, &outcome);
+            self.stamps.insert(path.clone(), stamp);
+            self.analyzed_hashes.insert(path.clone(), hash);
             if let Some(file) = indexed.clone() {
                 self.index.files.push(file);
             }
+            parsed_results.push((path, stamp, hash, indexed));
         }
 
         self.pending_done += take_count;
@@ -1021,7 +1047,7 @@ impl CachedRepo {
 pub struct RepoIndexCache {
     repos: HashMap<PathBuf, CachedRepo>,
     disk: Option<IndexDiskStore>,
-    delta_parse_caches: HashMap<PathBuf, crate::engine::DeltaParseCache>,
+    pending_touched: HashMap<PathBuf, BTreeSet<String>>,
 }
 
 impl RepoIndexCache {
@@ -1036,7 +1062,7 @@ impl RepoIndexCache {
         Ok(Self {
             repos: HashMap::new(),
             disk: Some(disk),
-            delta_parse_caches: HashMap::new(),
+            pending_touched: HashMap::new(),
         })
     }
 
@@ -1088,6 +1114,7 @@ impl RepoIndexCache {
                         stamps: loaded.stamps,
                         analyzed_hashes: loaded.hashes,
                         manifest: loaded.manifest,
+                        parsed_cache: ParsedStateCache::default(),
                         complete,
                         full_hash_verify: true,
                         pending_to_parse: Vec::new(),
@@ -1186,17 +1213,103 @@ impl RepoIndexCache {
         entry.sync_paths(repo, &key_str, paths, self.disk.as_mut())
     }
 
-    /// Computes an unenriched working-tree/commit delta while reusing cached parsed trees
-    /// for dirty files whose content has not changed since the previous calculation.
-    pub fn compute_delta_unriched_cached(
+    /// Computes a delta while reusing the shared parsed-state cache, without enrichment.
+    pub fn compute_delta_unified_cached(
         &mut self,
         repo: &Path,
         base_ref: &str,
         head_ref: Option<&str>,
     ) -> Result<SystemDelta> {
         let key = cache_key(repo);
-        let cache = self.delta_parse_caches.entry(key).or_default();
-        crate::engine::compute_delta_unriched_with_cache(repo, base_ref, head_ref, cache)
+        let entry = self.repos.entry(key).or_default();
+        crate::engine::compute_delta_unified_with_cache(
+            repo,
+            base_ref,
+            head_ref,
+            &mut entry.parsed_cache,
+        )
+    }
+
+    /// Computes the authoritative working snapshot delta using the shared parsed-state cache
+    /// and enriches it with the complete after-state context index excluding changed paths.
+    /// Fails rather than returning an unenriched fallback when the snapshot is not ready.
+    pub fn compute_snapshot_delta(
+        &mut self,
+        repo: &Path,
+        base_ref: &str,
+        head_ref: Option<&str>,
+    ) -> Result<SystemDelta> {
+        let key = cache_key(repo);
+        let entry = self.repos.entry(key).or_default();
+        if !entry.complete || !entry.manifest.complete {
+            anyhow::bail!(
+                "working snapshot is not ready (manifest complete: {}, context complete: {})",
+                entry.manifest.complete,
+                entry.complete
+            );
+        }
+        let mut delta = crate::engine::compute_delta_unified_with_cache(
+            repo,
+            base_ref,
+            head_ref,
+            &mut entry.parsed_cache,
+        )?;
+        if delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
+            entry.index.enrich_cached_delta(&mut delta);
+        }
+        Ok(delta)
+    }
+
+    /// Number of actual parses performed by the shared parsed-state cache for `repo`.
+    pub fn parsed_parse_count(&self, repo: &Path) -> Option<usize> {
+        let key = cache_key(repo);
+        self.repos.get(&key).map(|e| e.parsed_cache.parse_count())
+    }
+
+    /// Records repo-relative paths touched by agent mutations; the next snapshot-backed agent
+    /// read tool reconciles them before serving output.
+    pub fn record_touched_paths(&mut self, repo: &Path, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let key = cache_key(repo);
+        let set = self.pending_touched.entry(key).or_default();
+        for path in paths {
+            let norm = path.replace('\\', "/");
+            let norm = norm.trim_start_matches("./").trim_start_matches('/');
+            if !norm.is_empty() {
+                set.insert(norm.to_string());
+            }
+        }
+    }
+
+    /// Reconciles agent-touched paths and ensures the snapshot is ready for a snapshot-backed
+    /// read tool. Avoids a full-repo rescan when the repository is already warm.
+    pub fn reconcile_for_snapshot_read(&mut self, repo: &Path) -> Result<()> {
+        self.reconcile_touched_paths(repo)?;
+        if !self.is_warm(repo) {
+            self.get_or_refresh(repo)?;
+        }
+        Ok(())
+    }
+
+    /// Targeted reconcile of agent-touched paths: re-hashes and updates manifest/context/delta
+    /// state without a full repository rescan or any git subprocess.
+    pub fn reconcile_touched_paths(&mut self, repo: &Path) -> Result<IndexRefreshStats> {
+        let key = cache_key(repo);
+        let Some(paths) = self.pending_touched.get_mut(&key) else {
+            return Ok(IndexRefreshStats::default());
+        };
+        if paths.is_empty() {
+            return Ok(IndexRefreshStats::default());
+        }
+        let paths: Vec<String> = std::mem::take(paths).into_iter().collect();
+        self.pending_touched.remove(&key);
+        if !self.is_warm(repo) && !self.hydrate_from_disk(repo) {
+            let (_, stats) = self.get_or_refresh_with_stats(repo)?;
+            return Ok(stats);
+        }
+        self.sync_paths(repo, &paths)
     }
 
     /// Returns `true` if `repo` already has a complete cached index in memory.
@@ -1234,8 +1347,8 @@ impl RepoIndexCache {
         self.repos.remove(&key_path);
         self.repos
             .retain(|k, _| k.to_string_lossy().as_ref() != repo_key);
-        self.delta_parse_caches.remove(&key_path);
-        self.delta_parse_caches
+        self.pending_touched.remove(&key_path);
+        self.pending_touched
             .retain(|k, _| k.to_string_lossy().as_ref() != repo_key);
         if let Some(store) = self.disk.as_mut() {
             store.delete_repo(repo_key)?;
@@ -1279,7 +1392,7 @@ impl RepoIndexCache {
     pub fn invalidate(&mut self, repo: &Path) {
         let key = cache_key(repo);
         self.repos.remove(&key);
-        self.delta_parse_caches.remove(&key);
+        self.pending_touched.remove(&key);
         if let Some(store) = self.disk.as_mut() {
             let _ = store.delete_repo(&key.to_string_lossy());
         }
@@ -1288,7 +1401,7 @@ impl RepoIndexCache {
     /// Clears all cached repositories (both in-memory and on disk).
     pub fn clear(&mut self) {
         self.repos.clear();
-        self.delta_parse_caches.clear();
+        self.pending_touched.clear();
         if let Some(store) = self.disk.as_mut() {
             let _ = store.clear();
         }
@@ -1909,6 +2022,117 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         let step = cache.refresh_batch(&repo, 1).unwrap();
         assert!(!step.has_more);
         assert!(cache.is_warm(&repo));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_refresh_shares_after_parse_with_delta_and_reuses_before_parse() {
+        let repo = init_temp_repo("shared_parse");
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function alpha(x: number) { return x + 1; }\n",
+        )
+        .unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let parses_after_warm = cache.parsed_parse_count(&repo).unwrap();
+        assert_eq!(parses_after_warm, 1);
+
+        // Watcher/refresh path: after-side parsed once and shared with context + delta folding.
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function alpha(x: number) { return x + 2; }\nexport function beta() { return 3; }\n",
+        )
+        .unwrap();
+        let stats = cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
+        assert_eq!(stats.parsed_files, 1);
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 1);
+        assert!(cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.symbols.iter().any(|s| s.name == "beta")));
+
+        let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta.nodes.iter().any(|n| n.name == "alpha"));
+        assert!(delta.nodes.iter().any(|n| n.name == "beta"));
+        // After-side hit the refresh cache; before-side hit the warm cache for HEAD's content.
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 1);
+
+        // A second edit still reuses HEAD's before-side content plus the new after-side parse.
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function alpha(x: number) { return x + 3; }\n",
+        )
+        .unwrap();
+        cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 2);
+        let delta2 = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta2.nodes.iter().any(|n| n.name == "alpha"));
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 2);
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_handles_mixed_supported_unsupported_decode_and_parse_errors() {
+        let repo = init_temp_repo("mixed_delta");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        std::fs::write(repo.join(".topoindexignore"), "src/ignored.ts\n").unwrap();
+        std::fs::write(repo.join(".topoagentignore"), "src/hidden.ts\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 2; }\n").unwrap();
+        std::fs::write(repo.join("package.json"), "{\"changed\": true}\n").unwrap();
+        std::fs::write(repo.join("src/bad.ts"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(repo.join("src/broken.ts"), "export function broken( { {\n").unwrap();
+        std::fs::write(repo.join("src/ignored.ts"), "export const ignored = 1;\n").unwrap();
+        std::fs::write(repo.join("src/hidden.ts"), "export const hidden = 1;\n").unwrap();
+
+        cache
+            .sync_paths(
+                &repo,
+                &[
+                    "src/a.ts".to_string(),
+                    "package.json".to_string(),
+                    "src/bad.ts".to_string(),
+                    "src/broken.ts".to_string(),
+                    "src/ignored.ts".to_string(),
+                    "src/hidden.ts".to_string(),
+                ],
+            )
+            .unwrap();
+
+        let manifest = cache.working_manifest(&repo).unwrap();
+        assert!(manifest.entries.contains_key("src/a.ts"));
+        assert!(manifest.entries.contains_key("src/bad.ts"));
+        assert!(manifest.entries.contains_key("src/broken.ts"));
+        assert!(!manifest.entries.contains_key("package.json"));
+        assert!(!manifest.entries.contains_key("src/ignored.ts"));
+        assert!(!manifest.entries.contains_key("src/hidden.ts"));
+
+        let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta.nodes.iter().any(|n| n.name == "alpha"));
+        assert!(delta
+            .unmapped_hunks
+            .iter()
+            .any(|u| u.file == "src/bad.ts" && u.reason == "decode_error"));
+        assert!(delta
+            .unmapped_hunks
+            .iter()
+            .any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
+        assert!(delta.unmapped_hunks.iter().all(|u| {
+            u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
+        }));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

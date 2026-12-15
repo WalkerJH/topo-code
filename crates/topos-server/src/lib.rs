@@ -930,28 +930,11 @@ async fn handle_delta(
             .hydrate_from_disk(&repo);
 
         let (delta, enriched) = if is_warm {
-            let mut delta = state
+            let mut idx_cache = state
                 .index_cache
                 .lock()
-                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-                .compute_delta_unriched_cached(&repo, &base, head.as_deref())?;
-            // New/untracked files cannot have unchanged callers. Skip the repository-wide
-            // index refresh for those updates so adding files does not trigger a full rescan.
-            if topos_core::delta_needs_enrichment(&delta) {
-                let mut idx_cache = state
-                    .index_cache
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                if head.is_none()
-                    && base == "HEAD"
-                    && let Some(index) = idx_cache.get_cached_index(&repo)
-                {
-                    index.enrich_cached_delta(&mut delta);
-                } else {
-                    let index = idx_cache.get_or_refresh(&repo)?;
-                    index.enrich_cached_delta(&mut delta);
-                }
-            }
+                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+            let delta = idx_cache.compute_snapshot_delta(&repo, &base, head.as_deref())?;
             (delta, true)
         } else {
             return Err(anyhow::anyhow!(
@@ -1026,15 +1009,13 @@ async fn handle_neighborhood(
             return Ok(serde_json::to_string(&r)?);
         }
 
-        let mut delta = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
-        if topos_core::delta_needs_enrichment(&delta) {
+        let delta = {
             let mut idx_cache = state
                 .index_cache
                 .lock()
                 .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            let index = idx_cache.get_or_refresh(&repo)?;
-            index.enrich_cached_delta(&mut delta);
-        }
+            idx_cache.compute_snapshot_delta(&repo, &base, head.as_deref())?
+        };
         let r = topos_core::get_neighborhood(&delta, &repo, &node_id, &direction)?;
         if let Ok(mut dcache) = state.delta_cache.lock() {
             dcache.key = Some(req_key);

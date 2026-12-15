@@ -91,8 +91,16 @@ pub async fn execute_tool_with_context(
 
     match name {
         "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
-        "edit" => wrap_with_files(tool_edit(ctx.repo, &args).await, true),
-        "write" => wrap_with_files(tool_write(ctx.repo, &args).await, true),
+        "edit" => {
+            let res = wrap_with_files(tool_edit(ctx.repo, &args).await, true);
+            record_touched_files(ctx, &res);
+            res
+        }
+        "write" => {
+            let res = wrap_with_files(tool_write(ctx.repo, &args).await, true);
+            record_touched_files(ctx, &res);
+            res
+        }
         "grep" => wrap(tool_grep(ctx.repo, &args), false),
         "find_references" => wrap(
             tool_find_references(ctx.repo, ctx.index_cache, &args),
@@ -169,5 +177,14 @@ fn wrap_with_files(res: Result<(String, Vec<String>)>, may_have_mutated: bool) -
             touched_files: Vec::new(),
             cost_usd: 0.0,
         },
+    }
+}
+
+fn record_touched_files(ctx: &ToolContext<'_>, res: &ToolExecResult) {
+    if res.is_error || res.touched_files.is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = ctx.index_cache.lock() {
+        cache.record_touched_paths(ctx.repo, &res.touched_files);
     }
 }
