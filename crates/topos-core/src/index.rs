@@ -1,7 +1,7 @@
 use crate::index_store::{IndexDiskStore, default_index_cache_path};
 use crate::lang::{
     ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId, ParseOptions,
-    parse_file_with_options,
+    call_matches_symbol, canonical_owner_name, parse_file_with_options, type_ref_matches_symbol,
 };
 use crate::workspace::discover_package_roots;
 use anyhow::{Context, Result};
@@ -240,15 +240,19 @@ impl RepoIndex {
                     if *target_id == *caller_id {
                         continue;
                     }
-                    let same_file = target_file == &file.path;
-                    let imported = !same_file
-                        && file.lang.adapter().import_matches_file(
-                            target_file,
-                            &call.callee,
-                            &import_strings,
-                            &self.package_roots,
-                        );
-                    if !same_file && !imported {
+                    let target_owner = canonical_owner_name(target_id);
+                    if !call_matches_symbol(
+                        &file.path,
+                        target_file,
+                        &call.callee,
+                        target_owner,
+                        caller_sym.owner_name.as_deref(),
+                        call,
+                        &import_strings,
+                        &self.package_roots,
+                        file.lang,
+                        false,
+                    ) {
                         continue;
                     }
 
@@ -313,15 +317,14 @@ impl RepoIndex {
                     if *target_id == *consumer_id {
                         continue;
                     }
-                    let same_file = target_file == &file.path;
-                    let imported = !same_file
-                        && file.lang.adapter().import_matches_file(
-                            target_file,
-                            &tref.type_name,
-                            &import_strings,
-                            &self.package_roots,
-                        );
-                    if !same_file && !imported {
+                    if !type_ref_matches_symbol(
+                        &file.path,
+                        target_file,
+                        &tref.type_name,
+                        &import_strings,
+                        &self.package_roots,
+                        file.lang,
+                    ) {
                         continue;
                     }
 

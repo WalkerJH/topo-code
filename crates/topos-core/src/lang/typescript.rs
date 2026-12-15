@@ -178,21 +178,35 @@ impl LanguageAdapter for TypeScriptAdapter {
 
     fn import_matches_file(
         &self,
+        importing_file: &str,
         target_file: &str,
-        symbol_name: &str,
+        _symbol_name: &str,
         imports: &[&str],
         package_roots: &[String],
     ) -> bool {
-        let path = std::path::Path::new(target_file);
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let target_key = ts_module_key(target_file);
+        let base_dir = importing_file
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .unwrap_or("");
         let pkg_name = package_name_for_file(target_file, package_roots);
 
-        imports.iter().any(|imp| {
-            (!stem.is_empty() && stem != "index" && imp.contains(stem))
-                || pkg_name.is_some_and(|pkg| {
-                    imp_contains_pkg_ident(imp, pkg) || ts_imp_starts_with_pkg(imp, pkg)
-                })
-                || imp.contains(symbol_name)
+        imports.iter().any(|raw_imp| {
+            let imp = raw_imp
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+            if imp.is_empty() {
+                return false;
+            }
+            if imp.starts_with('.') {
+                return ts_resolve_relative(base_dir, imp) == target_key;
+            }
+            if pkg_name.is_some_and(|pkg| ts_imp_matches_pkg(imp, pkg)) {
+                return true;
+            }
+            // Path aliases such as `@/lib/foo` or monorepo-root imports.
+            let alias = imp.trim_start_matches("@/").trim_start_matches('~');
+            !alias.is_empty() && target_key.ends_with(alias.trim_start_matches('/'))
         })
     }
 
@@ -260,23 +274,39 @@ fn collect_tsx_jsx_calls(
     }
 }
 
-fn imp_contains_pkg_ident(imp: &str, pkg: &str) -> bool {
-    if !pkg.contains('-') {
-        return imp.contains(pkg);
+fn ts_module_key(file: &str) -> String {
+    let mut key = file.trim_start_matches("./").to_string();
+    for ext in [".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"] {
+        if let Some(stripped) = key.strip_suffix(ext) {
+            key = stripped.to_string();
+            break;
+        }
     }
-    let pb = pkg.as_bytes();
-    let ib = imp.as_bytes();
-    if pb.len() > ib.len() {
-        return false;
+    if let Some(stripped) = key.strip_suffix("/index") {
+        key = stripped.to_string();
     }
-    ib.windows(pb.len()).any(|w| {
-        w.iter()
-            .zip(pb.iter())
-            .all(|(&a, &b)| a == if b == b'-' { b'_' } else { b })
-    })
+    key
 }
 
-fn ts_imp_starts_with_pkg(imp: &str, pkg: &str) -> bool {
+fn ts_resolve_relative(base_dir: &str, specifier: &str) -> String {
+    let mut parts: Vec<&str> = base_dir
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    for part in specifier.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    ts_module_key(&joined)
+}
+
+fn ts_imp_matches_pkg(imp: &str, pkg: &str) -> bool {
     let ib = imp.trim_start_matches('@').as_bytes();
     let pb = pkg.as_bytes();
     if ib.len() < pb.len() {
@@ -284,7 +314,11 @@ fn ts_imp_starts_with_pkg(imp: &str, pkg: &str) -> bool {
     }
     for i in 0..pb.len() {
         let p = if pb[i] == b'-' { b'_' } else { pb[i] };
-        let c = if matches!(ib[i], b'/' | b'-') { b'_' } else { ib[i] };
+        let c = if matches!(ib[i], b'/' | b'-') {
+            b'_'
+        } else {
+            ib[i]
+        };
         if p != c {
             return false;
         }

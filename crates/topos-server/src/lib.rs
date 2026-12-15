@@ -164,7 +164,11 @@ async fn prepare_server(
         .route("/api/agent/reset", post(handle_agent_reset))
         .route(
             "/api/agent/sessions",
-            get(handle_agent_sessions_list).delete(handle_agent_session_delete),
+            get(handle_agent_sessions_list),
+        )
+        .route(
+            "/api/agent/sessions/{id}",
+            delete(handle_agent_session_delete),
         )
         .route(
             "/api/agent/sessions/{id}/load",

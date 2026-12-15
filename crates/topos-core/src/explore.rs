@@ -1,5 +1,5 @@
 use crate::index::{IndexedFile, RepoIndex};
-use crate::lang::ExtractedSymbol;
+use crate::lang::{ExtractedSymbol, LanguageId, call_matches_symbol, type_ref_matches_symbol};
 use crate::query::read_span_snippet;
 use crate::workspace::match_package_root;
 use anyhow::{Result, bail};
@@ -249,15 +249,11 @@ impl RepoIndex {
         // Count per-symbol incoming references and file-to-file adjacency for PageRank.
         let n = self.files.len().max(1);
         let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut sym_refs: HashMap<(&str, &str), usize> = HashMap::new();
+        let resolved_refs = self.resolved_ref_counts();
 
         for (src_idx, file) in self.files.iter().enumerate() {
             let mut targets: HashSet<usize> = HashSet::new();
             for call in &file.calls {
-                sym_refs
-                    .entry((call.callee.as_str(), ""))
-                    .and_modify(|c| *c += 1)
-                    .or_insert(1);
                 if let Some(defs) = name_to_files.get(call.callee.as_str())
                     && defs.len() <= 5
                 {
@@ -269,10 +265,6 @@ impl RepoIndex {
                 }
             }
             for tref in &file.type_refs {
-                sym_refs
-                    .entry((tref.type_name.as_str(), ""))
-                    .and_modify(|c| *c += 1)
-                    .or_insert(1);
                 if let Some(defs) = name_to_files.get(tref.type_name.as_str())
                     && defs.len() <= 5
                 {
@@ -433,7 +425,7 @@ impl RepoIndex {
                 .symbols
                 .iter()
                 .map(|s| {
-                    let refs = sym_refs.get(&(s.name.as_str(), "")).copied().unwrap_or(0);
+                    let refs = resolved_refs.get(&s.canonical_id()).copied().unwrap_or(0);
                     let vis_rank = match s.visibility {
                         Visibility::Public => 0,
                         Visibility::Internal => 1,
@@ -511,11 +503,10 @@ impl RepoIndex {
         }
 
         let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut sym_refs: HashMap<&str, usize> = HashMap::new();
+        let resolved_refs = self.resolved_ref_counts();
         for (src_idx, file) in self.files.iter().enumerate() {
             let mut targets: HashSet<usize> = HashSet::new();
             for call in &file.calls {
-                *sym_refs.entry(call.callee.as_str()).or_insert(0) += 1;
                 if let Some(defs) = name_to_files.get(call.callee.as_str())
                     && defs.len() <= 5
                 {
@@ -527,7 +518,6 @@ impl RepoIndex {
                 }
             }
             for tref in &file.type_refs {
-                *sym_refs.entry(tref.type_name.as_str()).or_insert(0) += 1;
                 if let Some(defs) = name_to_files.get(tref.type_name.as_str())
                     && defs.len() <= 5
                 {
@@ -572,7 +562,7 @@ impl RepoIndex {
                     .unwrap_or(1)
                     .max(1) as f64;
                 let idf = 1.0 / (1.0 + (def_count - 1.0) * 0.5);
-                let refs = sym_refs.get(sym.name.as_str()).copied().unwrap_or(0) as f64;
+                let refs = resolved_refs.get(&sym.canonical_id()).copied().unwrap_or(0) as f64;
                 score += (refs + 1.0).ln() * 0.5 * idf;
                 file_sym_sum += score;
                 sym_scores.push((score, f_idx, sym));
@@ -1105,6 +1095,98 @@ impl RepoIndex {
         entries
     }
 
+    /// Counts unique resolved referencers per symbol canonical id.
+    fn resolved_ref_counts(&self) -> HashMap<String, usize> {
+        let mut file_lang: HashMap<&str, LanguageId> = HashMap::new();
+        let mut sym_by_id: HashMap<String, &ExtractedSymbol> = HashMap::new();
+        let mut syms_by_name: HashMap<&str, Vec<&ExtractedSymbol>> = HashMap::new();
+        for file in &self.files {
+            file_lang.insert(file.path.as_str(), file.lang);
+            for s in &file.symbols {
+                sym_by_id.insert(s.canonical_id(), s);
+                syms_by_name.entry(s.name.as_str()).or_default().push(s);
+            }
+        }
+
+        let mut refs: HashMap<String, HashSet<String>> = HashMap::new();
+        for file in &self.files {
+            let imports: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
+            let lang = file.lang;
+            for call in &file.calls {
+                let Some(candidates) = syms_by_name.get(call.callee.as_str()) else {
+                    continue;
+                };
+                let unique_name = candidates.len() == 1;
+                let enclosing_owner = call
+                    .enclosing_symbol
+                    .as_deref()
+                    .and_then(|id| sym_by_id.get(id))
+                    .and_then(|s| s.owner_name.as_deref());
+                let referencer = call
+                    .enclosing_symbol
+                    .clone()
+                    .unwrap_or_else(|| format!("file:{}", file.path));
+                for sym in candidates {
+                    let Some(target_lang) = file_lang.get(sym.file.as_str()) else {
+                        continue;
+                    };
+                    if !lang.is_compatible_with(*target_lang) || sym.canonical_id() == referencer {
+                        continue;
+                    }
+                    if call_matches_symbol(
+                        &file.path,
+                        &sym.file,
+                        &sym.name,
+                        sym.owner_name.as_deref(),
+                        enclosing_owner,
+                        call,
+                        &imports,
+                        &self.package_roots,
+                        lang,
+                        unique_name,
+                    ) {
+                        refs.entry(sym.canonical_id())
+                            .or_default()
+                            .insert(referencer.clone());
+                    }
+                }
+            }
+            for tref in &file.type_refs {
+                let Some(candidates) = syms_by_name.get(tref.type_name.as_str()) else {
+                    continue;
+                };
+                let referencer = tref
+                    .enclosing_symbol
+                    .clone()
+                    .unwrap_or_else(|| format!("file:{}", file.path));
+                for sym in candidates {
+                    let Some(target_lang) = file_lang.get(sym.file.as_str()) else {
+                        continue;
+                    };
+                    if !lang.is_compatible_with(*target_lang) || sym.canonical_id() == referencer {
+                        continue;
+                    }
+                    if type_ref_matches_symbol(
+                        &file.path,
+                        &sym.file,
+                        &sym.name,
+                        &imports,
+                        &self.package_roots,
+                        lang,
+                    ) {
+                        refs.entry(sym.canonical_id())
+                            .or_default()
+                            .insert(referencer.clone());
+                    }
+                }
+            }
+        }
+
+        refs.into_iter()
+            .map(|(id, refs)| (id, refs.len()))
+            .collect()
+    }
+
     /// Compact one-line callers/callees summary for a symbol, using import and qualifier scoping.
     fn compact_neighborhood_for(&self, sym: &ExtractedSymbol) -> String {
         let mut parts = Vec::new();
@@ -1113,94 +1195,104 @@ impl RepoIndex {
             .iter()
             .find(|f| f.path == sym.file)
             .map(|f| f.lang);
-        let parent_type = sym.qualified_name.rsplit_once('.').map(|(p, _)| p);
+        let target_id = sym.canonical_id();
+        let unique_name = self
+            .files
+            .iter()
+            .filter(|f| target_lang.is_none_or(|tl| f.lang.is_compatible_with(tl)))
+            .flat_map(|f| f.symbols.iter())
+            .filter(|s| s.name == sym.name)
+            .count()
+            == 1;
 
         // Scoped direct callers + type references
         let mut caller_names: Vec<&str> = Vec::new();
-        let mut scoped_refs = 0usize;
+        let mut referencers: HashSet<String> = HashSet::new();
+        let mut sym_by_id: HashMap<String, &ExtractedSymbol> = HashMap::new();
+        for file in &self.files {
+            for s in &file.symbols {
+                sym_by_id.insert(s.canonical_id(), s);
+            }
+        }
         for file in &self.files {
             if target_lang.is_some_and(|tl| !file.lang.is_compatible_with(tl)) {
                 continue;
             }
             let import_strings: Vec<&str> =
                 file.imports.iter().map(|i| i.source.as_str()).collect();
-            let same_file = file.path == sym.file;
-            let imported = !same_file
-                && (file.lang.adapter().import_matches_file(
+            for call in &file.calls {
+                let enclosing_owner = call
+                    .enclosing_symbol
+                    .as_deref()
+                    .and_then(|id| sym_by_id.get(id))
+                    .and_then(|s| s.owner_name.as_deref());
+                if !call_matches_symbol(
+                    &file.path,
+                    &sym.file,
+                    &sym.name,
+                    sym.owner_name.as_deref(),
+                    enclosing_owner,
+                    call,
+                    &import_strings,
+                    &self.package_roots,
+                    file.lang,
+                    unique_name,
+                ) {
+                    continue;
+                }
+                let referencer = call
+                    .enclosing_symbol
+                    .clone()
+                    .unwrap_or_else(|| format!("file:{}", file.path));
+                if referencer == target_id {
+                    continue;
+                }
+                if referencers.insert(referencer) {
+                    if let Some(ref enc_id) = call.enclosing_symbol
+                        && let Some(name) = enc_id.rsplit(':').next()
+                        && name != sym.name
+                        && !caller_names.contains(&name)
+                    {
+                        caller_names.push(name);
+                    }
+                }
+            }
+
+            for tref in &file.type_refs {
+                if tref.type_name != sym.name {
+                    continue;
+                }
+                if !type_ref_matches_symbol(
+                    &file.path,
                     &sym.file,
                     &sym.name,
                     &import_strings,
                     &self.package_roots,
-                ) || parent_type.is_some_and(|parent| {
-                    file.lang.adapter().import_matches_file(
-                        &sym.file,
-                        parent,
-                        &import_strings,
-                        &self.package_roots,
-                    )
-                }));
-
-            for call in &file.calls {
-                if call.callee != sym.name {
+                    file.lang,
+                ) {
                     continue;
                 }
-                if let (Some(parent), Some(q)) = (parent_type, call.qualifier.as_deref()) {
-                    let q_matches_parent = q == parent
-                        || q.ends_with(&format!("::{parent}"))
-                        || q.ends_with(&format!(".{parent}"))
-                        || (same_file && (q == "self" || q == "Self"));
-                    if !q_matches_parent {
-                        continue;
-                    }
-                }
-                let qual_matched = !same_file
-                    && !imported
-                    && call.qualifier.as_deref().is_some_and(|q| {
-                        file.lang.adapter().import_matches_file(
-                            &sym.file,
-                            &sym.name,
-                            &[q],
-                            &self.package_roots,
-                        ) || parent_type.is_some_and(|parent| {
-                            file.lang.adapter().import_matches_file(
-                                &sym.file,
-                                parent,
-                                &[q],
-                                &self.package_roots,
-                            )
-                        })
-                    });
-                if !same_file && !imported && !qual_matched {
+                let referencer = tref
+                    .enclosing_symbol
+                    .clone()
+                    .unwrap_or_else(|| format!("file:{}", file.path));
+                if referencer == target_id {
                     continue;
                 }
-                scoped_refs += 1;
-                if let Some(ref enc_id) = call.enclosing_symbol
-                    && let Some(name) = enc_id.rsplit(':').next()
-                    && name != sym.name
-                    && !caller_names.contains(&name)
-                {
-                    caller_names.push(name);
-                }
-            }
-
-            if same_file || imported {
-                for tref in &file.type_refs {
-                    if tref.type_name == sym.name {
-                        scoped_refs += 1;
-                        if let Some(ref enc_id) = tref.enclosing_symbol
-                            && let Some(name) = enc_id.rsplit(':').next()
-                            && name != sym.name
-                            && !caller_names.contains(&name)
-                        {
-                            caller_names.push(name);
-                        }
+                if referencers.insert(referencer) {
+                    if let Some(ref enc_id) = tref.enclosing_symbol
+                        && let Some(name) = enc_id.rsplit(':').next()
+                        && name != sym.name
+                        && !caller_names.contains(&name)
+                    {
+                        caller_names.push(name);
                     }
                 }
             }
         }
 
-        if scoped_refs > 0 {
-            parts.push(format!("{scoped_refs} refs"));
+        if !referencers.is_empty() {
+            parts.push(format!("{} refs", referencers.len()));
         }
         if !caller_names.is_empty() {
             caller_names.truncate(5);
@@ -1398,6 +1490,10 @@ impl RepoIndex {
             let mut callers: Vec<(&str, &ExtractedSymbol)> = Vec::new();
             let mut seen_callers: HashSet<String> = HashSet::new();
 
+            let unique_name = syms_by_name
+                .get(sym.name.as_str())
+                .is_some_and(|v| v.len() == 1);
+
             if include_callers {
                 for file in &self.files {
                     if target_lang.is_some_and(|tl| !file.lang.is_compatible_with(tl)) {
@@ -1405,30 +1501,25 @@ impl RepoIndex {
                     }
                     let import_strings: Vec<&str> =
                         file.imports.iter().map(|i| i.source.as_str()).collect();
-                    let same_file = file.path == sym.file;
-                    let imported = !same_file
-                        && file.lang.adapter().import_matches_file(
-                            &sym.file,
-                            &sym.name,
-                            &import_strings,
-                            &self.package_roots,
-                        );
 
                     for call in &file.calls {
-                        if call.callee != sym.name {
-                            continue;
-                        }
-                        let qual_matched = !same_file
-                            && !imported
-                            && call.qualifier.as_deref().is_some_and(|q| {
-                                file.lang.adapter().import_matches_file(
-                                    &sym.file,
-                                    &sym.name,
-                                    &[q],
-                                    &self.package_roots,
-                                )
-                            });
-                        if !same_file && !imported && !qual_matched {
+                        let enclosing_owner = call
+                            .enclosing_symbol
+                            .as_deref()
+                            .and_then(|id| sym_by_id.get(id))
+                            .and_then(|s| s.owner_name.as_deref());
+                        if !call_matches_symbol(
+                            &file.path,
+                            &sym.file,
+                            &sym.name,
+                            sym.owner_name.as_deref(),
+                            enclosing_owner,
+                            call,
+                            &import_strings,
+                            &self.package_roots,
+                            file.lang,
+                            unique_name,
+                        ) {
                             continue;
                         }
                         let Some(caller_id) = &call.enclosing_symbol else {
@@ -1444,22 +1535,30 @@ impl RepoIndex {
                         }
                     }
 
-                    if same_file || imported {
-                        for tref in &file.type_refs {
-                            if tref.type_name != sym.name {
-                                continue;
-                            }
-                            let Some(caller_id) = &tref.enclosing_symbol else {
-                                continue;
-                            };
-                            if caller_id == &target_id {
-                                continue;
-                            }
-                            if let Some(caller_sym) = sym_by_id.get(caller_id)
-                                && seen_callers.insert(caller_id.clone())
-                            {
-                                callers.push(("refs_type", caller_sym));
-                            }
+                    for tref in &file.type_refs {
+                        if tref.type_name != sym.name {
+                            continue;
+                        }
+                        if !type_ref_matches_symbol(
+                            &file.path,
+                            &sym.file,
+                            &sym.name,
+                            &import_strings,
+                            &self.package_roots,
+                            file.lang,
+                        ) {
+                            continue;
+                        }
+                        let Some(caller_id) = &tref.enclosing_symbol else {
+                            continue;
+                        };
+                        if caller_id == &target_id {
+                            continue;
+                        }
+                        if let Some(caller_sym) = sym_by_id.get(caller_id)
+                            && seen_callers.insert(caller_id.clone())
+                        {
+                            callers.push(("refs_type", caller_sym));
                         }
                     }
                 }
@@ -1482,6 +1581,7 @@ impl RepoIndex {
                     let Some(candidates) = syms_by_name.get(call.callee.as_str()) else {
                         continue;
                     };
+                    let unique_callee_name = candidates.len() == 1;
                     for cand in candidates {
                         if file_by_path
                             .get(cand.file.as_str())
@@ -1493,25 +1593,19 @@ impl RepoIndex {
                         if cand_id == target_id {
                             continue;
                         }
-                        let same_file = cand.file == target_file.path;
-                        let imported = !same_file
-                            && target_file.lang.adapter().import_matches_file(
-                                &cand.file,
-                                &cand.name,
-                                &import_strings,
-                                &self.package_roots,
-                            );
-                        let qual_matched = !same_file
-                            && !imported
-                            && call.qualifier.as_deref().is_some_and(|q| {
-                                target_file.lang.adapter().import_matches_file(
-                                    &cand.file,
-                                    &cand.name,
-                                    &[q],
-                                    &self.package_roots,
-                                )
-                            });
-                        if (same_file || imported || qual_matched) && seen_callees.insert(cand_id) {
+                        if call_matches_symbol(
+                            &target_file.path,
+                            &cand.file,
+                            &cand.name,
+                            cand.owner_name.as_deref(),
+                            sym.owner_name.as_deref(),
+                            call,
+                            &import_strings,
+                            &self.package_roots,
+                            target_file.lang,
+                            unique_callee_name,
+                        ) && seen_callees.insert(cand_id)
+                        {
                             callees.push(("calls", cand));
                         }
                     }
@@ -1535,15 +1629,15 @@ impl RepoIndex {
                         if cand_id == target_id {
                             continue;
                         }
-                        let same_file = cand.file == target_file.path;
-                        let imported = !same_file
-                            && target_file.lang.adapter().import_matches_file(
-                                &cand.file,
-                                &cand.name,
-                                &import_strings,
-                                &self.package_roots,
-                            );
-                        if (same_file || imported) && seen_callees.insert(cand_id) {
+                        if type_ref_matches_symbol(
+                            &target_file.path,
+                            &cand.file,
+                            &cand.name,
+                            &import_strings,
+                            &self.package_roots,
+                            target_file.lang,
+                        ) && seen_callees.insert(cand_id)
+                        {
                             callees.push(("refs_type", cand));
                         }
                     }
@@ -1955,5 +2049,82 @@ fn main() {
         assert!(brief.lines().count() <= 60, "exceeded budget:\n{brief}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_resolution_filters_common_method_names_and_unrelated_defaults() {
+        use crate::lang::parse_file;
+
+        let session_src = "\
+pub struct AgentSession { pub id: i32 }
+impl AgentSession {
+    pub fn new(id: i32) -> Self { Self { id } }
+}
+pub fn boot_session() -> AgentSession { AgentSession::new(1) }
+";
+        let other_src = "\
+pub struct OtherThing { pub x: i32 }
+impl OtherThing {
+    pub fn new(x: i32) -> Self { Self { x } }
+}
+impl Default for OtherThing {
+    fn default() -> Self { Self { x: 0 } }
+}
+pub fn unrelated_caller() -> OtherThing { OtherThing::new(42) }
+pub struct Cache;
+impl Cache {
+    pub fn new() -> Self { Self::default() }
+}
+";
+        let mixed_src = "\
+use crate::session::AgentSession;
+use crate::other::OtherThing;
+pub fn mixed() -> (AgentSession, OtherThing) {
+    let a = AgentSession::new(1);
+    let b = OtherThing::new(2);
+    (a, b)
+}
+";
+        let to_indexed = |path: &str, src: &str| {
+            let p = parse_file(path, LanguageId::Rust, src).unwrap();
+            IndexedFile {
+                path: p.path,
+                lang: p.lang,
+                symbols: p.symbols,
+                imports: p.imports,
+                calls: p.calls,
+                type_refs: p.type_refs,
+            }
+        };
+        let idx = RepoIndex {
+            package_roots: vec!["crates/app".to_string()],
+            lookup: std::sync::OnceLock::new(),
+            files: vec![
+                to_indexed("crates/app/src/session.rs", session_src),
+                to_indexed("crates/app/src/other.rs", other_src),
+                to_indexed("crates/app/src/mixed.rs", mixed_src),
+            ],
+        };
+
+        let callers = idx
+            .symbol_neighborhood_with_file("AgentSession::new", "callers", None)
+            .unwrap();
+        assert!(callers.contains("[calls] fn boot_session"));
+        assert!(callers.contains("[calls] fn mixed"));
+        assert!(!callers.contains("unrelated_caller"), "{callers}");
+        assert_eq!(
+            idx.resolved_ref_counts()
+                .get("sym:crates/app/src/session.rs:AgentSession.new")
+                .copied(),
+            Some(2)
+        );
+
+        let cache_new = idx
+            .symbol_neighborhood_with_file("Cache::new", "both", None)
+            .unwrap();
+        assert!(
+            !cache_new.contains("OtherThing.default"),
+            "Self::default in Cache::new must not resolve to an unrelated Default impl:\n{cache_new}"
+        );
     }
 }

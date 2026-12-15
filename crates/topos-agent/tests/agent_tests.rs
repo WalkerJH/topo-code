@@ -1409,7 +1409,7 @@ async fn read_include_sections_order_qualified_symbols_similarity_and_huge_files
     .unwrap();
     std::fs::write(
         dir.join("src/lib.rs"),
-        "pub struct Widget { pub id: u32 }\nimpl Widget {\n    pub fn new(id: u32) -> Self { Self { id } }\n}\n",
+        "pub mod child;\npub use child::Thing;\npub struct Widget { pub id: u32 }\nimpl Widget {\n    pub fn new(id: u32) -> Self { Self { id } }\n}\n",
     )
     .unwrap();
     let mut huge = String::from("{\n");
@@ -1497,6 +1497,23 @@ async fn read_include_sections_order_qualified_symbols_similarity_and_huge_files
     .await;
     assert!(empty_include.is_error);
     assert!(empty_include.output.contains("`include` must not be empty"));
+
+    // Trivial module declarations are omitted from per-symbol path sections.
+    let trivial_mod = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path":"src/lib.rs","include":["signature","imports"]}"#,
+    )
+    .await;
+    assert!(!trivial_mod.is_error, "{}", trivial_mod.output);
+    assert!(
+        !trivial_mod.output.contains("Signature: mod child;"),
+        "module declaration should be hidden:\n{}",
+        trivial_mod.output
+    );
+    assert!(trivial_mod.output.contains("id=sym:src/lib.rs:Widget"));
+    assert!(!trivial_mod.output.contains("sym:src/lib.rs:child"));
 
     // Qualified Rust method addresses accept both `::` and `.` separators.
     for query in ["Widget::new", "Widget.new"] {

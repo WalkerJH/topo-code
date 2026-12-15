@@ -152,6 +152,7 @@ pub(super) fn collect_file_section_data(
             f.symbols
                 .iter()
                 .filter(|s| symbol_overlaps_window(s, start_line, end_line))
+                .filter(|s| !(s.kind == topos_protocol::NodeKind::Module && s.body_span.is_none()))
                 .cloned()
                 .collect()
         })

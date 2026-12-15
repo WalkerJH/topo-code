@@ -2,7 +2,7 @@ use super::{
     ExtractedCall, ExtractedSymbol, LanguageAdapter, LanguageId, find_enclosing_symbol, node_text,
     normalize_ws,
 };
-use crate::workspace::package_name_for_file;
+use crate::workspace::{match_package_root, package_name_for_file};
 use topos_protocol::{NodeKind, Visibility};
 use tree_sitter::{Language, Node};
 
@@ -105,21 +105,79 @@ impl LanguageAdapter for RustAdapter {
 
     fn import_matches_file(
         &self,
+        importing_file: &str,
         target_file: &str,
         symbol_name: &str,
         imports: &[&str],
         package_roots: &[String],
     ) -> bool {
-        let path = std::path::Path::new(target_file);
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let pkg_name = package_name_for_file(target_file, package_roots);
+        let importing_root = match_package_root(importing_file, package_roots).map(|(r, _, _)| r);
+        let target_root = match_package_root(target_file, package_roots).map(|(r, _, _)| r);
+        let same_crate = importing_root == target_root;
+        let target_mod = rust_module_segments(target_file, package_roots);
+        let target_pkg_ident =
+            package_name_for_file(target_file, package_roots).map(|p| p.replace('-', "_"));
 
-        imports.iter().any(|imp| {
-            (!stem.is_empty() && stem != "lib" && stem != "mod" && imp.contains(stem))
-                || pkg_name.is_some_and(|pkg| {
-                    imp_contains_pkg_ident(imp, pkg) || rust_imp_starts_with_pkg(imp, pkg)
-                })
-                || imp.contains(symbol_name)
+        imports.iter().any(|raw_imp| {
+            let imp = raw_imp
+                .trim()
+                .trim_start_matches("::")
+                .split(" as ")
+                .next()
+                .unwrap_or(raw_imp)
+                .trim();
+            if imp.is_empty() {
+                return false;
+            }
+            let segs: Vec<&str> = imp
+                .split("::")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if segs.is_empty() {
+                return false;
+            }
+
+            if segs[0] == "crate" {
+                if !same_crate {
+                    return false;
+                }
+                return rust_path_matches_module(&segs[1..], &target_mod, symbol_name, false);
+            }
+            if segs[0] == "self" || segs[0] == "super" {
+                if !same_crate {
+                    return false;
+                }
+                let importing_mod = rust_module_segments(importing_file, package_roots);
+                let mut resolved = importing_mod.clone();
+                let mut idx = 0usize;
+                while idx < segs.len() && matches!(segs[idx], "self" | "super") {
+                    if segs[idx] == "super" {
+                        resolved.pop();
+                    }
+                    idx += 1;
+                }
+                for seg in &segs[idx..] {
+                    resolved.push((*seg).to_string());
+                }
+                let resolved: Vec<&str> = resolved.iter().map(String::as_str).collect();
+                return rust_path_matches_module(&resolved, &target_mod, symbol_name, false);
+            }
+
+            if let Some(pkg_ident) = target_pkg_ident.as_deref()
+                && segs[0] == pkg_ident
+            {
+                if same_crate && segs.len() > 1 {
+                    // Prefer crate-relative resolution for the current package.
+                    return rust_path_matches_module(&segs[1..], &target_mod, symbol_name, true);
+                }
+                return rust_path_matches_module(&segs[1..], &target_mod, symbol_name, true);
+            }
+
+            if same_crate {
+                return rust_path_matches_module(&segs, &target_mod, symbol_name, false);
+            }
+            false
         })
     }
 
@@ -219,38 +277,65 @@ fn expand_rust_use(raw: &str) -> Vec<String> {
     vec![trimmed.to_string()]
 }
 
-fn imp_contains_pkg_ident(imp: &str, pkg: &str) -> bool {
-    if !pkg.contains('-') {
-        return imp.contains(pkg);
+fn rust_module_segments(file: &str, package_roots: &[String]) -> Vec<String> {
+    let rel = if let Some((_, _, rest)) = match_package_root(file, package_roots) {
+        rest.strip_prefix("src/").unwrap_or(rest)
+    } else if let Some(rest) = file.strip_prefix("src/") {
+        rest
+    } else {
+        file
+    };
+    let mut segs: Vec<String> = rel
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let Some(last) = segs.last_mut() else {
+        return Vec::new();
+    };
+    let stem = last
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(last.as_str())
+        .to_string();
+    if matches!(stem.as_str(), "lib" | "main" | "mod") {
+        segs.pop();
+    } else {
+        *last = stem;
     }
-    let pb = pkg.as_bytes();
-    let ib = imp.as_bytes();
-    if pb.len() > ib.len() {
-        return false;
-    }
-    ib.windows(pb.len()).any(|w| {
-        w.iter()
-            .zip(pb.iter())
-            .all(|(&a, &b)| a == if b == b'-' { b'_' } else { b })
-    })
+    segs
 }
 
-fn rust_imp_starts_with_pkg(imp: &str, pkg: &str) -> bool {
-    let mut ib = imp.as_bytes();
-    let mut pb = pkg.as_bytes();
-    while !pb.is_empty() {
-        let p = if pb[0] == b'-' { b'_' } else { pb[0] };
-        if p == b'_' && ib.starts_with(b"::") {
-            ib = &ib[2..];
-            pb = &pb[1..];
-        } else if !ib.is_empty() && ib[0] == p {
-            ib = &ib[1..];
-            pb = &pb[1..];
-        } else {
-            return false;
-        }
+fn rust_path_matches_module(
+    resolved: &[&str],
+    target_mod: &[String],
+    symbol_name: &str,
+    external_crate_prefix: bool,
+) -> bool {
+    if resolved.is_empty() {
+        return external_crate_prefix && !target_mod.is_empty() && symbol_name.is_empty();
     }
-    ib.is_empty() || ib.starts_with(b"_") || ib.starts_with(b"::")
+    let target_segs: Vec<&str> = target_mod.iter().map(String::as_str).collect();
+    let last = resolved[resolved.len() - 1];
+    if resolved == target_segs.as_slice() {
+        return true;
+    }
+    if last == "*"
+        && resolved.len() == target_segs.len() + 1
+        && resolved[..target_segs.len()] == target_segs
+    {
+        return true;
+    }
+    if !symbol_name.is_empty()
+        && last == symbol_name
+        && resolved.len() == target_segs.len() + 1
+        && resolved[..target_segs.len()] == target_segs
+    {
+        return true;
+    }
+    // Re-exports at a crate root can make a symbol importable without exposing its
+    // defining module path (e.g. `use topos_core::compute_delta`).
+    external_crate_prefix && !symbol_name.is_empty() && last == symbol_name && resolved.len() == 1
 }
 
 fn split_top_level_commas(s: &str) -> Vec<&str> {

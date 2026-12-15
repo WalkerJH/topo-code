@@ -8,10 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use topos_protocol::SystemDelta;
 
 /// Bump whenever `IndexedFile`, tree-sitter grammars, or extraction queries change.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 1;
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 2;
 
 /// Bump whenever the `SystemDelta` cache payload (postcard) changes shape.
-pub(crate) const DELTA_CACHE_SCHEMA_VERSION: u32 = 1;
+pub(crate) const DELTA_CACHE_SCHEMA_VERSION: u32 = 2;
 
 pub fn default_index_cache_path() -> PathBuf {
     if let Ok(p) = std::env::var("TOPOS_INDEX_CACHE_PATH")

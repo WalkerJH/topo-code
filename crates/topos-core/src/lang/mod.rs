@@ -78,6 +78,7 @@ pub trait LanguageAdapter: Sync {
 
     fn import_matches_file(
         &self,
+        importing_file: &str,
         target_file: &str,
         symbol_name: &str,
         imports: &[&str],
@@ -99,6 +100,122 @@ pub trait LanguageAdapter: Sync {
     fn is_literal_kind(&self, _kind: &str) -> bool {
         false
     }
+}
+
+/// Returns true when a call qualifier names `owner` (e.g. `Owner`, `path::Owner`,
+/// or `path.Owner`).
+pub fn qualifier_matches_owner(qualifier: &str, owner: &str) -> bool {
+    qualifier == owner
+        || qualifier.ends_with(&format!("::{owner}"))
+        || qualifier.ends_with(&format!(".{owner}"))
+}
+
+/// Resolves a call site to a candidate symbol using import scoping, qualifier/owner
+/// matching, and a conservative fallback for unique method names called through values.
+#[allow(clippy::too_many_arguments)]
+pub fn call_matches_symbol(
+    importing_file: &str,
+    target_file: &str,
+    target_name: &str,
+    target_owner: Option<&str>,
+    enclosing_owner: Option<&str>,
+    call: &ExtractedCall,
+    imports: &[&str],
+    package_roots: &[String],
+    lang: LanguageId,
+    unique_name: bool,
+) -> bool {
+    if call.callee != target_name {
+        return false;
+    }
+    let same_file = importing_file == target_file;
+    let adapter = lang.adapter();
+    if let Some(owner) = target_owner {
+        let imported = !same_file
+            && adapter.import_matches_file(
+                importing_file,
+                target_file,
+                owner,
+                imports,
+                package_roots,
+            );
+        match call.qualifier.as_deref() {
+            Some(q) if qualifier_matches_owner(q, owner) => {
+                if same_file || imported {
+                    return true;
+                }
+                if q.contains("::") || q.contains('.') {
+                    return adapter.import_matches_file(
+                        importing_file,
+                        target_file,
+                        owner,
+                        &[q],
+                        package_roots,
+                    );
+                }
+                false
+            }
+            Some(q) if matches!(q, "Self" | "self" | "this") => {
+                enclosing_owner == Some(owner) && (same_file || imported)
+            }
+            Some(_) => unique_name,
+            None => unique_name && (same_file || imported),
+        }
+    } else {
+        if same_file {
+            return true;
+        }
+        if adapter.import_matches_file(
+            importing_file,
+            target_file,
+            target_name,
+            imports,
+            package_roots,
+        ) {
+            return true;
+        }
+        if let Some(q) = call.qualifier.as_deref()
+            && !matches!(q, "Self" | "self" | "this")
+        {
+            let path = format!("{q}::{target_name}");
+            if adapter.import_matches_file(
+                importing_file,
+                target_file,
+                target_name,
+                &[path.as_str()],
+                package_roots,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Resolves a type reference to a candidate symbol using import scoping.
+pub fn type_ref_matches_symbol(
+    importing_file: &str,
+    target_file: &str,
+    target_name: &str,
+    imports: &[&str],
+    package_roots: &[String],
+    lang: LanguageId,
+) -> bool {
+    importing_file == target_file
+        || lang.adapter().import_matches_file(
+            importing_file,
+            target_file,
+            target_name,
+            imports,
+            package_roots,
+        )
+}
+
+/// Extracts the owner type name from a canonical symbol id such as
+/// `sym:path:Type.method`.
+pub fn canonical_owner_name(canonical_id: &str) -> Option<&str> {
+    let qualified = canonical_id.rsplit_once(':').map(|(_, q)| q)?;
+    qualified.rsplit_once('.').map(|(owner, _)| owner)
 }
 
 static TS_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: false };
@@ -469,6 +586,16 @@ fn extract_calls(
                     if parent.kind() == "scoped_identifier" {
                         parent
                             .child_by_field_name("path")
+                            .map(|p| node_text(p, source).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else if parent.kind() == "field_expression" {
+                        parent
+                            .child_by_field_name("value")
+                            .map(|p| node_text(p, source).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else if parent.kind() == "member_expression" {
+                        parent
+                            .child_by_field_name("object")
                             .map(|p| node_text(p, source).trim().to_string())
                             .filter(|s| !s.is_empty())
                     } else {

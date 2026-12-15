@@ -1,6 +1,6 @@
-# Migration: Functional SystemDelta Recomputation
+# Migration: Indexed Working-State SystemDelta Recomputation
 
-Status: **proposal / brainstorm** — not yet implemented.
+Status: **proposal** — not yet implemented.
 Companion to: `docs/PRINCIPLES.md`, `docs/ROADMAP.md`.
 
 ## Why
@@ -9,278 +9,392 @@ The current `SystemDelta` pipeline recomputes a whole delta from git state (read
 before/after with tree-sitter → extract → diff → enrich with whole-repo context → cluster) and then
 tries to make that acceptable with layered caches:
 
-- `DeltaParseCache` (per-call `HashMap<path, Arc<ParsedFile>>`, threaded through one function)
+- `DeltaParseCache` (dirty-file before/after `ParsedFile` cache, both per-call and persisted per repo
+  in `RepoIndexCache`)
 - SQLite `delta_cache` keyed `(repo_key, base_sha, head_sha)`, storing whole serialized deltas
 - a single-entry in-memory `DeltaCache` in the server
 - invalidation rules layered on top (`invalidate_worktree_deltas`, `delta_needs_enrichment` skip,
-  `exclude`-set enrichment)
+  `exclude`-set enrichment, server file-watcher suppression around agent hooks)
 
 The mess isn't any one cache — it's that **the unit of caching is the whole recomputed snapshot**,
-so everything degrades to invalidation bookkeeping. The mismatch: `SystemDelta` bundles two things
-with different lifetimes:
+so every change degrades into invalidation bookkeeping. `SystemDelta` bundles two things with
+different lifetimes:
 
 - **What changed** (nodes/edges/clusters) — inherently differential, should be O(changed).
 - **Context** (unchanged callers, type-ref impact) — needs whole-repo knowledge, changes rarely.
 
-And the agent edits constantly, anchored to git SHAs, so every intermediate edit grows the SHA space
-and the cached `(base_sha, head_sha)` keys churn.
+### Observed baseline
 
-## The target design
+Throwaway instrumentation in a release build on a clone of this repo plus 50 synthetic TypeScript
+files (10 functions each) showed:
 
-Stop treating `SystemDelta` as a *snapshot you recompute and cache*. Treat it as a **pure function
-over persistent, content-addressed building blocks.**
+- Warm persistent-cache edit loop: parsing a small changed file is ~0.05 ms; previously parsed dirty
+  files are reused. The dominant per-turn costs are `git diff`/content reads (~6–13 ms) and
+  recomputing node diffs for **all dirty files since HEAD** (~4 ms at 10 dirty files, ~18 ms at 50),
+  even when only one file changed this turn.
+- Each edit currently parses the touched file twice after warmup: once for the delta engine and once
+  again in `sync_paths` for the context index.
+- A no-op turn already parses zero files, but still spends ~6–33 ms running git and recomputing the
+  dirty delta.
+- Cold `topos diff` in a fresh CLI process spends ~16 ms in one-time tree-sitter query compilation,
+  skewing cold parse timing; persistent warm processes do not pay this per edit.
 
-1. **Persistent per-file symbol state** (the before-side is free; one edit = one tree-sitter parse).
-2. **Delta as a pure fold** over two content-addressed `FileState` snapshots → O(changed).
-3. **Context stays in the one incremental repo index** (SQLite `indexed_files`), merged only in the
-   projection we serve.
-4. **Version marker** so agents ask `delta_since(acked)` instead of `delta since git SHA`.
+These numbers motivate the design below: remove git from the agent operation hot path, fold only the
+files changed by the operation, and unify context extraction with delta parsing.
+
+## Scope
+
+Topos supports two `SystemDelta` operations:
+
+1. **Operation delta** — net pre-tool → post-tool state for one agent mutation tool call. Returned
+   synchronously in tool output to help an agent understand the impact of its change.
+   - Applies to agent edit/write/patch-style mutation tools that touch supported files.
+   - Does **not** apply to the `shell` tool; shell mutations are handled only by the normal file
+     watcher path (same as human edits).
+2. **Worktree delta** — all uncommitted supported-file changes vs `HEAD`, for UI/human review.
+
+### Invariant
+
+At least one side of every comparison is guaranteed to be a complete Topos-indexed working
+snapshot. We do **not** support arbitrary comparisons between two unrelated git states.
+
+### Non-goals for this migration
+
+- Comparing two arbitrary commits (`base..head` ranges). May be revisited later as a secondary CLI
+  feature.
+- Snapshot history, `acked_version`, stale-ack handling, or multi-consumer version synchronization.
+  The UI is allowed to lag slightly behind agent operations; desktop + web simultaneous sync is not
+  a production use case.
+- Per-operation deltas for shell/arbitrary external mutations.
+- Fancy analysis (RepoIndex, symbol extraction, SystemDelta, enrichment) for unsupported files.
+- Durable source/content blob storage in SQLite. See “Persistent state”.
 
 ---
 
-## Step 0 — Inventory (what exists today)
+## Supported-file boundary
 
-Pipeline (call graph):
+Define one central classification used by manifests, watchers, `RepoIndex`, delta computation,
+enrichment, and APIs:
 
-- `engine::compute_delta` / `compute_delta_unriched[_with_cache]` / `compute_delta_with_index` /
-  `compute_delta_from_files[_with_roots]` → all funnel into
-  `compute_delta_from_files_with_roots_cached` (the 400-line hot path).
-- `git::read_changed_files` + `git::resolve_delta_key` — git input.
-- `RepoIndexCache::compute_delta_unriched_cached` — the server-facing entry point.
-- `RepoIndexCache::{get_cached_delta, store_delta, hydrate_from_disk, get_or_refresh,
-  get_or_refresh_with_stats, sync_paths}` — disk + in-memory index and delta cache.
-- `index_store::IndexDiskStore::{load_delta, upsert_delta, invalidate_worktree_deltas,
-  load_repo, upsert_files, delete_files, delete_repo}` — SQLite.
-- `server::handle_delta` — the HTTP request path with the "compute unenriched, then enrich with
-  exclude sets" dance.
-- `server::prepare_server` `DeltaSink` closure — receives the agent's last delta.
-
-Schema pieces in `index_store.rs`:
-
-- `INDEX_SCHEMA_VERSION = 1`, `DELTA_CACHE_SCHEMA_VERSION = 1`
-- tables: `cached_repos`, `indexed_files`, `delta_cache`
-
----
-
-## Step 1 — New module `crates/topos-core/src/state.rs`
-
-Content-addressed symbol state. The atom of persistence; immutable.
-
-```rust
-// crates/topos-core/src/state.rs (new)
-/// Content hash of a file's bytes. Content hash is the correctness boundary;
-/// mtime is only an optimization probe.
-type ContentHash = [u8; 32];
-
-/// One parsed/extracted file. Immutable. The atom of the symbol state.
-pub struct FileEntry {
-    pub language: LanguageId,
-    pub symbols: Vec<ExtractedSymbol>,
-    pub imports: Vec<Import>,
-    pub calls: Vec<Call>,
-    pub type_refs: Vec<TypeRef>,
-    // text payload intentionally excluded so the state stays diffable cheaply
-}
-
-/// Content-addressed store: hash -> immutable entry. Structural sharing is the point
-/// (identical files collapse to the same blob; unchanged blobs are reused across edits).
-pub struct SymbolStore {
-    blobs: HashMap<ContentHash, Arc<FileEntry>>,
-}
-
-/// Purely functional per-path snapshot: path -> content hash (like a git tree).
-pub struct FileState {
-    entries: BTreeMap<PathBuf, ContentHash>,
-}
-
-impl FileState {
-    /// O(changed). Pure: no IO beyond reading changed blobs already in the store.
-    pub fn diff(&self, prev: &FileState, store: &SymbolStore) -> Result<DeltaFold>;
-
-    /// Agent-turn primitive: everything that happened at-or-after a known version.
-    pub fn delta_since(&self, acked: &VersionStamp, store: &SymbolStore) -> Result<SystemDelta>;
-}
-
-/// Intermediate between the fold and the SystemDelta projection.
-pub struct DeltaFold {
-    changed: Vec<SymbolDiff>,
-    // raw per-symbol before/after spans, ops, preservation ratio
-}
-
-/// Simple lamport counter (may grow into a per-path vector version later).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionStamp(pub u64);
+```text
+supported(path) = LanguageId::from_path(path).is_some()
+                  AND not gitignored
+                  AND not .topoignore'd
 ```
 
-**Tests (Step 1 exit criteria):**
+Implications:
 
-- `diff` publishes only paths whose content hash changed (read the blobs, skip identical).
-- N edits to one file in a session: exactly N parses of that file, zero parses of untouched files.
-- Two identical files in different paths collapse to one `FileEntry` blob.
-- `delta_since(acked)` returns O(changes-after-ack); acked == current version returns empty delta.
-
-**Step 1 verification:** existing delta tests stay green (behavior kept: content-equality reuse,
-O(changed) walk), because Step 1 only *adds* the structure — nothing rewired yet.
-
----
-
-## Step 2 — Rewire the engine to fold, not reparse
-
-Rewrite `compute_delta_from_files_with_roots_cached`'s inner loop as a fold over `FileState::diff`.
-Keep the analysis functions as consumers of `DeltaFold` (they keep their bodies; change only what
-feeds them):
-
-- `detect_extracted_functions`
-- `compute_edges`
-- `build_clusters` / `classify_cluster[_with_roots]` / `derive_cluster_archetype` / `derive_cluster_scope`
-- `make_raw_file_diff` / `find_uncovered_hunk` (conservation of diff)
-
-New entry points (thin):
-
-```rust
-// state.rs / engine.rs
-pub fn fold_state(prev: &FileState, cur: &FileState, store: &SymbolStore) -> Result<SystemDelta>;
-```
-
-The `SystemDelta` projection keeps its protocol shape (`SystemDelta::to_manifest` unchanged, so
-consumers and golden tests are untouched at the wire level).
-
-**Step 2 exit criteria:** `engine::compute_delta` and `compute_delta_unriched*` become two-line
-wrappers over `fold_state`, or are deleted (see Step 5).
+- Manifests, symbol extraction, context index, RepoIndex, SystemDelta, and fancy watcher-driven
+  state updates are bounded to supported files.
+- Unsupported files remain available through standard/non-fancy features (normal file read/edit/
+  write, generic git diff, generic UI file views, shell, etc.).
+- Fancy features requested directly on unsupported/ignored paths must fail gracefully with a clear
+  “unsupported file” error rather than returning partial or misleading structural results.
+- A supported-language file with a syntax/parse error is still **supported**, but its fancy analysis
+  degrades: it contributes raw/unmapped diff data rather than symbol nodes, matching current
+  `unmapped_hunks` behavior for parse errors and top-level hunks. Unsupported/ignored files are no
+  longer dragged into SystemDelta merely for diff conservation.
+- UI “uncommitted changes vs HEAD” is now scoped to supported files. Generic git views may still
+  show unsupported-file changes separately.
+- CLI commands that operate on unsupported paths or unsupported commit-range comparisons should
+  return explicit errors instead of falling back to a half-working answer.
 
 ---
 
-## Step 3 — Move persistence: `RepoIndexCache` + `index_store`
+## Core model
 
-Swap the cache's skeleton from "recompute + store deltas" to "store the state."
-
-```rust
-// crates/topos-core/src/index.rs
-struct RepoIndexCache {
-    repos: HashMap<PathBuf, CachedRepo>,   // unchanged — whole-repo context index
-    states: HashMap<PathBuf, SymbolState>, // new: per-repo content-addressed state
-    disk:   Option<IndexDiskStore>,
-    // delta_parse_caches: REMOVED
+```text
+WorkingSnapshot = {
+  manifest: path -> ContentHash,        // complete over supported files
+  context:  complete RepoIndex state,   // extracted symbols/imports/calls/type refs
+  generation: internal monotonic id,    // consistency/debugging only, not a client API
 }
 
-struct SymbolState {
-    store: SymbolStore,
-    working: FileState,      // last-known worktree state (head = None case)
-    head:   Option<FileState>, // last-known committed state (per branch/ref as needed)
-    version: VersionStamp,
+HeadCandidate = {
+  head_oid: git commit id (or unborn),
+  changed supported paths + before sources materialized lazily from git
 }
 ```
 
-SQLite in `index_store.rs`:
+`ContentHash` is a 32-byte hash of raw file bytes (e.g. SHA-256 or BLAKE3; choose and add the
+dependency deliberately). It is separate from git blob object IDs, which may be SHA-1 or SHA-256
+and include git's object header.
 
-- **Keep `indexed_files`** (unchanged-caller context) exactly as-is — it already is the
-  incrementally-refreshed whole-repo index.
-- **Drop `delta_cache`** and its methods (`load_delta`, `upsert_delta`,
-  `invalidate_worktree_deltas`) — serialized deltas are replaced by persistent state.
-- **Add** a durable blob table so first-open after restart rehydrates without re-parsing from git:
+### Completeness levels
 
-```sql
-CREATE TABLE IF NOT EXISTS state_entries (
-    repo_key     TEXT NOT NULL,
-    content_hash BLOB NOT NULL,
-    payload      BLOB NOT NULL,      -- postcard(FileEntry)
-    PRIMARY KEY (repo_key, content_hash)
-);
--- path -> hash mapping is derived from the working tree at load; blobs are the durable part.
--- Optionally: a state_versions table storing (repo_key, version, working_tree_desc) for
--- delta_since across restarts.
-```
+There are three distinct readiness levels:
 
-Methods added to `RepoIndexCache`:
+1. **Manifest complete** — every supported path in the working tree has a current content hash.
+2. **Changed-path state complete** — the before/after source and extracted state for files being
+   diffed are available (or parse-error classified).
+3. **Context index complete** — whole-repo symbol/import/call/type-ref context is built for the
+   current working snapshot.
 
-```rust
-pub fn get_or_fold_state(&mut self, repo: &Path) -> Result<(&SymbolState, IndexRefreshStats)>;
-pub fn apply_file_change(&mut self, repo: &Path, path: &str, source: &str) -> Result<VersionStamp>;
-```
+**Block all fancy Topos features until all three are complete.** Do not serve a partial manifest, a
+known-unenriched delta, or boundary warnings from a half-warmed context index. During cold warmup,
+fancy endpoints either wait or report explicit “index not ready”; standard edit tools still work.
 
-`apply_file_change` is the agent-loop hot path: hash → parse if new → insert blob → amend
-`FileState` → bump `VersionStamp`. O(1 file). The delta since the last turn is
-`working.delta_since(acked)`.
+### Operation delta semantics
 
-**Step 3 exit criteria:** no code path serializes a whole `SystemDelta` into SQLite; `get_cached_delta`
-/ `store_delta` gone; `handle_delta` no longer invalidates worktree deltas.
+- One agent mutation tool call is **one atomic operation/version**.
+- The delta is the **net structural difference** between the working snapshot immediately before the
+  tool call and the working snapshot immediately after it. Multiple file writes within the call
+  collapse into one net delta; a write-then-revert inside the call results in no structural change.
+- Before-side source/tree for touched files is captured at the tool boundary (or reused from the
+  in-memory parsed state for the previous snapshot). After the tool writes, touched supported files
+  are hashed, parsed once, and the updated extraction feeds both delta folding and the context index.
+- Inputs are the pre/post manifests for touched supported paths plus the context index from the
+  **after** state. Unchanged files are identical on both sides, so after-state context is valid; all
+  changed paths are excluded from unchanged-caller enrichment.
+- If the tool touches unsupported files only, return the normal tool result with no fancy delta
+  block. If it mixes supported and unsupported files, the fancy delta covers only the supported
+  subset.
+- A tool failure/partial write still applies actual disk changes versus the captured pre-state; do
+  not publish a half-updated manifest. Publish one atomic state update before returning.
 
----
+### Worktree delta semantics
 
-## Step 4 — Agent-turn primitives: `delta_since` + server plumbing
-
-The agent wants "what changed since I last looked," not "since git HEAD."
-
-- `handle_delta` gains an optional `acked_version` query param.
-- When present: serve `state.working.delta_since(acked)` — O(changes since stamp), even when the
-  agent edits every turn.
-- `DeltaSink` (in `topos-server::prepare_server`) carries a stamped envelope:
-
-```rust
-#[derive(Serialize)]
-pub struct DeltaEnvelope {
-    pub version: VersionStamp, // new watermark after applying this delta
-    pub acked:   VersionStamp, // what the requester last saw (echo, idempotency)
-    pub delta:   SystemDelta,
-}
-```
-
-- The base-SHA rewinds that currently churn `delta_cache` / `invalidate_worktree_deltas` fall away
-  entirely: worktree deltas become a pure function of the current `FileState` + the acked stamp.
-
-**Step 4 exit criteria:** CLI/UI can pass `acked_version`; successive agent edits produce
-O(changes-since-ack) responses; no invalidation logic remains for the worktree case.
+- Compare the indexed working snapshot against `HEAD`. The working side is the indexed snapshot;
+  HEAD is a candidate materialized lazily from git for changed supported paths only.
+- Enumerate changed supported paths (tracked diff, deletions, untracked non-ignored files, git rename
+  info where available), materialize before source from git for changed paths, and reuse the
+  current disk/state after source.
+- Cache the latest worktree delta keyed by `(repo, head_oid, working_generation)`. Invalidate on any
+  working snapshot update or HEAD change.
+- The SSE/file-watcher contract remains “something changed, refetch the current UI delta”; the UI
+  may lag slightly behind agent operations and needs no per-client version/ack protocol.
 
 ---
 
-## Step 5 — Delete the dead weight
+## Persistent state
 
-Once nothing calls them:
+### Keep
 
-- `engine::compute_delta_unriched[_with_cache]`, `compute_delta_from_files[_with_roots]`,
-  `compute_delta_from_files_with_roots_cached`, `compute_delta_with_index`
-- `git::read_changed_files` for the delta path (still used by the index warm-up scan)
-- `index_store::load_delta` / `upsert_delta` / `invalidate_worktree_deltas`
-- `RepoIndexCache::{get_cached_delta, store_delta, compute_delta_unriched_cached}`
-- `DeltaParseCache` and `cached_parsed`
-- the `delta_cache` table; bump/remove `DELTA_CACHE_SCHEMA_VERSION`
-- `server::handle_delta`'s unenriched-then-enrich branch and its `delta_needs_enrichment` gate
+- `indexed_files` — already the incrementally refreshed whole-repo extracted context index
+  (`IndexedFile`: symbols/imports/calls/type_refs; no source/tree needed for enrichment).
+- File stamps / metadata probe used to detect working-tree changes.
+- `cached_repos` metadata, extended with working-manifest/HEAD identity state as needed.
+- Schema version(s), consolidated or bumped to invalidate old manifest/context state cleanly.
 
-**Step 5 exit criteria:** `grep` for `delta_cache`, `DeltaParseCache`, `compute_delta_unriched`,
-`store_delta`, `get_cached_delta` returns nothing outside this doc.
+### Add
+
+- Working manifest persistence per repo: supported `rel_path -> ContentHash`, plus completeness marker
+  and working generation. Small metadata; postcard payload in SQLite is appropriate here.
+- HEAD identity (`head_oid` / symbolic ref) and cached HEAD-candidate metadata if useful. Treat a
+  missing/unborn HEAD as an explicit empty base state.
+- In-memory parsed-file/source cache keyed by path/content hash for active operation and current
+  dirty files; throwaway, not durable.
+
+### Remove
+
+- `delta_cache` table and `load_delta`/`upsert_delta`/`invalidate_worktree_deltas`.
+- `RepoIndexCache::{get_cached_delta, store_delta}`.
+- Durable `state_entries` postcard(FileEntry) source/content blob table from the earlier brainstorm.
+
+### Why no durable source blobs in SQLite
+
+With the narrowed scope, durable source blobs are not required:
+
+- Worktree deltas get before source from git for changed supported paths and after source from
+  disk/state; unchanged paths need only persisted extraction already in `indexed_files`.
+- Operation deltas are synchronous; pre-tool source can be captured in memory at the tool boundary
+  and reparsed/parsed at most once per changed file.
+- Persisting a serializable `FileEntry` cannot by itself replay tree-sitter based structural hunks;
+  `ParsedFile` contains an unserializable `Tree`. Changed files must be parsed for both sides of an
+  AST diff anyway. Keeping source blobs would add WAL amplification, DB bloat/vacuum/GC problems,
+  and cross-process locking for little benefit.
+
+If a later feature needs durable content history (undo, audit, cross-restart snapshot diff), use an
+external filesystem content-addressed store (`blobs/<prefix>/<hash>` with atomic temp+rename) and keep
+only references/metadata in SQLite, not bulk blobs in the index DB.
+
+### Content hashing and change detection
+
+- Content hash is the correctness boundary; mtime/length remains an optimization probe for avoiding
+  unnecessary reads, with explicit re-hash for explicit tool/watcher paths because coarse timestamps
+  can miss same-size edits.
+- Initial manifest build hashes supported files once; persist the manifest so restart hydration does
+  not require re-hashing the whole tree.
+- Reconcile with existing `sync_paths`/refresh batching; do not maintain a second conflicting notion
+  of file stamps/eligibility.
 
 ---
 
-## Step 6 — Lazy projections (future, separate from correctness)
+## Watchers and HEAD tracking
 
-Make per-node one-off projections cheap by deferring them:
+### Working-tree watcher
 
-- `NodeDelta.structural_hunks` and `text_diff` become lazy/`Option`, materialized in the
-  `neighborhood` / `file-lines` / drill-down endpoints (keyed by `ContentHash`) instead of eagerly
-  in every fold.
-- The current single-entry `DeltaCache` in the server can then shrink to just the last envelope.
+- Existing watcher path handles external/human/shell edits and updates the indexed working snapshot
+  via the normal refresh path. Shell tool mutations get no operation delta.
+- Apply watcher batches atomically to the manifest/context so UI readers never observe a partially
+  applied multi-file edit.
+- Watch only paths that can affect supported state; ignore unsupported/ignored paths for fancy state.
+- Include a missed-event safety net (e.g. refresh on demand/periodic metadata scan) because inotify/
+  notify overflow or coalescing can drop events; do not use watcher events as the only correctness
+  mechanism for content hashes.
+
+### Git metadata watcher
+
+Commits, branch switches, resets, and rebases change HEAD without touching working files, and the
+current watcher explicitly ignores `.git`. Add a git-metadata watcher covering:
+
+- resolved git dir (`git rev-parse --git-dir`; `.git` may be a file for worktrees/submodules),
+- `HEAD` and the current branch ref file,
+- `.git/refs/**` and `.git/packed-refs`,
+- detached HEAD changes.
+
+Filter to ref metadata only; ignore `.git/index`, lock/temp files, and object churn. On change:
+invalidate cached HEAD candidate/worktree delta, emit UI refresh, and update HEAD identity even when
+the working tree is unchanged. Add a cheap ref-fingerprint check at request boundaries as a safety
+net for missed events (avoid spawning `git rev-parse` on every request if direct ref-file reading is
+sufficient).
 
 ---
 
-## Risks & notes
+## Implementation plan
 
-- **First-hydration cost:** building the initial `state_entries` blobs costs a one-time per-repo pass
-  — the same work index warmup already pays; it just moves from "warm parity index" to "warm the
-  symbol state the delta needs." Consider backfilling state blobs during `spawn_index_warmup`.
-- **Schema bumps:** `FileEntry` shape, `IndexedFile`-adjacent structures, and `state_entries` need
-  versioning. `INDEX_SCHEMA_VERSION` and `DELTA_CACHE_SCHEMA_VERSION` should be consolidated into one
-  bumped schema version.
-- **Fidelity:** `fold_state` only changes *how* the diff is produced; tree-sitter `syntax` fidelity,
-  SCIP `semantic` upgrades (ROADMAP §4), and `unmapped_hunks` conservation semantics are unaffected.
-- **Commit-range deltas** (base = older SHA, head = a commit) still need git blobs for the *before*
-  side; the fold makes the *after* side (or both sides when they're cached states) fast. Keep
-  `resolve_delta_key` for those paths; only the worktree/agent-loop path becomes SHA-free.
+### Step 0 — Inventory
+
+Keep the existing call graph map but adjust deletions:
+
+- Engine: `compute_delta[_unriched*|_with_index]` / `compute_delta_from_files*` all funnel through
+  `compute_delta_from_files_with_roots_cached` (`engine.rs`).
+- Git: `read_changed_files`, `resolve_delta_key`.
+- Index/cache: `RepoIndexCache`, `CachedRepo`, `sync_paths`, `compute_delta_unriched_cached`.
+- Store: `index_store::{load_delta, upsert_delta, invalidate_worktree_deltas, ...}`.
+- Server: `handle_delta`, `spawn_index_warmup`, `handle_neighborhood` duplicate compute path,
+  `spawn_repo_watcher`, `DeltaCache`, `DeltaSink`.
+- Agent: `run_post_edit_hook[_with_paths]`, `session.rs` post-tool hook/sink, `tools/repo.rs`.
+- Schema constants: `INDEX_SCHEMA_VERSION = 1`, `DELTA_CACHE_SCHEMA_VERSION = 1`; tables
+  `cached_repos`, `indexed_files`, `delta_cache`.
+
+### Step 1 — Supported-file boundary + working manifest
+
+Create the central supported-file classifier and a `WorkingManifest` (supported path → content hash,
+completeness flag, generation).
+
+- Reuse existing ignore/package-root logic; ensure gitignore/topoignore/language filtering is
+  identical for index, watcher, manifest, and delta.
+- Persist manifest metadata in SQLite; add content-hash utility and needed dependency.
+- Integrate manifest updates into refresh/sync/watcher paths and initial hydration.
+- Tests: ignored/unsupported filtering, content-equality reuse, same-size edit rehash, complete vs
+  partial warmup manifest, restart hydration without full rehash.
+
+### Step 2 — Unified extraction + operation delta path
+
+Unify parsing/extraction so a touched supported file is parsed once for both delta and context.
+
+- Replace `DeltaParseCache`/ad-hoc parsed maps with an in-memory parsed state cache keyed by
+  path/content hash (holds source + `ParsedFile` tree while active).
+- Add an agent mutation tool contract: capture pre-state for targeted supported files before writing;
+  after the tool finishes, update manifest + context extraction atomically for all touched supported
+  files; then fold pre/post state for those paths.
+- Reuse existing analysis functions over the folded before/after parsed files:
+  `detect_extracted_functions`, `compute_edges`, `build_clusters`/classification,
+  `make_raw_file_diff`/`find_uncovered_hunk` for parse-error/top-level hunks.
+- `run_post_edit_hook` returns the operation delta (not a full HEAD-vs-worktree delta) and feeds the
+  session tool result/boundary warnings. Shell mutations bypass this hook path.
+- Enrichment always uses the complete after-state context index, excluding changed paths; no
+  unenriched fallback while index is incomplete.
+- Parse errors inside supported files produce unmapped/raw diff entries; unsupported files produce no
+  fancy delta.
+- Tests: net multi-file single operation, write-then-revert empty delta, parse error, mixed
+  supported/unsupported touch, boundary warnings from operation delta, one parse per changed file,
+  no git subprocess on operation hot path.
+
+### Step 3 — HEAD candidate + worktree delta + watchers
+
+- Add git metadata watcher and HEAD ref-fingerprint check; track `head_oid` / unborn HEAD.
+- Implement worktree delta against the indexed working snapshot:
+  - enumerate changed supported paths vs HEAD (including untracked/renamed/deleted as git reports),
+  - materialize before sources for changed paths via existing git batch read,
+  - fold against current working state, enrich with complete context, cache latest delta keyed by
+    `(repo, head_oid, working_generation)`.
+- Integrate working-tree watcher updates into manifest/context and UI refresh events; shell/external
+  edits update UI delta without operation deltas.
+- Keep `DeltaSink`/SSE as refresh notifications; no `acked_version`/envelope version protocol.
+- Tests: UI delta for modify/add/delete/untracked/rename, ignored/unsupported excluded, HEAD commit
+  without working change invalidates delta and emits refresh, branch switch/checkout detection,
+  watcher burst atomicity, missed-event safety net.
+
+### Step 4 — Remove old delta caches/invalidation and narrow CLI surface
+
+Once new paths pass differential tests:
+
+- Delete `delta_cache` table and `load_delta`/`upsert_delta`/`invalidate_worktree_deltas`.
+- Delete `RepoIndexCache::{get_cached_delta, store_delta, compute_delta_unriched_cached}` and
+  `DeltaParseCache`/`cached_parsed`.
+- Delete `handle_delta`’s unenriched-then-enrich branch, persisted delta storage, and old
+  `DeltaCache` key/invalidation logic (retain at most a latest worktree-delta cache keyed as above).
+- Collapse `handle_neighborhood` duplicate delta recomputation onto the same indexed snapshot path.
+- Remove `run_post_edit_hook` HEAD-delta recomputation; session sink is notification/UI refresh or
+  receives operation delta separately.
+- Bump/consolidate schema version; ensure `delete_repo`/`clear` purge manifest/context/HEAD state.
+- Narrow CLI: `topos diff`/review flows support indexed working tree vs HEAD; requested arbitrary
+  base/head commit ranges return a clear unsupported error until the secondary CLI feature exists.
+- Update `delta_needs_enrichment`/old gates: completeness gating replaces them; cheap skip when no
+  changed nodes exist is fine, but never serve unenriched deltas as complete.
+
+### Step 5 — Lazy projections (future, separate from correctness)
+
+Once correctness/parity is established:
+
+- Make `NodeDelta.structural_hunks` and `text_diff` lazy/`Option`, materialized in neighborhood/
+  file-lines/drill-down endpoints keyed by content hash instead of eagerly in every fold.
+- Keep operation-delta output focused on impact/boundary information; avoid eagerly serializing
+  large hunks unless requested.
+
+---
+
+## Risks and notes
+
+- **Pre-image capture contract:** mutation tools must capture old source/hash for targeted files
+  before writes (or reuse prior in-memory parsed state); doing this only after execution loses
+  uncommitted pre-state. Shell/external edits intentionally bypass operation deltas.
+- **Watcher races/missed events:** shell/external writes can race UI requests; use atomic batches,
+  targeted re-hash/refresh barriers where needed, and a missed-event safety net. Content hash remains
+  correctness boundary rather than trusting mtime alone.
+- **HEAD/ref tracking:** gitdir can be a file for worktrees/submodules; packed refs and detached HEAD
+  must be handled. Committing changes HEAD semantics with zero file diff — always invalidate on HEAD
+  movement.
+- **Supported classification consistency:** gitignore, global excludes, `.topoignore`, language
+  support, and parse-error handling must agree across manifest, index, watcher, CLI, and UI. Changing
+  SystemDelta to supported-only changes prior `unmapped_hunks` conservation expectations/golden tests;
+  update docs/tests deliberately.
+- **Cold-start completeness:** blocking fancy features until all three completeness levels are ready
+  means first fancy request/operation may wait for warmup or receive explicit not-ready status. Do not
+  hide partial readiness behind unenriched output.
+- **File renames between worktree snapshots:** symbol-level cross-file similarity move detection
+  already exists (`matcher.rs`), but git-less file-rename mapping used for module/import normalization
+  is not derived from similarity. Agent edit tools don't rename paths; if a future tool does, supply
+  rename hints or detect identical-hash paths. Worktree-vs-HEAD can use git rename data.
+- **Atomicity/restarts/cross-process:** commit manifest + context + generation atomically per
+  operation/batch; handle DB lock/busy and crash between disk write and state update. Re-hash on
+  explicit paths avoids stale mtime edge cases; CLI/server sharing a cache DB should serialize writes
+  (current mutex is per process).
+- **No arbitrary commit ranges:** dropping `base..head` is a behavior change for existing CLI/review
+  users; error clearly and defer a separate cold/secondary implementation.
+- **Fidelity:** folding changes only *how* the diff is produced; tree-sitter syntax fidelity, parse
+  degradation, and SCIP semantic upgrades (ROADMAP §4) remain separate concerns. Structural diff
+  still needs source/tree for both sides of changed supported files.
 
 ## Exit criteria for the whole migration
 
-1. One file edit + agent turn → `delta_since` response in O(changed) work, no whole-delta
-   serialization, no invalidation.
-2. No `SystemDelta` value ever round-trips through SQLite.
-3. `@"parse-count" of a no-op turn is zero` — a turn that changes nothing parses nothing.
-4. Existing protocol-shape golden tests (manifest rendering, `unmapped_hunks`, fidelity) pass
-   unchanged.
+1. Agent mutation tool operation delta is computed from pre/post working-state manifests with no git
+   subprocess on the hot path; unchanged files are not rehashed/reparsed; each changed supported file
+   is parsed once per operation.
+2. No `SystemDelta` value round-trips through SQLite; no durable source blob table or delta cache;
+   no invalidation of worktree deltas; no `acked_version`/snapshot-history protocol.
+3. Worktree-vs-HEAD UI delta is correct for supported modify/add/delete/untracked/rename cases,
+   excludes ignored/unsupported files, and refreshes on both working-tree and HEAD metadata changes
+   without requiring file content changes.
+4. No-op/no-change turn parses zero files; shell/external edits refresh UI delta via watcher; fancy
+   features are blocked with explicit readiness state until manifest, changed-path state, and context
+   index are complete.
+5. Unsupported-file fancy operations fail gracefully; standard file/git tools still work.
+6. Differential/golden tests against the legacy git-based pipeline pass unchanged for supported-file
+   manifest rendering, structural hunks, `unmapped_hunks` (parse/top-level), fidelity, and boundary
+   warnings across the scenarios in Step 2/3 tests.
+7. `grep` for `delta_cache`, `DeltaParseCache`, `compute_delta_unriched`, `store_delta`,
+   `get_cached_delta`, `invalidate_worktree_deltas`, `acked_version` returns nothing outside tests
+   explicitly documenting removed legacy paths.
