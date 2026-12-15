@@ -1870,13 +1870,13 @@ fn tool_definitions_include_review_changes() {
     let props = def["function"]["parameters"]["properties"]
         .as_object()
         .unwrap();
-    assert!(props.contains_key("base"));
-    assert!(props.contains_key("head"));
+    assert!(!props.contains_key("base"));
+    assert!(!props.contains_key("head"));
     assert!(props.contains_key("node"));
 }
 
 #[tokio::test]
-async fn review_changes_returns_manifest_node_detail_and_ref_ranges() {
+async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
     let dir = init_temp_repo("review_changes");
     std::fs::write(
         dir.join("src/api.ts"),
@@ -1912,30 +1912,12 @@ async fn review_changes_returns_manifest_node_detail_and_ref_ranges() {
     assert!(node_res.output.contains("Node:"));
     assert!(node_res.output.contains("--- "));
 
-    commit_all(&dir, "change greet and add farewell");
-    let range_res = execute_tool(
-        &dir,
-        &cache,
-        "review_changes",
-        r#"{"base":"HEAD~1","head":"HEAD"}"#,
-    )
-    .await;
-    assert!(
-        !range_res.is_error,
-        "unexpected error: {}",
-        range_res.output
-    );
-    assert!(range_res.output.contains("# System Delta (HEAD~1..HEAD)"));
-    assert!(range_res.output.contains("farewell"));
-    assert!(
-        range_res.output.contains("## Warnings"),
-        "{}",
-        range_res.output
-    );
-
-    let bad_ref = execute_tool(&dir, &cache, "review_changes", r#"{"base":"--stat"}"#).await;
-    assert!(bad_ref.is_error);
-    assert!(bad_ref.output.contains("invalid `base` git ref"));
+    let base_arg = execute_tool(&dir, &cache, "review_changes", r#"{"base":"HEAD~1"}"#).await;
+    assert!(base_arg.is_error);
+    assert!(base_arg.output.contains("base"));
+    let head_arg = execute_tool(&dir, &cache, "review_changes", r#"{"head":"HEAD"}"#).await;
+    assert!(head_arg.is_error);
+    assert!(head_arg.output.contains("head"));
 
     let bad_node = execute_tool(
         &dir,

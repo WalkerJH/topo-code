@@ -305,17 +305,22 @@ pub fn diff_symbol_nodes(
     after_sig: &str,
     after_hash: u64,
     after_body_hash: Option<u64>,
+    include_projection: bool,
 ) -> NodeDiffResult {
     let before_text = slice_span(before_source, before_span);
     let after_text = slice_span(after_source, after_span);
-    let text_diff = unified_diff(
-        &before_span.file,
-        &after_span.file,
-        before_text,
-        after_text,
-        before_span.start_line,
-        after_span.start_line,
-    );
+    let text_diff = if include_projection {
+        unified_diff(
+            &before_span.file,
+            &after_span.file,
+            before_text,
+            after_text,
+            before_span.start_line,
+            after_span.start_line,
+        )
+    } else {
+        String::new()
+    };
 
     // 1. Cosmetic-only fast path (identical normalized AST)
     if before_hash == after_hash {
@@ -324,11 +329,15 @@ pub fn diff_symbol_nodes(
             preservation_ratio: 1.0,
             fragmentation: 0,
             recommended_view: RecommendedView::Collapsed,
-            structural_hunks: vec![StructuralHunk::UnchangedBlock {
-                before_lines: (before_span.start_line, before_span.end_line),
-                after_lines: (after_span.start_line, after_span.end_line),
-                line_count: after_span.end_line.saturating_sub(after_span.start_line) + 1,
-            }],
+            structural_hunks: if include_projection {
+                vec![StructuralHunk::UnchangedBlock {
+                    before_lines: (before_span.start_line, before_span.end_line),
+                    after_lines: (after_span.start_line, after_span.end_line),
+                    line_count: after_span.end_line.saturating_sub(after_span.start_line) + 1,
+                }]
+            } else {
+                Vec::new()
+            },
             text_diff,
         };
     }
@@ -387,7 +396,11 @@ pub fn diff_symbol_nodes(
                 preservation_ratio: 0.95,
                 fragmentation: literal_hunks.len(),
                 recommended_view: RecommendedView::Structural,
-                structural_hunks: literal_hunks,
+                structural_hunks: if include_projection {
+                    literal_hunks
+                } else {
+                    Vec::new()
+                },
                 text_diff,
             };
         }
@@ -403,7 +416,11 @@ pub fn diff_symbol_nodes(
             preservation_ratio: p_ratio,
             fragmentation: 1,
             recommended_view: RecommendedView::Structural,
-            structural_hunks: vec![wrapper_hunk],
+            structural_hunks: if include_projection {
+                vec![wrapper_hunk]
+            } else {
+                Vec::new()
+            },
             text_diff,
         };
     }
@@ -425,12 +442,16 @@ pub fn diff_symbol_nodes(
                 preservation_ratio: p_ratio,
                 fragmentation: 1,
                 recommended_view: RecommendedView::Structural,
-                structural_hunks: vec![StructuralHunk::Unwrapper {
-                    removed_wrapper_kind: wrapper_kind,
-                    preserved_before_lines: preserved_after_lines,
-                    preserved_after_lines: preserved_before_lines,
-                    preserved_line_count,
-                }],
+                structural_hunks: if include_projection {
+                    vec![StructuralHunk::Unwrapper {
+                        removed_wrapper_kind: wrapper_kind,
+                        preserved_before_lines: preserved_after_lines,
+                        preserved_after_lines: preserved_before_lines,
+                        preserved_line_count,
+                    }]
+                } else {
+                    Vec::new()
+                },
                 text_diff,
             };
         }

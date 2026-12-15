@@ -268,8 +268,10 @@ impl RepoIndex {
                             recommended_view: RecommendedView::Collapsed,
                             before_span: Some(caller_sym.span.clone()),
                             after_span: Some(caller_sym.span.clone()),
-                            structural_hunks: Vec::new(),
+                            structural_hunks: None,
                             text_diff: None,
+                            before_content_hash: None,
+                            after_content_hash: None,
                         });
                     }
 
@@ -339,8 +341,10 @@ impl RepoIndex {
                             recommended_view: RecommendedView::Collapsed,
                             before_span: Some(consumer_sym.span.clone()),
                             after_span: Some(consumer_sym.span.clone()),
-                            structural_hunks: Vec::new(),
+                            structural_hunks: None,
                             text_diff: None,
+                            before_content_hash: None,
+                            after_content_hash: None,
                         });
                     }
 
@@ -511,6 +515,7 @@ struct CachedRepo {
     analyzed_hashes: HashMap<String, ContentHash>,
     manifest: WorkingManifest,
     parsed_cache: ParsedStateCache,
+    projection_cache: HashMap<crate::projection::ProjectionKey, crate::projection::NodeProjection>,
     last_scan_wall: Option<SystemTime>,
     complete: bool,
     full_hash_verify: bool,
@@ -527,6 +532,7 @@ impl Default for CachedRepo {
             analyzed_hashes: HashMap::new(),
             manifest: WorkingManifest::default(),
             parsed_cache: ParsedStateCache::default(),
+            projection_cache: HashMap::new(),
             last_scan_wall: None,
             complete: false,
             full_hash_verify: true,
@@ -705,9 +711,6 @@ impl CachedRepo {
         }
 
         if let Some(store) = disk.as_deref_mut() {
-            if manifest_changed || removed_files > 0 || !self.pending_to_parse.is_empty() {
-                let _ = store.invalidate_worktree_deltas(repo_key);
-            }
             store.apply_state(
                 repo_key,
                 &self.manifest,
@@ -898,9 +901,6 @@ impl CachedRepo {
                 }
             }
             if let Some(store) = disk.as_deref_mut() {
-                if manifest_changed || changed {
-                    let _ = store.invalidate_worktree_deltas(repo_key);
-                }
                 store.apply_state(
                     repo_key,
                     &self.manifest,
@@ -1119,6 +1119,7 @@ impl RepoIndexCache {
                         analyzed_hashes: loaded.hashes,
                         manifest: loaded.manifest,
                         parsed_cache: ParsedStateCache::default(),
+                        projection_cache: HashMap::new(),
                         last_scan_wall: None,
                         complete,
                         full_hash_verify: true,
@@ -1238,23 +1239,6 @@ impl RepoIndexCache {
         entry.sync_paths(repo, &key_str, paths, self.disk.as_mut())
     }
 
-    /// Computes a delta while reusing the shared parsed-state cache, without enrichment.
-    pub fn compute_delta_unified_cached(
-        &mut self,
-        repo: &Path,
-        base_ref: &str,
-        head_ref: Option<&str>,
-    ) -> Result<SystemDelta> {
-        let key = cache_key(repo);
-        let entry = self.repos.entry(key).or_default();
-        crate::engine::compute_delta_unified_with_cache(
-            repo,
-            base_ref,
-            head_ref,
-            &mut entry.parsed_cache,
-        )
-    }
-
     /// Computes the authoritative working snapshot delta using the shared parsed-state cache
     /// and enriches it with the complete after-state context index excluding changed paths.
     /// Fails rather than returning an unenriched fallback when the snapshot is not ready.
@@ -1283,6 +1267,43 @@ impl RepoIndexCache {
             entry.index.enrich_cached_delta(&mut delta);
         }
         Ok(delta)
+    }
+
+    /// Materializes lazy structural/text diff projections for all changed nodes in `delta`,
+    /// using content-hash-keyed parsed state and projection caches.
+    pub fn materialize_delta_projections(
+        &mut self,
+        repo: &Path,
+        delta: &mut SystemDelta,
+    ) -> Result<()> {
+        let key = cache_key(repo);
+        let entry = self.repos.entry(key).or_default();
+        crate::projection::materialize_delta_projections_with_cache(
+            delta,
+            &entry.parsed_cache,
+            &mut entry.projection_cache,
+        )
+    }
+
+    /// Materializes the projection for one node in place.
+    pub fn materialize_node_projection(
+        &mut self,
+        repo: &Path,
+        node: &mut topos_protocol::NodeDelta,
+    ) -> Result<()> {
+        let key = cache_key(repo);
+        let entry = self.repos.entry(key).or_default();
+        crate::projection::materialize_node_in_place(
+            node,
+            &entry.parsed_cache,
+            &mut entry.projection_cache,
+        )
+    }
+
+    /// Number of cached materialized projections for `repo`.
+    pub fn projection_cache_len(&self, repo: &Path) -> Option<usize> {
+        let key = cache_key(repo);
+        self.repos.get(&key).map(|e| e.projection_cache.len())
     }
 
     /// Number of actual parses performed by the shared parsed-state cache for `repo`.
@@ -1430,38 +1451,6 @@ impl RepoIndexCache {
             store.delete_repo(repo_key)?;
         }
         Ok(())
-    }
-
-    /// Returns the cached enriched `SystemDelta` for `(repo, base_sha, head_sha)`, if a
-    /// disk-backed store is available and holds a schema-compatible entry.
-    pub fn get_cached_delta(
-        &mut self,
-        repo: &Path,
-        base_sha: &str,
-        head_sha: Option<&str>,
-    ) -> Result<Option<topos_protocol::SystemDelta>> {
-        let Some(store) = self.disk.as_mut() else {
-            return Ok(None);
-        };
-        let key = cache_key(repo).to_string_lossy().to_string();
-        store.load_delta(&key, base_sha, head_sha)
-    }
-
-    /// Persists an enriched `SystemDelta` for `(repo, base_sha, head_sha)` to the disk store.
-    pub fn store_delta(
-        &mut self,
-        repo: &Path,
-        base_sha: &str,
-        head_sha: Option<&str>,
-        base_ref: &str,
-        head_ref: Option<&str>,
-        delta: &topos_protocol::SystemDelta,
-    ) -> Result<()> {
-        let Some(store) = self.disk.as_mut() else {
-            return Ok(());
-        };
-        let key = cache_key(repo).to_string_lossy().to_string();
-        store.upsert_delta(&key, base_sha, head_sha, base_ref, head_ref, delta)
     }
 
     /// Drops cached index state for `repo` (both in-memory and on disk).
@@ -1759,7 +1748,14 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         )
         .unwrap();
 
-        let mut unriched = crate::compute_delta_unriched(&repo, "HEAD", None).unwrap();
+        let mut parsed_cache = crate::parsed::ParsedStateCache::default();
+        let mut unriched = crate::engine::compute_delta_unified_with_cache(
+            &repo,
+            "HEAD",
+            None,
+            &mut parsed_cache,
+        )
+        .unwrap();
         assert!(!unriched.nodes.iter().any(|n| n.role == NodeRole::Context));
 
         // Warm index in 1-file batches
@@ -2346,119 +2342,59 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
-    fn sample_delta(base: &str, head: Option<&str>) -> SystemDelta {
-        SystemDelta {
-            version: "test".to_string(),
-            base_ref: base.to_string(),
-            head_ref: head.unwrap_or("working-tree").to_string(),
-            fidelity: BTreeMap::new(),
-            nodes: vec![
-                NodeDelta {
-                    handle: "n1".to_string(),
-                    id: "sym:src/a.rs:alpha".to_string(),
-                    kind: NodeKind::Function,
-                    subkind: None,
-                    name: "alpha".to_string(),
-                    qualified_name: "alpha".to_string(),
-                    visibility: topos_protocol::Visibility::Public,
-                    role: NodeRole::Changed,
-                    ops: vec![topos_protocol::EditOp::BodyEdited],
-                    related_ids: BTreeMap::new(),
-                    preservation_ratio: None,
-                    fragmentation: None,
-                    recommended_view: topos_protocol::RecommendedView::TextDiff,
-                    before_span: None,
-                    after_span: None,
-                    structural_hunks: Vec::new(),
-                    text_diff: None,
-                },
-            ],
-            edges: Vec::new(),
-            clusters: Vec::new(),
-            unmapped_hunks: Vec::new(),
-        }
-    }
-
     #[test]
-    fn delta_cache_persists_and_serves_enriched_across_restarts() {
-        let repo = init_temp_repo("delta_disk");
-        let db_path = repo.join(".test_delta_cache.db");
-        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
-        std::fs::write(repo.join("src/b.rs"), "pub fn beta() -> i32 { 2 }\n").unwrap();
+    fn lazy_projections_materialize_by_content_hash_and_reuse_cache() {
+        let repo = init_temp_repo("lazy_projection");
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function syncOrders(orders: Order[]) {\n  const valid = orders.filter((o) => o.total > 0);\n  const payload = valid.map((o) => ({ id: o.id, amount: o.total }));\n  const result = sendBatch(payload);\n  return result.count;\n}\n",
+        )
+        .unwrap();
         assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
         assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
 
-        // Warm the index so the disk store persists files, then store a delta.
-        let sha = crate::git::resolve_sha(&repo, "HEAD").unwrap();
-        {
-            let mut cache = RepoIndexCache::open(&db_path).unwrap();
-            cache.get_or_refresh(&repo).unwrap();
-            let delta = sample_delta("HEAD", None);
-            cache.store_delta(&repo, &sha, None, "HEAD", None, &delta).unwrap();
-        }
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function syncOrders(orders: Order[]) {\n  try {\n    const valid = orders.filter((o) => o.total > 0);\n    const payload = valid.map((o) => ({ id: o.id, amount: o.total }));\n    const result = sendBatch(payload);\n    return result.count;\n  } catch (err) {\n    logError(err);\n    return 0;\n  }\n}\n",
+        )
+        .unwrap();
+        cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
 
-        // Reopen (fresh process): serve the persisted enriched delta directly.
-        let mut cache = RepoIndexCache::open(&db_path).unwrap();
-        let loaded = cache.get_cached_delta(&repo, &sha, None).unwrap().expect("delta cached");
-        assert_eq!(loaded.nodes.len(), 1);
-        assert_eq!(loaded.nodes[0].id, "sym:src/a.rs:alpha");
+        let mut delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        let node = &delta.nodes[0];
+        assert!(node.structural_hunks.is_none());
+        assert!(node.text_diff.is_none());
+        assert!(node.before_content_hash.is_some());
+        assert!(node.after_content_hash.is_some());
+        assert_eq!(cache.projection_cache_len(&repo), Some(0));
+        let parse_count = cache.parsed_parse_count(&repo).unwrap();
 
-        let _ = std::fs::remove_dir_all(&repo);
-    }
+        cache.materialize_delta_projections(&repo, &mut delta).unwrap();
+        let node = &delta.nodes[0];
+        assert!(node
+            .structural_hunks
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|h| matches!(h, topos_protocol::StructuralHunk::Wrapper { .. })));
+        assert!(node
+            .text_diff
+            .as_deref()
+            .is_some_and(|d| d.contains("try {")));
+        assert_eq!(cache.projection_cache_len(&repo), Some(1));
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parse_count);
 
-    #[test]
-    fn worktree_delta_invalidated_when_any_file_changes() {
-        let repo = init_temp_repo("delta_worktree_inval");
-        let db_path = repo.join(".test_delta_worktree.db");
-        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
-        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
-
-        let sha = crate::git::resolve_sha(&repo, "HEAD").unwrap();
-        {
-            let mut cache = RepoIndexCache::open(&db_path).unwrap();
-            cache.get_or_refresh(&repo).unwrap();
-            cache.store_delta(&repo, &sha, None, "HEAD", None, &sample_delta("HEAD", None)).unwrap();
-            assert!(cache.get_cached_delta(&repo, &sha, None).unwrap().is_some());
-        }
-
-        // Modify a working-tree file and bump mtime; the next refresh invalidates the worktree delta.
-        write_and_bump_mtime(&repo.join("src/a.rs"), "pub fn alpha_v2() -> i32 { 10 }\n", 5);
-        {
-            let mut cache = RepoIndexCache::open(&db_path).unwrap();
-            cache.get_or_refresh(&repo).unwrap();
-        }
-
-        let mut cache = RepoIndexCache::open(&db_path).unwrap();
-        assert!(cache.get_cached_delta(&repo, &sha, None).unwrap().is_none());
-
-        let _ = std::fs::remove_dir_all(&repo);
-    }
-
-    #[test]
-    fn commit_range_delta_not_invalidated_by_worktree_change() {
-        let repo = init_temp_repo("delta_commit_range");
-        let db_path = repo.join(".test_delta_commit.db");
-        std::fs::write(repo.join("src/a.rs"), "pub fn alpha() -> i32 { 1 }\n").unwrap();
-        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
-
-        let (base_sha, head_sha) = crate::git::resolve_delta_key(&repo, "HEAD", Some("HEAD")).unwrap();
-        {
-            let mut cache = RepoIndexCache::open(&db_path).unwrap();
-            cache.get_or_refresh(&repo).unwrap();
-            cache.store_delta(&repo, &base_sha, head_sha.as_deref(), "HEAD", Some("HEAD"), &sample_delta("HEAD", Some("HEAD"))).unwrap();
-        }
-
-        // A worktree edit invalidates *worktree* deltas only; the commit-range delta survives.
-        write_and_bump_mtime(&repo.join("src/a.rs"), "pub fn alpha_v2() -> i32 { 10 }\n", 5);
-        {
-            let mut cache = RepoIndexCache::open(&db_path).unwrap();
-            cache.get_or_refresh(&repo).unwrap();
-        }
-
-        let mut cache = RepoIndexCache::open(&db_path).unwrap();
-        assert!(cache.get_cached_delta(&repo, &base_sha, head_sha.as_deref()).unwrap().is_some());
+        // A new fold over the same content hashes is lazy again and reuses projection cache.
+        let mut delta_again = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta_again.nodes[0].text_diff.is_none());
+        cache
+            .materialize_delta_projections(&repo, &mut delta_again)
+            .unwrap();
+        assert!(delta_again.nodes[0].text_diff.is_some());
+        assert_eq!(cache.projection_cache_len(&repo), Some(1));
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parse_count);
 
         let _ = std::fs::remove_dir_all(&repo);
     }

@@ -124,6 +124,7 @@ export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
 
 interface AgentPaneProps {
   repo: string;
+  snapshotReady: boolean;
   injectRepoOutline: boolean;
   settingsVersion: number;
   onOpenSettings: () => void;
@@ -143,6 +144,7 @@ interface AgentPaneProps {
 
 export const AgentPane: React.FC<AgentPaneProps> = ({
   repo,
+  snapshotReady,
   injectRepoOutline,
   settingsVersion,
   onOpenSettings,
@@ -872,6 +874,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnDanger}`}
+                disabled={!snapshotReady}
                 onClick={() => void onStop()}
               >
                 Stop
@@ -892,6 +895,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             <button
               type="button"
               className={styles.btn}
+              disabled={!snapshotReady}
               onClick={() => void handleReset()}
             >
               New Session
@@ -925,18 +929,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               }
             }}
             placeholder={
-              !hasModelProvider
-                ? "Configure a Model Provider in Settings to start…"
-                : isRunning
-                  ? "Agent is running…"
-                  : "Describe a task… (Enter to send, Shift+Enter for newline)"
+              !snapshotReady
+                ? "Waiting for repository snapshot…"
+                : !hasModelProvider
+                  ? "Configure a Model Provider in Settings to start…"
+                  : isRunning
+                    ? "Agent is running…"
+                    : "Describe a task… (Enter to send, Shift+Enter for newline)"
             }
-            disabled={!hasModelProvider || isRunning || submitting}
+            disabled={!snapshotReady || !hasModelProvider || isRunning || submitting}
           />
           <button
             type="submit"
             className={`${styles.btn} ${styles.btnPrimary}`}
-            disabled={!hasModelProvider || isRunning || submitting || !prompt.trim()}
+            disabled={!snapshotReady || !hasModelProvider || isRunning || submitting || !prompt.trim()}
           >
             {submitting ? "Sending…" : "Send"}
           </button>

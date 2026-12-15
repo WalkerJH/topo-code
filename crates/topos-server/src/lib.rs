@@ -70,7 +70,7 @@ struct ActiveRepo {
 struct AppState {
     default_repo: PathBuf,
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
-    delta_cache: Arc<Mutex<WorktreeDeltaCache>>,
+    latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     agent: Arc<topos_agent::AgentRuntime>,
@@ -119,13 +119,13 @@ async fn prepare_server(
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
-    let delta_cache = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
+    let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
     let agent = Arc::new(topos_agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
         default_repo: canonical_default.clone(),
         index_cache,
-        delta_cache,
+        latest_worktree_delta,
         events_tx,
         progress_tx,
         agent,
@@ -150,9 +150,9 @@ async fn prepare_server(
     let mut app = Router::new()
         .route("/api/health", get(handle_health))
         .route("/api/repo/load", post(handle_repo_load))
-        .route("/api/branches", get(handle_branches))
         .route("/api/delta", get(handle_delta))
         .route("/api/neighborhood", get(handle_neighborhood))
+        .route("/api/node", get(handle_node_detail))
         .route("/api/file-lines", get(handle_file_lines))
         .route(
             "/api/index/repos",
@@ -257,7 +257,7 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
         active.head_fingerprint = persisted_head.as_ref().map(|h| h.fingerprint.clone());
         active.warmup_token
     };
-    if let Ok(mut cache) = state.delta_cache.lock() {
+    if let Ok(mut cache) = state.latest_worktree_delta.lock() {
         cache.key = None;
         cache.delta = None;
     }
@@ -577,7 +577,7 @@ fn refresh_head_identity(state: &AppState, repo: &Path) -> Result<bool> {
         if let Ok(mut cache) = state.index_cache.lock() {
             let _ = cache.store_head_identity(repo, &identity);
         }
-        if let Ok(mut cache) = state.delta_cache.lock() {
+        if let Ok(mut cache) = state.latest_worktree_delta.lock() {
             cache.key = None;
             cache.delta = None;
         }
@@ -702,7 +702,7 @@ fn spawn_safety_net(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 if !is_current_active(&state, &repo, token) {
                     return;
                 }
-                if let Ok(mut cache) = state.delta_cache.lock() {
+                if let Ok(mut cache) = state.latest_worktree_delta.lock() {
                     cache.key = None;
                     cache.delta = None;
                 }
@@ -744,7 +744,7 @@ fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta>
         .working_generation(repo)
         .ok_or_else(|| anyhow::anyhow!("working manifest is not available"))?;
     let key = (repo_key, identity.head_oid.clone(), generation);
-    if let Ok(cache) = state.delta_cache.lock()
+    if let Ok(cache) = state.latest_worktree_delta.lock()
         && cache.key.as_ref() == Some(&key)
         && let Some(delta) = &cache.delta
     {
@@ -752,7 +752,7 @@ fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta>
     }
     let delta = index_cache.compute_snapshot_delta(repo, "HEAD", None)?;
     drop(index_cache);
-    if let Ok(mut cache) = state.delta_cache.lock() {
+    if let Ok(mut cache) = state.latest_worktree_delta.lock() {
         cache.key = Some(key);
         cache.delta = Some(delta.clone());
     }
@@ -873,7 +873,7 @@ fn spawn_repo_watcher(
                 if !is_current_active(&state, &repo, token) {
                     return;
                 }
-                if let Ok(mut cache) = state.delta_cache.lock() {
+                if let Ok(mut cache) = state.latest_worktree_delta.lock() {
                     cache.key = None;
                     cache.delta = None;
                 }
@@ -1078,29 +1078,6 @@ async fn handle_health(State(state): State<Arc<AppState>>) -> Response {
     json_ok(status.to_string())
 }
 
-async fn handle_branches(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Response {
-    let requested = requested_repo_from_params(&state, &params);
-    let repo = match require_ready_repo(&state, &requested) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    let res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let branches = topos_core::list_branches(&repo)?;
-        Ok(serde_json::to_string(&json!({ "branches": branches }))?)
-    })
-    .await
-    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
-    .and_then(|r| r);
-
-    match res {
-        Ok(body) => json_ok(body),
-        Err(e) => json_err(e),
-    }
-}
-
 async fn handle_delta(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
@@ -1110,21 +1087,20 @@ async fn handle_delta(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let base = params
-        .get("base")
-        .filter(|s| !s.is_empty())
-        .map(String::as_str)
-        .unwrap_or("HEAD");
-    let head = params.get("head").filter(|s| !s.is_empty()).map(String::as_str);
-    if base != "HEAD" || head.is_some_and(|h| h != "working-tree") {
+    if params.contains_key("base") || params.contains_key("head") {
         return json_err(anyhow::anyhow!(
-            "only worktree-vs-current-HEAD deltas are supported; arbitrary commit ranges are not available"
+            "`base`/`head` parameters are not supported; deltas always compare the working snapshot to current HEAD"
         ));
     }
 
     let state_bg = state.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let delta = get_worktree_delta(&state_bg, &repo)?;
+        let mut delta = get_worktree_delta(&state_bg, &repo)?;
+        state_bg
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+            .materialize_delta_projections(&repo, &mut delta)?;
         Ok(serde_json::to_string(&delta)?)
     })
     .await
@@ -1146,15 +1122,9 @@ async fn handle_neighborhood(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let base = params
-        .get("base")
-        .filter(|s| !s.is_empty())
-        .map(String::as_str)
-        .unwrap_or("HEAD");
-    let head = params.get("head").filter(|s| !s.is_empty()).map(String::as_str);
-    if base != "HEAD" || head.is_some_and(|h| h != "working-tree") {
+    if params.contains_key("base") || params.contains_key("head") {
         return json_err(anyhow::anyhow!(
-            "only worktree-vs-current-HEAD deltas are supported; arbitrary commit ranges are not available"
+            "`base`/`head` parameters are not supported; deltas always compare the working snapshot to current HEAD"
         ));
     }
     let Some(node_id) = params.get("node_id").cloned() else {
@@ -1167,13 +1137,58 @@ async fn handle_neighborhood(
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let delta = get_worktree_delta(&state, &repo)?;
-        let r = topos_core::get_neighborhood(&delta, &repo, &node_id, &direction)?;
+        let mut r = topos_core::get_neighborhood(&delta, &repo, &node_id, &direction)?;
+        if let Some(target) = r.target.as_mut() {
+            state
+                .index_cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+                .materialize_node_projection(&repo, target)?;
+        }
         Ok(serde_json::to_string(&r)?)
     })
     .await
     .map_err(|e| anyhow::anyhow!("task join error: {e}"))
     .and_then(|r| r);
 
+    match res {
+        Ok(body) => json_ok(body),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_node_detail(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let requested = requested_repo_from_params(&state, &params);
+    let repo = match require_ready_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if params.contains_key("base") || params.contains_key("head") {
+        return json_err(anyhow::anyhow!(
+            "`base`/`head` parameters are not supported; node detail always compares the working snapshot to current HEAD"
+        ));
+    }
+    let Some(node_id) = params.get("node_id").cloned() else {
+        return json_err(anyhow::anyhow!("missing node_id"));
+    };
+    let res = tokio::task::spawn_blocking(move || -> Result<String> {
+        let delta = get_worktree_delta(&state, &repo)?;
+        let mut node = topos_core::find_node(&delta, &node_id)
+            .ok_or_else(|| anyhow::anyhow!("node '{node_id}' not found in delta"))?
+            .clone();
+        state
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+            .materialize_node_projection(&repo, &mut node)?;
+        Ok(serde_json::to_string(&node)?)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+    .and_then(|r| r);
     match res {
         Ok(body) => json_ok(body),
         Err(e) => json_err(e),
@@ -1718,7 +1733,7 @@ async fn handle_index_repos_delete(
     }
     drop(cache);
 
-    if let Ok(mut dcache) = state.delta_cache.lock()
+    if let Ok(mut dcache) = state.latest_worktree_delta.lock()
         && let Some((cached_repo, _, _)) = &dcache.key
     {
         let canonical = std::fs::canonicalize(cached_repo).unwrap_or_else(|_| cached_repo.clone());
@@ -1795,7 +1810,7 @@ mod tests {
         Arc::new(AppState {
             default_repo: repo.clone(),
             index_cache,
-            delta_cache: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
+            latest_worktree_delta: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
             events_tx,
             progress_tx,
             agent,
@@ -2023,6 +2038,13 @@ mod tests {
             let mut cache = state.index_cache.lock().unwrap();
             cache.sync_paths(&repo, &["src/lib.rs".to_string()]).unwrap();
         }
+        let mut range_params = params.clone();
+        range_params.insert("base".to_string(), "HEAD~1".to_string());
+        let resp = handle_delta(State(state.clone()), Query(range_params)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = response_json(resp).await;
+        assert!(body["error"].as_str().is_some_and(|m| m.contains("base")));
+
         let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let first = response_json(resp).await;
@@ -2208,11 +2230,34 @@ mod tests {
             .unwrap()
             .iter()
             .any(|n| n["name"] == "second_fn"));
-        assert!(delta["nodes"]
-            .as_array()
-            .unwrap()
+        let nodes = delta["nodes"].as_array().unwrap();
+        assert!(nodes.iter().any(|n| n["name"] == "hello_v2"));
+        let hello = nodes
             .iter()
-            .any(|n| n["name"] == "hello_v2"));
+            .find(|n| n["name"] == "hello_v2")
+            .expect("hello_v2 node");
+        assert!(hello["text_diff"]
+            .as_str()
+            .is_some_and(|d| d.contains("hello_v2")));
+
+        // Drill-down endpoint materializes the specific node projection.
+        let handle = hello["handle"].as_str().unwrap().to_string();
+        let mut detail_params = HashMap::new();
+        detail_params.insert("repo".to_string(), repo.to_string_lossy().to_string());
+        detail_params.insert("node_id".to_string(), handle.clone());
+        let detail = handle_node_detail(State(state.clone()), Query(detail_params.clone())).await;
+        assert_eq!(detail.status(), StatusCode::OK);
+        let detail_body = response_json(detail).await;
+        assert!(detail_body["text_diff"]
+            .as_str()
+            .is_some_and(|d| d.contains("hello_v2")));
+
+        let hood = handle_neighborhood(State(state.clone()), Query(detail_params)).await;
+        assert_eq!(hood.status(), StatusCode::OK);
+        let hood_body = response_json(hood).await;
+        assert!(hood_body["target"]["text_diff"]
+            .as_str()
+            .is_some_and(|d| d.contains("hello_v2")));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

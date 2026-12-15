@@ -8,6 +8,7 @@ pub mod index_store;
 pub mod lang;
 pub mod matcher;
 pub mod parsed;
+pub mod projection;
 pub mod query;
 pub mod workspace;
 
@@ -17,15 +18,15 @@ pub use boundary::{
 };
 pub use engine::{
     compute_delta, compute_delta_from_files, compute_delta_unified_with_cache,
-    compute_delta_with_index, delta_needs_enrichment,
+    compute_delta_with_index,
 };
-pub use engine::compute_delta_unriched;
 pub use parsed::{ParsedOutcome, ParsedStateCache};
+pub use projection::{NodeProjection, materialize_node_projection};
 pub use git::{ChangedFile, FileStatus, read_file_lines, resolve_delta_key};
 pub use boundary::MAX_INDEX_FILE_BYTES;
 pub use index::{IndexBatchStatus, IndexRefreshStats, RepoIndex, RepoIndexCache};
 pub use index_store::{CachedRepoInfo, default_index_cache_path};
-pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood, list_branches};
+pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood};
 pub use topos_protocol as protocol;
 
 /// Caps `rayon`'s global thread pool so indexing does not saturate all CPU cores.

@@ -137,12 +137,18 @@ pub struct NodeDelta {
     pub before_span: Option<SourceSpan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_span: Option<SourceSpan>,
-    /// Populated when `recommended_view == Structural`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub structural_hunks: Vec<StructuralHunk>,
-    /// Standard unified diff fallback for this node's span.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Lazily materialized structural projection (None until requested).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_hunks: Option<Vec<StructuralHunk>>,
+    /// Lazily materialized unified diff fallback for this node's span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_diff: Option<String>,
+    /// BLAKE3 content hash (hex) of the before-side file, for content-keyed projection materialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_content_hash: Option<String>,
+    /// BLAKE3 content hash (hex) of the after-side file, for content-keyed projection materialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

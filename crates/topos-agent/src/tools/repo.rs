@@ -31,48 +31,36 @@ pub(super) fn tool_find_references(
     Ok(out)
 }
 
-fn validate_git_ref_arg(name: &str, raw: &str) -> Result<String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        anyhow::bail!("`{name}` cannot be empty");
-    }
-    if value.starts_with('-') || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        anyhow::bail!("invalid `{name}` git ref: `{value}`");
-    }
-    Ok(value.to_string())
-}
-
 pub(super) fn tool_review_changes(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     args: &Value,
 ) -> Result<String> {
-    let base = match args.get("base").and_then(|v| v.as_str()) {
-        Some(raw) => validate_git_ref_arg("base", raw)?,
-        None => "HEAD".to_string(),
-    };
-    let head = match args.get("head").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_git_ref_arg("head", raw)?),
-        _ => None,
-    };
+    if args.get("base").is_some_and(|v| !v.is_null())
+        || args.get("head").is_some_and(|v| !v.is_null())
+    {
+        anyhow::bail!(
+            "`review_changes` compares the indexed working snapshot to current HEAD; `base`/`head` range arguments are not supported"
+        );
+    }
     let node_target = args
         .get("node")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let delta = {
-        let mut cache = index_cache
-            .lock()
-            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-        cache.reconcile_for_snapshot_read(repo)?;
-        cache.compute_snapshot_delta(repo, &base, head.as_deref())?
-    };
+    let mut cache = index_cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+    cache.reconcile_for_snapshot_read(repo)?;
+    let delta = cache.compute_snapshot_delta(repo, "HEAD", None)?;
 
     if let Some(target) = node_target {
-        let node = topos_core::find_node(&delta, target)
-            .ok_or_else(|| anyhow::anyhow!("node '{target}' not found in delta"))?;
-        return Ok(topos_protocol::manifest::format_node_diff(node, None));
+        let mut node = topos_core::find_node(&delta, target)
+            .ok_or_else(|| anyhow::anyhow!("node '{target}' not found in delta"))?
+            .clone();
+        cache.materialize_node_projection(repo, &mut node)?;
+        return Ok(topos_protocol::manifest::format_node_diff(&node, None));
     }
 
     Ok(delta.to_manifest())

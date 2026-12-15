@@ -170,12 +170,10 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "review_changes",
-                "description": "Inspect uncommitted changes (or a git ref range) with Topos as a compact System Graph Delta: changed symbols and edit ops grouped into impact-ordered clusters, public boundary changes, added/removed calls and imports, unchanged-caller warnings, and unmapped files. Use this before writing a commit message for multiple changes landing in one commit or whenever a structural summary of what changed is useful; prefer it over raw `git diff`/`git status` for summary context. Skip it for trivial single-change commits where you already know the change, and don't use it for unrelated git operations like push. If only some working-tree changes are staged, scope the commit message to the staged set (check with git).",
+                "description": "Inspect uncommitted working-snapshot changes vs current HEAD with Topos as a compact System Graph Delta: changed symbols and edit ops grouped into impact-ordered clusters, public boundary changes, added/removed calls and imports, unchanged-caller warnings, and unmapped files. Use this before writing a commit message for multiple changes landing in one commit or whenever a structural summary of what changed is useful; prefer it over raw `git diff`/`git status` for summary context. Skip it for trivial single-change commits where you already know the change, and don't use it for unrelated git operations like push. If only some working-tree changes are staged, scope the commit message to the staged set (check with git).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "base": { "type": "string", "description": "Base git ref to compare from (default: HEAD)." },
-                        "head": { "type": "string", "description": "Optional head git ref (branch, commit, etc.). Omit to inspect the working tree (staged + unstaged + untracked)." },
                         "node": { "type": "string", "description": "Optional node handle from the manifest (e.g. 'n1') to inspect that node's detailed structural or text diff." }
                     }
                 }

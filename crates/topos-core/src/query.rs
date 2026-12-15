@@ -2,7 +2,6 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 use topos_protocol::{EdgeChange, EdgeKind, NodeDelta, Resolution, SourceSpan, SystemDelta};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +23,9 @@ pub struct NeighborhoodResponse {
     pub target_handle: String,
     pub target_id: String,
     pub neighbors: Vec<NeighborEntry>,
+    /// Lazily materialized target node projection (populated by drill-down endpoints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NodeDelta>,
 }
 
 pub fn find_node<'a>(delta: &'a SystemDelta, target: &str) -> Option<&'a NodeDelta> {
@@ -92,6 +94,7 @@ pub fn get_neighborhood(
         target_handle: node.handle.clone(),
         target_id: node.id.clone(),
         neighbors,
+        target: Some(node.clone()),
     })
 }
 
@@ -104,22 +107,4 @@ pub fn read_span_snippet(repo: &Path, span: &SourceSpan) -> Option<String> {
     } else {
         None
     }
-}
-
-/// Lists available git refs (HEAD + local branches) for a repository.
-pub fn list_branches(repo: &Path) -> Result<Vec<String>> {
-    let mut refs = vec!["HEAD".to_string()];
-    let out = Command::new("git")
-        .current_dir(repo)
-        .args(["branch", "--format=%(refname:short)"])
-        .output()?;
-    if out.status.success() {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() && !refs.iter().any(|r| r == trimmed) {
-                refs.push(trimmed.to_string());
-            }
-        }
-    }
-    Ok(refs)
 }

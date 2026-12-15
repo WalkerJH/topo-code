@@ -302,12 +302,12 @@ pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>
     }
 
     let mode = view_override.unwrap_or(node.recommended_view);
-    let use_structural =
-        mode == RecommendedView::Structural && !node.structural_hunks.is_empty();
+    let hunks = node.structural_hunks.as_deref().unwrap_or(&[]);
+    let use_structural = mode == RecommendedView::Structural && !hunks.is_empty();
 
     if use_structural {
         let _ = writeln!(out, "\n--- Structural View ---");
-        for hunk in &node.structural_hunks {
+        for hunk in hunks {
             let _ = writeln!(out, "{}", hunk.format_summary());
         }
     } else {
@@ -436,8 +436,10 @@ mod tests {
             recommended_view: RecommendedView::TextDiff,
             before_span: None,
             after_span: None,
-            structural_hunks: Vec::new(),
+            structural_hunks: None,
             text_diff: None,
+            before_content_hash: None,
+            after_content_hash: None,
         }
     }
 

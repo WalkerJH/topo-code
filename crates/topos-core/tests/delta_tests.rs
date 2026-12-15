@@ -48,6 +48,8 @@ fn detects_ts_try_catch_wrapper_as_structural() {
     assert_eq!(node.recommended_view, RecommendedView::Structural);
     assert!(
         node.structural_hunks
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .any(|h| matches!(h, StructuralHunk::Wrapper { wrapper_kind, .. } if wrapper_kind == "try_statement"))
     );
@@ -163,6 +165,8 @@ fn detects_literal_only_diff_for_regex_and_strings() {
     assert_eq!(node.recommended_view, RecommendedView::Structural);
     assert!(
         node.structural_hunks
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .any(|h| matches!(
                 h,
@@ -596,7 +600,7 @@ export function formatAmount(amount: number, currency = "USD"): string {
         .expect("processOrders node");
     assert!(process.ops.contains(&EditOp::BodyEdited));
     assert_eq!(process.recommended_view, RecommendedView::TextDiff);
-    assert!(process.structural_hunks.is_empty());
+    assert!(process.structural_hunks.as_deref().unwrap_or(&[]).is_empty());
     let process_diff = process.text_diff.as_deref().unwrap_or("");
     assert!(process_diff.contains("-  const summary = buildSummary(grouped, { includeTax: false });"));
     assert!(process_diff.contains("+  const summary = buildSummary(grouped, { includeTax: true, currency: \"USD\" });"));
@@ -608,7 +612,7 @@ export function formatAmount(amount: number, currency = "USD"): string {
         .expect("formatAmount node");
     assert!(format.ops.contains(&EditOp::SignatureChanged));
     assert_eq!(format.recommended_view, RecommendedView::TextDiff);
-    assert!(format.structural_hunks.is_empty());
+    assert!(format.structural_hunks.as_deref().unwrap_or(&[]).is_empty());
     let format_diff = format.text_diff.as_deref().unwrap_or("");
     assert!(format_diff.contains("-export function formatAmount(amount: number) {"));
     assert!(format_diff.contains("+export function formatAmount(amount: number, currency = \"USD\"): string {"));

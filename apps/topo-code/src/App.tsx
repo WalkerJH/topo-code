@@ -22,7 +22,6 @@ import { AgentPane } from "./AgentPane";
 import { SettingsModal } from "./SettingsModal";
 import {
   deleteMappedRepo,
-  fetchBranches,
   fetchDelta,
   fetchFileLines,
   fetchAgentState,
@@ -244,8 +243,6 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
 
 export const App: React.FC = () => {
   const [repo, setRepo] = useState(".");
-  const [branches, setBranches] = useState<string[]>(["HEAD"]);
-  const [base, setBase] = useState("HEAD");
   const [delta, setDelta] = useState<SystemDelta | null>(null);
   const [mode, setMode] = useState<SidebarMode>("flow");
   const deferredMode = useDeferredValue(mode);
@@ -259,6 +256,7 @@ export const App: React.FC = () => {
   });
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
+  const [snapshotReady, setSnapshotReady] = useState(false);
   const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(null);
   const [indexProgress, setIndexProgress] = useState<IndexProgressEvent | null>(null);
   const progressClearTimerRef = useRef<number | null>(null);
@@ -297,7 +295,7 @@ export const App: React.FC = () => {
     setHasVisitedModule(true);
   }
 
-  const loadDelta = useCallback(async (targetRepo: string, targetBase: string) => {
+  const loadDelta = useCallback(async (targetRepo: string) => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
@@ -306,11 +304,7 @@ export const App: React.FC = () => {
     setScrollTargets({ flow: null, module: null });
     setScrollResetSignal((s) => s + 1);
     try {
-      const [br, d] = await Promise.all([
-        fetchBranches(targetRepo),
-        fetchDelta(targetRepo, targetBase),
-      ]);
-      setBranches(br);
+      const d = await fetchDelta(targetRepo);
       setDelta(d);
       const firstChanged = d.nodes.find((n) => n.role === "changed");
       if (firstChanged) {
@@ -328,16 +322,16 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshInFlightRef = useRef(false);
-  const refreshPendingRef = useRef<{ repo: string; base: string } | null>(null);
+  const refreshPendingRef = useRef<{ repo: string } | null>(null);
 
-  const refreshDelta = useCallback(async (targetRepo: string, targetBase: string) => {
+  const refreshDelta = useCallback(async (targetRepo: string) => {
     if (refreshInFlightRef.current) {
-      refreshPendingRef.current = { repo: targetRepo, base: targetBase };
+      refreshPendingRef.current = { repo: targetRepo };
       return;
     }
     refreshInFlightRef.current = true;
     try {
-      const d = await fetchDelta(targetRepo, targetBase);
+      const d = await fetchDelta(targetRepo);
       setDelta(d);
       setError(null);
       setSelection((prev) => {
@@ -361,7 +355,7 @@ export const App: React.FC = () => {
       const pending = refreshPendingRef.current;
       if (pending) {
         refreshPendingRef.current = null;
-        void refreshDelta(pending.repo, pending.base);
+        void refreshDelta(pending.repo);
       }
     }
   }, []);
@@ -379,10 +373,14 @@ export const App: React.FC = () => {
           h = await fetchHealth();
         }
         if (!cancelled) {
-          await loadDelta(initialRepo, "HEAD");
+          setSnapshotReady(true);
+          await loadDelta(initialRepo);
         }
       } catch {
-        if (!cancelled) await loadDelta(".", "HEAD");
+        if (!cancelled) {
+          setSnapshotReady(true);
+          await loadDelta(".");
+        }
       }
     })();
     return () => {
@@ -393,7 +391,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     return subscribeDeltaEvents(
       () => {
-        refreshDelta(repo, base);
+        refreshDelta(repo);
       },
       (ev) => {
         for (const listener of agentEventListenersRef.current) {
@@ -414,7 +412,7 @@ export const App: React.FC = () => {
         }
       },
     );
-  }, [repo, base, refreshDelta]);
+  }, [repo, refreshDelta]);
 
   useEffect(() => {
     if (!resizing) return;
@@ -472,7 +470,7 @@ export const App: React.FC = () => {
     async (nodeId: string) => {
       setNeighborLoading(true);
       try {
-        const res = await fetchNeighborhood(repo, base, nodeId);
+        const res = await fetchNeighborhood(repo, nodeId);
         setNeighborhood(res);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -480,7 +478,7 @@ export const App: React.FC = () => {
         setNeighborLoading(false);
       }
     },
-    [repo, base],
+    [repo],
   );
 
   const headRef = delta?.head_ref;
@@ -496,19 +494,20 @@ export const App: React.FC = () => {
   const applyRepoNow = useCallback(
     async (nextRepo: string) => {
       setLoading(true);
+      setSnapshotReady(false);
       setError(null);
       setNeighborhood(null);
       try {
         const loaded = await loadRepo(nextRepo);
         const canonical = loaded.repo;
         setRepo(canonical);
-        setBase("HEAD");
         let health = await fetchHealth();
         while (health.ready === false) {
           await new Promise((resolve) => window.setTimeout(resolve, 100));
           health = await fetchHealth();
         }
-        await loadDelta(canonical, "HEAD");
+        setSnapshotReady(true);
+        await loadDelta(canonical);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         setLoading(false);
@@ -616,29 +615,11 @@ export const App: React.FC = () => {
             onError={(message) => setError(message)}
           />
 
-          <label className={styles.controlLabel}>
-            Base
-            <select
-              className={styles.input}
-              value={base}
-              onChange={(e) => {
-                setBase(e.target.value);
-                loadDelta(repo, e.target.value);
-              }}
-            >
-              {branches.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-          </label>
-
           <button
             className={`${styles.btn} ${styles.btnPrimary}`}
             type="button"
-            disabled={loading}
-            onClick={() => loadDelta(repo, base)}
+            disabled={loading || !snapshotReady}
+            onClick={() => void loadDelta(repo)}
           >
             {loading ? "Loading…" : "Refresh"}
           </button>
@@ -671,6 +652,7 @@ export const App: React.FC = () => {
             <div className={styles.agentWrap} style={{ width: agentWidth }}>
               <AgentPane
                 repo={repo}
+                snapshotReady={snapshotReady}
                 injectRepoOutline={injectRepoOutline}
                 settingsVersion={settingsVersion}
                 onOpenSettings={() => setShowSettingsModal(true)}
@@ -698,7 +680,7 @@ export const App: React.FC = () => {
                 }}
                 onRevert={async () => {
                   await revertAgent();
-                  await refreshDelta(repo, base);
+                  await refreshDelta(repo);
                 }}
                 onReset={resetAgent}
               />
@@ -772,7 +754,11 @@ export const App: React.FC = () => {
             </>
           ) : (
             <div className={styles.empty}>
-              {loading ? "Analyzing changes…" : "No repository loaded."}
+              {!snapshotReady
+                ? "Preparing repository snapshot…"
+                : loading
+                  ? "Analyzing changes…"
+                  : "No repository loaded."}
             </div>
           )}
         </div>

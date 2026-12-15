@@ -74,19 +74,8 @@ export async function pickRepoFolder(initial?: string): Promise<string | null> {
   throw new Error("Folder picker is only available in the desktop app");
 }
 
-export async function fetchBranches(repo: string): Promise<string[]> {
+export async function fetchDelta(repo: string): Promise<SystemDelta> {
   const q = new URLSearchParams({ repo });
-  const res = await apiFetch(`/api/branches?${q}`);
-  if (!res.ok) throw new Error(await extractErr(res));
-  const data = await res.json();
-  return data.branches;
-}
-
-export async function fetchDelta(
-  repo: string,
-  base: string,
-): Promise<SystemDelta> {
-  const q = new URLSearchParams({ repo, base });
   const res = await apiFetch(`/api/delta?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
@@ -94,10 +83,9 @@ export async function fetchDelta(
 
 export async function fetchNeighborhood(
   repo: string,
-  base: string,
   nodeId: string,
 ): Promise<NeighborhoodResponse> {
-  const q = new URLSearchParams({ repo, base, node_id: nodeId, direction: "both" });
+  const q = new URLSearchParams({ repo, node_id: nodeId, direction: "both" });
   const res = await apiFetch(`/api/neighborhood?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();

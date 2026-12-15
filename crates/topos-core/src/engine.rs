@@ -4,6 +4,7 @@ use crate::ast_diff::{
 };
 use crate::boundary::ContentHash;
 use crate::parsed::{ParsedOutcome, ParsedStateCache};
+use crate::projection::materialize_delta_projections_with_cache;
 use crate::git::{ChangedFile, FileStatus, read_changed_files};
 use crate::lang::{
     ExtractedSymbol, LanguageId, ParseOptions, ParsedFile, call_matches_symbol,
@@ -54,17 +55,6 @@ pub fn compute_delta(
     Ok(delta)
 }
 
-/// Computes a `SystemDelta` from only the changed files, without scanning or parsing the rest
-/// of the repository for unchanged callers. Useful for fast, low-CPU initial loads.
-pub fn compute_delta_unriched(
-    repo: &Path,
-    base_ref: &str,
-    head_ref: Option<&str>,
-) -> Result<SystemDelta> {
-    let mut cache = ParsedStateCache::default();
-    compute_delta_unified_with_cache(repo, base_ref, head_ref, &mut cache)
-}
-
 /// Computes a delta from changed files while reusing the shared parsed-state cache.
 pub fn compute_delta_unified_with_cache(
     repo: &Path,
@@ -84,19 +74,8 @@ pub fn compute_delta_unified_with_cache(
         &changed_files,
         &package_roots,
         cache,
+        false,
     )
-}
-
-/// Returns `true` when `delta` can gain unchanged-caller context from a [`RepoIndex`].
-///
-/// Newly created/unmapped files have no pre-existing callers, so deltas consisting only of those
-/// changes do not need to scan or refresh the repository index.
-pub fn delta_needs_enrichment(delta: &SystemDelta) -> bool {
-    delta.nodes.iter().any(|node| {
-        node.role == NodeRole::Changed
-            && node.before_span.is_some()
-            && !node.ops.contains(&EditOp::Created)
-    })
 }
 
 /// Computes a `SystemDelta` using a pre-built/cached [`RepoIndex`] for unchanged caller enrichment,
@@ -139,13 +118,17 @@ pub fn compute_delta_from_files_with_roots(
     package_roots: &[String],
 ) -> Result<SystemDelta> {
     let mut cache = ParsedStateCache::default();
-    compute_delta_from_files_with_roots_cached(
+    let mut delta = compute_delta_from_files_with_roots_cached(
         base_ref,
         head_ref,
         changed_files,
         package_roots,
         &mut cache,
-    )
+        false,
+    )?;
+    let mut projections = HashMap::new();
+    materialize_delta_projections_with_cache(&mut delta, &cache, &mut projections)?;
+    Ok(delta)
 }
 
 fn compute_delta_from_files_with_roots_cached(
@@ -154,6 +137,7 @@ fn compute_delta_from_files_with_roots_cached(
     changed_files: &[ChangedFile],
     package_roots: &[String],
     parse_cache: &mut ParsedStateCache,
+    include_projection: bool,
 ) -> Result<SystemDelta> {
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
     let mut before_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
@@ -318,6 +302,24 @@ fn compute_delta_from_files_with_roots_cached(
     for pf in after_parsed.values() {
         after_symbols.extend(pf.symbols.iter().cloned());
     }
+    let before_file_hashes: HashMap<String, String> = before_parsed
+        .iter()
+        .map(|(file, pf)| {
+            (
+                file.clone(),
+                ContentHash::hash_bytes(pf.source.as_bytes()).to_hex(),
+            )
+        })
+        .collect();
+    let after_file_hashes: HashMap<String, String> = after_parsed
+        .iter()
+        .map(|(file, pf)| {
+            (
+                file.clone(),
+                ContentHash::hash_bytes(pf.source.as_bytes()).to_hex(),
+            )
+        })
+        .collect();
 
     // Deterministic entity matching
     let mut matched = match_entities_lazy(
@@ -381,6 +383,7 @@ fn compute_delta_from_files_with_roots_cached(
                     &a.signature_text,
                     a.normalized_ast_hash,
                     a.body_ast_hash,
+                    include_projection,
                 );
 
                 let mut ops = Vec::new();
@@ -441,8 +444,18 @@ fn compute_delta_from_files_with_roots_cached(
                     recommended_view,
                     before_span: Some(b.span.clone()),
                     after_span: Some(a.span.clone()),
-                    structural_hunks: diff_res.structural_hunks,
-                    text_diff: Some(diff_res.text_diff),
+                    structural_hunks: if include_projection {
+                        Some(diff_res.structural_hunks)
+                    } else {
+                        None
+                    },
+                    text_diff: if include_projection {
+                        Some(diff_res.text_diff)
+                    } else {
+                        None
+                    },
+                    before_content_hash: before_file_hashes.get(&b.file).cloned(),
+                    after_content_hash: after_file_hashes.get(&a.file).cloned(),
                 });
             }
             MatchedEntity::Created {
@@ -450,10 +463,6 @@ fn compute_delta_from_files_with_roots_cached(
                 extracted_from,
             } => {
                 let a = &after_symbols[after_idx];
-                let a_pf = &after_parsed[&a.file];
-                let a_text = slice_span(&a_pf.source, &a.span);
-                let diff = unified_diff(&a.file, &a.file, "", a_text, 1, a.span.start_line);
-
                 let mut ops = vec![EditOp::Created];
                 let mut related_ids = BTreeMap::new();
                 if let Some(src_idx) = extracted_from {
@@ -485,8 +494,25 @@ fn compute_delta_from_files_with_roots_cached(
                     recommended_view: RecommendedView::TextDiff,
                     before_span: None,
                     after_span: Some(a.span.clone()),
-                    structural_hunks: Vec::new(),
-                    text_diff: Some(diff),
+                    structural_hunks: if include_projection {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    },
+                    text_diff: if include_projection {
+                        Some(unified_diff(
+                            &a.file,
+                            &a.file,
+                            "",
+                            slice_span(&after_parsed[&a.file].source, &a.span),
+                            1,
+                            a.span.start_line,
+                        ))
+                    } else {
+                        None
+                    },
+                    before_content_hash: None,
+                    after_content_hash: after_file_hashes.get(&a.file).cloned(),
                 });
             }
             MatchedEntity::Deleted {
@@ -494,9 +520,6 @@ fn compute_delta_from_files_with_roots_cached(
                 consolidated_into,
             } => {
                 let b = &before_symbols[before_idx];
-                let b_pf = &before_parsed[&b.file];
-                let b_text = slice_span(&b_pf.source, &b.span);
-                let diff = unified_diff(&b.file, &b.file, b_text, "", b.span.start_line, 1);
 
                 covered_before_lines
                     .entry(b.file.clone())
@@ -527,8 +550,25 @@ fn compute_delta_from_files_with_roots_cached(
                     recommended_view: RecommendedView::TextDiff,
                     before_span: Some(b.span.clone()),
                     after_span: None,
-                    structural_hunks: Vec::new(),
-                    text_diff: Some(diff),
+                    structural_hunks: if include_projection {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    },
+                    text_diff: if include_projection {
+                        Some(unified_diff(
+                            &b.file,
+                            &b.file,
+                            slice_span(&before_parsed[&b.file].source, &b.span),
+                            "",
+                            b.span.start_line,
+                            1,
+                        ))
+                    } else {
+                        None
+                    },
+                    before_content_hash: before_file_hashes.get(&b.file).cloned(),
+                    after_content_hash: None,
                 });
             }
         }
@@ -2062,9 +2102,17 @@ mod tests {
             mk("src/a.ts", Some(a_before), Some(a_after_v1)),
             mk("src/b.ts", Some(b_before), Some(b_after)),
         ];
-        let cached_v1 =
-            compute_delta_from_files_with_roots_cached("main", "working-tree", &files_v1, &[], &mut cache)
-                .unwrap();
+        let mut projections = HashMap::new();
+        let mut cached_v1 = compute_delta_from_files_with_roots_cached(
+            "main",
+            "working-tree",
+            &files_v1,
+            &[],
+            &mut cache,
+            false,
+        )
+        .unwrap();
+        materialize_delta_projections_with_cache(&mut cached_v1, &cache, &mut projections).unwrap();
         let fresh_v1 = compute_delta_from_files("main", "working-tree", &files_v1).unwrap();
         assert_eq!(
             serde_json::to_value(&cached_v1).unwrap(),
@@ -2084,9 +2132,16 @@ mod tests {
             mk("src/a.ts", Some(a_before), Some(a_after_v2)),
             mk("src/b.ts", Some(b_before), Some(b_after)),
         ];
-        let cached_v2 =
-            compute_delta_from_files_with_roots_cached("main", "working-tree", &files_v2, &[], &mut cache)
-                .unwrap();
+        let mut cached_v2 = compute_delta_from_files_with_roots_cached(
+            "main",
+            "working-tree",
+            &files_v2,
+            &[],
+            &mut cache,
+            false,
+        )
+        .unwrap();
+        materialize_delta_projections_with_cache(&mut cached_v2, &cache, &mut projections).unwrap();
         let fresh_v2 = compute_delta_from_files("main", "working-tree", &files_v2).unwrap();
         assert_eq!(
             serde_json::to_value(&cached_v2).unwrap(),
@@ -2161,7 +2216,9 @@ mod tests {
             fragmentation: Some(0),
             recommended_view: RecommendedView::TextDiff,
             text_diff: None,
-            structural_hunks: Vec::new(),
+            structural_hunks: None,
+            before_content_hash: None,
+            after_content_hash: None,
         }
     }
 

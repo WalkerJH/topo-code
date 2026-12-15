@@ -97,6 +97,8 @@ export interface NodeDelta {
   after_span?: SourceSpan;
   structural_hunks?: StructuralHunk[];
   text_diff?: string;
+  before_content_hash?: string;
+  after_content_hash?: string;
 }
 
 export type EdgeKind =
@@ -212,6 +214,7 @@ export interface NeighborhoodResponse {
   target_handle: string;
   target_id: string;
   neighbors: NeighborEntry[];
+  target?: NodeDelta;
 }
 
 export function nodeFile(node: NodeDelta): string {
