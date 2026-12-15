@@ -1,5 +1,4 @@
 pub mod checkpoint;
-pub mod hooks;
 pub mod openrouter;
 pub mod output_store;
 pub mod provider;

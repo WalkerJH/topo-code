@@ -40,25 +40,31 @@ files (10 functions each) showed:
   tree-sitter query compilation; the persistent server process does not pay this per edit.
 
 These numbers motivate the design below: make the indexed working snapshot authoritative, remove git
-from the working-state refresh hot path, and share context extraction with delta parsing. Per-tool-call
-operation deltas and edit-impact feedback are a deferred nice-to-have; see the final section.
+from the working-state refresh hot path, and share context extraction with delta parsing. The edit
+tool's existing SystemDelta-derived response feedback is removed entirely; agents request structural
+review explicitly via `review_changes`.
 
 ## Scope
 
 The deliverable is the **Topo Code** UI and its in-process agent harness, backed by a single
-server-owned working snapshot per repository. The UI works with one active repository at a time,
-but API requests identify the repository explicitly via a `repo` parameter; the server keeps
-snapshot, readiness, and watcher state keyed by canonical repo path. Attaching to or switching the
-active repository starts/resets readiness and warmup for that repo. Throughout this document,
-**indexed features** means features backed by the Topo engine's working snapshot, manifest, context
-index, and `SystemDelta`; standard file, search, shell, and git tools are **standard features**.
+server-owned working snapshot per repository. The UI works with one active repository at a time and
+selects it through an explicit repo-load endpoint (e.g. `POST /api/repo/load`); switching active
+repos stops the previous repo's watcher/warmup and starts/resets readiness and warmup for the newly
+active repo. API requests still identify the repository explicitly via a `repo` parameter; the
+server keeps snapshot, readiness, and watcher state keyed by canonical repo path. Throughout this
+document, **indexed features** means features backed by the Topo engine's working snapshot, manifest,
+context index, and `SystemDelta`; standard file, search, shell, and git tools are **standard
+features**.
 
 The initial deliverable supports one `SystemDelta` operation:
 
 1. **Worktree delta** — all uncommitted supported-file changes vs `HEAD`, for UI/human review.
 
-Agent edit-time **operation deltas** and compact tool-call impact feedback are deferred; see the
-final section.
+Agent `edit`/`write` tool responses contain **no `SystemDelta`-derived information**: no boundary
+warnings, changed-symbol/dependency impact summaries, compact edit-impact projections, or embedded
+delta/manifest payloads. This feedback feature is removed, not deferred. Agents inspect changes
+explicitly with `review_changes` (or the UI worktree delta). Operation-scoped delta machinery is not
+part of this migration.
 
 ### Invariant
 
@@ -71,8 +77,10 @@ snapshot. We do **not** support arbitrary comparisons between two unrelated git 
 - Snapshot history, `acked_version`, stale-ack handling, or multi-consumer version synchronization.
   The UI is allowed to lag slightly behind working-tree mutations; desktop + web simultaneous sync
   is not a production use case.
-- Agent tool-call operation deltas, edit-time boundary warnings, and compact edit-impact projection
-  (deferred nice-to-have; see final section).
+- Any `SystemDelta`-derived content in agent mutation tool responses, including edit-time boundary
+  warnings, `<edit_impact>`/`<boundary_warning>` blocks, changed-symbol/impact summaries, and
+  per-tool-call operation-delta feedback. This feature is removed, not deferred; see “Removed:
+  edit-tool SystemDelta feedback”.
 - Parallel work across multiple repositories in the UI; the API still carries explicit repo
   identity for stateless requests and future flexibility.
 - Indexed analysis (RepoIndex, symbol extraction, SystemDelta, enrichment) for unsupported files.
@@ -83,6 +91,9 @@ snapshot. We do **not** support arbitrary comparisons between two unrelated git 
   simplified or reshaped freely.
 - Cross-process shared index snapshots. The server process is the single owner/writer of the
   working snapshot, manifest/context DB, watchers, and agent runtime.
+- Git reftable ref storage support in the git-metadata watcher (`extensions.refStorage=reftable`,
+  `reftable/`). Do not wall it off: keep ref resolution/watcher code isolated so reftable support
+  can be added later without redesigning snapshot state.
 
 ---
 
@@ -96,15 +107,20 @@ Three ignore tiers:
 
 - **Git-ignored** (`.gitignore` stack and git excludes): excluded from indexed features and hidden
   from default agent search/discovery; explicit reads and `include_ignored` search remain available.
-- **Indexed-ignored** (`.topoindexignore`): excluded from manifests, context index, RepoIndex,
-  SystemDelta, enrichment, and indexed UI state, but still visible to standard agent tools
-  (`grep`, `glob`, `read`, `edit`, `write`).
-- **Agent-hidden** (`.topoagentignore`): invisible to all path-based agent tools, even with
-  `include_ignored`; implies indexed-ignored so indexed features cannot leak paths or symbols.
+  `.gitignore` files are nested normally and git excludes/global excludes are honored.
+- **Indexed-ignored** (repo-root `.topoindexignore`): excluded from manifests, context index,
+  RepoIndex, SystemDelta, enrichment, and indexed UI state, but still visible to standard agent
+  tools (`grep`, `glob`, `read`, `edit`, `write`).
+- **Agent-hidden** (repo-root `.topoagentignore`): invisible to all path-based agent tools, even
+  with `include_ignored`; implies indexed-ignored so indexed features cannot leak paths or symbols.
   `grep`/`glob` always exclude it, `read`/`edit`/`write` reject explicit paths with a clear error,
   and `find_references`/`repo_outline`/`review_changes` never include it. The `shell` tool is an
   escape hatch unless sandboxed; document this limitation rather than pretending path filtering
   secures shell output.
+
+`.topoignore` is not part of this design and gets no migration/legacy alias: no one uses it, the
+project is malleable, and the repo is private. Remove existing `.topoignore` support and all
+references from code, tests, tool schema descriptions, tests, and docs (including `ROADMAP.md`).
 
 ```text
 is_indexed_ignored(path) = gitignored OR .topoindexignore'd OR .topoagentignore'd
@@ -121,11 +137,15 @@ Implications:
 - Classification must come from one implementation with one ignore-rule precedence (`.gitignore`
   stack, git excludes, `.topoindexignore`, and `.topoagentignore` via the `ignore` crate) and must
   not depend on a `git` subprocess on hot paths. Replace the divergent checks currently in
-  `list_repo_files`, `sync_paths`, search tools, and the server watcher.
+  `list_repo_files`, `sync_paths`, search tools, and the server watcher. Apply `.topoagentignore`
+  last: a negation in `.topoindexignore` or `.gitignore` must never re-include an agent-hidden path.
 - Manifests, symbol extraction, context index, RepoIndex, SystemDelta, and indexed watcher-driven
   state updates are bounded to supported files.
 - Unsupported files remain available through standard/non-indexed features (normal file read/edit/
   write, shell, generic file views, etc.), subject to `is_agent_hidden` for agent tools.
+  `/api/file-lines` is a generic file viewer for any non-agent-hidden file, serving current working
+  tree or current HEAD from disk/git even when the file is unsupported; invalid UTF-8/binary files
+  return a clear decode/unsupported error rather than corrupt text.
 - Indexed features requested directly on unsupported/ignored paths must fail gracefully with a clear
   “unsupported file” error rather than returning partial or misleading structural results.
 - A supported-language file with a syntax/decoding/parse error is still **supported**, but its indexed
@@ -133,8 +153,9 @@ Implications:
   `unmapped_hunks` behavior for parse errors and top-level hunks. Unsupported/ignored files are no
   longer dragged into SystemDelta merely for diff conservation.
 - UI “uncommitted changes vs HEAD” is scoped to supported files.
-- Editing `.topoindexignore` or `.topoagentignore` is a structural change that refreshes the
-  manifest/context; both are watched alongside package markers.
+- Editing `.topoindexignore`, `.topoagentignore`, or any `.gitignore`/git exclude file that affects
+  indexed eligibility is a structural change that refreshes the manifest/context and must trigger a
+  reconcile; these files are watched alongside package markers.
 
 ---
 
@@ -172,14 +193,23 @@ delta; if it cannot be established, the request fails rather than returning part
 
 **One global readiness gate governs the external-facing server surface:**
 
-- Warmup starts at server startup or active-repo attach, independently of any indexed request.
-- Until the snapshot is ready, **all** SystemDelta/indexed endpoints **and all agent interaction
-  endpoints** are unavailable. There is no per-feature degraded behavior, partial manifest, known-
-  unenriched delta, or boundary warning from a half-warmed context index.
-- Not-ready responses use one uniform shape/status. Only static UI assets, infrastructure
-  health/status, and warmup progress events remain available so the UI can display warmup progress
-  and enable agent/delta controls once ready. The private API has no external compatibility
-  surface, so this gate does not need a per-endpoint contract table.
+- Warmup starts at server startup (default repo) or an explicit repo-load request, independently of
+  any indexed request.
+- Until the snapshot is ready, **all** SystemDelta/indexed endpoints **and all agent
+  interaction/mutation endpoints** are unavailable. There is no per-feature degraded behavior,
+  partial manifest, known-unenriched delta, or boundary warning from a half-warmed context index.
+- Allowed while not ready: static UI assets, `/api/health`/status (extended to report active repo,
+  readiness, and warmup phase), SSE warmup progress events, the explicit repo-load endpoint,
+  configuration endpoints (`/api/agent/settings`, model-provider and search-provider management),
+  read-only session listing, and index-cache management. Blocked: `/api/delta`,
+  `/api/neighborhood`, `/api/file-lines` indexed/delta lookups, `/api/agent/prompt`, stop/revert/
+  reset, session load/delete, and all other snapshot-backed agent operations.
+- Not-ready responses use one uniform shape/status: HTTP `503` with JSON containing
+  `error_code: "snapshot_not_ready"`, the canonical `repo`, and a human-readable `message`. Warmup
+  progress events identify the repo, phase (manifest verification/hash, context build, HEAD
+  resolution), and completion state so the UI can enable agent/delta controls once ready.
+- The private API has no external compatibility surface, so this gate does not need a per-endpoint
+  compatibility contract table beyond the allowed list above.
 - Standard core tool implementations remain usable internally in unit tests, but are not exposed
   through the server/UI while the snapshot is not ready.
 - Readiness on cold server start/restart includes verifying current content hashes (see “Content
@@ -198,6 +228,22 @@ delta; if it cannot be established, the request fails rather than returning part
   delta; remove its arbitrary `base`/`head` parameters.
 - The SSE/file-watcher contract remains “something changed, refetch the current UI delta”; the UI
   may lag slightly behind working-tree mutations and needs no per-client version/ack protocol.
+
+### Indexed agent tool freshness
+
+- `review_changes` and `find_references` (and other snapshot-backed agent tools such as
+  `repo_outline` when convenient) must reflect the agent's own prior `edit`/`write` changes in their
+  output rather than waiting on the debounced watcher.
+- Before serving those tools, perform an efficient targeted reconcile: re-hash paths known to have
+  been touched by prior mutations (and any cheap metadata-probe candidates), update the manifest/
+  context atomically while reusing the shared parsed-state cache, and fold/refresh the worktree
+  delta as needed. The exact mechanism is implementation-defined; no full-repo rescan should be
+  required for a small touched set.
+- Full adversarial race handling against simultaneous human/shell writes is not required; the
+  guarantee is that agents see an accurate review of their own changes.
+- Tests: `edit` followed immediately by `review_changes` or `find_references` (without sleeping or
+  waiting for watcher debounce) sees created/changed/removed symbols and callers accurately, with no
+  git subprocess on the reconcile hot path.
 
 ---
 
@@ -235,8 +281,8 @@ With the narrowed scope, durable source blobs are not required:
   disk/state; unchanged paths need only persisted extraction already in `indexed_files`.
 - The watcher refresh parses a changed supported file once after-side and shares that `ParsedFile`
   with context extraction and worktree delta folding; the before side is parsed on demand or reused
-  from in-memory parsed state for that content hash. Deferred operation deltas would capture pre-tool
-  source in memory at the tool boundary and likewise need no durable blobs.
+  from in-memory parsed state for that content hash. Operation-scoped deltas and tool-call feedback
+  are not part of this migration, so no pre-tool source capture is needed either.
 - Persisting a serializable `FileEntry` cannot by itself replay tree-sitter based structural hunks;
   `ParsedFile` contains an unserializable `Tree`. Keeping source blobs would add WAL amplification,
   DB bloat/vacuum/GC problems, and locking for little benefit.
@@ -275,8 +321,25 @@ only references/metadata in SQLite, not bulk blobs in the index DB.
 ## Watchers and HEAD tracking
 
 The server process owns snapshot state, SQLite cache, watchers, and agent runtime keyed by canonical
-repo path. The UI works with one active repository at a time; attaching/switching starts/resets
-readiness, warmup, and watcher state for that repo.
+repo path. The UI works with one active repository at a time.
+
+### Repo load and switching
+
+- Add an explicit repo-load endpoint (e.g. `POST /api/repo/load`) that accepts a repo path,
+  canonicalizes it, rejects invalid/non-git paths, sets the active repo, and returns the canonical
+  identity plus readiness/warmup state. Indexed/agent requests naming a repo other than the active
+  loaded repo fail with a clear “repo not loaded/active” error; the UI calls load on switch.
+- On load/switch: stop the previous active repo's working-tree and git-metadata watchers, cancel its
+  in-flight warmup, retain its persisted manifest/context cache in SQLite, and start/reset
+  readiness, warmup, and watcher state for the new active repo. Only the active repo warms/watches;
+  switching back re-verifies content hashes before ready.
+- If the UI switches repos while an agent prompt/turn is in flight, show a warning modal. On
+  Confirm, stop the in-flight agent through the normal stop path and reset/repoint the agent runtime
+  to the new active repo (no active session binding is carried across repos; persisted per-repo
+  session history remains). Cancel leaves the old repo active. An idle loaded session does not
+  trigger the warning modal, but a repo load clears the active session binding.
+- Tests: load/switch updates active watcher and warmup, old watcher stops, non-active repo requests
+  fail clearly, Confirm on the in-flight warning stops the agent and switches, Cancel preserves state.
 
 ### Working-tree watcher
 
@@ -307,9 +370,35 @@ the working tree is unchanged. Add a cheap ref-fingerprint check at request boun
 net for missed events (direct ref-file reading is preferred over spawning `git rev-parse` on every
 request).
 
+Git reftable ref storage is explicitly out of scope for this migration (see non-goals), but do not
+design ref handling so it blocks adding a reftable watcher later. For reftable repos, HEAD changes
+fall back to the request-boundary ref check (using `git` as needed) rather than immediate
+metadata-watcher events; document that limitation.
+
 ---
 
 ## Implementation plan
+
+### Pre-step — Remove edit-tool SystemDelta feedback (standalone)
+
+Land this immediately before migration work as an isolated change; it is independent of the snapshot
+redesign and should not wait for Steps 1–4.
+
+- Delete `run_post_edit_hook[_with_paths]`, `extract_boundary_warnings`/
+  `format_boundary_warning_block` if they have no remaining non-tool consumers (keep manifest /
+  `review_changes` boundary warnings, which are rendered separately by `topos-protocol`), the
+  post-tool hook/sink in `session.rs`, `DeltaSink`, and the server's delta-sink plumbing/suppression.
+- Remove `ToolCallCompleted` fields (`boundary_warning`, `post_edit_hook_ms`) and
+  `DeltaUpdated.boundary_warnings`; remove session boundary-warning dedup and block formatting.
+  `edit`/`write` return only standard tool output and touched-path metadata internally; nothing
+  `SystemDelta`-derived enters model history.
+- Update `crates/topos-agent/src/tools/schema.rs` and session prompt text that mentions edit-time
+  feedback; `review_changes` remains the explicit on-demand structural review tool.
+- Update the UI (`AgentPane.tsx` and client event/turn types) to stop parsing/rendering
+  `<boundary_warning>` and boundary-warning tool cards; mutation tool cards show the standard result.
+- Tests: `edit`/`write` results contain only standard output with no delta/impact/boundary content;
+  no post-tool hook/delta sink is invoked; UI no longer expects boundary-warning fields;
+  `review_changes` still renders manifest boundary warnings.
 
 ### Step 0 — Inventory
 
@@ -322,8 +411,9 @@ Keep the existing call graph map but adjust deletions:
 - Store: `index_store::{load_delta, upsert_delta, invalidate_worktree_deltas, ...}`.
 - Server: `handle_delta`, `spawn_index_warmup`, `handle_neighborhood` duplicate compute path,
   `spawn_repo_watcher`, `DeltaCache`, `DeltaSink`.
-- Agent: `run_post_edit_hook[_with_paths]`, `session.rs` post-tool hook/sink, `tools/repo.rs`,
-  `AgentRuntime::revert`.
+- Agent: pre-step items above (verify gone), plus `tools/repo.rs`, `AgentRuntime::revert`.
+- UI: pre-step warning parsing/rendering (verify gone); repo-switch confirmation modal and
+  readiness/load UI will be added in Steps 3/4.
 - Schema constants: existing `INDEX_SCHEMA_VERSION` and `DELTA_CACHE_SCHEMA_VERSION`; tables
   `cached_repos`, `indexed_files`, `delta_cache`.
 - CLI: `crates/topos-cli` is already removed; verify no residual CLI source/docs references remain
@@ -338,15 +428,25 @@ completeness flag, generation).
   `is_indexed_ignored`/`is_agent_hidden` predicates and ensure gitignore/topoindexignore/
   topoagentignore/language/size/regular-file filtering is consistent across index, watcher,
   manifest, delta, search, and APIs.
+- Remove `.topoignore` completely (no migration/legacy alias): delete its loader, tests, schema
+  descriptions, and doc references including `ROADMAP.md`; recognize only `.topoindexignore` and
+  `.topoagentignore` at repo root plus the gitignore stack/git excludes. Make `.gitignore`/exclude
+  edits trigger a structural reconcile and watch those files.
 - Persist manifest metadata in SQLite; add BLAKE3 content-hash utility and `blake3` dependency.
 - Integrate manifest updates into refresh/sync/watcher paths and initial hydration.
 - Implement startup/restart hash verification: hash all supported files before ready; reuse persisted
   `indexed_files` extraction when hash matches; parse only changed/new files.
-- Implement global snapshot readiness state and not-ready result for all server feature consumers.
-- Tests: ignored/unsupported/agent-hidden filtering, content-equality reuse, same-size edit rehash,
-  invalid UTF-8 handling, complete vs partial warmup manifest, restart verifies hashes while
-  skipping re-parse of unchanged files, readiness not satisfied until verification/context/HEAD
-  complete.
+- Implement global snapshot readiness state, the allowed/blocked endpoint split, the uniform
+  `503 snapshot_not_ready` response, health/status readiness fields, and progress phases.
+- Implement the explicit repo-load endpoint and active-repo/watcher lifecycle (see “Repo load and
+  switching”), including rejecting requests for non-active repos.
+- Implement `/api/file-lines` as a generic non-agent-hidden file viewer for current working tree or
+  current HEAD (including unsupported files), with clear decode errors for invalid UTF-8/binary.
+- Tests: ignored/unsupported/agent-hidden filtering, `.topoignore` absent, content-equality reuse,
+  same-size edit rehash, invalid UTF-8 handling, complete vs partial warmup manifest, restart
+  verifies hashes while skipping re-parse of unchanged files, readiness not satisfied until
+  verification/context/HEAD complete, allowed endpoints work pre-ready while blocked ones return the
+  uniform error, load/switch behavior.
 
 ### Step 2 — Unified extraction + snapshot refresh
 
@@ -357,11 +457,19 @@ Unify extraction so the after-side parse of a changed supported file feeds both 
   Watcher/refresh parses each changed supported file once after-side and reuses that result for the
   context index update and worktree delta folding; the before side is parsed on demand from git for
   worktree delta, reusing cached parsed state when content hash matches.
-- Remove the edit-time hook path from the initial implementation: agent `edit`/`write` tools behave
-  like standard working-tree mutations and are picked up by the watcher. `run_post_edit_hook`/
-  post-tool delta sink is not used to compute HEAD-vs-worktree deltas; `AgentRuntime` revert/
-  checkpoint operations reconcile/refresh the snapshot through the normal refresh path. Agents use
-  `review_changes` on demand; `<edit_impact>`/boundary-warning feedback is deferred.
+- The pre-step already removed edit-tool `SystemDelta` feedback. Keep this boundary intact in the
+  new snapshot path: `edit`/`write` perform the filesystem mutation and return only their standard
+  localized tool result; they must not run a post-tool hook/sink, compute `SystemDelta`, or append
+  any `SystemDelta`-derived block to model-visible output. Agent edits behave like standard
+  working-tree mutations and are picked up by the watcher; `AgentRuntime` revert/checkpoint
+  operations reconcile/refresh the snapshot through the normal refresh path. Agents inspect
+  structural changes by calling `review_changes` on demand; snapshot refresh events remain
+  notifications only.
+- Implement the agent tool freshness barrier (see “Indexed agent tool freshness”):
+  `review_changes`/`find_references` (and other snapshot-backed agent tools as applicable) perform a
+  targeted reconcile/re-hash of the agent's touched paths before serving output, sharing the parsed
+  state cache and updating manifest/context/delta generation atomically. They must not depend on
+  waiting for the debounced watcher; UI requests retain watcher-lag allowance.
 - Reuse existing analysis functions over the folded before/after parsed files:
   `detect_extracted_functions`, `compute_edges`, `build_clusters`/classification,
   `make_raw_file_diff`/`find_uncovered_hunk` for parse-error/top-level hunks.
@@ -373,7 +481,8 @@ Unify extraction so the after-side parse of a changed supported file feeds both 
 - Tests: after-side parsed once/shared with context and worktree delta, before-side cache reuse,
   parse/decode error handling, mixed supported/unsupported worktree changes, ignore tiers, no git
   subprocess on watcher-driven manifest/context refresh hot path (worktree-delta enumeration may use
-  git).
+  git), `edit`/`write` results contain only standard tool output, and `edit` followed immediately by
+  `review_changes`/`find_references` reflects the edit without waiting for watcher debounce.
 
 ### Step 3 — HEAD candidate + worktree delta + watchers
 
@@ -391,7 +500,8 @@ Unify extraction so the after-side parse of a changed supported file feeds both 
 - Tests: UI delta for modify/add/delete/untracked/rename, ignored/unsupported/agent-hidden excluded,
   HEAD commit without working change invalidates delta and emits refresh, branch switch/checkout
   detection, linked worktree ref tracking, watcher burst atomicity, missed-event safety net, global
-  readiness gate behavior.
+  readiness gate behavior, repo load/switch watcher lifecycle and in-flight-agent confirmation,
+  reftable fallback limitation documented/tested.
 
 ### Step 4 — Remove old caches/invalidation; simplify internal API
 
@@ -407,24 +517,31 @@ Once new paths pass differential tests:
 - Simplify the private UI API:
   - remove `base`/`head` parameters from `/api/delta` and `/api/neighborhood` (always worktree vs
     current HEAD),
-  - `/api/file-lines` supports only current working-tree and current HEAD sides (no arbitrary refs),
+  - `/api/file-lines` supports only current working-tree and current HEAD sides (no arbitrary refs)
+    and remains a generic viewer for unsupported non-agent-hidden files, with clear decode errors,
   - remove or reject arbitrary ref ranges in `review_changes`,
-  - keep explicit repository identification via the `repo` parameter and maintain per-repo
-    snapshot/readiness/watcher state keyed by canonical path, even though the UI works with one
-    active repo at a time,
+  - add/keep the explicit repo-load endpoint; keep explicit repository identification via the `repo`
+    parameter and maintain per-repo snapshot/readiness/watcher state keyed by canonical path, even
+    though the UI works with one active repo at a time; reject requests for non-active repos,
+  - remove now-unused branch-selector plumbing such as `/api/branches` if the UI no longer needs it,
   - drop other endpoint params/fields that exist only for generic CLI/API compatibility.
-- Update the UI to remove the arbitrary base-ref selector/comparison; branch/HEAD changes refresh the
-  current worktree delta.
-- Remove `run_post_edit_hook` and its post-tool delta sink; agent edits flow through the normal
-  working-tree watcher refresh, and session/UI refresh events are snapshot-update notifications rather
-  than worktree-delta payloads.
+- Update the UI to remove the arbitrary base-ref selector/comparison and call the repo-load endpoint
+  on repo switch; show the in-flight-agent warning modal and stop the agent on Confirm; branch/HEAD
+  changes refresh the current worktree delta; enable agent/delta controls only when readiness is
+  ready.
+- Verify the pre-step removal of `run_post_edit_hook`, related boundary-warning helpers, the
+  post-tool delta sink, and all tool-response/UI plumbing that surfaces `SystemDelta`-derived
+  information from `edit`/`write` remains absent (including any server delta-sink suppression
+  left over from the old hook). Agent edits flow through the normal working-tree watcher refresh;
+  session/UI refresh events are snapshot-update notifications rather than worktree-delta payloads,
+  and `review_changes` remains the on-demand structural inspection path with the freshness barrier.
 - Bump/consolidate schema version; ensure `delete_repo`/`clear` purge manifest/context/HEAD state.
 - Keep the already-removed `crates/topos-cli` out of the workspace and its source/docs references
   absent. Retain the minimal non-CLI `topos-server` dev binary/entry point (no product CLI surface)
   so `npm run dev` and browser/Tauri development continue to run the server.
 - Replace `delta_needs_enrichment`/old gates with the global completeness/readiness gate; cheap skip
-  when no changed nodes exist is fine, but never serve unenriched deltas or expose agent interaction
-  before ready.
+  when no changed nodes exist is fine, but never serve unenriched deltas or expose blocked agent
+  interaction before ready, while keeping the allowed configuration/status/load endpoints usable.
 
 ### Step 5 — Lazy projections (future, separate from correctness)
 
@@ -452,10 +569,14 @@ Once correctness/parity is established:
   tests (e.g. the existing test expecting `package.json` in `unmapped_hunks`); update tests
   deliberately.
 - **Cold-start completeness:** one global readiness gate means the server must warm up
-  independently of requests; before ready, all agent interaction and SystemDelta APIs fail closed
-  with a uniform not-ready response and no per-feature degraded behavior. Restart readiness includes
-  full content-hash verification, which may add hashing I/O latency but avoids stale manifests from
-  edits made while no watcher was running.
+  independently of requests; before ready, all indexed/delta and blocked agent interaction/mutation
+  APIs fail closed with the uniform `503 snapshot_not_ready` response and no per-feature degraded
+  behavior, while allowed configuration/status/load endpoints remain usable. Restart readiness
+  includes full content-hash verification, which may add hashing I/O latency but avoids stale
+  manifests from edits made while no watcher was running.
+- **Agent tool freshness:** removing the post-edit hook shifts accuracy onto on-demand agent tools.
+  `review_changes`/`find_references` must reconcile the agent's own touched paths before serving
+  output; do not let debounced watcher timing make an agent review a stale snapshot.
 - **File renames between worktree snapshots:** symbol-level cross-file similarity move detection
   already exists (`matcher.rs`), but git-less file-rename mapping used for module/import normalization
   is not derived from similarity. Agent edit tools don't rename paths; if a future tool does, supply
@@ -481,92 +602,55 @@ Once correctness/parity is established:
 1. Working-state refresh/manifest updates require no git subprocess on the hot path; unchanged files
    are not rehashed/reparsed; the after side of each changed supported file is parsed once and shared
    between context extraction and worktree delta folding, with before-side parsed state reused when
-   cached.
+   cached. Agent-tool freshness reconcile is targeted (no full-repo rescan and no git subprocess on
+   its hot path).
 2. No `SystemDelta` value round-trips through SQLite; no durable source blob table or delta cache;
    no invalidation of worktree deltas; no `acked_version`/snapshot-history protocol.
 3. Worktree-vs-HEAD UI delta is correct for supported modify/add/delete/untracked/rename cases,
    excludes gitignored/indexed-ignored/agent-hidden/unsupported files, and refreshes on both
    working-tree and HEAD metadata changes without requiring file content changes.
 4. No-op/no-change request parses zero files; human/shell/agent edits refresh UI delta via watcher;
-   one global readiness gate blocks all server agent interaction and SystemDelta APIs until manifest
-   verification, context index, and HEAD identity are complete, with no per-feature partial output.
+   `edit`/`write` responses contain only standard tool results with no `SystemDelta`-derived content
+   (no boundary warnings, impact summaries, or delta payloads); `review_changes`/`find_references`
+   called immediately after an agent edit reflect that edit without waiting for watcher debounce; one
+   global readiness gate blocks indexed/delta and blocked agent interaction/mutation APIs until
+   manifest verification, context index, and HEAD identity are complete, with no per-feature partial
+   output while allowed configuration/status/load endpoints remain usable.
 5. Unsupported-file indexed operations fail gracefully; `.topoagentignore` paths are invisible to
-   path-based agent tools; standard file/git tools remain functional.
+   path-based agent tools; standard file/git tools remain functional; `/api/file-lines` serves
+   unsupported non-agent-hidden files as a generic current-worktree/current-HEAD viewer with clear
+   decode errors.
 6. Differential/golden tests against the legacy git-based pipeline pass for supported-file manifest
    rendering, structural hunks, `unmapped_hunks` (parse/top-level), and fidelity across the scenarios
    in Step 2/3 tests; unsupported-file conservation tests are updated to the new supported-only
    boundary.
 7. `grep` for `delta_cache`, `DeltaParseCache`, `compute_delta_unriched`, `store_delta`,
-   `get_cached_delta`, `invalidate_worktree_deltas`, `acked_version` returns nothing outside tests
-   explicitly documenting removed legacy paths.
+   `get_cached_delta`, `invalidate_worktree_deltas`, `acked_version`, `run_post_edit_hook`,
+   `DeltaSink`, `<boundary_warning>`, and `<edit_impact>` returns nothing outside tests explicitly
+   documenting removed legacy paths.
 8. `crates/topos-cli` remains absent, UI/dev-server workflows run through a non-CLI server entry point,
    and the private UI API always operates on current `HEAD` vs indexed working snapshot.
+9. Explicit repo load/switch selects the active repo, stops the old watcher/warmup, rejects
+   non-active-repo requests, and confirms/stops an in-flight agent via the UI warning modal; repo
+   load clears active session binding while preserving persisted history. `.topoignore` is gone with
+   no legacy alias (including tool schemas and active docs); reftable limitation is documented as
+   out of scope with a non-blocking ref-fallback path. The edit-tool feedback removal has landed as
+   its standalone pre-step before migration Steps 1–4.
 
 ---
 
-## Deferred nice-to-have: operation-delta tool feedback
+## Removed: edit-tool SystemDelta feedback
 
-This is intentionally **not part of this migration**. Revisit after the indexed working snapshot,
-worktree delta, watchers, and API cleanup are solid. It would add per-agent-mutation-tool-call
-structure and immediate model feedback:
+Earlier proposals kept per-edit operation deltas and compact impact projections as a deferred
+nice-to-have. That direction is dropped. The `edit`/`write` tool responses are standard tool output
+only and never expose `SystemDelta`-derived information: no `<boundary_warning>` block, no
+`<edit_impact>` block, no changed-symbol/dependency summary, no embedded delta/manifest JSON, and no
+post-tool hook or delta-sink invocation. This applies to tool-call events and UI tool cards as well
+as model-visible results.
 
-### Operation delta semantics
-
-- One agent mutation tool call is **one atomic operation/version**.
-- The delta is the **net structural difference** between the working snapshot immediately before the
-  tool call and the working snapshot immediately after it. Multiple file writes within the call
-  collapse into one net delta; a write-then-revert inside the call results in no structural change.
-- Before-side source for touched files is captured at the tool boundary (or reused from the
-  in-memory parsed/source cache if that exact content is already parsed). After the tool finishes,
-  touched supported files are hashed, and the **after side is parsed once**, with that `ParsedFile`
-  feeding both delta folding and the context index update. The before side is parsed for delta
-  folding when no cached parsed state for its content hash exists; a newly touched clean file
-  therefore expects up to two parses (before + after).
-- Inputs are the pre/post manifests for touched supported paths plus the context index from the
-  **after** state. Unchanged files are identical on both sides, so after-state context is valid; all
-  changed paths are excluded from unchanged-caller enrichment.
-- If the tool touches unsupported files only, return the normal tool result with no indexed delta
-  block. If it mixes supported and unsupported files, the indexed delta covers only the supported
-  subset. `.topoagentignore` paths remain invisible to agent tools.
-- A tool failure/partial write still applies actual disk changes versus the captured pre-state; do
-  not publish a half-updated manifest. Publish one atomic state update before returning. Tool result
-  metadata (`touched_files`, mutation record) must survive error paths so the session can reconcile
-  real disk changes. Snapshot pre-capture → tool write → post-state commit must be serialized against
-  watcher refreshes.
-- Shell mutations bypass this path and are handled only by the normal working-tree watcher (same as
-  human edits). `AgentRuntime` revert/checkpoint operations reconcile/refresh the snapshot but do not
-  produce an operation-delta tool impact block.
-- Applies to agent edit/write/patch-style mutation tools that touch supported files.
-
-### Projection to agent tool output
-
-Compute the full `SystemDelta` internally, then append a compact impact projection to the mutating
-tool’s result before that tool message enters model history. Do **not** serialize the full
-manifest/JSON or structural/text hunks into ordinary edit/write results. This projection is a
-starting point expected to be tuned after testing with actual agents.
-
-Include:
-
-- **Changed symbols** in touched supported files: visibility/kind + qualified name + meaningful ops
-  (`created`, `deleted`, `signature_changed`, `visibility_changed`, `renamed`, `moved`,
-  `body_rewritten`, `wrapped`/`unwrapped`). Collapse pure cosmetic changes to a short note or omit.
-- **Boundary / unchanged-caller warnings**: preserve the existing `<boundary_warning>` block format
-  and session dedup behavior; this is the highest-value next-step signal.
-- **Dependency impact**: concise added/removed call, type-ref, or import edges from changed nodes
-  (symbols only).
-- **Degraded analysis notice**: one short line when a supported file only has parse-error/top-level
-  unmapped changes.
-- **Caps**: e.g. at most ~6–8 changed symbols and ~5 callers, plus a hard character budget, with a
-  `…and N more; use review_changes` pointer when truncated.
-- Omit the block entirely when there is no structural change or only unsupported files changed.
-
-Keep detailed hunks/manifest available via `review_changes`/drill-down rather than ordinary edit
-output. The server’s UI delta cache must not be overwritten with a touched-files-only operation
-delta.
-
-### Deferred tests
-
-Net multi-file single operation, write-then-revert empty delta, parse error, mixed
-supported/unsupported touch, boundary warnings from operation delta, before-side cache reuse,
-compact impact projection content/caps/dedup, partial-write reconciliation, and no git subprocess on
-the operation hot path.
+This removal lands as the standalone pre-step before migration implementation (see “Pre-step —
+Remove edit-tool SystemDelta feedback”). Structural impact review remains available through
+`review_changes` on demand and the UI worktree delta. No operation-scoped snapshot pre/post-capture
+protocol, projection format, caps, or deferred tests are retained for this migration. Any future
+proposal to surface delta information in mutation tool results requires an explicit design change;
+it must not be reintroduced as a hidden extension of this migration.

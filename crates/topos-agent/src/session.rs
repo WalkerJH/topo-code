@@ -1,9 +1,6 @@
 use crate::checkpoint::{
     GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
 };
-use crate::hooks::{
-    format_boundary_warning_block, run_post_edit_hook, run_post_edit_hook_with_paths,
-};
 use crate::output_store::OutputStore;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
@@ -18,14 +15,10 @@ use crate::types::{
 };
 use anyhow::Result;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
-use topos_protocol::SystemDelta;
 use uuid::Uuid;
-
-pub type DeltaSink = Arc<dyn Fn(&Path, SystemDelta) + Send + Sync>;
 
 const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
 
@@ -242,40 +235,19 @@ pub struct AgentRuntime {
     session: Arc<Mutex<Option<AgentSession>>>,
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
-    delta_sink: Option<DeltaSink>,
     cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     http_client: reqwest::Client,
     store: Option<Arc<ToposStore>>,
-    mutation_depth: Arc<AtomicUsize>,
-}
-
-struct MutationGuard(Arc<AtomicUsize>);
-
-impl MutationGuard {
-    fn new(counter: Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Self(counter)
-    }
-}
-
-impl Drop for MutationGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 impl AgentRuntime {
-    pub fn new(
-        index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
-        delta_sink: Option<DeltaSink>,
-    ) -> Self {
+    pub fn new(index_cache: Arc<Mutex<topos_core::RepoIndexCache>>) -> Self {
         let store = ToposStore::open_default().ok().map(Arc::new);
-        Self::with_store(index_cache, delta_sink, store)
+        Self::with_store(index_cache, store)
     }
 
     pub fn with_store(
         index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
-        delta_sink: Option<DeltaSink>,
         store: Option<Arc<ToposStore>>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(256);
@@ -283,17 +255,10 @@ impl AgentRuntime {
             session: Arc::new(Mutex::new(None)),
             index_cache,
             events_tx,
-            delta_sink,
             cancel_tx: Arc::new(Mutex::new(None)),
             http_client: reqwest::Client::new(),
             store,
-            mutation_depth: Arc::new(AtomicUsize::new(0)),
         }
-    }
-
-    /// True while a mutating tool call and its post-edit hook are in flight.
-    pub fn has_pending_mutation(&self) -> bool {
-        self.mutation_depth.load(Ordering::SeqCst) > 0
     }
 
     pub fn store(&self) -> Option<&Arc<ToposStore>> {
@@ -506,11 +471,6 @@ impl AgentRuntime {
         };
 
         let sha = revert_checkpoint(&repo, &cp)?;
-        if let Ok(hook) = run_post_edit_hook(&repo, &self.index_cache)
-            && let Some(sink) = &self.delta_sink
-        {
-            sink(&repo, hook.delta);
-        }
         let _ = self
             .events_tx
             .send(AgentEvent::Reverted { sha: sha.clone() });
@@ -702,20 +662,16 @@ impl AgentRuntime {
         let session_arc = self.session.clone();
         let index_cache = self.index_cache.clone();
         let events_tx = self.events_tx.clone();
-        let delta_sink = self.delta_sink.clone();
         let http_client = self.http_client.clone();
         let store = self.store.clone();
-        let mutation_depth = self.mutation_depth.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
                 session_arc.clone(),
                 index_cache,
                 events_tx.clone(),
-                delta_sink,
                 http_client,
                 store.clone(),
-                mutation_depth,
                 provider_kind,
                 base_url,
                 api_key,
@@ -763,10 +719,8 @@ async fn run_agent_loop(
     session_arc: Arc<Mutex<Option<AgentSession>>>,
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
-    delta_sink: Option<DeltaSink>,
     http_client: reqwest::Client,
     store: Option<Arc<ToposStore>>,
-    mutation_depth: Arc<AtomicUsize>,
     provider_kind: ProviderKind,
     base_url: String,
     api_key: String,
@@ -848,8 +802,6 @@ async fn run_agent_loop(
         .flatten()
         .is_some();
     let tools = tool_definitions_with_options(has_search_provider);
-    let mut active_boundary_warnings: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
     let mut read_def_file_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut read_def_tipped_files: std::collections::HashSet<String> =
@@ -956,7 +908,6 @@ async fn run_agent_loop(
                 first_delta_ms,
                 llm_stream_completed_ms,
                 tools_ms: None,
-                post_edit_hook_ms: None,
                 completed_ms: turn_started.elapsed().as_millis() as u64,
                 completed_at_ms: now_epoch_ms(),
             };
@@ -982,7 +933,6 @@ async fn run_agent_loop(
         }
 
         let mut tools_ms_total: u64 = 0;
-        let mut hook_ms_total: Option<u64> = None;
 
         for tc in &completion.tool_calls {
             if *cancel_rx.borrow() {
@@ -994,9 +944,6 @@ async fn run_agent_loop(
                 name: tc.function.name.clone(),
                 arguments: tc.function.arguments.clone(),
             });
-
-            let _mutation_guard = matches!(tc.function.name.as_str(), "edit" | "write" | "shell")
-                .then(|| MutationGuard::new(mutation_depth.clone()));
 
             let tool_started = Instant::now();
             let read_key = if tc.function.name == "read" {
@@ -1073,43 +1020,8 @@ async fn run_agent_loop(
                 }
             }
 
-            let mut boundary_warning = None;
-            let mut post_edit_hook_ms = None;
             if result.may_have_mutated && !result.is_error {
                 read_dedup.clear();
-                let hook_started = Instant::now();
-                let repo_c = repo.clone();
-                let cache_c = index_cache.clone();
-                let touched_paths = result.touched_files.clone();
-                let hook_res = tokio::task::spawn_blocking(move || {
-                    run_post_edit_hook_with_paths(&repo_c, &cache_c, &touched_paths)
-                })
-                .await;
-                let h_ms = hook_started.elapsed().as_millis() as u64;
-                post_edit_hook_ms = Some(h_ms);
-                hook_ms_total = Some(hook_ms_total.unwrap_or(0) + h_ms);
-
-                if let Ok(Ok(hook)) = hook_res {
-                    let new_warnings: Vec<String> = hook
-                        .boundary_warnings
-                        .iter()
-                        .filter(|w| !active_boundary_warnings.contains(w.as_str()))
-                        .cloned()
-                        .collect();
-                    active_boundary_warnings = hook.boundary_warnings.iter().cloned().collect();
-
-                    if let Some(block) = format_boundary_warning_block(&new_warnings) {
-                        result.output.push_str(&block);
-                        boundary_warning = Some(block);
-                    }
-                    let _ = events_tx.send(AgentEvent::DeltaUpdated {
-                        repo: repo.to_string_lossy().to_string(),
-                        boundary_warnings: hook.boundary_warnings,
-                    });
-                    if let Some(sink) = &delta_sink {
-                        sink(&repo, hook.delta);
-                    }
-                }
             }
 
             let tool_cost_usd = result.cost_usd;
@@ -1119,8 +1031,6 @@ async fn run_agent_loop(
                 output: result.output.clone(),
                 is_error: result.is_error,
                 duration_ms: tool_ms,
-                post_edit_hook_ms,
-                boundary_warning,
             });
 
             if tool_cost_usd > 0.0 && tool_cost_usd.is_finite() {
@@ -1161,7 +1071,6 @@ async fn run_agent_loop(
             first_delta_ms,
             llm_stream_completed_ms,
             tools_ms: Some(tools_ms_total),
-            post_edit_hook_ms: hook_ms_total,
             completed_ms: turn_started.elapsed().as_millis() as u64,
             completed_at_ms: now_epoch_ms(),
         };

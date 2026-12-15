@@ -76,7 +76,6 @@ export type TimelineItem =
       output?: string;
       isError?: boolean;
       durationMs?: number;
-      boundaryWarning?: string | null;
       running: boolean;
     };
 
@@ -107,17 +106,12 @@ export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
     } else if (msg.role === "tool" && msg.tool_call_id) {
       const existingIdx = toolIndexById.get(msg.tool_call_id);
       const rawOutput = msg.content ?? "";
-      const warningMatch = rawOutput.match(
-        /<boundary_warning>([\s\S]*?)<\/boundary_warning>/,
-      );
-      const boundaryWarning = warningMatch ? warningMatch[1].trim() : null;
       if (existingIdx !== undefined) {
         const existing = items[existingIdx];
         if (existing.kind === "tool") {
           items[existingIdx] = {
             ...existing,
             output: rawOutput,
-            boundaryWarning,
             running: false,
           };
         }
@@ -395,7 +389,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                     output: ev.output,
                     isError: ev.is_error,
                     durationMs: ev.duration_ms,
-                    boundaryWarning: ev.boundary_warning,
                     running: false,
                   }
                 : item,
@@ -730,9 +723,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 parts.push(`llm ${lastTurn.llm_stream_completed_ms}ms`);
               }
               if (lastTurn.tools_ms !== null) parts.push(`tools ${lastTurn.tools_ms}ms`);
-              if (lastTurn.post_edit_hook_ms !== null) {
-                parts.push(`hook ${lastTurn.post_edit_hook_ms}ms`);
-              }
               parts.push(`turn ${lastTurn.completed_ms}ms`);
             }
             if (clientFirstDeltaMs !== null) parts.push(`ui 1st ${clientFirstDeltaMs}ms`);
@@ -821,7 +811,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           const cardCls = [
             styles.toolCard,
             item.isError ? styles.toolCardError : "",
-            item.boundaryWarning ? styles.toolCardWarn : "",
           ]
             .filter(Boolean)
             .join(" ");
@@ -846,9 +835,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   </span>
                 </span>
                 <span className={styles.toolMeta}>
-                  {item.boundaryWarning && (
-                    <span className={styles.warnBadge}>boundary</span>
-                  )}
                   {item.isError && <span className={styles.errBadge}>error</span>}
                   <span>
                     {item.running
@@ -862,11 +848,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
               {isExpanded && (
                 <div className={styles.toolBody}>
-                  {item.boundaryWarning && (
-                    <div className={styles.boundaryBox}>
-                      <strong>Boundary Warning:</strong> {item.boundaryWarning}
-                    </div>
-                  )}
                   <div className={styles.toolSectionLabel}>Arguments</div>
                   <pre className={styles.toolPre}>{prettyJson(item.arguments)}</pre>
                   {item.output !== undefined && (

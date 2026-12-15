@@ -4,7 +4,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use topos_agent::OutputStore;
 use topos_agent::checkpoint::{create_checkpoint, revert_checkpoint};
-use topos_agent::hooks::{format_boundary_warning_block, run_post_edit_hook};
 use topos_agent::store::{ToposStore, UpsertModelProviderInput};
 use topos_agent::tools::{execute_tool, execute_tool_with_store};
 
@@ -63,9 +62,9 @@ fn commit_all(dir: &PathBuf, msg: &str) {
     );
 }
 
-#[test]
-fn post_edit_hook_emits_boundary_warning_only_when_unchanged_callers_exist() {
-    let dir = init_temp_repo("hook");
+#[tokio::test]
+async fn edit_and_write_results_contain_only_standard_output() {
+    let dir = init_temp_repo("edit_feedback");
     std::fs::write(
         dir.join("src/api.ts"),
         "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
@@ -78,49 +77,41 @@ fn post_edit_hook_emits_boundary_warning_only_when_unchanged_callers_exist() {
     .unwrap();
     commit_all(&dir, "init");
 
-    // 1. Change public signature of `greet` while `caller.ts` is unchanged -> boundary warning!
-    std::fs::write(
-        dir.join("src/api.ts"),
-        "export function greet(name: string, excited: boolean): string {\n  return excited ? `HI ${name}!` : `hi ${name}`;\n}\n",
-    )
-    .unwrap();
-
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
-    let hook = run_post_edit_hook(&dir, &cache).unwrap();
-    assert!(
-        !hook.boundary_warnings.is_empty(),
-        "expected boundary warning when public greet() signature changed with unchanged caller"
-    );
-    let block = format_boundary_warning_block(&hook.boundary_warnings).unwrap();
-    assert!(block.contains("find_references"));
-    assert!(block.contains("greet"));
-    assert!(!block.contains("to verify"));
 
-    // 2. Revert `api.ts` to body-only change (signature unchanged) -> no boundary warning!
-    std::fs::write(
-        dir.join("src/api.ts"),
-        "export function greet(name: string): string {\n  return `hello ${name}`;\n}\n",
+    let edit_res = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/api.ts","old_string":"greet(name: string): string","new_string":"greet(name: string, excited: boolean): string"}"#,
     )
-    .unwrap();
-    let hook2 = run_post_edit_hook(&dir, &cache).unwrap();
-    assert!(
-        hook2.boundary_warnings.is_empty(),
-        "expected no boundary warning for body-only edit, got: {:?}",
-        hook2.boundary_warnings
-    );
+    .await;
+    assert!(!edit_res.is_error, "unexpected error: {}", edit_res.output);
+    assert_eq!(edit_res.output, "Edited src/api.ts (1 replacement).");
+    assert!(!edit_res.output.contains("boundary"));
+    assert!(!edit_res.output.contains("System Delta"));
+    assert!(!edit_res.output.contains("<edit_impact>"));
+    assert!(!edit_res.output.contains("<boundary_warning>"));
+    assert_eq!(edit_res.touched_files, vec!["src/api.ts".to_string()]);
 
-    // 3. Create a brand-new file with a public method sharing a name with an existing call -> no boundary warning!
-    std::fs::write(
-        dir.join("src/new_module.ts"),
-        "export class NewHelper {\n  public greet(): string {\n    return 'new';\n  }\n}\n",
+    let write_res = execute_tool(
+        &dir,
+        &cache,
+        "write",
+        r#"{"path":"src/new.ts","content":"export const value = 1;\n"}"#,
     )
-    .unwrap();
-    let hook3 = run_post_edit_hook(&dir, &cache).unwrap();
+    .await;
     assert!(
-        hook3.boundary_warnings.is_empty(),
-        "expected no boundary warning for newly created symbol, got: {:?}",
-        hook3.boundary_warnings
+        !write_res.is_error,
+        "unexpected error: {}",
+        write_res.output
     );
+    assert_eq!(write_res.output, "Wrote 24 bytes to src/new.ts.");
+    assert!(!write_res.output.contains("boundary"));
+    assert!(!write_res.output.contains("System Delta"));
+    assert!(!write_res.output.contains("<edit_impact>"));
+    assert!(!write_res.output.contains("<boundary_warning>"));
+    assert_eq!(write_res.touched_files, vec!["src/new.ts".to_string()]);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -175,6 +166,7 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     .await;
     assert!(!edit_res.is_error);
     assert!(edit_res.may_have_mutated);
+    assert_eq!(edit_res.output, "Edited src/math.ts (1 replacement).");
     assert_eq!(edit_res.touched_files, vec!["src/math.ts".to_string()]);
 
     // Multi-hunk edit: atomic rollback on error, then atomic apply on success
@@ -625,7 +617,7 @@ fn session_persistence_output_store_and_can_revert_work() {
         .unwrap();
 
     let cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::default()));
-    let runtime = AgentRuntime::with_store(cache, None, Some(store.clone()));
+    let runtime = AgentRuntime::with_store(cache, Some(store.clone()));
 
     let list = runtime.list_sessions(&repo).unwrap();
     assert_eq!(list.len(), 2);
@@ -1733,14 +1725,11 @@ async fn review_changes_returns_manifest_node_detail_and_ref_ranges() {
     .unwrap();
     commit_all(&dir, "init");
 
+    // Change the public signature of `greet` while `ui.ts` remains an unchanged caller, and add
+    // `farewell`. `review_changes` still renders the manifest boundary warning.
     std::fs::write(
         dir.join("src/api.ts"),
-        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\nexport function farewell(name: string): string {\n  return `bye ${name}`;\n}\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("src/ui.ts"),
-        "import { greet, farewell } from './api';\nexport function render() {\n  return `${greet('world')} ${farewell('world')}`;\n}\n",
+        "export function greet(name: string, excited: boolean): string {\n  return excited ? `HI ${name}!` : `hi ${name}`;\n}\nexport function farewell(name: string): string {\n  return `bye ${name}`;\n}\n",
     )
     .unwrap();
 
@@ -1748,15 +1737,17 @@ async fn review_changes_returns_manifest_node_detail_and_ref_ranges() {
     let res = execute_tool(&dir, &cache, "review_changes", r#"{}"#).await;
     assert!(!res.is_error, "unexpected error: {}", res.output);
     assert!(res.output.contains("# System Delta (HEAD..working-tree)"));
-    assert!(res.output.contains("render"));
+    assert!(res.output.contains("greet"));
     assert!(res.output.contains("farewell"));
+    assert!(res.output.contains("## Warnings"), "{}", res.output);
+    assert!(res.output.contains("unchanged caller"), "{}", res.output);
 
     let node_res = execute_tool(&dir, &cache, "review_changes", r#"{"node":"n1"}"#).await;
     assert!(!node_res.is_error, "unexpected error: {}", node_res.output);
     assert!(node_res.output.contains("Node:"));
     assert!(node_res.output.contains("--- "));
 
-    commit_all(&dir, "add farewell");
+    commit_all(&dir, "change greet and add farewell");
     let range_res = execute_tool(
         &dir,
         &cache,
@@ -1771,6 +1762,11 @@ async fn review_changes_returns_manifest_node_detail_and_ref_ranges() {
     );
     assert!(range_res.output.contains("# System Delta (HEAD~1..HEAD)"));
     assert!(range_res.output.contains("farewell"));
+    assert!(
+        range_res.output.contains("## Warnings"),
+        "{}",
+        range_res.output
+    );
 
     let bad_ref = execute_tool(&dir, &cache, "review_changes", r#"{"base":"--stat"}"#).await;
     assert!(bad_ref.is_error);

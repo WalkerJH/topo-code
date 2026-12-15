@@ -160,7 +160,6 @@ export interface TurnTimings {
   first_delta_ms: number | null;
   llm_stream_completed_ms: number | null;
   tools_ms: number | null;
-  post_edit_hook_ms: number | null;
   completed_ms: number;
   completed_at_ms: number;
 }
@@ -234,10 +233,7 @@ export type AgentEvent =
       output: string;
       is_error: boolean;
       duration_ms: number;
-      post_edit_hook_ms?: number | null;
-      boundary_warning: string | null;
     }
-  | { type: "delta_updated"; repo: string; boundary_warnings: string[] }
   | {
       type: "usage_updated";
       turn_usage: TokenUsage;

@@ -196,13 +196,6 @@ pub enum AgentEvent {
         output: String,
         is_error: bool,
         duration_ms: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        post_edit_hook_ms: Option<u64>,
-        boundary_warning: Option<String>,
-    },
-    DeltaUpdated {
-        repo: String,
-        boundary_warnings: Vec<String>,
     },
     UsageUpdated {
         turn_usage: TokenUsage,
@@ -236,7 +229,6 @@ pub struct TurnTimings {
     pub first_delta_ms: Option<u64>,
     pub llm_stream_completed_ms: Option<u64>,
     pub tools_ms: Option<u64>,
-    pub post_edit_hook_ms: Option<u64>,
     pub completed_ms: u64,
     pub completed_at_ms: i64,
 }

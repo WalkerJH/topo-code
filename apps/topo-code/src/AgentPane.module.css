@@ -479,10 +479,6 @@
   border-color: rgba(248, 81, 73, 0.45);
 }
 
-.toolCardWarn {
-  border-color: rgba(210, 153, 34, 0.45);
-}
-
 .toolHeader {
   display: flex;
   align-items: center;
@@ -533,14 +529,6 @@
   color: var(--muted);
 }
 
-.warnBadge {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--amber-bg);
-  color: var(--amber);
-  font-weight: 600;
-}
-
 .errBadge {
   padding: 1px 5px;
   border-radius: 4px;
@@ -575,16 +563,6 @@
   word-break: break-word;
   max-height: 200px;
   overflow-y: auto;
-}
-
-.boundaryBox {
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--amber-bg);
-  border: 1px solid rgba(210, 153, 34, 0.35);
-  color: var(--amber);
-  font-size: 0.75rem;
-  white-space: pre-wrap;
 }
 
 .composer {

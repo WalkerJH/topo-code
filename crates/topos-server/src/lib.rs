@@ -29,7 +29,6 @@ struct DeltaCache {
     key: Option<(PathBuf, String, Option<String>)>,
     delta: Option<SystemDelta>,
     enriched: bool,
-    last_sink_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,24 +112,7 @@ async fn prepare_server(
     let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
     let delta_cache = Arc::new(Mutex::new(DeltaCache::default()));
 
-    let delta_cache_for_sink = delta_cache.clone();
-    let events_tx_for_sink = events_tx.clone();
-    let delta_sink: topos_agent::session::DeltaSink = Arc::new(move |repo, delta| {
-        if let Ok(mut dcache) = delta_cache_for_sink.lock() {
-            dcache.key = Some((repo.to_path_buf(), "HEAD".to_string(), None));
-            dcache.delta = Some(delta);
-            dcache.enriched = true;
-            dcache.last_sink_at = Some(Instant::now());
-        }
-        let _ = events_tx_for_sink.send(DeltaUpdatedPayload {
-            repo: repo.to_string_lossy().to_string(),
-        });
-    });
-
-    let agent = Arc::new(topos_agent::AgentRuntime::new(
-        index_cache.clone(),
-        Some(delta_sink),
-    ));
+    let agent = Arc::new(topos_agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
         default_repo: default_repo.clone(),
@@ -257,7 +239,6 @@ fn spawn_repo_watcher(state: Arc<AppState>, repo: &Path) -> Option<RecommendedWa
     tokio::spawn(async move {
         const IDLE_DEBOUNCE: Duration = Duration::from_millis(400);
         const MAX_BURST_WAIT: Duration = Duration::from_millis(1500);
-        const SINK_GRACE: Duration = Duration::from_millis(200);
 
         while rx.recv().await.is_some() {
             let burst_start = Instant::now();
@@ -289,36 +270,15 @@ fn spawn_repo_watcher(state: Arc<AppState>, repo: &Path) -> Option<RecommendedWa
                 }
             }
 
-            // Agent edits are also seen by the watcher. Wait for an in-flight mutation + hook
-            // to publish via the delta sink before deciding whether this event is external.
-            let mutation_started = Instant::now();
-            while state.agent.has_pending_mutation()
-                && mutation_started.elapsed() < Duration::from_secs(10)
-            {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+            if let Ok(mut cache) = state.delta_cache.lock() {
+                cache.key = None;
+                cache.delta = None;
+                cache.enriched = false;
             }
 
-            let suppressed = if let Ok(mut cache) = state.delta_cache.lock() {
-                let from_recent_sink = cache
-                    .last_sink_at
-                    .is_some_and(|sink_at| last_event_at <= sink_at + SINK_GRACE);
-                if from_recent_sink {
-                    true
-                } else {
-                    cache.key = None;
-                    cache.delta = None;
-                    cache.enriched = false;
-                    false
-                }
-            } else {
-                false
-            };
-
-            if !suppressed {
-                let _ = state.events_tx.send(DeltaUpdatedPayload {
-                    repo: repo_label.clone(),
-                });
-            }
+            let _ = state.events_tx.send(DeltaUpdatedPayload {
+                repo: repo_label.clone(),
+            });
         }
     });
 
