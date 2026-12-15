@@ -1,7 +1,7 @@
 use crate::checkpoint::{
     GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
 };
-use crate::output_store::OutputStore;
+use crate::output_artifacts::OutputArtifacts;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
     PersistedSessionMeta, PersistedSessionRecord, SETTING_SUMMARY_MODEL, ToposStore,
@@ -34,17 +34,20 @@ fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
 }
 
 const SYSTEM_PROMPT: &str = "\
-You are a concise, precise coding agent with structural code-intelligence tools.
-- Explore structurally first:
-  - Use `repo_outline(package=...)` to inspect a package's files and symbols instead of `glob`.
-  - Use the unified `read` tool for all source reads. Every `read` call MUST include an address: either `symbol` (name, qualified `Type::method`, canonical `sym:path:name`, or file-scoped `path::symbol`) or `path` (`file`, `file:line`, `file:start-end`, `path::symbol`). `include`, `offset`, and `limit` only modify that addressed read and never replace the address. Omit `include` to get only the source body. When you pass `include`, it exactly determines the sections returned; include `body` if you also want source text. Valid sections: `body`, `signature`, `imports`, `callers`, `callees`, `type_refs`. Prefer a single `read` call to combine related sections. For path/range reads, `body`/`imports` apply to the file or selected window, while `signature`, `callers`, `callees`, and `type_refs` apply to indexed symbols whose spans overlap that file/range/window. Ambiguous or unresolved symbols return candidate canonical ids rather than guessing; re-issue `read` with the chosen id or `path::symbol`. Use `read(path=..., offset=..., limit=...)` for whole-file/line-range reads. If a `read` call fails for a missing address, retry with the same `include`/`offset`/`limit` plus the intended `path` or `symbol`—do not drop previously requested options.
-  - Use `find_references(symbol=\"...\")` instead of `grep` to find callers, usages, and type references of a symbol.
+You are a coding agent equipped with special code-intelligence capabilities. Your goals are code quality and agentic efficiency.
+
+Use your code-intelligence capabilities to your advantage:
+  - Your `repo_outline` tool lets you inspect a package's files and symbols at a glance, more efficiently than `glob`. It helps you get your bearings.
+  - Your `read` tool is special -- it does a lot more than retrieve file contents. You can pass an individual `symbol` instead of a `path`, and you can get `body`, `signature`, `imports`, `callers`, `callees`, and `type_refs`, in any combination, for a `path` or a `symbol`.
+  - Your `find_references(symbol=\"...\")` tool finds callers, usages, and type references of a symbol.
   - Reserve `grep` for string literals, UI labels, comments, CSS, or config text.
-  - Use `review_changes` when a structural summary of what changed is useful: especially before writing a commit message when multiple changes land in one commit, or when summarizing a substantial set of edits. It returns Topos's System Delta (impact clusters, changed symbols, boundary and unchanged-caller warnings). Skip it for trivial single-change commits where you already know the change, and don't use it for unrelated git operations like `git push`. Pass `node=\"n1\"` (a handle from the manifest) when you need one changed node's detailed diff.
-- Maximize throughput: batch independent read-only calls in parallel in a single turn (3–6 calls/turn when exploring), read complete relevant sections instead of tiny line slices, combine multiple changes to the same file into a single `edit(path, edits=[...])` call, and move to answering or editing as soon as you have enough context.
-- Prefer dedicated tools over `shell` for file inspection and edits. When `shell` output is externalized as a source ID (e.g. `s1`), use `search_output` instead of re-running the command.
-- After completing edits, skip verification commands (build, lint, test) unless the repo already has an existing test suite or CI configuration.
-- Ground responses in exact file paths and symbol names.";
+  - Your `review_changes` tool lets you see a structured list of changes since the last commit. ass `node=\"n1\"` (a handle from the manifest) when you need one changed node's detailed diff.
+Use your standard coding agent tooling when your special code-intelligence cababilities aren't necessary. Use your `shell` tool only for tasks that you can't reasonable accomplish using other tools.
+
+To maximize efficiency, you should batch independent `read` and `edit` calls in parallel in a single turn.
+
+Don't be afraid to implement a change once you have enough information to do so.
+";
 
 fn current_utc_date() -> String {
     let secs = SystemTime::now()
@@ -106,23 +109,22 @@ pub struct AgentSession {
     pub turn: usize,
     pub last_error: Option<String>,
     pub timings: Vec<PromptTimings>,
-    pub output_store: Arc<OutputStore>,
+    pub output_artifacts: Arc<OutputArtifacts>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 impl AgentSession {
     pub fn new(config: AgentConfig) -> Self {
-        let output_store = Arc::new(
-            OutputStore::new_in_memory().expect("failed to initialize in-memory output store"),
-        );
-        Self::new_with_output_store(Uuid::new_v4().to_string(), config, output_store)
+        let session_id = Uuid::new_v4().to_string();
+        let output_artifacts = Arc::new(OutputArtifacts::temp_for_session(&session_id));
+        Self::new_with_output_artifacts(session_id, config, output_artifacts)
     }
 
-    pub fn new_with_output_store(
+    pub fn new_with_output_artifacts(
         session_id: String,
         config: AgentConfig,
-        output_store: Arc<OutputStore>,
+        output_artifacts: Arc<OutputArtifacts>,
     ) -> Self {
         let now = now_epoch_ms();
         Self {
@@ -137,7 +139,7 @@ impl AgentSession {
             turn: 0,
             last_error: None,
             timings: Vec::new(),
-            output_store,
+            output_artifacts,
             created_at: now,
             updated_at: now,
         }
@@ -157,6 +159,7 @@ impl AgentSession {
             summary: self.summary.clone(),
             status: self.status,
             model: self.config.model.clone(),
+            reasoning_effort: self.config.reasoning_effort.clone(),
             checkpoint_sha: self
                 .checkpoint
                 .as_ref()
@@ -187,6 +190,7 @@ impl AgentSession {
             max_outline_lines: self.config.max_outline_lines,
             max_turns: self.config.max_turns,
             model_provider_id: self.config.model_provider_id.clone(),
+            reasoning_effort: self.config.reasoning_effort.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -209,6 +213,7 @@ impl AgentSession {
             max_outline_lines: self.config.max_outline_lines,
             max_turns: self.config.max_turns,
             model_provider_id: self.config.model_provider_id.as_deref(),
+            reasoning_effort: self.config.reasoning_effort.as_deref(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         };
@@ -298,11 +303,11 @@ impl AgentRuntime {
         true
     }
 
-    fn open_output_store(&self, session_id: &str) -> Arc<OutputStore> {
+    fn open_output_artifacts(&self, session_id: &str) -> Arc<OutputArtifacts> {
         if let Some(store) = &self.store {
-            return Arc::new(store.output_store(session_id));
+            return Arc::new(store.output_artifacts(session_id));
         }
-        Arc::new(OutputStore::new_in_memory().expect("failed to initialize in-memory output store"))
+        Arc::new(OutputArtifacts::temp_for_session(session_id))
     }
 
     fn persist_session(&self, sess: &mut AgentSession) {
@@ -373,7 +378,7 @@ impl AgentRuntime {
             .ok_or_else(|| anyhow::anyhow!("session '{session_id}' not found"))?;
         let persisted_message_count = rec.messages.len();
 
-        let output_store = self.open_output_store(&rec.session_id);
+        let output_artifacts = self.open_output_artifacts(&rec.session_id);
         let status = if rec.status == AgentStatus::Running {
             AgentStatus::Cancelled
         } else {
@@ -388,6 +393,7 @@ impl AgentRuntime {
             inject_repo_outline: rec.inject_repo_outline,
             max_outline_lines: rec.max_outline_lines,
             max_turns: rec.max_turns,
+            reasoning_effort: rec.reasoning_effort.clone(),
             client_send_at_ms: None,
         };
         let sess = AgentSession {
@@ -402,7 +408,7 @@ impl AgentRuntime {
             turn: rec.turn,
             last_error: rec.last_error,
             timings: rec.timings,
-            output_store,
+            output_artifacts,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         };
@@ -544,9 +550,12 @@ impl AgentRuntime {
             is_new_session = needs_new;
             if needs_new {
                 let session_id = Uuid::new_v4().to_string();
-                let output_store = self.open_output_store(&session_id);
-                let mut sess =
-                    AgentSession::new_with_output_store(session_id, config.clone(), output_store);
+                let output_artifacts = self.open_output_artifacts(&session_id);
+                let mut sess = AgentSession::new_with_output_artifacts(
+                    session_id,
+                    config.clone(),
+                    output_artifacts,
+                );
                 sess.summary = Some(fallback_summary.clone());
                 sess.checkpoint = create_checkpoint(&config.repo).ok();
                 let checkpoint_ms = Some(prompt_started.elapsed().as_millis() as u64);
@@ -733,7 +742,16 @@ async fn run_agent_loop(
     prompt_idx: usize,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<AgentStatus> {
-    let (repo, model, inject_outline, max_outline_lines, max_turns, needs_init, output_store) = {
+    let (
+        repo,
+        model,
+        reasoning_effort,
+        inject_outline,
+        max_outline_lines,
+        max_turns,
+        needs_init,
+        output_artifacts,
+    ) = {
         let guard = session_arc
             .lock()
             .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
@@ -743,11 +761,12 @@ async fn run_agent_loop(
         (
             sess.config.repo.clone(),
             sess.config.model.clone(),
+            sess.config.reasoning_effort.clone(),
             sess.config.inject_repo_outline,
             sess.config.max_outline_lines,
             sess.config.max_turns,
             sess.messages.is_empty(),
-            sess.output_store.clone(),
+            sess.output_artifacts.clone(),
         )
     };
 
@@ -851,6 +870,7 @@ async fn run_agent_loop(
             &model,
             &messages,
             &tools,
+            reasoning_effort.as_deref(),
             cancel_rx,
             |delta_text| {
                 let _ = events_tx.send(AgentEvent::AssistantDelta {
@@ -974,7 +994,7 @@ async fn run_agent_loop(
                     &ToolContext {
                         repo: &repo,
                         index_cache: &index_cache,
-                        output_store: Some(&output_store),
+                        output_artifacts: Some(&output_artifacts),
                         http_client: Some(&http_client),
                         search_provider: search_provider.as_ref(),
                     },

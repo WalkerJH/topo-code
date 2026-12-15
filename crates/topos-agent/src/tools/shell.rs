@@ -1,6 +1,5 @@
-use super::output::{slice_head_lines, slice_tail_lines, truncate_output};
 use super::path::resolve_path;
-use crate::output_store::OutputStore;
+use crate::output_artifacts::OutputArtifacts;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
@@ -12,7 +11,7 @@ const SHELL_PREVIEW_TAIL_BYTES: usize = 2_048;
 
 pub(super) async fn tool_shell(
     repo: &Path,
-    output_store: Option<&OutputStore>,
+    output_artifacts: Option<&OutputArtifacts>,
     args: &Value,
 ) -> Result<String> {
     let command = args
@@ -59,9 +58,9 @@ pub(super) async fn tool_shell(
         return Ok(res);
     }
 
-    if let Some(store) = output_store {
-        let label = format!("shell: {}", inline_preview(command, 80));
-        let indexed = store.index_output(&label, &body)?;
+    if let Some(artifacts) = output_artifacts
+        && let Ok(saved) = artifacts.save("shell", "txt", &body)
+    {
         let head = slice_head_lines(&body, SHELL_PREVIEW_HEAD_BYTES);
         let tail = slice_tail_lines(&body, SHELL_PREVIEW_TAIL_BYTES);
 
@@ -71,20 +70,22 @@ pub(super) async fn tool_shell(
             res.push('\n');
         }
         res.push_str(&format!(
-            "\n... ({} bytes, {} lines, {} chunks externalized as `{}`; use `search_output` with `source: \"{}\"` and `queries: [...]` to inspect specific parts) ...\n\n",
-            indexed.raw_bytes, indexed.total_lines, indexed.chunk_count, indexed.source_id, indexed.source_id
+            "\n... ({} bytes, {} lines; full output saved to \"{}\" — use `read` or `grep` on that path to inspect more) ...\n\n",
+            saved.raw_bytes,
+            saved.total_lines,
+            saved.display_path()
         ));
         res.push_str(&tail);
         return Ok(res);
     }
 
-    // Fallback when no OutputStore is attached
+    // Fallback when no artifact directory is attached.
     let mut res = format!("exit_code: {code}\n");
     if !stdout.is_empty() {
         res.push_str(&truncate_output(&stdout, 12_000));
     }
     if !stderr.is_empty() {
-        if !res.ends_with('\n') {
+        if !res.is_empty() && !res.ends_with('\n') {
             res.push('\n');
         }
         res.push_str("[stderr]\n");
@@ -93,13 +94,41 @@ pub(super) async fn tool_shell(
     Ok(res)
 }
 
-fn inline_preview(s: &str, max_chars: usize) -> String {
-    let single_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if single_line.chars().count() <= max_chars {
-        single_line
-    } else {
-        let mut out: String = single_line.chars().take(max_chars).collect();
-        out.push_str("...");
-        out
+fn slice_head_lines(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
     }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(nl) = s[..end].rfind('\n') {
+        &s[..=nl]
+    } else {
+        &s[..end]
+    }
+}
+
+fn slice_tail_lines(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut start = s.len().saturating_sub(max_bytes);
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(nl) = s[start..].find('\n') {
+        &s[start + nl + 1..]
+    } else {
+        &s[start..]
+    }
+}
+
+fn truncate_output(s: &str, max_chars: usize) -> String {
+    let total_chars = s.chars().count();
+    if total_chars <= max_chars {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max_chars).collect();
+    format!("{head}\n\n[truncated: showing first {max_chars} of {total_chars} chars]")
 }

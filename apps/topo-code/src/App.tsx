@@ -498,6 +498,7 @@ export const App: React.FC = () => {
             onSendPrompt={({
               prompt,
               model,
+              reasoningEffort,
               profileId,
               apiKey,
               baseUrl,
@@ -506,6 +507,7 @@ export const App: React.FC = () => {
               sendAgentPrompt({
                 repo,
                 model,
+                reasoning_effort: reasoningEffort,
                 model_provider_id: profileId,
                 prompt,
                 api_key: apiKey,

@@ -10,7 +10,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read source from a repo by semantic or physical address. Every call MUST include an address (`path` or `symbol`/`name`); `include`, `offset`, and `limit` only modify the addressed read and can never replace the address on their own. If a read fails for a missing address, re-issue the same call with the same `include`/`offset`/`limit` plus the intended address. Omit `include` to get only the source body. When you pass `include`, it exactly determines the sections returned; include `body` if you also want source text. Valid sections: `body`, `signature`, `imports`, `callers`, `callees`, `type_refs` (emitted in this fixed order). Prefer a single `read` call to combine related sections. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_store`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). For path/range reads, `body` and `imports` apply to the file/window, while `signature`, `callers`, `callees`, and `type_refs` resolve to indexed symbols whose spans overlap the selected file/range/window. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range (and narrow the symbol-overlap window for `include` sections); only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
+                "description": "Read source from a repo by semantic or physical address. Every call MUST include an address (`path` or `symbol`/`name`); `include`, `offset`, and `limit` only modify the addressed read and can never replace the address on their own. If a read fails for a missing address, re-issue the same call with the same `include`/`offset`/`limit` plus the intended address. Omit `include` to get only the source body. When you pass `include`, it exactly determines the sections returned; include `body` if you also want source text. Valid sections: `body`, `signature`, `imports`, `callers`, `callees`, `type_refs` (emitted in this fixed order). Prefer a single `read` call to combine related sections. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_artifacts`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). For path/range reads, `body` and `imports` apply to the file/window, while `signature`, `callers`, `callees`, and `type_refs` resolve to indexed symbols whose spans overlap the selected file/range/window. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range (and narrow the symbol-overlap window for `include` sections); only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
                 "parameters": {
                     "type": "object",
                     "anyOf": [
@@ -179,41 +179,6 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                 }
             }
         },
-        {
-            "type": "function",
-            "function": {
-                "name": "search_output",
-                "description": "Search externalized tool outputs (such as large `shell` outputs) stored in the session FTS5 index, or read a specific line range by `source` + `offset`/`limit`.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "queries": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Search terms or phrases to look up in the indexed output."
-                        },
-                        "query": {
-                            "type": "string",
-                            "description": "Single search term or phrase (alternative to `queries`)."
-                        },
-                        "source": {
-                            "type": "string",
-                            "description": "Source ID filter (e.g. 's1'). Required when using `offset`/`limit` without queries."
-                        },
-                        "offset": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "1-based starting line number to read sequentially from `source` (when no queries are given)."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "default": 5,
-                            "description": "Max matching chunks per query (default 5, max 20), or max lines when using `offset` (default 80, max 400)."
-                        }
-                    }
-                }
-            }
-        }
     ]) {
         Value::Array(v) => v,
         _ => unreachable!(),
@@ -260,7 +225,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "web_fetch",
-                "description": "Fetch a known public HTTP/HTTPS URL and extract its content as clean Markdown. Large pages are automatically indexed into `OutputStore` and return a heading outline + `source_id` for `search_output` (or matching sections directly if `query` is provided).",
+                "description": "Fetch a known public HTTP/HTTPS URL and extract its content as clean Markdown. Large pages are saved to a scratch text file and return a heading outline + file path (or matching sections directly if `query` is provided); use `read` or `grep` on that path to inspect more.",
                 "parameters": {
                     "type": "object",
                     "required": ["url"],

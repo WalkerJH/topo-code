@@ -136,6 +136,7 @@ interface AgentPaneProps {
   onSendPrompt: (opts: {
     prompt: string;
     model: string;
+    reasoningEffort?: string;
     profileId?: string;
     apiKey?: string;
     baseUrl?: string;
@@ -160,6 +161,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 }) => {
   const [status, setStatus] = useState<AgentStatus>("idle");
   const [model, setModel] = useState<string>(FALLBACK_MODELS[0].id);
+  const [reasoningEffort, setReasoningEffort] = useState<string>("");
 
   // Dynamic model catalog shared by both selectors
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
@@ -233,6 +235,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           sessionHasModel = Boolean(sess.model);
           setStatus(sess.status);
           setModel(sess.model);
+          setReasoningEffort(sess.reasoning_effort ?? "");
           setSessionSummary(sess.summary ?? null);
           setCanRevert(Boolean(sess.can_revert));
           setUsage(sess.usage);
@@ -569,12 +572,27 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     );
   };
 
-  const contextLength = useMemo(() => {
-    const info =
+  const selectedModelInfo = useMemo(
+    () =>
       models.find((m) => m.id === model) ??
-      FALLBACK_MODELS.find((m) => m.id === model);
-    return info?.context_length ?? 200000;
-  }, [models, model]);
+      FALLBACK_MODELS.find((m) => m.id === model),
+    [models, model],
+  );
+
+  const reasoningOptions = useMemo(() => {
+    const efforts = selectedModelInfo?.reasoning?.supported_efforts ?? [];
+    return Array.from(
+      new Set(efforts.map((e) => e.trim()).filter((e) => e.length > 0)),
+    );
+  }, [selectedModelInfo]);
+
+  const effectiveReasoningEffort = reasoningOptions.includes(reasoningEffort)
+    ? reasoningEffort
+    : "";
+
+  const contextLength = useMemo(() => {
+    return selectedModelInfo?.context_length ?? 200000;
+  }, [selectedModelInfo]);
 
   const contextRemainingPct = Math.max(
     0,
@@ -627,6 +645,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       const snap = await onSendPrompt({
         prompt: trimmed,
         model: model.trim() || FALLBACK_MODELS[0].id,
+        reasoningEffort: effectiveReasoningEffort || undefined,
         profileId: activeModelProvider?.id,
         injectRepoOutline,
       });
@@ -646,6 +665,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     try {
       await onReset();
       setStatus("idle");
+      setReasoningEffort("");
       setSessionSummary(null);
       setCanRevert(false);
       setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });
@@ -686,6 +706,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       const snap = await loadAgentSession(sessionId);
       setStatus(snap.status);
       if (snap.model) setModel(snap.model);
+      setReasoningEffort(snap.reasoning_effort ?? "");
       setSessionSummary(snap.summary ?? null);
       setCanRevert(Boolean(snap.can_revert));
       setUsage(snap.usage);
@@ -768,6 +789,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             disabled={isRunning}
             title={`Model: ${model}`}
           />
+
+          <select
+            className={styles.reasoningSelect}
+            value={effectiveReasoningEffort}
+            onChange={(e) => setReasoningEffort(e.target.value)}
+            disabled={isRunning || reasoningOptions.length === 0}
+            aria-label="Reasoning effort"
+            title={
+              reasoningOptions.length > 0
+                ? `Reasoning effort: ${effectiveReasoningEffort || "default"}`
+                : "No reasoning variants for this model"
+            }
+          >
+            <option value="">default</option>
+            {reasoningOptions.map((effort) => (
+              <option key={effort} value={effort}>
+                {effort}
+              </option>
+            ))}
+          </select>
 
           <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
             <button

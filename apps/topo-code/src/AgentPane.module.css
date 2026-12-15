@@ -95,6 +95,26 @@
   gap: 6px;
 }
 
+.reasoningSelect {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 0.75rem;
+  cursor: pointer;
+  max-width: 96px;
+}
+
+.reasoningSelect:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.reasoningSelect:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .sessionsPickerWrap {
   position: relative;
 }

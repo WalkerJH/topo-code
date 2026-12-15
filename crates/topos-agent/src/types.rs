@@ -18,6 +18,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub max_turns: Option<usize>,
     #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
     pub client_send_at_ms: Option<i64>,
 }
 
@@ -251,6 +253,8 @@ pub struct SessionSnapshot {
     pub summary: Option<String>,
     pub status: AgentStatus,
     pub model: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub checkpoint_sha: Option<String>,
     #[serde(default)]
     pub can_revert: bool,
@@ -283,6 +287,20 @@ pub struct ModelPricing {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelReasoning {
+    #[serde(default)]
+    pub supported_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub default_enabled: Option<bool>,
+    #[serde(default)]
+    pub mandatory: Option<bool>,
+    #[serde(default)]
+    pub supports_max_tokens: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
@@ -290,4 +308,6 @@ pub struct ModelInfo {
     pub context_length: Option<u32>,
     pub supports_tools: bool,
     pub pricing: Option<ModelPricing>,
+    #[serde(default)]
+    pub reasoning: Option<ModelReasoning>,
 }

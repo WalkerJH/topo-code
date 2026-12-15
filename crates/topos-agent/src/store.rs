@@ -1,5 +1,5 @@
 use crate::checkpoint::GitCheckpoint;
-use crate::output_store::OutputStore;
+use crate::output_artifacts::OutputArtifacts;
 use crate::types::{AgentStatus, ChatMessage, PromptTimings, TokenUsage};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,6 +41,7 @@ pub struct PersistedSessionMeta<'a> {
     pub max_outline_lines: usize,
     pub max_turns: Option<usize>,
     pub model_provider_id: Option<&'a str>,
+    pub reasoning_effort: Option<&'a str>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -62,6 +63,7 @@ pub struct PersistedSessionRecord {
     pub max_outline_lines: usize,
     pub max_turns: Option<usize>,
     pub model_provider_id: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -286,8 +288,14 @@ impl ToposStore {
         &self.db_path
     }
 
-    pub fn output_store(&self, session_id: impl Into<String>) -> OutputStore {
-        OutputStore::from_shared_conn(Arc::clone(&self.conn), session_id)
+    pub fn output_artifacts(&self, session_id: &str) -> OutputArtifacts {
+        let root = self
+            .db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("topo-outputs");
+        OutputArtifacts::for_session(&root, session_id)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -365,6 +373,7 @@ impl ToposStore {
                 max_outline_lines INTEGER NOT NULL DEFAULT 120,
                 max_turns INTEGER,
                 model_provider_id TEXT REFERENCES model_providers(id) ON DELETE SET NULL,
+                reasoning_effort TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -381,7 +390,23 @@ impl ToposStore {
         )
         .context("failed to initialize store schema")?;
 
-        OutputStore::init_schema(&conn)?;
+        // Migration for databases created before reasoning_effort was persisted.
+        let _ = conn.execute(
+            "ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT",
+            [],
+        );
+
+        // Drop the legacy FTS5 output index tables. Large tool outputs are now
+        // stored as plain session-scoped files inspected with `read`/`grep`.
+        conn.execute_batch(
+            "
+            DROP TABLE IF EXISTS output_chunks;
+            DROP TABLE IF EXISTS output_sources;
+            DROP TABLE IF EXISTS output_chunks_porter;
+            DROP TABLE IF EXISTS output_chunks_trigram;
+            ",
+        )
+        .context("failed to remove legacy output store schema")?;
 
         // Remove search providers that are no longer supported.
         conn.execute(
@@ -1138,12 +1163,12 @@ impl ToposStore {
                 session_id, repo, summary, model, status, checkpoint_json,
                 usage_json, turn, last_error, timings_json,
                 inject_repo_outline, max_outline_lines, max_turns, model_provider_id,
-                created_at, updated_at
+                reasoning_effort, created_at, updated_at
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14,
-                ?15, ?16
+                ?15, ?16, ?17
              )
              ON CONFLICT(session_id) DO UPDATE SET
                 repo = excluded.repo,
@@ -1159,6 +1184,7 @@ impl ToposStore {
                 max_outline_lines = excluded.max_outline_lines,
                 max_turns = excluded.max_turns,
                 model_provider_id = excluded.model_provider_id,
+                reasoning_effort = excluded.reasoning_effort,
                 updated_at = excluded.updated_at",
             params![
                 meta.session_id,
@@ -1175,6 +1201,7 @@ impl ToposStore {
                 meta.max_outline_lines as i64,
                 meta.max_turns.map(|v| v as i64),
                 meta.model_provider_id,
+                meta.reasoning_effort,
                 meta.created_at,
                 meta.updated_at,
             ],
@@ -1243,7 +1270,7 @@ impl ToposStore {
                 "SELECT session_id, repo, summary, model, status, checkpoint_json,
                         usage_json, turn, last_error, timings_json,
                         inject_repo_outline, max_outline_lines, max_turns, model_provider_id,
-                        created_at, updated_at
+                        reasoning_effort, created_at, updated_at
                  FROM agent_sessions
                  WHERE session_id = ?1",
                 params![session_id],
@@ -1290,28 +1317,20 @@ impl ToposStore {
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
+        let output_dir = self.output_artifacts(session_id).dir().to_path_buf();
         let mut conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM output_chunks_porter WHERE session_id = ?1",
-            params![session_id],
-        )?;
-        tx.execute(
-            "DELETE FROM output_chunks_trigram WHERE session_id = ?1",
-            params![session_id],
-        )?;
-        tx.execute(
-            "DELETE FROM output_sources WHERE session_id = ?1",
-            params![session_id],
-        )?;
         let deleted = tx.execute(
             "DELETE FROM agent_sessions WHERE session_id = ?1",
             params![session_id],
         )?;
         tx.commit()?;
+        if deleted > 0 && output_dir.exists() {
+            let _ = std::fs::remove_dir_all(&output_dir);
+        }
         Ok(deleted > 0)
     }
 }
@@ -1373,8 +1392,9 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
             .filter(|&v| v > 0)
             .map(|v| v as usize),
         model_provider_id: row.get(13)?,
-        created_at: row.get(14)?,
-        updated_at: row.get(15)?,
+        reasoning_effort: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
     })
 }
 

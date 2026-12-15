@@ -194,6 +194,7 @@ export interface SessionSnapshot {
   summary?: string | null;
   status: AgentStatus;
   model: string;
+  reasoning_effort?: string | null;
   checkpoint_sha: string | null;
   can_revert?: boolean;
   messages: ChatMessage[];
@@ -267,6 +268,7 @@ export type AgentEvent =
 export interface AgentPromptRequest {
   repo?: string;
   model?: string;
+  reasoning_effort?: string;
   model_provider_id?: string;
   prompt: string;
   api_key?: string;
@@ -282,6 +284,14 @@ export interface ModelPricing {
   completion_per_1m_usd: number | null;
 }
 
+export interface ModelReasoning {
+  supported_efforts?: string[] | null;
+  default_effort?: string | null;
+  default_enabled?: boolean | null;
+  mandatory?: boolean | null;
+  supports_max_tokens?: boolean | null;
+}
+
 export interface ModelInfo {
   id: string;
   name: string;
@@ -289,6 +299,7 @@ export interface ModelInfo {
   context_length: number | null;
   supports_tools: boolean;
   pricing: ModelPricing | null;
+  reasoning?: ModelReasoning | null;
 }
 
 export interface ModelsResponse {

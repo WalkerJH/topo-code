@@ -1289,6 +1289,8 @@ struct AgentPromptRequest {
     #[serde(default)]
     max_turns: Option<usize>,
     #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
     client_send_at_ms: Option<i64>,
 }
 
@@ -1329,6 +1331,7 @@ async fn handle_agent_prompt(
         inject_repo_outline: req.inject_repo_outline.unwrap_or(true),
         max_outline_lines: req.max_outline_lines.unwrap_or(120),
         max_turns: req.max_turns,
+        reasoning_effort: req.reasoning_effort,
         client_send_at_ms: req.client_send_at_ms,
     };
 
@@ -1895,6 +1898,7 @@ mod tests {
                 inject_repo_outline: None,
                 max_outline_lines: None,
                 max_turns: None,
+                reasoning_effort: None,
                 client_send_at_ms: None,
             }),
         )

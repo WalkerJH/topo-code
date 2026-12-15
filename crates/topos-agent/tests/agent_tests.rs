@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use topos_agent::OutputStore;
+use topos_agent::OutputArtifacts;
 use topos_agent::checkpoint::{create_checkpoint, revert_checkpoint};
 use topos_agent::store::{ToposStore, UpsertModelProviderInput};
-use topos_agent::tools::{execute_tool, execute_tool_with_store};
+use topos_agent::tools::{execute_tool, execute_tool_with_artifacts};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -60,6 +60,19 @@ fn commit_all(dir: &PathBuf, msg: &str) {
             .unwrap()
             .success()
     );
+}
+
+fn saved_path_from_output(output: &str) -> PathBuf {
+    let marker = "saved to \"";
+    let start = output
+        .find(marker)
+        .expect("output should mention saved path")
+        + marker.len();
+    let end = output[start..]
+        .find('"')
+        .map(|offset| start + offset)
+        .expect("saved path should be quoted");
+    PathBuf::from(&output[start..end])
 }
 
 #[tokio::test]
@@ -414,86 +427,90 @@ fn store_persists_model_providers_masks_keys_and_switches_active() {
 }
 
 #[tokio::test]
-async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
-    let dir = init_temp_repo("shell_fts5");
+async fn shell_externalizes_large_output_to_a_readable_artifact() {
+    let dir = init_temp_repo("shell_artifact");
     let cache = Mutex::new(topos_core::RepoIndexCache::new());
-    let store = OutputStore::new_in_memory().unwrap();
+    let artifacts = OutputArtifacts::new(dir.join("test_outputs"));
 
-    // 1. Small shell output stays inline without externalization
-    let small = execute_tool_with_store(
+    // 1. Small shell output stays inline without creating an artifact
+    let small = execute_tool_with_artifacts(
         &dir,
         &cache,
-        Some(&store),
+        Some(&artifacts),
         "shell",
         r#"{"command":"echo hello_inline"}"#,
     )
     .await;
     assert!(!small.is_error, "{}", small.output);
     assert!(small.output.contains("hello_inline"));
-    assert!(!small.output.contains("externalized"));
+    assert!(!small.output.contains("saved to"));
+    assert!(!artifacts.dir().exists());
 
-    // 2. Large shell output (> 8 KB) is externalized with head + tail preview
+    // 2. Large shell output (> 16 KB) is saved as a file with head + tail preview
     let large_cmd = r#"{"command":"python3 -c 'print(\"HEAD_MARKER\"); [print(f\"line {i}: filler_payload_abcdef\") for i in range(400)]; print(\"MIDDLE_FAILURE: BillingAccount::charge_card failed\"); [print(f\"line {i}: trailing_payload_xyz\") for i in range(400)]; print(\"TAIL_MARKER\")'"}"#;
-    let large = execute_tool_with_store(&dir, &cache, Some(&store), "shell", large_cmd).await;
+    let large =
+        execute_tool_with_artifacts(&dir, &cache, Some(&artifacts), "shell", large_cmd).await;
     assert!(!large.is_error, "{}", large.output);
     assert!(large.output.contains("HEAD_MARKER"));
     assert!(large.output.contains("TAIL_MARKER"));
-    assert!(large.output.contains("externalized as `s1`"));
     assert!(
         !large.output.contains("BillingAccount::charge_card"),
-        "middle line should be out of context until searched"
+        "middle line should be out of context until inspected"
+    );
+    let artifact_path = saved_path_from_output(&large.output);
+    assert_eq!(
+        artifact_path.file_name().and_then(|n| n.to_str()),
+        Some("shell-1.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&artifact_path)
+            .unwrap()
+            .lines()
+            .count(),
+        803
     );
 
-    // 3. search_output retrieves focused line-windowed snippets with line numbers & deduplicates
-    let search_res = execute_tool_with_store(
+    // 3. Existing grep works directly on the artifact path (line numbers preserved)
+    let artifact_str = artifact_path.to_string_lossy();
+    let grep_res = execute_tool(
         &dir,
         &cache,
-        Some(&store),
-        "search_output",
-        r#"{"source":"s1","queries":["BillingAccount::charge_card","MIDDLE_FAILURE"]}"#,
+        "grep",
+        &serde_json::json!({"pattern": "MIDDLE_FAILURE", "path": artifact_str}).to_string(),
     )
     .await;
-    assert!(!search_res.is_error, "{}", search_res.output);
-    assert!(search_res.output.contains("s1 #"));
+    assert!(!grep_res.is_error, "{}", grep_res.output);
     assert!(
-        search_res
+        grep_res
             .output
-            .contains("L402: MIDDLE_FAILURE: BillingAccount::charge_card failed")
-    );
-    assert!(
-        search_res.output.len() < 2_500,
-        "focused snippet should be compact, got {} bytes",
-        search_res.output.len()
-    );
-    assert!(
-        search_res.output.contains("(no new matches)"),
-        "second query matching the same chunk should be deduplicated"
+            .contains(":402: MIDDLE_FAILURE: BillingAccount::charge_card failed"),
+        "{}",
+        grep_res.output
     );
 
-    // 4. Sequential line-range reading by source + offset/limit
-    let range_res = execute_tool_with_store(
+    // 4. Existing read + offset/limit reads the middle line range sequentially
+    let range_res = execute_tool(
         &dir,
         &cache,
-        Some(&store),
-        "search_output",
-        r#"{"source":"s1","offset":401,"limit":3}"#,
+        "read",
+        &serde_json::json!({"path": artifact_str, "offset": 401, "limit": 3}).to_string(),
     )
     .await;
     assert!(!range_res.is_error, "{}", range_res.output);
     assert!(
         range_res
             .output
-            .contains("L401: line 399: filler_payload_abcdef")
+            .contains("401: line 399: filler_payload_abcdef")
     );
     assert!(
         range_res
             .output
-            .contains("L402: MIDDLE_FAILURE: BillingAccount::charge_card failed")
+            .contains("402: MIDDLE_FAILURE: BillingAccount::charge_card failed")
     );
     assert!(
         range_res
             .output
-            .contains("L403: line 0: trailing_payload_xyz")
+            .contains("403: line 0: trailing_payload_xyz")
     );
     assert!(range_res.output.contains("pass offset=404 to continue"));
 
@@ -501,7 +518,7 @@ async fn shell_externalizes_large_output_and_search_output_retrieves_it() {
 }
 
 #[test]
-fn session_persistence_output_store_and_can_revert_work() {
+fn session_persistence_output_artifacts_and_can_revert_work() {
     use std::sync::Arc;
     use topos_agent::checkpoint::create_checkpoint;
     use topos_agent::session::AgentRuntime;
@@ -534,32 +551,43 @@ fn session_persistence_output_store_and_can_revert_work() {
         Some("openai/gpt-4o-mini")
     );
 
-    // 2. Persist OutputStore scoped by session_id via shared ToposStore
+    // 2. Persist output artifacts scoped by session_id via shared ToposStore
     {
-        let os1 = store.output_store("sess-1");
-        let idx = os1
-            .index_output("cargo test", "line1\nUNIQUE_SESSION_ONE_MARKER\nline3\n")
+        let os1 = store.output_artifacts("sess-1");
+        let saved1 = os1
+            .save("shell", "txt", "line1\nUNIQUE_SESSION_ONE_MARKER\nline3\n")
             .unwrap();
-        assert_eq!(idx.source_id, "s1");
+        assert_eq!(
+            saved1.path.file_name().and_then(|n| n.to_str()),
+            Some("shell-1.txt")
+        );
 
-        let os2 = store.output_store("sess-2");
-        let idx2 = os2
-            .index_output("cargo test", "line1\nUNIQUE_SESSION_TWO_MARKER\n")
+        let os2 = store.output_artifacts("sess-2");
+        let saved2 = os2
+            .save("shell", "txt", "line1\nUNIQUE_SESSION_TWO_MARKER\n")
             .unwrap();
-        assert_eq!(idx2.source_id, "s1");
+        assert_eq!(
+            saved2.path.file_name().and_then(|n| n.to_str()),
+            Some("shell-1.txt")
+        );
+        assert_ne!(saved1.path, saved2.path);
     }
 
-    // Reopen and verify isolation
+    // Reopen and verify artifact files persist and stay session-isolated
     let store_reopened = Arc::new(ToposStore::open(&db_path).unwrap());
-    let os1_reopened = store_reopened.output_store("sess-1");
-    let hits1 = os1_reopened
-        .search("UNIQUE_SESSION_ONE_MARKER", None, 5)
-        .unwrap();
-    assert_eq!(hits1.len(), 1);
-    let cross = os1_reopened
-        .search("UNIQUE_SESSION_TWO_MARKER", None, 5)
-        .unwrap();
-    assert!(cross.is_empty());
+    let os1_reopened = store_reopened.output_artifacts("sess-1");
+    let contents1 = std::fs::read_to_string(os1_reopened.dir().join("shell-1.txt")).unwrap();
+    assert!(contents1.contains("UNIQUE_SESSION_ONE_MARKER"));
+    assert!(!contents1.contains("UNIQUE_SESSION_TWO_MARKER"));
+    let contents2 = std::fs::read_to_string(
+        store_reopened
+            .output_artifacts("sess-2")
+            .dir()
+            .join("shell-1.txt"),
+    )
+    .unwrap();
+    assert!(contents2.contains("UNIQUE_SESSION_TWO_MARKER"));
+    assert!(!contents2.contains("UNIQUE_SESSION_ONE_MARKER"));
 
     // 3. Persist two sessions on the same repo
     let cp = create_checkpoint(&repo).unwrap();
@@ -583,6 +611,7 @@ fn session_persistence_output_store_and_can_revert_work() {
                 max_outline_lines: 120,
                 max_turns: None,
                 model_provider_id: None,
+                reasoning_effort: None,
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -608,6 +637,7 @@ fn session_persistence_output_store_and_can_revert_work() {
                 max_outline_lines: 120,
                 max_turns: None,
                 model_provider_id: None,
+                reasoning_effort: None,
                 created_at: 2000,
                 updated_at: 2000,
             },
@@ -657,25 +687,18 @@ fn session_persistence_output_store_and_can_revert_work() {
         "session should not be revertible after HEAD moved"
     );
 
-    // Deleting sess-1 removes its session row, messages, and output_store data while leaving sess-2 intact
+    // Deleting sess-1 removes its session row, messages, and artifact directory while leaving sess-2 intact
     assert!(store.delete_session("sess-1").unwrap());
     assert!(!store.delete_session("sess-1").unwrap());
     assert!(store.load_session("sess-1").unwrap().is_none());
-    assert!(
-        store
-            .output_store("sess-1")
-            .search("UNIQUE_SESSION_ONE_MARKER", None, 5)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!store.output_artifacts("sess-1").dir().exists());
     assert!(store.load_session("sess-2").unwrap().is_some());
-    assert_eq!(
-        store
-            .output_store("sess-2")
-            .search("UNIQUE_SESSION_TWO_MARKER", None, 5)
+    let sess2_path = store.output_artifacts("sess-2").dir().join("shell-1.txt");
+    assert!(sess2_path.exists());
+    assert!(
+        std::fs::read_to_string(sess2_path)
             .unwrap()
-            .len(),
-        1
+            .contains("UNIQUE_SESSION_TWO_MARKER")
     );
 
     let _ = std::fs::remove_dir_all(&repo);
@@ -828,6 +851,7 @@ fn incremental_session_persistence_works() {
         inject_repo_outline: true,
         max_outline_lines: 120,
         max_turns: None,
+        reasoning_effort: None,
         client_send_at_ms: None,
     };
 
@@ -1833,6 +1857,7 @@ fn runtime_revert_refreshes_snapshot_index() {
                 max_outline_lines: 120,
                 max_turns: None,
                 model_provider_id: None,
+                reasoning_effort: None,
                 created_at: 1,
                 updated_at: 1,
             },
@@ -1943,6 +1968,7 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
         .collect();
     assert!(!names_without.contains(&"web_search"));
     assert!(!names_without.contains(&"web_fetch"));
+    assert!(!names_without.contains(&"search_output"));
 
     let with_web = topos_agent::tools::tool_definitions_with_options(true);
     let names_with: Vec<&str> = with_web

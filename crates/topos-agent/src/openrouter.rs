@@ -1,4 +1,6 @@
-use crate::types::{ChatMessage, ModelInfo, ModelPricing, TokenUsage, ToolCall, ToolCallFunction};
+use crate::types::{
+    ChatMessage, ModelInfo, ModelPricing, ModelReasoning, TokenUsage, ToolCall, ToolCallFunction,
+};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -168,6 +170,7 @@ pub async fn stream_chat_completion<F, R>(
     model: &str,
     messages: &[ChatMessage],
     tools: &Value,
+    reasoning_effort: Option<&str>,
     cancel_rx: &mut watch::Receiver<bool>,
     on_text_delta: F,
     on_reasoning_delta: R,
@@ -184,6 +187,7 @@ where
         model,
         messages,
         tools,
+        reasoning_effort,
         cancel_rx,
         on_text_delta,
         on_reasoning_delta,
@@ -199,6 +203,7 @@ async fn stream_chat_completion_with_timeout<F, R>(
     model: &str,
     messages: &[ChatMessage],
     tools: &Value,
+    reasoning_effort: Option<&str>,
     cancel_rx: &mut watch::Receiver<bool>,
     on_text_delta: F,
     on_reasoning_delta: R,
@@ -216,6 +221,7 @@ where
             model,
             messages,
             tools,
+            reasoning_effort,
             cancel_rx,
             on_text_delta,
             on_reasoning_delta,
@@ -232,6 +238,7 @@ async fn stream_chat_completion_inner<F, R>(
     model: &str,
     messages: &[ChatMessage],
     tools: &Value,
+    reasoning_effort: Option<&str>,
     cancel_rx: &mut watch::Receiver<bool>,
     mut on_text_delta: F,
     mut on_reasoning_delta: R,
@@ -251,13 +258,19 @@ where
         )
     };
 
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "messages": msgs_val,
         "tools": tools_val,
         "stream": true,
         "stream_options": { "include_usage": true },
     });
+    if let Some(effort) = reasoning_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+    {
+        body["reasoning_effort"] = json!(effort);
+    }
 
     let request_started = Instant::now();
     let backoffs_ms: [u64; 2] = [500, 1500];
@@ -548,6 +561,8 @@ struct OpenRouterModelItem {
     supported_parameters: Option<Vec<String>>,
     #[serde(default)]
     pricing: Option<OpenRouterPricing>,
+    #[serde(default)]
+    reasoning: Option<ModelReasoning>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -624,6 +639,7 @@ pub async fn fetch_models(
                 context_length: item.context_length,
                 supports_tools,
                 pricing,
+                reasoning: item.reasoning,
             }
         })
         .collect();
@@ -697,6 +713,7 @@ mod tests {
                 "test/model",
                 &messages,
                 &tools,
+                None,
                 &mut cancel_rx,
                 |delta| text.push_str(delta),
                 |_| {},
@@ -711,6 +728,81 @@ mod tests {
             .unwrap();
         assert_eq!(completion.content.as_deref(), Some("hello"));
         assert_eq!(text, "hello");
+    }
+
+    #[tokio::test]
+    async fn fetch_models_parses_reasoning_variants() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let mut req = Vec::new();
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{
+                "data": [
+                    {
+                        "id": "deepseek/deepseek-v4-flash-0731",
+                        "name": "DeepSeek V4 Flash",
+                        "context_length": 1048576,
+                        "supported_parameters": ["tools", "reasoning", "reasoning_effort"],
+                        "reasoning": {
+                            "mandatory": false,
+                            "default_enabled": true,
+                            "supported_efforts": ["max", "high", "low", "none"],
+                            "default_effort": "high"
+                        }
+                    },
+                    {
+                        "id": "openai/gpt-4.1",
+                        "name": "GPT-4.1",
+                        "supported_parameters": ["tools"]
+                    }
+                ]
+            }"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+        });
+
+        let client = reqwest::Client::new();
+        let models = fetch_models(&client, &format!("http://{addr}"), None)
+            .await
+            .unwrap();
+        let _ = handle.join();
+
+        assert_eq!(models.len(), 2);
+        let deepseek = models
+            .iter()
+            .find(|m| m.id == "deepseek/deepseek-v4-flash-0731")
+            .unwrap();
+        let reasoning = deepseek.reasoning.as_ref().expect("reasoning metadata");
+        assert_eq!(
+            reasoning.supported_efforts.as_deref(),
+            Some(
+                ["max", "high", "low", "none"]
+                    .map(str::to_string)
+                    .as_slice()
+            )
+        );
+        assert_eq!(reasoning.default_effort.as_deref(), Some("high"));
+        assert_eq!(reasoning.default_enabled, Some(true));
+        assert_eq!(reasoning.mandatory, Some(false));
+
+        let gpt = models.iter().find(|m| m.id == "openai/gpt-4.1").unwrap();
+        assert!(gpt.reasoning.is_none());
     }
 
     #[tokio::test]
@@ -729,6 +821,7 @@ mod tests {
             "test/model",
             &messages,
             &tools,
+            None,
             &mut cancel_rx,
             |_| {},
             |_| {},
