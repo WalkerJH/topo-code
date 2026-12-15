@@ -465,15 +465,6 @@ export const App: React.FC = () => {
           />
 
           <button
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            type="button"
-            disabled={loading || !snapshotReady}
-            onClick={() => void loadDelta(repo)}
-          >
-            {loading ? "Loading…" : "Refresh"}
-          </button>
-
-          <button
             type="button"
             className={`${styles.btn} ${showSettingsModal ? styles.btnActive : ""}`}
             onClick={() => setShowSettingsModal(true)}

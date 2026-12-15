@@ -91,9 +91,10 @@ snapshot. We do **not** support arbitrary comparisons between two unrelated git 
   simplified or reshaped freely.
 - Cross-process shared index snapshots. The server process is the single owner/writer of the
   working snapshot, manifest/context DB, watchers, and agent runtime.
-- Git reftable ref storage support in the git-metadata watcher (`extensions.refStorage=reftable`,
-  `reftable/`). Do not wall it off: keep ref resolution/watcher code isolated so reftable support
-  can be added later without redesigning snapshot state.
+- ~~Git reftable ref storage support in the git-metadata watcher~~ — **landed**: the watcher now
+  watches `reftable/` for `extensions.refStorage=reftable` repos; HEAD resolution still falls
+  back to `git` for reftable (no direct table parsing), with the request-boundary check kept as a
+  missed-event safety net.
 
 ---
 
@@ -370,10 +371,11 @@ the working tree is unchanged. Add a cheap ref-fingerprint check at request boun
 net for missed events (direct ref-file reading is preferred over spawning `git rev-parse` on every
 request).
 
-Git reftable ref storage is explicitly out of scope for this migration (see non-goals), but do not
-design ref handling so it blocks adding a reftable watcher later. For reftable repos, HEAD changes
-fall back to the request-boundary ref check (using `git` as needed) rather than immediate
-metadata-watcher events; document that limitation.
+Reftable ref storage is now supported by the git-metadata watcher: for
+`extensions.refStorage=reftable` repos the watcher installs watches on the `reftable/` table
+stacks (see `spawn_git_metadata_watcher`), so HEAD changes are picked up eagerly. HEAD identity
+resolution itself still shells out to `git` for reftable (no direct table parsing), and the
+request-boundary fingerprint check remains as a missed-event safety net.
 
 ---
 
@@ -501,7 +503,7 @@ Unify extraction so the after-side parse of a changed supported file feeds both 
   HEAD commit without working change invalidates delta and emits refresh, branch switch/checkout
   detection, linked worktree ref tracking, watcher burst atomicity, missed-event safety net, global
   readiness gate behavior, repo load/switch watcher lifecycle and in-flight-agent confirmation,
-  reftable fallback limitation documented/tested.
+  reftable watcher tracks branch switch/commit and emits refresh.
 
 ### Step 4 — Remove old caches/invalidation; simplify internal API
 
@@ -633,9 +635,10 @@ Once correctness/parity is established:
 9. Explicit repo load/switch selects the active repo, stops the old watcher/warmup, rejects
    non-active-repo requests, and confirms/stops an in-flight agent via the UI warning modal; repo
    load clears active session binding while preserving persisted history. `.topoignore` is gone with
-   no legacy alias (including tool schemas and active docs); reftable limitation is documented as
-   out of scope with a non-blocking ref-fallback path. The edit-tool feedback removal has landed as
-   its standalone pre-step before migration Steps 1–4.
+   no legacy alias (including tool schemas and active docs). Reftable repos install a git-metadata
+   watcher over `reftable/` (HEAD resolution still falls back to `git`, with the request-boundary
+   check as a missed-event safety net). The edit-tool feedback removal has landed as its standalone
+   pre-step before migration Steps 1–4.
 
 ---
 

@@ -1,5 +1,8 @@
 use serde_json::{Value, json};
 
+const ARTIFACT_NOTE: &str =
+    "Large outputs are saved to a scratch file; use `read` or `grep` on that path to inspect more.";
+
 pub fn tool_definitions() -> Value {
     tool_definitions_with_options(false)
 }
@@ -10,7 +13,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read source from a repo by semantic or physical address. Every call MUST include an address (`path` or `symbol`/`name`); `include`, `offset`, and `limit` only modify the addressed read and can never replace the address on their own. If a read fails for a missing address, re-issue the same call with the same `include`/`offset`/`limit` plus the intended address. Omit `include` to get only the source body. When you pass `include`, it exactly determines the sections returned; include `body` if you also want source text. Valid sections: `body`, `signature`, `imports`, `callers`, `callees`, `type_refs` (emitted in this fixed order). Prefer a single `read` call to combine related sections. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_artifacts`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). For path/range reads, `body` and `imports` apply to the file/window, while `signature`, `callers`, `callees`, and `type_refs` resolve to indexed symbols whose spans overlap the selected file/range/window. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range (and narrow the symbol-overlap window for `include` sections); only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
+                "description": "Read repo source or scratch files by semantic or physical address. Every call MUST include an address (`path` or `symbol`/`name`); `include`, `offset`, and `limit` only modify the addressed read and can never replace the address on their own. If a read fails for a missing address, re-issue the same call with the same `include`/`offset`/`limit` plus the intended address. Omit `include` to get only the source body. When you pass `include`, it exactly determines the sections returned; include `body` if you also want source text. Valid sections: `body`, `signature`, `imports`, `callers`, `callees`, `type_refs` (emitted in this fixed order). Prefer a single `read` call to combine related sections. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_artifacts`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). For path/range reads, `body` and `imports` apply to the file/window, while `signature`, `callers`, `callees`, and `type_refs` resolve to indexed symbols whose spans overlap the selected file/range/window. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range (and narrow the symbol-overlap window for `include` sections); only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
                 "parameters": {
                     "type": "object",
                     "anyOf": [
@@ -19,7 +22,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                         { "required": ["name"] }
                     ],
                     "properties": {
-                        "path": { "type": "string", "description": "Repo-relative or absolute path, optionally with a `:line`/`:start-end` range or `::symbol` scope (address string). Required unless `symbol`/`name` is supplied." },
+                        "path": { "type": "string", "description": "Repo-relative or absolute path (including scratch files), optionally with a `:line`/`:start-end` range or `::symbol` scope (address string). Required unless `symbol`/`name` is supplied." },
                         "symbol": { "type": "string", "description": "Symbol name, qualified name, canonical id (`sym:path:name`), or file-scoped `path::symbol`. Required unless `path` or `name` is supplied." },
                         "name": { "type": "string", "description": "Alias for `symbol`. Required unless `path` or `symbol` is supplied." },
                         "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line; for whole files selects a line from the file head (and narrows the `include` symbol window), for symbol reads it offsets into the symbol body (relative to its start). Must accompany `path` or `symbol`/`name`." },
@@ -139,7 +142,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "shell",
-                "description": "Execute a bash command. Defaults to the repository directory; `workdir` accepts any path (repo-relative or absolute).",
+                "description": format!("Execute a bash command. Defaults to the repository directory; `workdir` accepts any path (repo-relative or absolute). Use only for tasks other tools can't accomplish. {ARTIFACT_NOTE}"),
                 "parameters": {
                     "type": "object",
                     "required": ["command"],
@@ -189,7 +192,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Search the web for up-to-date documentation, APIs, error messages, or external references. Returns ranked URLs with verbatim relevant excerpts. Use `include_domains` to scope to official docs (e.g. `['docs.rs']`).",
+                "description": format!("Search the web for up-to-date documentation, APIs, error messages, or external references. Returns ranked URLs with verbatim relevant excerpts. Use `include_domains` to scope to official docs (e.g. `['docs.rs']`). {ARTIFACT_NOTE}"),
                 "parameters": {
                     "type": "object",
                     "required": ["query"],
@@ -225,7 +228,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "web_fetch",
-                "description": "Fetch a known public HTTP/HTTPS URL and extract its content as clean Markdown. Large pages are saved to a scratch text file and return a heading outline + file path (or matching sections directly if `query` is provided); use `read` or `grep` on that path to inspect more.",
+                "description": format!("Fetch a known public HTTP/HTTPS URL and extract its content as clean Markdown. Large pages return a heading outline + file path (or matching sections directly if `query` is provided). {ARTIFACT_NOTE}"),
                 "parameters": {
                     "type": "object",
                     "required": ["url"],

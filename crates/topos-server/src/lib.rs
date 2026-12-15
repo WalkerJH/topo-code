@@ -590,13 +590,19 @@ fn refresh_head_identity(state: &AppState, repo: &Path) -> Result<bool> {
     Ok(changed)
 }
 
-fn is_ref_metadata_path(path: &Path, git_dir: &Path, common_dir: &Path) -> bool {
+fn is_ref_metadata_path(path: &Path, git_dir: &Path, common_dir: &Path, reftable: bool) -> bool {
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if file_name.ends_with(".lock") || file_name.contains(".tmp") {
         return false;
     }
     if path == git_dir.join("HEAD") || path == common_dir.join("packed-refs") {
         return true;
+    }
+    if reftable {
+        // Reftable ref data lives under `reftable/` (shared `common_dir` table stack; the
+        // per-worktree `git_dir` only holds HEAD, which is handled above).
+        return path.starts_with(&common_dir.join("reftable"))
+            || path.starts_with(&git_dir.join("reftable"));
     }
     let common_refs = common_dir.join("refs");
     if path.starts_with(&common_refs) {
@@ -613,11 +619,7 @@ fn spawn_git_metadata_watcher(
     repo: &Path,
     token: u64,
 ) -> Option<RecommendedWatcher> {
-    // Reftable repositories intentionally use request-boundary git fallback instead of a
-    // metadata watcher (documented limitation until a reftable watcher is added).
-    if topos_core::git::is_reftable_repo(repo) {
-        return None;
-    }
+    let reftable = topos_core::git::is_reftable_repo(repo);
     let (Some(git_dir), Some(common_dir)) = topos_core::boundary::resolve_git_layout(repo) else {
         return None;
     };
@@ -631,7 +633,7 @@ fn spawn_git_metadata_watcher(
                 && ev
                     .paths
                     .iter()
-                    .any(|p| is_ref_metadata_path(p, &git_dir_cb, &common_dir_cb))
+                    .any(|p| is_ref_metadata_path(p, &git_dir_cb, &common_dir_cb, reftable))
             {
                 let _ = tx.send(());
             }
@@ -645,9 +647,20 @@ fn spawn_git_metadata_watcher(
     if common_dir != git_dir {
         let _ = watcher.watch(&common_dir, RecursiveMode::NonRecursive);
     }
-    for refs_root in [common_dir.join("refs"), git_dir.join("refs")] {
-        if refs_root.is_dir() {
-            let _ = watcher.watch(&refs_root, RecursiveMode::Recursive);
+    if reftable {
+        // Reftable tables/tables.list are written under `common_dir/reftable` (per-worktree
+        // `git_dir` only holds HEAD, which is covered by the non-recursive git_dir watch).
+        if common_dir.join("reftable").is_dir() {
+            let _ = watcher.watch(&common_dir.join("reftable"), RecursiveMode::NonRecursive);
+        }
+        if git_dir != common_dir && git_dir.join("reftable").is_dir() {
+            let _ = watcher.watch(&git_dir.join("reftable"), RecursiveMode::NonRecursive);
+        }
+    } else {
+        for refs_root in [common_dir.join("refs"), git_dir.join("refs")] {
+            if refs_root.is_dir() {
+                let _ = watcher.watch(&refs_root, RecursiveMode::Recursive);
+            }
         }
     }
 
@@ -2088,24 +2101,161 @@ mod tests {
     fn git_metadata_path_filter_ignores_index_locks_and_object_churn() {
         let git_dir = Path::new("/repo/.git");
         let common_dir = Path::new("/common/git");
-        assert!(is_ref_metadata_path(&git_dir.join("HEAD"), git_dir, common_dir));
-        assert!(is_ref_metadata_path(&common_dir.join("packed-refs"), git_dir, common_dir));
+        let reftable = false;
+        assert!(is_ref_metadata_path(&git_dir.join("HEAD"), git_dir, common_dir, reftable));
+        assert!(is_ref_metadata_path(
+            &common_dir.join("packed-refs"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
         assert!(is_ref_metadata_path(
             &common_dir.join("refs/heads/main"),
             git_dir,
-            common_dir
+            common_dir,
+            reftable
         ));
-        assert!(!is_ref_metadata_path(&git_dir.join("index"), git_dir, common_dir));
+        assert!(!is_ref_metadata_path(&git_dir.join("index"), git_dir, common_dir, reftable));
         assert!(!is_ref_metadata_path(
             &common_dir.join("refs/heads/main.lock"),
             git_dir,
-            common_dir
+            common_dir,
+            reftable
         ));
         assert!(!is_ref_metadata_path(
             &common_dir.join("objects/ab/cdef"),
             git_dir,
-            common_dir
+            common_dir,
+            reftable
         ));
+
+        // Reftable refs live under `reftable/` instead of `refs/`; packed-refs/HEAD still match.
+        let reftable = true;
+        assert!(is_ref_metadata_path(
+            &common_dir.join("reftable/tables.list"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
+        assert!(is_ref_metadata_path(
+            &common_dir.join("reftable/0x000000000001-0x000000000002-abc.ref"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
+        assert!(!is_ref_metadata_path(
+            &common_dir.join("refs/heads/main"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
+        assert!(!is_ref_metadata_path(
+            &common_dir.join("reftable/table.lock"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
+    }
+
+    #[tokio::test]
+    async fn reftable_git_metadata_watcher_tracks_branch_switch_and_commit() {
+        let main = init_temp_repo("reftable_watcher");
+        let repo = main.join("rt");
+        let supported = Command::new("git")
+            .current_dir(&main)
+            .args(["init", "--ref-format=reftable", "rt"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["config", "user.email", "test@topos.dev"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["config", "user.name", "Topos Test"])
+            .status()
+            .unwrap()
+            .success());
+        if !supported {
+            // Older git cannot create reftable repos in this environment; detection still works
+            // when the reftable metadata directory exists.
+            std::fs::create_dir_all(repo.join(".git/reftable")).unwrap();
+        }
+        assert!(topos_core::git::is_reftable_repo(&repo));
+        let repo = std::fs::canonicalize(&repo).unwrap();
+        let state = test_state(repo.clone(), false, "manifest_verification");
+        let _ = activate_repo(state.clone(), &repo).await.unwrap();
+        for _ in 0..300 {
+            if state.active.lock().unwrap().ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let active = state.active.lock().unwrap();
+            assert!(active.ready);
+            assert!(
+                active.git_watcher.is_some(),
+                "expected reftable repo to install a git metadata watcher"
+            );
+        }
+        if !supported {
+            // With an older git the repo is unborn with no commits to watch; the detection +
+            // watcher-install path is all we can assert.
+            let _ = std::fs::remove_dir_all(&main);
+            return;
+        }
+        let mut events = state.events_tx.subscribe();
+        let old_oid = state.active.lock().unwrap().head_oid.clone();
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["checkout", "-b", "feature"])
+            .status()
+            .unwrap()
+            .success());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_event = false;
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(100), events.recv()).await {
+                Ok(Ok(_)) => {
+                    saw_event = true;
+                    break;
+                }
+                _ => {
+                    if state.active.lock().unwrap().head_oid != old_oid {
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(saw_event, "reftable branch switch should emit refresh");
+        let old_oid = state.active.lock().unwrap().head_oid.clone();
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "--allow-empty", "-m", "reftable-commit"])
+            .status()
+            .unwrap()
+            .success());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_event = false;
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(100), events.recv()).await {
+                Ok(Ok(_)) => {
+                    saw_event = true;
+                    break;
+                }
+                _ => {
+                    if state.active.lock().unwrap().head_oid != old_oid {
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(saw_event, "reftable commit should emit refresh");
+        let _ = std::fs::remove_dir_all(&main);
     }
 
     #[tokio::test]

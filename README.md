@@ -31,6 +31,7 @@ npm run dev
 #### Run Desktop App
 
 ```bash
+npm install
 cargo install tauri-cli --locked
 cd apps/topo-code/src-tauri
 cargo tauri dev

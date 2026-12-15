@@ -56,3 +56,9 @@ Add a code editing view to **Topo Code**, opened in place of the diff viewer, al
 
 - **Anti-duplication / Similarity Radar:** Optional embedding-based `similar_to` edges (explicitly tagged with provenance/confidence) surfacing conceptually overlapping existing symbols when new functions are added.
 - **Non-code & Cross-boundary Glue:** First-class adapters for SQL migrations, CSS style definitions, OpenAPI/Protobuf/GraphQL schemas, and Terraform/YAML configs.
+
+## 5. Reftable & Ref-Metadata Parity
+
+- ~~**Reftable git-metadata watcher:**** watch `reftable/` table stacks for `extensions.refStorage=reftable` repos so HEAD changes (commit/branch switch) invalidate the worktree delta and emit refresh without a manual UI action. **Landed** with `spawn_git_metadata_watcher` + `reftable_git_metadata_watcher_tracks_branch_switch_and_commit`.~~
+- **Reftable HEAD resolution without `git`:** replace the `git rev-parse`/`symbolic-ref` fallback in `read_head_identity` with direct reftable table parsing (or a vendored reader) so request-boundary checks stop spawning a subprocess. Watch out for reftable write patterns (table appends, `tables.list` rewrite, compaction) and confirm the watcher stays in sync under `git gc` / `git repack` compaction.
+- **Refresh button removal follow-up:** the UI Refresh button was removed now that the reftable watcher covers HEAD changes; verify end-to-end (reftable branch switch updates the delta pane without interaction) and consider a periodic/focus refetch as a belt-and-braces safety net for missed watcher events on exotic platforms.

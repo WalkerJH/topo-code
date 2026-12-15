@@ -96,8 +96,9 @@ pub struct HeadIdentity {
     pub fingerprint: String,
 }
 
-/// True when the repository stores refs in git's reftable backend (out of scope for the
-/// direct ref-file watcher; callers fall back to request-boundary git resolution).
+/// True when the repository stores refs in git's reftable backend. The server installs a
+/// `reftable/` metadata watcher for these repos; HEAD resolution falls back to `git` (no direct
+/// table parsing), with the request-boundary check as a missed-event safety net.
 pub fn is_reftable_repo(repo: &Path) -> bool {
     let (git_dir, common_dir) = resolve_git_layout(repo);
     for dir in git_dir.iter().chain(common_dir.iter()) {
@@ -239,7 +240,8 @@ fn read_head_identity_via_git(repo: &Path) -> Result<HeadIdentity> {
 
 /// Resolves HEAD identity by reading HEAD/loose-ref/packed-refs directly (no git subprocess).
 /// Reftable repositories fall back to git at request boundaries; their metadata watcher is
-/// intentionally absent so updates are picked up by this boundary check instead.
+/// installed by the server (watching `reftable/`) so updates are picked up both eagerly and by
+/// this boundary check as a missed-event safety net.
 pub fn read_head_identity(repo: &Path) -> Result<HeadIdentity> {
     if is_reftable_repo(repo) {
         return read_head_identity_via_git(repo);
