@@ -158,8 +158,7 @@ pub fn call_matches_symbol(
             Some(q) if matches!(q, "Self" | "self" | "this") => {
                 enclosing_owner == Some(owner) && (same_file || imported)
             }
-            Some(_) => unique_name,
-            None => unique_name && (same_file || imported),
+            Some(_) | None => unique_name && (same_file || imported),
         }
     } else {
         if same_file {

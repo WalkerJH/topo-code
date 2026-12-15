@@ -27,10 +27,20 @@
   gap: 10px;
 }
 
-.repoForm {
+.repoPicker {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.repoPickerPath {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted);
 }
 
 .controlLabel {
@@ -48,11 +58,6 @@
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 0.75rem;
-}
-
-.repoInput {
-  width: 280px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .btn {

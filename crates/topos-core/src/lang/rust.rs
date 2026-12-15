@@ -175,7 +175,21 @@ impl LanguageAdapter for RustAdapter {
             }
 
             if same_crate {
-                return rust_path_matches_module(&segs, &target_mod, symbol_name, false);
+                if rust_path_matches_module(&segs, &target_mod, symbol_name, false) {
+                    return true;
+                }
+                // Rust 2018 uniform paths allow imports relative to the current module
+                // (e.g. `use symbol::helper` from `read/mod.rs`).
+                let importing_mod = rust_module_segments(importing_file, package_roots);
+                let mut combined: Vec<String> = importing_mod;
+                combined.extend(segs.iter().map(|s| (*s).to_string()));
+                let combined_refs: Vec<&str> = combined.iter().map(String::as_str).collect();
+                return rust_path_matches_module(
+                    &combined_refs,
+                    &target_mod,
+                    symbol_name,
+                    false,
+                );
             }
             false
         })

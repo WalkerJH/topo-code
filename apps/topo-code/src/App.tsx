@@ -28,6 +28,7 @@ import {
   fetchHealth,
   fetchMappedRepos,
   fetchNeighborhood,
+  pickRepoFolder,
   resetAgent,
   revertAgent,
   sendAgentPrompt,
@@ -190,49 +191,52 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
   );
 };
 
-interface RepoFieldProps {
+interface RepoPickerProps {
   repo: string;
   loading: boolean;
   onApply: (nextRepo: string) => void;
+  onError: (message: string) => void;
 }
 
-const RepoField: React.FC<RepoFieldProps> = ({ repo, loading, onApply }) => {
-  const [draft, setDraft] = useState(repo);
+const RepoPicker: React.FC<RepoPickerProps> = ({
+  repo,
+  loading,
+  onApply,
+  onError,
+}) => {
+  const [picking, setPicking] = useState(false);
 
-  useEffect(() => {
-    setDraft(repo);
-  }, [repo]);
-
-  const trimmed = draft.trim();
-  const isDirty = trimmed.length > 0 && trimmed !== repo;
+  const handlePick = async () => {
+    if (loading || picking) return;
+    setPicking(true);
+    try {
+      const picked = await pickRepoFolder(repo);
+      if (picked) {
+        onApply(picked);
+      }
+    } catch (e) {
+      // Not a git repo (or picker unavailable): show the error and do nothing.
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPicking(false);
+    }
+  };
 
   return (
-    <form
-      className={styles.repoForm}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!isDirty || loading) return;
-        onApply(trimmed);
-      }}
-    >
-      <label className={styles.controlLabel}>
-        Repo
-        <input
-          className={`${styles.input} ${styles.repoInput}`}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="/path/to/git/repo"
-        />
-      </label>
+    <div className={styles.repoPicker}>
+      <span className={styles.repoPickerPath} title={repo}>
+        {repoBasename(repo)}
+      </span>
       <button
-        type="submit"
-        className={`${styles.btn} ${isDirty ? styles.btnPrimary : ""}`}
-        disabled={loading || !isDirty}
-        title="Apply repository path"
+        type="button"
+        className={styles.btn}
+        onClick={() => void handlePick()}
+        disabled={loading || picking}
+        title="Open folder picker…"
       >
-        Apply
+        {picking ? "Picking…" : "Choose Folder"}
       </button>
-    </form>
+    </div>
   );
 };
 
@@ -541,7 +545,12 @@ export const App: React.FC = () => {
 
         <div className={styles.controls}>
           <MappedReposMenu currentRepo={repo} onSelectRepo={handleApplyRepo} />
-          <RepoField repo={repo} loading={loading} onApply={handleApplyRepo} />
+          <RepoPicker
+            repo={repo}
+            loading={loading}
+            onApply={handleApplyRepo}
+            onError={(message) => setError(message)}
+          />
 
           <label className={styles.controlLabel}>
             Base

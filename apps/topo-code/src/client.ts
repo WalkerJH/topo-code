@@ -31,6 +31,22 @@ export async function fetchHealth(): Promise<{ default_repo: string }> {
   return res.json();
 }
 
+/**
+ * Opens the OS folder picker and returns the selected folder path,
+ * or `null` if the user cancelled. Throws when the picked folder
+ * is not a git repository.
+ */
+export async function pickRepoFolder(initial?: string): Promise<string | null> {
+  if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+    const picked = await window.__TAURI_INTERNALS__.invoke<string | null>(
+      "pick_repo_folder",
+      { initial: initial ?? null },
+    );
+    return picked;
+  }
+  throw new Error("Folder picker is only available in the desktop app");
+}
+
 export async function fetchBranches(repo: string): Promise<string[]> {
   const q = new URLSearchParams({ repo });
   const res = await apiFetch(`/api/branches?${q}`);

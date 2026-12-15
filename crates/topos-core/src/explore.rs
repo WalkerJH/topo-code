@@ -1929,7 +1929,7 @@ mod tests {
         )
         .unwrap();
         let cli_parsed =
-            parse_file("crates/topos-cli/src/mcp.rs", LanguageId::Rust, cli_src).unwrap();
+            parse_file("crates/topos-server/src/mcp.rs", LanguageId::Rust, cli_src).unwrap();
         let ts_parsed = parse_file(
             "packages/topos-ui/src/types.ts",
             LanguageId::TypeScript,
@@ -1949,7 +1949,7 @@ mod tests {
         let idx = RepoIndex {
             package_roots: vec![
                 "crates/topos-core".to_string(),
-                "crates/topos-cli".to_string(),
+                "crates/topos-server".to_string(),
                 "packages/topos-ui".to_string(),
             ],
             lookup: std::sync::OnceLock::new(),
@@ -1969,9 +1969,9 @@ mod tests {
         let rust_only = idx
             .symbol_neighborhood_with_file("compute_delta", "both", Some("engine.rs"))
             .unwrap();
-        assert!(rust_only.contains("[calls] fn dispatch  crates/topos-cli/src/mcp.rs"));
+        assert!(rust_only.contains("[calls] fn dispatch  crates/topos-server/src/mcp.rs"));
         assert!(!rust_only.contains("packages/topos-ui/src/types.ts"));
-        assert!(!rust_only.contains("  id=sym:crates/topos-cli"));
+        assert!(!rust_only.contains("  id=sym:crates/topos-server"));
     }
 
     #[test]
@@ -2125,6 +2125,69 @@ pub fn mixed() -> (AgentSession, OtherThing) {
         assert!(
             !cache_new.contains("OtherThing.default"),
             "Self::default in Cache::new must not resolve to an unrelated Default impl:\n{cache_new}"
+        );
+    }
+
+    #[test]
+    fn call_resolution_handles_relative_module_imports_and_external_qualified_calls() {
+        use crate::lang::parse_file;
+
+        let read_symbol_src = "\
+pub(super) fn read_symbol_bytes() {}
+";
+        let mod_src = "\
+mod symbol;
+use symbol::read_symbol_bytes;
+pub fn tool_read() { read_symbol_bytes(); }
+";
+        let provider_src = "\
+pub enum ProviderKind { Foo }
+impl ProviderKind {
+    pub fn from_str(s: &str) -> Self { let _ = s; Self::Foo }
+}
+";
+        let caller_src = "\
+pub fn parse() {
+    let _ = serde_json::from_str(\"{}\");
+}
+";
+        let to_indexed = |path: &str, src: &str| {
+            let p = parse_file(path, LanguageId::Rust, src).unwrap();
+            IndexedFile {
+                path: p.path,
+                lang: p.lang,
+                symbols: p.symbols,
+                imports: p.imports,
+                calls: p.calls,
+                type_refs: p.type_refs,
+            }
+        };
+        let idx = RepoIndex {
+            package_roots: vec!["crates/app".to_string()],
+            lookup: std::sync::OnceLock::new(),
+            files: vec![
+                to_indexed("crates/app/src/tools/read/symbol.rs", read_symbol_src),
+                to_indexed("crates/app/src/tools/read/mod.rs", mod_src),
+                to_indexed("crates/app/src/provider.rs", provider_src),
+                to_indexed("crates/app/src/caller.rs", caller_src),
+            ],
+        };
+
+        let callers = idx
+            .symbol_neighborhood_with_file("read_symbol_bytes", "callers", None)
+            .unwrap();
+        assert!(callers.contains("[calls] fn tool_read"), "{callers}");
+        assert!(
+            !callers.contains("(none)"),
+            "relative child-module import must resolve:\n{callers}"
+        );
+
+        let from_str = idx
+            .symbol_neighborhood_with_file("ProviderKind::from_str", "callers", None)
+            .unwrap();
+        assert!(
+            !from_str.contains("fn parse"),
+            "external qualified call must not resolve to an unrelated unique method name:\n{from_str}"
         );
     }
 }

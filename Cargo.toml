@@ -5,7 +5,6 @@ members = [
     "crates/topos-core",
     "crates/topos-agent",
     "crates/topos-server",
-    "crates/topos-cli",
 ]
 
 [workspace.package]
@@ -16,7 +15,6 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1"
 axum = "0.8"
-clap = { version = "4", features = ["derive"] }
 dirs = "6"
 notify-debouncer-mini = "0.5"
 postcard = { version = "1", features = ["alloc"] }
