@@ -184,7 +184,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const [sessionSummary, setSessionSummary] = useState<string | null>(null);
   const [canRevert, setCanRevert] = useState(false);
-  const [turn, setTurn] = useState<number>(0);
   const [usage, setUsage] = useState<TokenUsage>({
     prompt_tokens: 0,
     completion_tokens: 0,
@@ -194,15 +193,14 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [lastError, setLastError] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [promptTimings, setPromptTimings] = useState<PromptTimings[]>([]);
-  const [clientFirstDeltaMs, setClientFirstDeltaMs] = useState<number | null>(null);
+  const [liveTurnMs, setLiveTurnMs] = useState(0);
 
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 
-
   const hasLiveEventsRef = useRef(false);
-  const clientSendPerfRef = useRef<number | null>(null);
+  const turnStartedAtRef = useRef<number | null>(null);
 
   const loadModels = async (profileId?: string, refresh = false) => {
     setModelsLoading(true);
@@ -232,7 +230,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           setModel(sess.model);
           setSessionSummary(sess.summary ?? null);
           setCanRevert(Boolean(sess.can_revert));
-          setTurn(sess.turn);
           setUsage(sess.usage);
           setLastError(sess.last_error);
           setTimeline(snapshotToTimeline(sess.messages));
@@ -318,13 +315,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           setSessionSummary(ev.summary);
           break;
         case "turn_started":
-          setTurn(ev.turn);
+          turnStartedAtRef.current = performance.now();
           break;
         case "assistant_reasoning_delta":
-          if (clientSendPerfRef.current !== null) {
-            setClientFirstDeltaMs(Math.round(performance.now() - clientSendPerfRef.current));
-            clientSendPerfRef.current = null;
-          }
           setTimeline((prev) => {
             const last = prev[prev.length - 1];
             if (last && last.kind === "reasoning" && last.active) {
@@ -344,10 +337,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           });
           break;
         case "assistant_delta":
-          if (clientSendPerfRef.current !== null) {
-            setClientFirstDeltaMs(Math.round(performance.now() - clientSendPerfRef.current));
-            clientSendPerfRef.current = null;
-          }
           setTimeline((prev) => {
             const finalized = prev.map((item) =>
               item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
@@ -417,9 +406,15 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
             ),
           );
+          turnStartedAtRef.current = null;
+          setLiveTurnMs(0);
           break;
         case "status_changed":
           setStatus(ev.status);
+          if (ev.status !== "running") {
+            turnStartedAtRef.current = null;
+            setLiveTurnMs(0);
+          }
           setTimeline((prev) =>
             prev.map((item) =>
               item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
@@ -452,6 +447,46 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const isRunning = status === "running";
 
+  const contextLength = useMemo(() => {
+    const info =
+      models.find((m) => m.id === model) ??
+      FALLBACK_MODELS.find((m) => m.id === model);
+    return info?.context_length ?? 200000;
+  }, [models, model]);
+
+  const contextRemainingPct = Math.max(
+    0,
+    Math.min(100, Math.round((1 - usage.total_tokens / contextLength) * 100)),
+  );
+
+  const totalWorkingMs = useMemo(() => {
+    let sum = 0;
+    for (const pt of promptTimings) {
+      for (const t of pt.turns) sum += t.completed_ms;
+    }
+    return sum;
+  }, [promptTimings]);
+
+  const workingMs = totalWorkingMs + (isRunning ? liveTurnMs : 0);
+  const workingTimeLabel = `${Math.floor(workingMs / 60000)}m ${String(
+    Math.floor((workingMs % 60000) / 1000),
+  ).padStart(2, "0")}s`;
+
+  // Keep the working-time indicator live while a turn is in progress
+  useEffect(() => {
+    if (!isRunning) {
+      setLiveTurnMs(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      const start = turnStartedAtRef.current;
+      if (start !== null) {
+        setLiveTurnMs(Math.round(performance.now() - start));
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isRunning]);
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
@@ -460,8 +495,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     setSubmitting(true);
     setLastError(null);
     setPrompt("");
-    clientSendPerfRef.current = performance.now();
-    setClientFirstDeltaMs(null);
+    turnStartedAtRef.current = null;
     setTimeline((prev) => [
       ...prev,
       { kind: "user", id: `usr-${Date.now()}`, text: trimmed },
@@ -492,14 +526,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       setStatus("idle");
       setSessionSummary(null);
       setCanRevert(false);
-      setTurn(0);
       setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });
       setLastError(null);
       setTimeline([]);
       setExpandedTools({});
       setPromptTimings([]);
-      setClientFirstDeltaMs(null);
-      clientSendPerfRef.current = null;
+      turnStartedAtRef.current = null;
+      setLiveTurnMs(0);
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
     }
@@ -532,14 +565,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       if (snap.model) setModel(snap.model);
       setSessionSummary(snap.summary ?? null);
       setCanRevert(Boolean(snap.can_revert));
-      setTurn(snap.turn);
       setUsage(snap.usage);
       setLastError(snap.last_error);
       setTimeline(snapshotToTimeline(snap.messages));
       setExpandedTools({});
       setPromptTimings(snap.timings ?? []);
-      setClientFirstDeltaMs(null);
-      clientSendPerfRef.current = null;
+      turnStartedAtRef.current = null;
+      setLiveTurnMs(0);
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
     }
@@ -693,55 +725,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
       <div className={styles.metricsBar}>
         <div className={styles.metricsGroup}>
-          <span>Turn {turn}</span>
-          <span>
-            {usage.total_tokens.toLocaleString()} tok ({usage.prompt_tokens.toLocaleString()} in /{" "}
-            {usage.completion_tokens.toLocaleString()} out
-            {(usage.cached_tokens ?? 0) > 0 && usage.prompt_tokens > 0
-              ? ` · ${Math.round(((usage.cached_tokens ?? 0) / usage.prompt_tokens) * 100)}% cached`
-              : ""}
-            )
+          <span
+            className={styles.contextLabel}
+            title={`${usage.total_tokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens used`}
+          >
+            {contextRemainingPct}% Context Remaining
           </span>
+        </div>
+        <div className={styles.metricsGroup}>
           <span className={styles.costValue} title="Total session cost (AI + web search)">
             ${usage.cost_usd.toFixed(4)}
           </span>
-          {(() => {
-            const latest = promptTimings[promptTimings.length - 1];
-            if (!latest) return null;
-            const lastTurn = latest.turns[latest.turns.length - 1];
-            const sendToSrv =
-              latest.client_send_at_ms !== null
-                ? latest.server_received_at_ms - latest.client_send_at_ms
-                : null;
-            const parts: string[] = [];
-            if (sendToSrv !== null) parts.push(`send→srv ${sendToSrv}ms`);
-            if (latest.auth_resolved_ms !== null) parts.push(`auth ${latest.auth_resolved_ms}ms`);
-            if (latest.checkpoint_ms !== null) parts.push(`ckpt ${latest.checkpoint_ms}ms`);
-            if (latest.outline_ms !== null) parts.push(`outline ${latest.outline_ms}ms`);
-            if (lastTurn) {
-              if (lastTurn.llm_headers_ms !== null) parts.push(`hdr ${lastTurn.llm_headers_ms}ms`);
-              if (lastTurn.first_delta_ms !== null) parts.push(`1st ${lastTurn.first_delta_ms}ms`);
-              if (lastTurn.llm_stream_completed_ms !== null) {
-                parts.push(`llm ${lastTurn.llm_stream_completed_ms}ms`);
-              }
-              if (lastTurn.tools_ms !== null) parts.push(`tools ${lastTurn.tools_ms}ms`);
-              parts.push(`turn ${lastTurn.completed_ms}ms`);
-            }
-            if (clientFirstDeltaMs !== null) parts.push(`ui 1st ${clientFirstDeltaMs}ms`);
-            const summary = lastTurn?.first_delta_ms !== null && lastTurn?.first_delta_ms !== undefined
-              ? `1st ${lastTurn.first_delta_ms}ms · ${lastTurn.completed_ms}ms`
-              : clientFirstDeltaMs !== null
-                ? `ui 1st ${clientFirstDeltaMs}ms`
-                : latest.outline_ms !== null
-                  ? `pre ${latest.outline_ms}ms`
-                  : null;
-            if (!summary) return null;
-            return (
-              <span className={styles.ckptBadge} title={parts.join(" | ")}>
-                {summary}
-              </span>
-            );
-          })()}
+          <span className={styles.timeValue} title="Total working time across the session">
+            {workingTimeLabel}
+          </span>
         </div>
       </div>
 

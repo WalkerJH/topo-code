@@ -365,14 +365,12 @@
   font-weight: 600;
 }
 
-.ckptBadge {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+.contextLabel {
+  font-weight: 600;
+}
+
+.timeValue {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.75rem;
-  color: var(--text);
 }
 
 .timeline {

@@ -114,7 +114,6 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
-  const [showAgent, setShowAgent] = useState(true);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [injectRepoOutline, setInjectRepoOutline] = useState(true);
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -476,15 +475,6 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            className={`${styles.btn} ${showAgent ? styles.btnActive : ""}`}
-            onClick={() => setShowAgent((v) => !v)}
-            title="Toggle Agent Session Pane"
-          >
-            {showAgent ? "Hide Agent" : "Agent"}
-          </button>
-
-          <button
-            type="button"
             className={`${styles.btn} ${showSettingsModal ? styles.btnActive : ""}`}
             onClick={() => setShowSettingsModal(true)}
             title="App, Model & Search Settings"
@@ -497,56 +487,52 @@ export const App: React.FC = () => {
       {error && <div className={styles.error}>{error}</div>}
 
       <div className={styles.workspace}>
-        {showAgent && (
-          <>
-            <div className={styles.agentWrap} style={{ width: agentWidth }}>
-              <AgentPane
-                repo={repo}
-                snapshotReady={snapshotReady}
-                injectRepoOutline={injectRepoOutline}
-                settingsVersion={settingsVersion}
-                onOpenSettings={() => setShowSettingsModal(true)}
-                subscribeAgentEvents={subscribeAgentEvents}
-                onSendPrompt={({
-                  prompt,
-                  model,
-                  profileId,
-                  apiKey,
-                  baseUrl,
-                  injectRepoOutline,
-                }) =>
-                  sendAgentPrompt({
-                    repo,
-                    model,
-                    model_provider_id: profileId,
-                    prompt,
-                    api_key: apiKey,
-                    base_url: baseUrl,
-                    inject_repo_outline: injectRepoOutline,
-                  })
-                }
-                onStop={async () => {
-                  await stopAgent();
-                }}
-                onRevert={async () => {
-                  await revertAgent();
-                  await refreshDelta(repo);
-                }}
-                onReset={resetAgent}
-              />
-            </div>
-            <div
-              className={`${styles.resizer} ${resizing ? styles.resizerActive : ""}`}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setResizing(true);
-              }}
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Agent Pane"
-            />
-          </>
-        )}
+        <div className={styles.agentWrap} style={{ width: agentWidth }}>
+          <AgentPane
+            repo={repo}
+            snapshotReady={snapshotReady}
+            injectRepoOutline={injectRepoOutline}
+            settingsVersion={settingsVersion}
+            onOpenSettings={() => setShowSettingsModal(true)}
+            subscribeAgentEvents={subscribeAgentEvents}
+            onSendPrompt={({
+              prompt,
+              model,
+              profileId,
+              apiKey,
+              baseUrl,
+              injectRepoOutline,
+            }) =>
+              sendAgentPrompt({
+                repo,
+                model,
+                model_provider_id: profileId,
+                prompt,
+                api_key: apiKey,
+                base_url: baseUrl,
+                inject_repo_outline: injectRepoOutline,
+              })
+            }
+            onStop={async () => {
+              await stopAgent();
+            }}
+            onRevert={async () => {
+              await revertAgent();
+              await refreshDelta(repo);
+            }}
+            onReset={resetAgent}
+          />
+        </div>
+        <div
+          className={`${styles.resizer} ${resizing ? styles.resizerActive : ""}`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setResizing(true);
+          }}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize Agent Pane"
+        />
 
         <div className={styles.inspectorPane}>
           {delta ? (
