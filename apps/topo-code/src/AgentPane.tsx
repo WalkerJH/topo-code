@@ -129,7 +129,6 @@ export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
 interface AgentPaneProps {
   repo: string;
   snapshotReady: boolean;
-  injectRepoOutline: boolean;
   settingsVersion: number;
   onOpenSettings: () => void;
   subscribeAgentEvents: (listener: (ev: AgentEvent) => void) => () => void;
@@ -140,7 +139,6 @@ interface AgentPaneProps {
     profileId?: string;
     apiKey?: string;
     baseUrl?: string;
-    injectRepoOutline: boolean;
   }) => Promise<SessionSnapshot>;
   onStop: () => Promise<void>;
   onRevert: () => Promise<void>;
@@ -150,7 +148,6 @@ interface AgentPaneProps {
 export const AgentPane: React.FC<AgentPaneProps> = ({
   repo,
   snapshotReady,
-  injectRepoOutline,
   settingsVersion,
   onOpenSettings,
   subscribeAgentEvents,
@@ -647,7 +644,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         model: model.trim() || FALLBACK_MODELS[0].id,
         reasoningEffort: effectiveReasoningEffort || undefined,
         profileId: activeModelProvider?.id,
-        injectRepoOutline,
       });
       setStatus(snap.status);
       if (snap.summary) setSessionSummary(snap.summary);

@@ -178,8 +178,6 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
-  injectRepoOutline: boolean;
-  onChangeInjectRepoOutline: (next: boolean) => void;
   onSettingsChanged: () => void;
   currentRepo: string;
   onSelectRepo: (repoPath: string) => void;
@@ -188,8 +186,6 @@ interface SettingsModalProps {
 export function SettingsModal({
   open,
   onClose,
-  injectRepoOutline,
-  onChangeInjectRepoOutline,
   onSettingsChanged,
   currentRepo,
   onSelectRepo,
@@ -835,15 +831,6 @@ export function SettingsModal({
                 fullWidth
               />
             </div>
-
-            <label className={styles.checkboxRow}>
-              <input
-                type="checkbox"
-                checked={injectRepoOutline}
-                onChange={(e) => onChangeInjectRepoOutline(e.target.checked)}
-              />
-              <span>Push &lt;repo_outline&gt; at session start</span>
-            </label>
           </section>
 
           {/* 4. Data */}

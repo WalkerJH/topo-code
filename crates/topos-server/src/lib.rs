@@ -1296,10 +1296,6 @@ struct AgentPromptRequest {
     #[serde(default)]
     base_url: Option<String>,
     #[serde(default)]
-    inject_repo_outline: Option<bool>,
-    #[serde(default)]
-    max_outline_lines: Option<usize>,
-    #[serde(default)]
     max_turns: Option<usize>,
     #[serde(default)]
     reasoning_effort: Option<String>,
@@ -1341,8 +1337,6 @@ async fn handle_agent_prompt(
         model_provider_id: req.model_provider_id,
         api_key: req.api_key,
         base_url: req.base_url,
-        inject_repo_outline: req.inject_repo_outline.unwrap_or(true),
-        max_outline_lines: req.max_outline_lines.unwrap_or(120),
         max_turns: req.max_turns,
         reasoning_effort: req.reasoning_effort,
         client_send_at_ms: req.client_send_at_ms,
@@ -1908,8 +1902,6 @@ mod tests {
                 prompt: "hi".to_string(),
                 api_key: None,
                 base_url: None,
-                inject_repo_outline: None,
-                max_outline_lines: None,
                 max_turns: None,
                 reasoning_effort: None,
                 client_send_at_ms: None,

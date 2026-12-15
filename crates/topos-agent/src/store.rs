@@ -37,8 +37,6 @@ pub struct PersistedSessionMeta<'a> {
     pub turn: usize,
     pub last_error: Option<&'a str>,
     pub timings: &'a [PromptTimings],
-    pub inject_repo_outline: bool,
-    pub max_outline_lines: usize,
     pub max_turns: Option<usize>,
     pub model_provider_id: Option<&'a str>,
     pub reasoning_effort: Option<&'a str>,
@@ -59,8 +57,6 @@ pub struct PersistedSessionRecord {
     pub turn: usize,
     pub last_error: Option<String>,
     pub timings: Vec<PromptTimings>,
-    pub inject_repo_outline: bool,
-    pub max_outline_lines: usize,
     pub max_turns: Option<usize>,
     pub model_provider_id: Option<String>,
     pub reasoning_effort: Option<String>,
@@ -369,8 +365,6 @@ impl ToposStore {
                 turn INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT,
                 timings_json TEXT NOT NULL,
-                inject_repo_outline INTEGER NOT NULL DEFAULT 1,
-                max_outline_lines INTEGER NOT NULL DEFAULT 120,
                 max_turns INTEGER,
                 model_provider_id TEXT REFERENCES model_providers(id) ON DELETE SET NULL,
                 reasoning_effort TEXT,
@@ -1162,13 +1156,13 @@ impl ToposStore {
             "INSERT INTO agent_sessions (
                 session_id, repo, summary, model, status, checkpoint_json,
                 usage_json, turn, last_error, timings_json,
-                inject_repo_outline, max_outline_lines, max_turns, model_provider_id,
-                reasoning_effort, created_at, updated_at
+                max_turns, model_provider_id, reasoning_effort,
+                created_at, updated_at
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14,
-                ?15, ?16, ?17
+                ?11, ?12, ?13,
+                ?14, ?15
              )
              ON CONFLICT(session_id) DO UPDATE SET
                 repo = excluded.repo,
@@ -1180,8 +1174,6 @@ impl ToposStore {
                 turn = excluded.turn,
                 last_error = excluded.last_error,
                 timings_json = excluded.timings_json,
-                inject_repo_outline = excluded.inject_repo_outline,
-                max_outline_lines = excluded.max_outline_lines,
                 max_turns = excluded.max_turns,
                 model_provider_id = excluded.model_provider_id,
                 reasoning_effort = excluded.reasoning_effort,
@@ -1197,8 +1189,6 @@ impl ToposStore {
                 meta.turn as i64,
                 meta.last_error,
                 timings_json,
-                if meta.inject_repo_outline { 1i64 } else { 0i64 },
-                meta.max_outline_lines as i64,
                 meta.max_turns.map(|v| v as i64),
                 meta.model_provider_id,
                 meta.reasoning_effort,
@@ -1269,8 +1259,8 @@ impl ToposStore {
             .query_row(
                 "SELECT session_id, repo, summary, model, status, checkpoint_json,
                         usage_json, turn, last_error, timings_json,
-                        inject_repo_outline, max_outline_lines, max_turns, model_provider_id,
-                        reasoning_effort, created_at, updated_at
+                        max_turns, model_provider_id, reasoning_effort,
+                        created_at, updated_at
                  FROM agent_sessions
                  WHERE session_id = ?1",
                 params![session_id],
@@ -1385,16 +1375,14 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
         turn: row.get::<_, i64>(7)?.max(0) as usize,
         last_error: row.get(8)?,
         timings,
-        inject_repo_outline: row.get::<_, i64>(10)? != 0,
-        max_outline_lines: row.get::<_, i64>(11)?.max(1) as usize,
         max_turns: row
-            .get::<_, Option<i64>>(12)?
+            .get::<_, Option<i64>>(10)?
             .filter(|&v| v > 0)
             .map(|v| v as usize),
-        model_provider_id: row.get(13)?,
-        reasoning_effort: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        model_provider_id: row.get(11)?,
+        reasoning_effort: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
     })
 }
 

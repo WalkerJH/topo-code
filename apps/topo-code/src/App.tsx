@@ -115,7 +115,6 @@ export const App: React.FC = () => {
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [injectRepoOutline, setInjectRepoOutline] = useState(true);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [agentWidth, setAgentWidth] = useState(390);
   const [resizing, setResizing] = useState(false);
@@ -482,7 +481,6 @@ export const App: React.FC = () => {
           <AgentPane
             repo={repo}
             snapshotReady={snapshotReady}
-            injectRepoOutline={injectRepoOutline}
             settingsVersion={settingsVersion}
             onOpenSettings={() => setShowSettingsModal(true)}
             subscribeAgentEvents={subscribeAgentEvents}
@@ -493,7 +491,6 @@ export const App: React.FC = () => {
               profileId,
               apiKey,
               baseUrl,
-              injectRepoOutline,
             }) =>
               sendAgentPrompt({
                 repo,
@@ -503,7 +500,6 @@ export const App: React.FC = () => {
                 prompt,
                 api_key: apiKey,
                 base_url: baseUrl,
-                inject_repo_outline: injectRepoOutline,
               })
             }
             onStop={async () => {
@@ -630,8 +626,6 @@ export const App: React.FC = () => {
       <SettingsModal
         open={showSettingsModal}
         onClose={() => setShowSettingsModal(false)}
-        injectRepoOutline={injectRepoOutline}
-        onChangeInjectRepoOutline={setInjectRepoOutline}
         onSettingsChanged={() => setSettingsVersion((v) => v + 1)}
         currentRepo={repo}
         onSelectRepo={handleApplyRepo}

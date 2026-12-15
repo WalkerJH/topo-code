@@ -192,14 +192,6 @@
   color: #f87171;
 }
 
-.checkboxRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.82rem;
-  cursor: pointer;
-}
-
 .dropdownWrap {
   position: relative;
 }

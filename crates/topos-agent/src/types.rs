@@ -11,24 +11,12 @@ pub struct AgentConfig {
     pub api_key: Option<String>,
     #[serde(default)]
     pub base_url: Option<String>,
-    #[serde(default = "default_true")]
-    pub inject_repo_outline: bool,
-    #[serde(default = "default_max_outline_lines")]
-    pub max_outline_lines: usize,
     #[serde(default)]
     pub max_turns: Option<usize>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub client_send_at_ms: Option<i64>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_max_outline_lines() -> usize {
-    120
 }
 
 impl AgentConfig {
@@ -242,7 +230,6 @@ pub struct PromptTimings {
     pub server_received_at_ms: i64,
     pub auth_resolved_ms: Option<u64>,
     pub checkpoint_ms: Option<u64>,
-    pub outline_ms: Option<u64>,
     pub turns: Vec<TurnTimings>,
 }
 

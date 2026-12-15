@@ -184,8 +184,6 @@ impl AgentSession {
             turn: self.turn,
             last_error: self.last_error.clone(),
             timings: self.timings.clone(),
-            inject_repo_outline: self.config.inject_repo_outline,
-            max_outline_lines: self.config.max_outline_lines,
             max_turns: self.config.max_turns,
             model_provider_id: self.config.model_provider_id.clone(),
             reasoning_effort: self.config.reasoning_effort.clone(),
@@ -207,8 +205,6 @@ impl AgentSession {
             turn: self.turn,
             last_error: self.last_error.as_deref(),
             timings: &self.timings,
-            inject_repo_outline: self.config.inject_repo_outline,
-            max_outline_lines: self.config.max_outline_lines,
             max_turns: self.config.max_turns,
             model_provider_id: self.config.model_provider_id.as_deref(),
             reasoning_effort: self.config.reasoning_effort.as_deref(),
@@ -388,8 +384,6 @@ impl AgentRuntime {
             model_provider_id: rec.model_provider_id.clone(),
             api_key: None,
             base_url: None,
-            inject_repo_outline: rec.inject_repo_outline,
-            max_outline_lines: rec.max_outline_lines,
             max_turns: rec.max_turns,
             reasoning_effort: rec.reasoning_effort.clone(),
             client_send_at_ms: None,
@@ -564,7 +558,6 @@ impl AgentRuntime {
                     server_received_at_ms,
                     auth_resolved_ms,
                     checkpoint_ms,
-                    outline_ms: None,
                     turns: Vec::new(),
                 });
                 prompt_idx = 0;
@@ -587,7 +580,6 @@ impl AgentRuntime {
                     server_received_at_ms,
                     auth_resolved_ms,
                     checkpoint_ms: None,
-                    outline_ms: None,
                     turns: Vec::new(),
                 });
                 prompt_idx = sess.timings.len() - 1;
@@ -740,16 +732,7 @@ async fn run_agent_loop(
     prompt_idx: usize,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<AgentStatus> {
-    let (
-        repo,
-        model,
-        reasoning_effort,
-        inject_outline,
-        max_outline_lines,
-        max_turns,
-        needs_init,
-        output_artifacts,
-    ) = {
+    let (repo, model, reasoning_effort, max_turns, needs_init, output_artifacts) = {
         let guard = session_arc
             .lock()
             .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
@@ -760,8 +743,6 @@ async fn run_agent_loop(
             sess.config.repo.clone(),
             sess.config.model.clone(),
             sess.config.reasoning_effort.clone(),
-            sess.config.inject_repo_outline,
-            sess.config.max_outline_lines,
             sess.config.max_turns,
             sess.messages.is_empty(),
             sess.output_artifacts.clone(),
@@ -769,40 +750,11 @@ async fn run_agent_loop(
     };
 
     if needs_init {
-        let mut system_msg = format!("{SYSTEM_PROMPT}\n\n{}", format_env_block(&repo));
-        let mut outline_ms = None;
-        if inject_outline {
-            let repo_c = repo.clone();
-            let cache_c = index_cache.clone();
-            let prompt_c = prompt.clone();
-            let max_lines = max_outline_lines;
-            let outline_res = tokio::task::spawn_blocking(move || -> Result<String> {
-                let mut cache = cache_c
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                let index = cache.get_or_refresh(&repo_c)?;
-                Ok(index.prime(&repo_c, &prompt_c, Some(max_lines)))
-            })
-            .await;
-
-            outline_ms = Some(prompt_started.elapsed().as_millis() as u64);
-
-            if let Ok(Ok(brief)) = outline_res
-                && !brief.trim().is_empty()
-            {
-                system_msg.push_str("\n\n<repo_brief>\n");
-                system_msg.push_str(brief.trim());
-                system_msg.push_str("\n</repo_brief>");
-            }
-        }
-
+        let system_msg = format!("{SYSTEM_PROMPT}\n\n{}", format_env_block(&repo));
         if let Ok(mut guard) = session_arc.lock()
             && let Some(sess) = guard.as_mut()
         {
             sess.messages.push(ChatMessage::system(system_msg));
-            if let Some(pt) = sess.timings.get_mut(prompt_idx) {
-                pt.outline_ms = outline_ms;
-            }
         }
     }
 

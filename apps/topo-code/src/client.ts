@@ -185,7 +185,6 @@ export interface PromptTimings {
   server_received_at_ms: number;
   auth_resolved_ms: number | null;
   checkpoint_ms: number | null;
-  outline_ms: number | null;
   turns: TurnTimings[];
 }
 
@@ -273,8 +272,6 @@ export interface AgentPromptRequest {
   prompt: string;
   api_key?: string;
   base_url?: string;
-  inject_repo_outline?: boolean;
-  max_outline_lines?: number;
   max_turns?: number;
   client_send_at_ms?: number;
 }
