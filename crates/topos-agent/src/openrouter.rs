@@ -251,16 +251,13 @@ where
         )
     };
 
-    let mut body = json!({
+    let body = json!({
         "model": model,
         "messages": msgs_val,
         "tools": tools_val,
         "stream": true,
         "stream_options": { "include_usage": true },
     });
-    if is_or && let Some(obj) = body.as_object_mut() {
-        obj.insert("provider".to_string(), json!({ "sort": "price", "allow_fallbacks": true }));
-    }
 
     let request_started = Instant::now();
     let backoffs_ms: [u64; 2] = [500, 1500];
