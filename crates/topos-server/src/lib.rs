@@ -285,6 +285,15 @@ fn spawn_repo_watcher(state: Arc<AppState>, repo: &Path) -> Option<RecommendedWa
                 }
             }
 
+            // Agent edits are also seen by the watcher. Wait for an in-flight mutation + hook
+            // to publish via the delta sink before deciding whether this event is external.
+            let mutation_started = Instant::now();
+            while state.agent.has_pending_mutation()
+                && mutation_started.elapsed() < Duration::from_secs(10)
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+
             let suppressed = if let Ok(mut cache) = state.delta_cache.lock() {
                 let from_recent_sink = cache
                     .last_sink_at
@@ -461,7 +470,11 @@ async fn handle_delta(
             .hydrate_from_disk(&repo);
 
         let (delta, enriched) = if is_warm {
-            let mut delta = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
+            let mut delta = state
+                .index_cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+                .compute_delta_unriched_cached(&repo, &base, head.as_deref())?;
             // New/untracked files cannot have unchanged callers. Skip the repository-wide
             // index refresh for those updates so adding files does not trigger a full rescan.
             if topos_core::delta_needs_enrichment(&delta) {
@@ -481,7 +494,11 @@ async fn handle_delta(
             }
             (delta, true)
         } else {
-            let fast = topos_core::compute_delta_unriched(&repo, &base, head.as_deref())?;
+            let fast = state
+                .index_cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
+                .compute_delta_unriched_cached(&repo, &base, head.as_deref())?;
             spawn_index_warmup(state_bg, repo.clone(), base.clone(), head.clone());
             (fast, false)
         };

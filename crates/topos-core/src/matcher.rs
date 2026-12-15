@@ -1,6 +1,7 @@
 use crate::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use topos_protocol::NodeKind;
 
 #[derive(Debug, Clone)]
@@ -46,8 +47,8 @@ pub fn match_entities_lazy(
     before: &mut [ExtractedSymbol],
     after: &mut [ExtractedSymbol],
     renamed_files: &HashMap<String, String>,
-    before_parsed: &HashMap<String, ParsedFile>,
-    after_parsed: &HashMap<String, ParsedFile>,
+    before_parsed: &HashMap<String, Arc<ParsedFile>>,
+    after_parsed: &HashMap<String, Arc<ParsedFile>>,
 ) -> Vec<MatchedEntity> {
     match_entities_inner(
         before,
@@ -61,7 +62,7 @@ fn match_entities_inner(
     before: &mut [ExtractedSymbol],
     after: &mut [ExtractedSymbol],
     renamed_files: &HashMap<String, String>,
-    parsed: Option<(&HashMap<String, ParsedFile>, &HashMap<String, ParsedFile>)>,
+    parsed: Option<(&HashMap<String, Arc<ParsedFile>>, &HashMap<String, Arc<ParsedFile>>)>,
 ) -> Vec<MatchedEntity> {
     let mut matched_before = HashSet::new();
     let mut matched_after = HashSet::new();

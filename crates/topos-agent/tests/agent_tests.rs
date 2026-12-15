@@ -175,6 +175,7 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     .await;
     assert!(!edit_res.is_error);
     assert!(edit_res.may_have_mutated);
+    assert_eq!(edit_res.touched_files, vec!["src/math.ts".to_string()]);
 
     // Multi-hunk edit: atomic rollback on error, then atomic apply on success
     let bad_multi = execute_tool(
@@ -242,6 +243,7 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
         write_res.output
     );
     assert!(write_res.output.contains("bytes to"));
+    assert!(write_res.touched_files.is_empty());
 
     // Clean up
     let _ = std::fs::remove_file(&tmp_file);

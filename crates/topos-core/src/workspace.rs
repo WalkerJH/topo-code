@@ -17,6 +17,14 @@ const PACKAGE_MARKERS: &[&str] = &[
     "CMakeLists.txt",
 ];
 
+/// Returns true when `path`'s filename is one of the package-root manifest markers.
+pub(crate) fn is_package_marker_path(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| PACKAGE_MARKERS.contains(&name))
+}
+
 /// Well-known monorepo container directory names used as a structural fallback
 /// when no manifest file is present on disk.
 const CONTAINER_DIRS: &[&str] = &[

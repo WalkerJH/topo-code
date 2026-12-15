@@ -4,9 +4,10 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+#[derive(Debug)]
 pub struct CompletionResult {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
@@ -152,6 +153,8 @@ fn apply_explicit_cache_control(model: &str, messages: &[ChatMessage], tools: &V
     (msgs_val, tools_val)
 }
 
+const LLM_REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::TOO_MANY_REQUESTS
         || status.is_server_error()
@@ -159,6 +162,70 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
 }
 
 pub async fn stream_chat_completion<F, R>(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &Value,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: F,
+    on_reasoning_delta: R,
+) -> Result<CompletionResult>
+where
+    F: FnMut(&str),
+    R: FnMut(&str),
+{
+    stream_chat_completion_with_timeout(
+        LLM_REQUEST_TIMEOUT,
+        client,
+        base_url,
+        api_key,
+        model,
+        messages,
+        tools,
+        cancel_rx,
+        on_text_delta,
+        on_reasoning_delta,
+    )
+    .await
+}
+
+async fn stream_chat_completion_with_timeout<F, R>(
+    timeout: Duration,
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &Value,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: F,
+    on_reasoning_delta: R,
+) -> Result<CompletionResult>
+where
+    F: FnMut(&str),
+    R: FnMut(&str),
+{
+    tokio::time::timeout(
+        timeout,
+        stream_chat_completion_inner(
+            client,
+            base_url,
+            api_key,
+            model,
+            messages,
+            tools,
+            cancel_rx,
+            on_text_delta,
+            on_reasoning_delta,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("LLM request timed out after {}s", timeout.as_secs()))?
+}
+
+async fn stream_chat_completion_inner<F, R>(
     client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
@@ -192,7 +259,7 @@ where
         "stream_options": { "include_usage": true },
     });
     if is_or && let Some(obj) = body.as_object_mut() {
-        obj.insert("provider".to_string(), json!({ "sort": "price" }));
+        obj.insert("provider".to_string(), json!({ "sort": "price", "allow_fallbacks": true }));
     }
 
     let request_started = Instant::now();
@@ -252,7 +319,7 @@ where
     let mut usage = TokenUsage::default();
     let mut first_delta_ms: Option<u64> = None;
 
-    loop {
+    'stream: loop {
         let next_chunk = tokio::select! {
             _ = wait_cancelled(cancel_rx) => anyhow::bail!("cancelled"),
             chunk = byte_stream.next() => chunk,
@@ -277,7 +344,7 @@ where
                 continue;
             }
             if data == "[DONE]" {
-                break;
+                break 'stream;
             }
 
             let Ok(parsed) = serde_json::from_str::<StreamChunk>(data) else {
@@ -566,4 +633,117 @@ pub async fn fetch_models(
 
     models.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+
+    fn spawn_stream_server(
+        body: Option<String>,
+    ) -> (String, mpsc::Sender<()>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut buf = [0u8; 4096];
+            let mut req = Vec::new();
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => req.extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+            let mut response = String::from(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            );
+            if let Some(body) = body {
+                response.push_str(&format!("{:x}\r\n{}\r\n", body.len(), body));
+            }
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            // Keep the connection open without the terminating chunk so the
+            // stream only completes if the client honors the [DONE] sentinel.
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            let _ = stream.write_all(b"0\r\n\r\n");
+        });
+        (format!("http://{addr}"), release_tx, handle)
+    }
+
+    #[tokio::test]
+    async fn stream_stops_at_done_even_if_connection_stays_open() {
+        let (base_url, release, handle) = spawn_stream_server(Some(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
+                .to_string(),
+        ));
+        let client = reqwest::Client::new();
+        let messages = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        let mut text = String::new();
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            stream_chat_completion(
+                &client,
+                &base_url,
+                "test-key",
+                "test/model",
+                &messages,
+                &tools,
+                &mut cancel_rx,
+                |delta| text.push_str(delta),
+                |_| {},
+            ),
+        )
+        .await;
+        let _ = release.send(());
+        let _ = handle.join();
+
+        let completion = res
+            .expect("stream should terminate at [DONE] without waiting for EOF")
+            .unwrap();
+        assert_eq!(completion.content.as_deref(), Some("hello"));
+        assert_eq!(text, "hello");
+    }
+
+    #[tokio::test]
+    async fn stream_times_out_when_provider_never_responds() {
+        let (base_url, release, handle) = spawn_stream_server(None);
+        let client = reqwest::Client::new();
+        let messages = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+
+        let res = stream_chat_completion_with_timeout(
+            Duration::from_millis(150),
+            &client,
+            &base_url,
+            "test-key",
+            "test/model",
+            &messages,
+            &tools,
+            &mut cancel_rx,
+            |_| {},
+            |_| {},
+        )
+        .await;
+        let _ = release.send(());
+        let _ = handle.join();
+
+        let err = res.expect_err("stalled stream should fail with a timeout");
+        assert!(
+            err.to_string().contains("timed out"),
+            "unexpected error: {err:#}"
+        );
+    }
 }

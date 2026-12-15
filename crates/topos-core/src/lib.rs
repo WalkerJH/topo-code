@@ -10,8 +10,8 @@ pub mod query;
 pub mod workspace;
 
 pub use engine::{
-    compute_delta, compute_delta_from_files, compute_delta_unriched, compute_delta_with_index,
-    delta_needs_enrichment,
+    DeltaParseCache, compute_delta, compute_delta_from_files, compute_delta_unriched,
+    compute_delta_unriched_with_cache, compute_delta_with_index, delta_needs_enrichment,
 };
 pub use git::{ChangedFile, FileStatus, read_file_lines, resolve_delta_key};
 pub use index::{

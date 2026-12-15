@@ -33,6 +33,42 @@ pub(crate) struct InvertedLookup {
     type_refs_by_name: HashMap<String, Vec<usize>>,
 }
 
+impl InvertedLookup {
+    fn add_file(&mut self, idx: usize, file: &IndexedFile) {
+        for call in &file.calls {
+            let list = self.callers_by_callee.entry(call.callee.clone()).or_default();
+            if !list.contains(&idx) {
+                list.push(idx);
+            }
+        }
+        for tref in &file.type_refs {
+            let list = self.type_refs_by_name.entry(tref.type_name.clone()).or_default();
+            if !list.contains(&idx) {
+                list.push(idx);
+            }
+        }
+    }
+
+    fn remove_file(&mut self, idx: usize, file: &IndexedFile) {
+        for call in &file.calls {
+            if let Some(list) = self.callers_by_callee.get_mut(&call.callee) {
+                list.retain(|&entry| entry != idx);
+                if list.is_empty() {
+                    self.callers_by_callee.remove(&call.callee);
+                }
+            }
+        }
+        for tref in &file.type_refs {
+            if let Some(list) = self.type_refs_by_name.get_mut(&tref.type_name) {
+                list.retain(|&entry| entry != idx);
+                if list.is_empty() {
+                    self.type_refs_by_name.remove(&tref.type_name);
+                }
+            }
+        }
+    }
+}
+
 /// Repo-wide index of unchanged files.
 #[derive(Debug, Default)]
 pub struct RepoIndex {
@@ -106,26 +142,11 @@ impl RepoIndex {
 
     fn lookup(&self) -> &InvertedLookup {
         self.lookup.get_or_init(|| {
-            let mut callers_by_callee: HashMap<String, Vec<usize>> = HashMap::new();
-            let mut type_refs_by_name: HashMap<String, Vec<usize>> = HashMap::new();
+            let mut lookup = InvertedLookup::default();
             for (idx, file) in self.files.iter().enumerate() {
-                for call in &file.calls {
-                    let list = callers_by_callee.entry(call.callee.clone()).or_default();
-                    if list.last().copied() != Some(idx) {
-                        list.push(idx);
-                    }
-                }
-                for tref in &file.type_refs {
-                    let list = type_refs_by_name.entry(tref.type_name.clone()).or_default();
-                    if list.last().copied() != Some(idx) {
-                        list.push(idx);
-                    }
-                }
+                lookup.add_file(idx, file);
             }
-            InvertedLookup {
-                callers_by_callee,
-                type_refs_by_name,
-            }
+            lookup
         })
     }
 
@@ -536,6 +557,143 @@ impl CachedRepo {
         self.refresh_inner(repo, repo_key, Some(batch_size.max(1)), disk)
     }
 
+    /// Applies known working-tree touches without listing or stat-ing the rest of the
+    /// repository. Used by the post-edit hook so an edit updates one index entry and its
+    /// inverted postings instead of triggering a full repo scan/lookup rebuild.
+    fn sync_paths(
+        &mut self,
+        repo: &Path,
+        repo_key: &str,
+        raw_paths: &[String],
+        mut disk: Option<&mut IndexDiskStore>,
+    ) -> Result<IndexRefreshStats> {
+        let mut paths: BTreeSet<String> = BTreeSet::new();
+        for raw in raw_paths {
+            let norm = raw.replace('\\', "/");
+            let norm = norm.trim_start_matches("./").trim_start_matches('/');
+            if !norm.is_empty() && !norm.split('/').any(|c| matches!(c, "." | "..")) {
+                paths.insert(norm.to_string());
+            }
+        }
+        if paths.is_empty() {
+            return Ok(IndexRefreshStats::default());
+        }
+        if paths
+            .iter()
+            .any(|p| p == ".topoignore" || crate::workspace::is_package_marker_path(p))
+        {
+            return self.refresh(repo, repo_key, disk);
+        }
+
+        let topoignore = load_topoignore(repo);
+        let parse_opts = ParseOptions {
+            compute_diff_fingerprints: false,
+        };
+        let mut stats = IndexRefreshStats::default();
+        let mut changed = false;
+        let mut package_roots_dirty = false;
+        let mut to_upsert: Vec<(String, FileStamp, Option<IndexedFile>)> = Vec::new();
+        let mut to_delete: Vec<String> = Vec::new();
+
+        for rel in paths {
+            let full_path = repo.join(&rel);
+            let ignored = topoignore.as_ref().is_some_and(|gi| {
+                gi.matched_path_or_any_parents(&full_path, false).is_ignore()
+            });
+            let meta = if ignored {
+                None
+            } else {
+                std::fs::metadata(&full_path).ok()
+            };
+            let present = meta.filter(|m| m.is_file() && m.len() <= MAX_INDEX_FILE_BYTES);
+            let lang = LanguageId::from_path(&rel);
+
+            match (present, lang) {
+                (Some(meta), Some(lang)) => {
+                    let stamp = FileStamp::from_metadata(&meta);
+                    // Explicitly synced paths are reparsed even when mtime/length look
+                    // unchanged, since same-length edits can land within coarse mtime ticks.
+                    let source = std::fs::read_to_string(&full_path).ok();
+                    let indexed = source.and_then(|s| {
+                        parse_indexed_file_from_source(&rel, lang, &s, parse_opts)
+                    });
+                    let stored_indexed = indexed.clone();
+                    self.stamps.insert(rel.clone(), stamp);
+                    let existing_pos = self
+                        .index
+                        .files
+                        .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
+                        .ok();
+                    if let Some(indexed) = indexed {
+                        match existing_pos {
+                            Some(idx) => {
+                                let old = std::mem::replace(&mut self.index.files[idx], indexed);
+                                if let Some(lookup) = self.index.lookup.get_mut() {
+                                    lookup.remove_file(idx, &old);
+                                    lookup.add_file(idx, &self.index.files[idx]);
+                                }
+                            }
+                            None => {
+                                let pos = self
+                                    .index
+                                    .files
+                                    .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
+                                    .unwrap_or_else(|p| p);
+                                self.index.lookup.take();
+                                self.index.files.insert(pos, indexed);
+                                package_roots_dirty = true;
+                            }
+                        }
+                    } else if let Some(idx) = existing_pos {
+                        self.index.files.remove(idx);
+                        self.index.lookup.take();
+                        package_roots_dirty = true;
+                    }
+                    stats.parsed_files += 1;
+                    changed = true;
+                    to_upsert.push((rel, stamp, stored_indexed));
+                }
+                _ => {
+                    let existing_pos = self
+                        .index
+                        .files
+                        .binary_search_by(|f| f.path.as_str().cmp(rel.as_str()))
+                        .ok();
+                    let had_stamp = self.stamps.remove(&rel).is_some();
+                    if let Some(idx) = existing_pos {
+                        self.index.files.remove(idx);
+                        self.index.lookup.take();
+                        package_roots_dirty = true;
+                    }
+                    if existing_pos.is_some() || had_stamp {
+                        stats.removed_files += 1;
+                        changed = true;
+                        to_delete.push(rel);
+                    }
+                }
+            }
+        }
+
+        if changed {
+            if let Some(store) = disk.as_deref_mut() {
+                let _ = store.invalidate_worktree_deltas(repo_key);
+                if !to_upsert.is_empty() {
+                    let _ = store.upsert_files(repo_key, &to_upsert, self.complete);
+                }
+                if !to_delete.is_empty() {
+                    let _ = store.delete_files(repo_key, &to_delete);
+                }
+            }
+            if package_roots_dirty && self.complete {
+                self.index.package_roots = discover_package_roots(
+                    repo,
+                    self.index.files.iter().map(|f| f.path.as_str()),
+                );
+            }
+        }
+        Ok(stats)
+    }
+
     fn refresh_inner(
         &mut self,
         repo: &Path,
@@ -716,6 +874,7 @@ impl CachedRepo {
 pub struct RepoIndexCache {
     repos: HashMap<PathBuf, CachedRepo>,
     disk: Option<IndexDiskStore>,
+    delta_parse_caches: HashMap<PathBuf, crate::engine::DeltaParseCache>,
 }
 
 impl RepoIndexCache {
@@ -730,6 +889,7 @@ impl RepoIndexCache {
         Ok(Self {
             repos: HashMap::new(),
             disk: Some(disk),
+            delta_parse_caches: HashMap::new(),
         })
     }
 
@@ -821,6 +981,44 @@ impl RepoIndexCache {
         Ok((index, stats))
     }
 
+    /// Synchronizes only the given repo-relative paths with the cached index.
+    ///
+    /// When the repository is already warm this avoids a full `git ls-files`/metadata scan,
+    /// re-sorts, package-root rediscovery, and inverted-lookup rebuild. If `repo` is not yet
+    /// warm, falls back to a normal full refresh.
+    pub fn sync_paths(
+        &mut self,
+        repo: &Path,
+        paths: &[String],
+    ) -> Result<IndexRefreshStats> {
+        if paths.is_empty() {
+            return Ok(IndexRefreshStats::default());
+        }
+        self.hydrate_from_disk(repo);
+        let key = cache_key(repo);
+        let is_complete = self.repos.get(&key).is_some_and(|entry| entry.complete);
+        if !is_complete {
+            let (_, stats) = self.get_or_refresh_with_stats(repo)?;
+            return Ok(stats);
+        }
+        let key_str = key.to_string_lossy().to_string();
+        let entry = self.repos.get_mut(&key).expect("checked warm repo exists");
+        entry.sync_paths(repo, &key_str, paths, self.disk.as_mut())
+    }
+
+    /// Computes an unenriched working-tree/commit delta while reusing cached parsed trees
+    /// for dirty files whose content has not changed since the previous calculation.
+    pub fn compute_delta_unriched_cached(
+        &mut self,
+        repo: &Path,
+        base_ref: &str,
+        head_ref: Option<&str>,
+    ) -> Result<SystemDelta> {
+        let key = cache_key(repo);
+        let cache = self.delta_parse_caches.entry(key).or_default();
+        crate::engine::compute_delta_unriched_with_cache(repo, base_ref, head_ref, cache)
+    }
+
     /// Returns `true` if `repo` already has a complete cached index in memory.
     pub fn is_warm(&self, repo: &Path) -> bool {
         let key = cache_key(repo);
@@ -853,6 +1051,9 @@ impl RepoIndexCache {
         let key_path = PathBuf::from(repo_key);
         self.repos.remove(&key_path);
         self.repos
+            .retain(|k, _| k.to_string_lossy().as_ref() != repo_key);
+        self.delta_parse_caches.remove(&key_path);
+        self.delta_parse_caches
             .retain(|k, _| k.to_string_lossy().as_ref() != repo_key);
         if let Some(store) = self.disk.as_mut() {
             store.delete_repo(repo_key)?;
@@ -896,6 +1097,7 @@ impl RepoIndexCache {
     pub fn invalidate(&mut self, repo: &Path) {
         let key = cache_key(repo);
         self.repos.remove(&key);
+        self.delta_parse_caches.remove(&key);
         if let Some(store) = self.disk.as_mut() {
             let _ = store.delete_repo(&key.to_string_lossy());
         }
@@ -904,6 +1106,7 @@ impl RepoIndexCache {
     /// Clears all cached repositories (both in-memory and on disk).
     pub fn clear(&mut self) {
         self.repos.clear();
+        self.delta_parse_caches.clear();
         if let Some(store) = self.disk.as_mut() {
             let _ = store.clear();
         }
@@ -1505,6 +1708,146 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
 
         let mut cache = RepoIndexCache::open(&db_path).unwrap();
         assert!(cache.get_cached_delta(&repo, &base_sha, head_sha.as_deref()).unwrap().is_some());
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sync_paths_updates_target_and_incremental_lookup_matches_full_refresh() {
+        let repo = init_temp_repo("sync_lookup");
+        std::fs::write(
+            repo.join("src/api.rs"),
+            "pub fn compute(x: i32) -> i32 { x + 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("src/caller.rs"),
+            "use crate::api::compute;\npub fn run() -> i32 { compute(1) }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("src/other.rs"), "pub fn other() {}\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        let changed = |path: &str, before: &str, after: &str| {
+            crate::compute_delta_from_files(
+                "main",
+                "working-tree",
+                &[crate::ChangedFile {
+                    path: path.to_string(),
+                    before_path: None,
+                    status: crate::FileStatus::Modified,
+                    before_content: Some(before.to_string()),
+                    after_content: Some(after.to_string()),
+                }],
+            )
+            .unwrap()
+        };
+        let api_before = "pub fn compute(x: i32) -> i32 { x + 1 }\n";
+        let api_after = "pub fn compute(x: i32) -> i32 { x + 2 }\n";
+        let other_before = "pub fn other() {}\n";
+        let other_after = "pub fn other(x: i32) {}\n";
+
+        // Initialize the inverted lookup against the original index.
+        let mut old_compute_delta = changed("src/api.rs", api_before, api_after);
+        cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .enrich_delta(&mut old_compute_delta);
+        assert!(
+            old_compute_delta
+                .nodes
+                .iter()
+                .any(|n| n.role == NodeRole::Context && n.name == "run"),
+            "expected initial lookup to find caller::run"
+        );
+
+        // Change caller.rs to call `other` instead of `compute`.
+        std::fs::write(
+            repo.join("src/caller.rs"),
+            "use crate::other::other;\nuse crate::api::compute;\npub fn run() -> i32 { let _ = compute; other(); 0 }\n",
+        )
+        .unwrap();
+        let stats = cache.sync_paths(&repo, &["src/caller.rs".to_string()]).unwrap();
+        assert_eq!(
+            stats,
+            IndexRefreshStats {
+                reused_files: 0,
+                parsed_files: 1,
+                removed_files: 0,
+            }
+        );
+
+        // Lookup postings were updated incrementally: `compute` lost caller::run, `other` gained it.
+        let mut compute_delta = changed("src/api.rs", api_before, api_after);
+        cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .enrich_cached_delta(&mut compute_delta);
+        assert!(
+            !compute_delta
+                .nodes
+                .iter()
+                .any(|n| n.role == NodeRole::Context && n.name == "run")
+        );
+
+        let mut other_delta = changed("src/other.rs", other_before, other_after);
+        cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .enrich_cached_delta(&mut other_delta);
+        assert!(
+            other_delta
+                .nodes
+                .iter()
+                .any(|n| n.role == NodeRole::Context && n.name == "run")
+        );
+
+        // Incremental result matches a fresh from-scratch index build.
+        let mut fresh = RepoIndexCache::new();
+        fresh.get_or_refresh(&repo).unwrap();
+        let mut fresh_other = changed("src/other.rs", other_before, other_after);
+        fresh
+            .get_cached_index(&repo)
+            .unwrap()
+            .enrich_cached_delta(&mut fresh_other);
+        assert_eq!(
+            serde_json::to_value(&other_delta).unwrap(),
+            serde_json::to_value(&fresh_other).unwrap()
+        );
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sync_paths_handles_add_delete_and_structural_refresh() {
+        let repo = init_temp_repo("sync_add_delete");
+        std::fs::write(repo.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        std::fs::write(repo.join("src/new.rs"), "pub fn new_fn() {}\n").unwrap();
+        let stats = cache.sync_paths(&repo, &["src/new.rs".to_string()]).unwrap();
+        assert_eq!(stats.parsed_files, 1);
+        assert!(cache.get_cached_index(&repo).unwrap().files.iter().any(|f| f.path == "src/new.rs"));
+
+        std::fs::remove_file(repo.join("src/a.rs")).unwrap();
+        let stats = cache.sync_paths(&repo, &["src/a.rs".to_string()]).unwrap();
+        assert_eq!(stats.removed_files, 1);
+        assert!(!cache.get_cached_index(&repo).unwrap().files.iter().any(|f| f.path == "src/a.rs"));
+
+        // Editing .topoignore is structural and falls back to a full reconcile.
+        std::fs::write(repo.join(".topoignore"), "src/new.rs\n").unwrap();
+        let stats = cache.sync_paths(&repo, &[".topoignore".to_string()]).unwrap();
+        assert_eq!(stats.removed_files, 1);
+        assert!(!cache.get_cached_index(&repo).unwrap().files.iter().any(|f| f.path == "src/new.rs"));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

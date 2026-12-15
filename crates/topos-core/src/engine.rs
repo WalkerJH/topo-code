@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use topos_protocol::{
     Cluster, ClusterArchetype, ClusterCategory, ClusterStats, EdgeChange, EdgeDelta, EdgeKind,
     EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, PROTOCOL_VERSION, RawFileDiff,
@@ -51,6 +52,37 @@ pub fn compute_delta(
     Ok(delta)
 }
 
+/// Per-repository cache of parsed before/after file trees for dirty working-tree files.
+/// Reused across successive edits so only the touched file's before/after source is reparsed.
+#[derive(Default)]
+pub struct DeltaParseCache {
+    before: HashMap<String, Arc<ParsedFile>>,
+    after: HashMap<String, Arc<ParsedFile>>,
+}
+
+impl std::fmt::Debug for DeltaParseCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeltaParseCache")
+            .field("before_files", &self.before.len())
+            .field("after_files", &self.after.len())
+            .finish()
+    }
+}
+
+fn cached_parsed(
+    map: &HashMap<String, Arc<ParsedFile>>,
+    path: &str,
+    lang: LanguageId,
+    source: &str,
+) -> Option<Arc<ParsedFile>> {
+    let pf = map.get(path)?;
+    if !pf.has_errors && pf.lang == lang && pf.source == source {
+        Some(Arc::clone(pf))
+    } else {
+        None
+    }
+}
+
 /// Computes a `SystemDelta` from only the changed files, without scanning or parsing the rest
 /// of the repository for unchanged callers. Useful for fast, low-CPU initial loads.
 pub fn compute_delta_unriched(
@@ -58,13 +90,30 @@ pub fn compute_delta_unriched(
     base_ref: &str,
     head_ref: Option<&str>,
 ) -> Result<SystemDelta> {
+    let mut cache = DeltaParseCache::default();
+    compute_delta_unriched_with_cache(repo, base_ref, head_ref, &mut cache)
+}
+
+/// Like [`compute_delta_unriched`], reusing parsed dirty-file trees across calls via `cache`.
+pub fn compute_delta_unriched_with_cache(
+    repo: &Path,
+    base_ref: &str,
+    head_ref: Option<&str>,
+    cache: &mut DeltaParseCache,
+) -> Result<SystemDelta> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
     let package_roots = discover_package_roots(
         repo,
         changed_files.iter().map(|f| f.path.as_str()),
     );
-    compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)
+    compute_delta_from_files_with_roots_cached(
+        base_ref,
+        head_label,
+        &changed_files,
+        &package_roots,
+        cache,
+    )
 }
 
 /// Returns `true` when `delta` can gain unchanged-caller context from a [`RepoIndex`].
@@ -118,9 +167,26 @@ pub fn compute_delta_from_files_with_roots(
     changed_files: &[ChangedFile],
     package_roots: &[String],
 ) -> Result<SystemDelta> {
+    let mut cache = DeltaParseCache::default();
+    compute_delta_from_files_with_roots_cached(
+        base_ref,
+        head_ref,
+        changed_files,
+        package_roots,
+        &mut cache,
+    )
+}
+
+fn compute_delta_from_files_with_roots_cached(
+    base_ref: &str,
+    head_ref: &str,
+    changed_files: &[ChangedFile],
+    package_roots: &[String],
+    parse_cache: &mut DeltaParseCache,
+) -> Result<SystemDelta> {
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
-    let mut before_parsed: HashMap<String, ParsedFile> = HashMap::new();
-    let mut after_parsed: HashMap<String, ParsedFile> = HashMap::new();
+    let mut before_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
+    let mut after_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
     let mut unmapped_hunks: Vec<RawFileDiff> = Vec::new();
     let mut renamed_files: HashMap<String, String> = HashMap::new();
 
@@ -128,96 +194,144 @@ pub fn compute_delta_from_files_with_roots(
         compute_diff_fingerprints: false,
     };
 
-    enum ParsedChangeItem<'a> {
-        Parsed {
-            cf: &'a ChangedFile,
-            lang: LanguageId,
-            before_pf: Option<(String, ParsedFile)>,
-            after_pf: Option<(String, ParsedFile)>,
-        },
-        Unmapped {
-            cf: &'a ChangedFile,
-            reason: &'static str,
-        },
+    struct ChangeInfo<'a> {
+        cf: &'a ChangedFile,
+        lang: Option<LanguageId>,
+        b_path: &'a str,
+        before_src: Option<&'a str>,
+        after_src: Option<&'a str>,
     }
 
-    let parsed_items: Vec<ParsedChangeItem<'_>> = changed_files
-        .par_iter()
-        .map(|cf| {
-            let lang = LanguageId::from_path(&cf.path)
-                .or_else(|| cf.before_path.as_deref().and_then(LanguageId::from_path));
+    let mut infos: Vec<ChangeInfo<'_>> = Vec::with_capacity(changed_files.len());
+    let mut before_present: HashSet<String> = HashSet::new();
+    let mut after_present: HashSet<String> = HashSet::new();
+    let mut before_misses: Vec<(usize, String, LanguageId, &str)> = Vec::new();
+    let mut after_misses: Vec<(usize, String, LanguageId, &str)> = Vec::new();
 
-            let Some(lang) = lang else {
-                return ParsedChangeItem::Unmapped {
-                    cf,
-                    reason: "unsupported_language",
-                };
-            };
-
-            let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
-            let before_pf = if let Some(before_src) = &cf.before_content {
-                match parse_file_with_options(b_path, lang, before_src, parse_opts) {
-                    Ok(pf) if !pf.has_errors => Some((b_path.to_string(), pf)),
-                    _ => {
-                        return ParsedChangeItem::Unmapped {
-                            cf,
-                            reason: "parse_error",
-                        };
-                    }
+    for (idx, cf) in changed_files.iter().enumerate() {
+        let lang = LanguageId::from_path(&cf.path)
+            .or_else(|| cf.before_path.as_deref().and_then(LanguageId::from_path));
+        let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
+        let before_src = cf.before_content.as_deref();
+        let after_src = cf.after_content.as_deref();
+        if let Some(lang) = lang {
+            if let Some(src) = before_src {
+                before_present.insert(b_path.to_string());
+                if cached_parsed(&parse_cache.before, b_path, lang, src).is_none() {
+                    before_misses.push((idx, b_path.to_string(), lang, src));
                 }
-            } else {
-                None
-            };
-
-            let after_pf = if let Some(after_src) = &cf.after_content {
-                match parse_file_with_options(&cf.path, lang, after_src, parse_opts) {
-                    Ok(pf) if !pf.has_errors => Some((cf.path.clone(), pf)),
-                    _ => {
-                        return ParsedChangeItem::Unmapped {
-                            cf,
-                            reason: "parse_error",
-                        };
-                    }
-                }
-            } else {
-                None
-            };
-
-            ParsedChangeItem::Parsed {
-                cf,
-                lang,
-                before_pf,
-                after_pf,
             }
-        })
-        .collect();
-
-    for item in parsed_items {
-        match item {
-            ParsedChangeItem::Unmapped { cf, reason } => {
-                if let Some(old_p) = &cf.before_path {
-                    renamed_files.insert(old_p.clone(), cf.path.clone());
+            if let Some(src) = after_src {
+                after_present.insert(cf.path.clone());
+                if cached_parsed(&parse_cache.after, &cf.path, lang, src).is_none() {
+                    after_misses.push((idx, cf.path.clone(), lang, src));
                 }
-                unmapped_hunks.push(make_raw_file_diff(cf, reason));
-            }
-            ParsedChangeItem::Parsed {
-                cf,
-                lang,
-                before_pf,
-                after_pf,
-            } => {
-                if let Some(old_p) = &cf.before_path {
-                    renamed_files.insert(old_p.clone(), cf.path.clone());
-                }
-                if let Some((k, pf)) = before_pf {
-                    before_parsed.insert(k, pf);
-                }
-                if let Some((k, pf)) = after_pf {
-                    after_parsed.insert(k, pf);
-                }
-                fidelity.insert(lang.key().to_string(), Fidelity::Syntax);
             }
         }
+        infos.push(ChangeInfo {
+            cf,
+            lang,
+            b_path,
+            before_src,
+            after_src,
+        });
+    }
+
+    let parsed_before_misses: Vec<(String, Option<Arc<ParsedFile>>)> = before_misses
+        .par_iter()
+        .map(|(_, path, lang, src)| {
+            let parsed = parse_file_with_options(path, *lang, src, parse_opts)
+                .ok()
+                .filter(|pf| !pf.has_errors)
+                .map(Arc::new);
+            (path.clone(), parsed)
+        })
+        .collect();
+    for (path, parsed) in parsed_before_misses {
+        match parsed {
+            Some(pf) => {
+                parse_cache.before.insert(path, pf);
+            }
+            None => {
+                parse_cache.before.remove(&path);
+            }
+        }
+    }
+
+    let parsed_after_misses: Vec<(String, Option<Arc<ParsedFile>>)> = after_misses
+        .par_iter()
+        .map(|(_, path, lang, src)| {
+            let parsed = parse_file_with_options(path, *lang, src, parse_opts)
+                .ok()
+                .filter(|pf| !pf.has_errors)
+                .map(Arc::new);
+            (path.clone(), parsed)
+        })
+        .collect();
+    for (path, parsed) in parsed_after_misses {
+        match parsed {
+            Some(pf) => {
+                parse_cache.after.insert(path, pf);
+            }
+            None => {
+                parse_cache.after.remove(&path);
+            }
+        }
+    }
+    parse_cache
+        .before
+        .retain(|path, _| before_present.contains(path));
+    parse_cache
+        .after
+        .retain(|path, _| after_present.contains(path));
+
+    for info in infos {
+        let cf = info.cf;
+        let Some(lang) = info.lang else {
+            if let Some(old_p) = &cf.before_path {
+                renamed_files.insert(old_p.clone(), cf.path.clone());
+            }
+            unmapped_hunks.push(make_raw_file_diff(cf, "unsupported_language"));
+            continue;
+        };
+        let before_pf = if let Some(src) = info.before_src {
+            match cached_parsed(&parse_cache.before, info.b_path, lang, src) {
+                Some(pf) => Some((info.b_path.to_string(), pf)),
+                None => {
+                    if let Some(old_p) = &cf.before_path {
+                        renamed_files.insert(old_p.clone(), cf.path.clone());
+                    }
+                    unmapped_hunks.push(make_raw_file_diff(cf, "parse_error"));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let after_pf = if let Some(src) = info.after_src {
+            match cached_parsed(&parse_cache.after, &cf.path, lang, src) {
+                Some(pf) => Some((cf.path.clone(), pf)),
+                None => {
+                    if let Some(old_p) = &cf.before_path {
+                        renamed_files.insert(old_p.clone(), cf.path.clone());
+                    }
+                    unmapped_hunks.push(make_raw_file_diff(cf, "parse_error"));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(old_p) = &cf.before_path {
+            renamed_files.insert(old_p.clone(), cf.path.clone());
+        }
+        if let Some((k, pf)) = before_pf {
+            before_parsed.insert(k, pf);
+        }
+        if let Some((k, pf)) = after_pf {
+            after_parsed.insert(k, pf);
+        }
+        fidelity.insert(lang.key().to_string(), Fidelity::Syntax);
     }
 
     // Collect all symbols across parsed files
@@ -509,8 +623,8 @@ fn detect_extracted_functions(
     matched: &mut [MatchedEntity],
     before_symbols: &mut [ExtractedSymbol],
     after_symbols: &mut [ExtractedSymbol],
-    before_parsed: &HashMap<String, ParsedFile>,
-    after_parsed: &HashMap<String, ParsedFile>,
+    before_parsed: &HashMap<String, Arc<ParsedFile>>,
+    after_parsed: &HashMap<String, Arc<ParsedFile>>,
     package_roots: &[String],
 ) -> Option<BTreeSet<(String, String)>> {
     let mut helper_indices = Vec::new();
@@ -702,8 +816,8 @@ fn detect_extracted_functions(
 }
 
 fn compute_edges(
-    before_parsed: &HashMap<String, ParsedFile>,
-    after_parsed: &HashMap<String, ParsedFile>,
+    before_parsed: &HashMap<String, Arc<ParsedFile>>,
+    after_parsed: &HashMap<String, Arc<ParsedFile>>,
     renamed_files: &HashMap<String, String>,
     changed_nodes: &[NodeDelta],
     package_roots: &[String],
@@ -949,7 +1063,7 @@ fn compute_edges(
     edges
 }
 
-fn index_symbols_by_name(parsed: &HashMap<String, ParsedFile>) -> HashMap<String, Vec<(String, String)>> {
+fn index_symbols_by_name(parsed: &HashMap<String, Arc<ParsedFile>>) -> HashMap<String, Vec<(String, String)>> {
     let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (file, pf) in parsed {
         for sym in &pf.symbols {
@@ -962,7 +1076,7 @@ fn index_symbols_by_name(parsed: &HashMap<String, ParsedFile>) -> HashMap<String
 }
 
 fn index_type_symbols_by_name(
-    parsed: &HashMap<String, ParsedFile>,
+    parsed: &HashMap<String, Arc<ParsedFile>>,
 ) -> HashMap<String, Vec<(String, String)>> {
     let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (file, pf) in parsed {
@@ -980,7 +1094,7 @@ fn index_type_symbols_by_name(
 
 /// Resolves type references strictly within the same file OR to files explicitly referenced by imports.
 fn collect_scoped_type_ref_edges(
-    parsed: &HashMap<String, ParsedFile>,
+    parsed: &HashMap<String, Arc<ParsedFile>>,
     type_sym_by_name: &HashMap<String, Vec<(String, String)>>,
     renamed_files: &HashMap<String, String>,
     package_roots: &[String],
@@ -1032,7 +1146,7 @@ fn collect_scoped_type_ref_edges(
 
 /// Resolves calls strictly within the same file OR to files explicitly referenced by imports.
 fn collect_scoped_call_edges(
-    parsed: &HashMap<String, ParsedFile>,
+    parsed: &HashMap<String, Arc<ParsedFile>>,
     sym_by_name: &HashMap<String, Vec<(String, String)>>,
     renamed_files: &HashMap<String, String>,
     package_roots: &[String],
@@ -1932,6 +2046,59 @@ fn is_ignorable_top_level_line(line: &str) -> bool {
 mod tests {
     use super::*;
     use topos_protocol::SourceSpan;
+
+    #[test]
+    fn delta_parse_cache_reuses_untouched_dirty_files_and_matches_fresh() {
+        let mk = |path: &str, before: Option<&str>, after: Option<&str>| ChangedFile {
+            path: path.to_string(),
+            before_path: None,
+            status: if before.is_none() {
+                crate::git::FileStatus::Added
+            } else {
+                crate::git::FileStatus::Modified
+            },
+            before_content: before.map(str::to_string),
+            after_content: after.map(str::to_string),
+        };
+        let a_before = "export function alpha(x: number) { return x + 1; }\n";
+        let a_after_v1 = "export function alpha(x: number) { return x + 2; }\n";
+        let a_after_v2 = "export function alpha(x: number) { return x + 3; }\n";
+        let b_before = "export function beta(x: number) { return x * 2; }\n";
+        let b_after = "export function beta(x: number) { return x * 3; }\n";
+
+        let mut cache = DeltaParseCache::default();
+        let files_v1 = vec![
+            mk("src/a.ts", Some(a_before), Some(a_after_v1)),
+            mk("src/b.ts", Some(b_before), Some(b_after)),
+        ];
+        let cached_v1 =
+            compute_delta_from_files_with_roots_cached("main", "working-tree", &files_v1, &[], &mut cache)
+                .unwrap();
+        let fresh_v1 = compute_delta_from_files("main", "working-tree", &files_v1).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cached_v1).unwrap(),
+            serde_json::to_value(&fresh_v1).unwrap()
+        );
+
+        let b_arc = Arc::clone(cache.after.get("src/b.ts").unwrap());
+        let a_arc = Arc::clone(cache.after.get("src/a.ts").unwrap());
+        let files_v2 = vec![
+            mk("src/a.ts", Some(a_before), Some(a_after_v2)),
+            mk("src/b.ts", Some(b_before), Some(b_after)),
+        ];
+        let cached_v2 =
+            compute_delta_from_files_with_roots_cached("main", "working-tree", &files_v2, &[], &mut cache)
+                .unwrap();
+        let fresh_v2 = compute_delta_from_files("main", "working-tree", &files_v2).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cached_v2).unwrap(),
+            serde_json::to_value(&fresh_v2).unwrap()
+        );
+
+        // Touched a.ts was reparsed; untouched dirty b.ts reused its cached parse.
+        assert!(!Arc::ptr_eq(&a_arc, cache.after.get("src/a.ts").unwrap()));
+        assert!(Arc::ptr_eq(&b_arc, cache.after.get("src/b.ts").unwrap()));
+    }
 
     #[test]
     fn make_raw_file_diff_omits_lockfiles_and_large_files() {

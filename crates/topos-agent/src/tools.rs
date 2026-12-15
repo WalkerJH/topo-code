@@ -347,8 +347,8 @@ pub async fn execute_tool_with_context(
 
     match name {
         "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
-        "edit" => wrap(tool_edit(ctx.repo, &args).await, true),
-        "write" => wrap(tool_write(ctx.repo, &args).await, true),
+        "edit" => wrap_with_files(tool_edit(ctx.repo, &args).await, true),
+        "write" => wrap_with_files(tool_write(ctx.repo, &args).await, true),
         "grep" => wrap(tool_grep(ctx.repo, &args), false),
         "find_references" => wrap(
             tool_find_references(ctx.repo, ctx.index_cache, &args),
@@ -2056,7 +2056,7 @@ async fn read_path_target(
 
 // --- end read tool ---
 
-async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
+async fn tool_edit(repo: &Path, args: &Value) -> Result<(String, Vec<String>)> {
     let raw = args
         .get("path")
         .and_then(|v| v.as_str())
@@ -2160,10 +2160,15 @@ async fn tool_edit(repo: &Path, args: &Value) -> Result<String> {
     if is_outside_repo(repo, &path) {
         result.insert_str(0, &format!("Warning: writing outside repository: {raw}\n",));
     }
-    Ok(result)
+    let touched = if is_outside_repo(repo, &path) {
+        Vec::new()
+    } else {
+        vec![repo_relative_path(repo, &path)]
+    };
+    Ok((result, touched))
 }
 
-async fn tool_write(repo: &Path, args: &Value) -> Result<String> {
+async fn tool_write(repo: &Path, args: &Value) -> Result<(String, Vec<String>)> {
     let raw = args
         .get("path")
         .and_then(|v| v.as_str())
@@ -2185,7 +2190,12 @@ async fn tool_write(repo: &Path, args: &Value) -> Result<String> {
     if is_outside_repo(repo, &path) {
         result.insert_str(0, &format!("Warning: writing outside repository: {raw}\n",));
     }
-    Ok(result)
+    let touched = if is_outside_repo(repo, &path) {
+        Vec::new()
+    } else {
+        vec![repo_relative_path(repo, &path)]
+    };
+    Ok((result, touched))
 }
 
 fn tool_find_references(
@@ -2768,8 +2778,12 @@ fn tool_review_changes(
         let mut cache = index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let mut delta = cache.compute_delta_unriched_cached(repo, &base, head.as_deref())?;
         let index = cache.get_or_refresh(repo)?;
-        topos_core::compute_delta_with_index(repo, &base, head.as_deref(), index)?
+        if delta.nodes.iter().any(|n| n.role == topos_protocol::NodeRole::Changed) {
+            index.enrich_cached_delta(&mut delta);
+        }
+        delta
     };
 
     if let Some(target) = node_target {

@@ -1,7 +1,9 @@
 use crate::checkpoint::{
     GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
 };
-use crate::hooks::{format_boundary_warning_block, run_post_edit_hook};
+use crate::hooks::{
+    format_boundary_warning_block, run_post_edit_hook, run_post_edit_hook_with_paths,
+};
 use crate::output_store::OutputStore;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
@@ -16,6 +18,7 @@ use crate::types::{
 };
 use anyhow::Result;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
@@ -243,6 +246,22 @@ pub struct AgentRuntime {
     cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     http_client: reqwest::Client,
     store: Option<Arc<ToposStore>>,
+    mutation_depth: Arc<AtomicUsize>,
+}
+
+struct MutationGuard(Arc<AtomicUsize>);
+
+impl MutationGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for MutationGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl AgentRuntime {
@@ -268,7 +287,13 @@ impl AgentRuntime {
             cancel_tx: Arc::new(Mutex::new(None)),
             http_client: reqwest::Client::new(),
             store,
+            mutation_depth: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// True while a mutating tool call and its post-edit hook are in flight.
+    pub fn has_pending_mutation(&self) -> bool {
+        self.mutation_depth.load(Ordering::SeqCst) > 0
     }
 
     pub fn store(&self) -> Option<&Arc<ToposStore>> {
@@ -676,6 +701,7 @@ impl AgentRuntime {
         let delta_sink = self.delta_sink.clone();
         let http_client = self.http_client.clone();
         let store = self.store.clone();
+        let mutation_depth = self.mutation_depth.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
@@ -685,6 +711,7 @@ impl AgentRuntime {
                 delta_sink,
                 http_client,
                 store.clone(),
+                mutation_depth,
                 provider_kind,
                 base_url,
                 api_key,
@@ -735,6 +762,7 @@ async fn run_agent_loop(
     delta_sink: Option<DeltaSink>,
     http_client: reqwest::Client,
     store: Option<Arc<ToposStore>>,
+    mutation_depth: Arc<AtomicUsize>,
     provider_kind: ProviderKind,
     base_url: String,
     api_key: String,
@@ -963,6 +991,12 @@ async fn run_agent_loop(
                 arguments: tc.function.arguments.clone(),
             });
 
+            let _mutation_guard = matches!(
+                tc.function.name.as_str(),
+                "edit" | "write" | "shell"
+            )
+            .then(|| MutationGuard::new(mutation_depth.clone()));
+
             let tool_started = Instant::now();
             let read_key = if tc.function.name == "read" {
                 ReadDedupCache::parse_read_key(&tc.function.arguments)
@@ -1044,9 +1078,11 @@ async fn run_agent_loop(
                 let hook_started = Instant::now();
                 let repo_c = repo.clone();
                 let cache_c = index_cache.clone();
-                let hook_res =
-                    tokio::task::spawn_blocking(move || run_post_edit_hook(&repo_c, &cache_c))
-                        .await;
+                let touched_paths = result.touched_files.clone();
+                let hook_res = tokio::task::spawn_blocking(move || {
+                    run_post_edit_hook_with_paths(&repo_c, &cache_c, &touched_paths)
+                })
+                .await;
                 let h_ms = hook_started.elapsed().as_millis() as u64;
                 post_edit_hook_ms = Some(h_ms);
                 hook_ms_total = Some(hook_ms_total.unwrap_or(0) + h_ms);
