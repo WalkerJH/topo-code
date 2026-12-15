@@ -10,28 +10,26 @@ mod sections;
 mod suggest;
 mod symbol;
 
-use sections::{
-    ReadSection, SectionSelection, canonical_read_sections, collect_file_section_data,
-    parse_sections, render_structured_path_read,
-};
+use sections::{canonical_read_sections, parse_sections};
 use suggest::path_miss_message;
-use symbol::{read_symbol_bytes, split_path_symbol_sugar};
+use symbol::read_symbol_bytes;
 
 const READ_DEFAULT_LIMIT: usize = 2000;
 const READ_MAX_LIMIT: usize = 2000;
 const READ_TINY_TAIL_LINES: usize = 100;
 const READ_MAX_BYTES: usize = 64 * 1024;
 const READ_MAX_LINE_CHARS: usize = 2000;
-const READ_MAX_SECTION_SYMBOLS: usize = 40;
 
-/// Unified `read` tool: a Model-C address (symbol / canonical id / `path::symbol` /
-/// `path:line` / `path:start-end` / whole file) plus composable `include` sections.
-pub(super) async fn tool_read(
+/// Read a code symbol by name, qualified name, canonical id, or `path::symbol`.
+/// Always returns the source body plus a compact reference summary, and expands any
+/// requested `include` sections.
+pub(super) async fn tool_read_symbol(
     repo: &Path,
     index_cache: &Mutex<topos_core::RepoIndexCache>,
     args: &Value,
 ) -> Result<(String, Vec<String>)> {
-    let selection = parse_sections(args)?;
+    let mut selection = parse_sections(args)?;
+    selection.body = true;
     let ordered_sections = canonical_read_sections(&selection);
 
     let raw_path = args
@@ -45,8 +43,6 @@ pub(super) async fn tool_read(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    // `offset`/`limit` select a 1-based line window. For symbol reads they slice the symbol
-    // body (relative to its start); for file reads they select lines from the file head.
     let offset = args
         .get("offset")
         .and_then(|v| v.as_u64())
@@ -56,39 +52,47 @@ pub(super) async fn tool_read(
         .and_then(|v| v.as_u64())
         .map(|v| v as usize);
 
-    // Semantic address (explicit symbol), optionally scoped by a `path` literal.
-    if let Some(sym) = raw_symbol {
-        return read_symbol_bytes(
-            repo,
-            index_cache,
-            sym,
-            raw_path,
-            selection,
-            &ordered_sections,
-            offset,
-            limit,
-        )
-        .await;
-    }
-
-    let Some(path_str) = raw_path else {
-        anyhow::bail!("{}", missing_read_address_error(args));
+    let Some(sym) = raw_symbol else {
+        anyhow::bail!("{}", missing_symbol_address_error(args));
     };
 
-    // `path::symbol` — file-scoped semantic address.
-    if let Some((file_part, sym_part)) = path_str.split_once("::") {
-        return read_symbol_bytes(
-            repo,
-            index_cache,
-            sym_part,
-            Some(file_part),
-            selection,
-            &ordered_sections,
-            offset,
-            limit,
-        )
-        .await;
-    }
+    read_symbol_bytes(
+        repo,
+        index_cache,
+        sym,
+        raw_path,
+        selection,
+        &ordered_sections,
+        offset,
+        limit,
+    )
+    .await
+}
+
+/// Bog-standard file/directory reader: `path` (optionally `:line` / `:start-end`),
+/// `offset`, and `limit`.
+pub(super) async fn tool_read_text(
+    repo: &Path,
+    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    args: &Value,
+) -> Result<(String, Vec<String>)> {
+    let raw_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as usize).max(1));
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize);
+
+    let Some(path_str) = raw_path else {
+        anyhow::bail!("{}", missing_text_path_error(args));
+    };
 
     // `path:line` or `path:start-end` — coordinate address.
     if let Some((file_part, range_part)) = split_file_range(path_str) {
@@ -98,36 +102,8 @@ pub(super) async fn tool_read(
             return Ok((path_miss_message(repo, index_cache, file_part), Vec::new()));
         }
         let (start, end) = parse_range(range_part, offset, limit)?;
-        return read_file_lines(
-            repo,
-            index_cache,
-            file_part,
-            &range_resolved,
-            start,
-            end,
-            &selection,
-            &ordered_sections,
-        )
-        .map(|out| (out, Vec::new()));
-    }
-
-    // `path:symbol` sugar (only when the prefix is an existing file).
-    if let Some((file_part, sym_part)) = split_path_symbol_sugar(path_str) {
-        let file_resolved = resolve_path(repo, file_part)?;
-        reject_agent_hidden(repo, &file_resolved)?;
-        if file_resolved.is_file() {
-            return read_symbol_bytes(
-                repo,
-                index_cache,
-                sym_part,
-                Some(file_part),
-                selection,
-                &ordered_sections,
-                offset,
-                limit,
-            )
-            .await;
-        }
+        return read_file_lines(repo, file_part, &range_resolved, start, end)
+            .map(|out| (out, Vec::new()));
     }
 
     // Whole file / directory.
@@ -136,16 +112,7 @@ pub(super) async fn tool_read(
     if !resolved.exists() {
         return Ok((path_miss_message(repo, index_cache, path_str), Vec::new()));
     }
-    read_path_target(
-        repo,
-        index_cache,
-        &resolved,
-        path_str,
-        args,
-        &selection,
-        &ordered_sections,
-    )
-    .await
+    read_path_target(repo, index_cache, &resolved, path_str, args).await
 }
 
 /// Split a trailing `:line` or `:start-end` suffix from a physical path.
@@ -185,13 +152,10 @@ fn parse_range(
 /// Read an explicit `start..=end` line range from a file with line numbers.
 fn read_file_lines(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
     display_path: &str,
     path: &Path,
     start: usize,
     end: usize,
-    selection: &SectionSelection,
-    ordered_sections: &[ReadSection],
 ) -> Result<String> {
     reject_agent_hidden(repo, path)?;
     let content = std::fs::read_to_string(path)
@@ -205,37 +169,11 @@ fn read_file_lines(
         );
     }
     let end = end.max(start).min(total);
-    if !selection.wants_structured_path_read() {
-        let mut out = String::new();
-        for line_no in start..=end {
-            let _ = writeln!(out, "{line_no}: {}", lines[line_no - 1]);
-        }
-        let _ = write!(
-            out,
-            "// {}:{}-{} ({} lines)",
-            display_path,
-            start,
-            end,
-            end.saturating_sub(start) + 1
-        );
-        return Ok(out);
-    }
-
-    let rel_path = repo_relative_path(repo, path);
-    let data = collect_file_section_data(repo, index_cache, &rel_path, start, end, selection)?;
-    let mut body_lines = String::new();
+    let mut out = String::new();
     for line_no in start..=end {
-        let _ = writeln!(body_lines, "{line_no}: {}", lines[line_no - 1]);
+        let _ = writeln!(out, "{line_no}: {}", lines[line_no - 1]);
     }
-    let mut out = render_structured_path_read(
-        display_path,
-        start,
-        end,
-        Some(&body_lines),
-        &data,
-        ordered_sections,
-    );
-    let _ = writeln!(
+    let _ = write!(
         out,
         "// {}:{}-{} ({} lines)",
         display_path,
@@ -261,7 +199,7 @@ fn file_symbol_outline(
     }
 
     let mut out = format!(
-        "\nFile definitions (use `read(symbol=\"<name>\", path=\"{rel_path}\")` or `read(path=\"{rel_path}\", offset=..., limit=...)` to jump directly):\n"
+        "\nFile definitions (use `read_symbol(symbol=\"<name>\", path=\"{rel_path}\")` or `read_text(path=\"{rel_path}\", offset=..., limit=...)` to jump directly):\n"
     );
     let max_items = 40;
     for sym in file.symbols.iter().take(max_items) {
@@ -296,15 +234,8 @@ async fn read_path_target(
     path: &Path,
     raw_display: &str,
     args: &Value,
-    selection: &SectionSelection,
-    ordered_sections: &[ReadSection],
 ) -> Result<(String, Vec<String>)> {
     if path.is_dir() {
-        if selection.wants_structured_path_read() {
-            anyhow::bail!(
-                "`include` sections beyond source body (`signature`, `imports`, `callers`, `callees`, `type_refs`) cannot be applied to a directory; provide a file path or symbol."
-            );
-        }
         reject_agent_hidden(repo, path)?;
         let classifier = FileClassifier::new(repo);
         let mut entries = Vec::new();
@@ -378,90 +309,36 @@ async fn read_path_target(
     }
 
     let huge_file = file_bytes > topos_core::MAX_INDEX_FILE_BYTES;
-    if !selection.wants_structured_path_read() {
-        let mut out = body_out;
-        if huge_file && !explicit_offset && !explicit_limit {
-            let _ = writeln!(
-                out,
-                "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
-                topos_core::MAX_INDEX_FILE_BYTES,
-                start_idx + 1,
-                actual_end_idx
-            );
-        }
-
-        if actual_end_idx < lines.len() {
-            if !explicit_offset {
-                let rel_path = repo_relative_path(repo, path);
-                if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
-                    out.push_str(&outline);
-                }
-            }
-            let remaining = lines.len() - actual_end_idx;
-            out.push_str(&read_continuation_footer(
-                raw_display,
-                remaining,
-                actual_end_idx + 1,
-                hit_byte_cap,
-            ));
-        }
-        return Ok((out, Vec::new()));
+    let mut out = body_out;
+    if huge_file && !explicit_offset && !explicit_limit {
+        let _ = writeln!(
+            out,
+            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read_text(path=\"{raw_display}:start-end\")` to target a region.",
+            topos_core::MAX_INDEX_FILE_BYTES,
+            start_idx + 1,
+            actual_end_idx
+        );
     }
 
-    let rel_path = repo_relative_path(repo, path);
-    let section_start = start_idx + 1;
-    let section_end = if !explicit_offset && !explicit_limit {
-        lines.len().max(section_start)
-    } else {
-        target_end_idx.max(section_start)
-    };
-    let data = collect_file_section_data(
-        repo,
-        index_cache,
-        &rel_path,
-        section_start,
-        section_end,
-        selection,
-    )?;
-    let body_opt = selection.body.then_some(body_out.as_str());
-    let mut out = render_structured_path_read(
-        raw_display,
-        section_start,
-        section_end,
-        body_opt,
-        &data,
-        ordered_sections,
-    );
-    if selection.body {
-        if huge_file && !explicit_offset && !explicit_limit {
-            let _ = writeln!(
-                out,
-                "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
-                topos_core::MAX_INDEX_FILE_BYTES,
-                section_start,
-                actual_end_idx
-            );
-        }
-        if actual_end_idx < lines.len() {
-            if !explicit_offset && data.symbols.is_empty() {
-                if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
-                    out.push_str(&outline);
-                }
+    if actual_end_idx < lines.len() {
+        if !explicit_offset {
+            let rel_path = repo_relative_path(repo, path);
+            if let Some(outline) = file_symbol_outline(repo, index_cache, &rel_path) {
+                out.push_str(&outline);
             }
-            let remaining = lines.len() - actual_end_idx;
-            out.push_str(&read_continuation_footer(
-                raw_display,
-                remaining,
-                actual_end_idx + 1,
-                hit_byte_cap,
-            ));
         }
+        let remaining = lines.len() - actual_end_idx;
+        out.push_str(&read_continuation_footer(
+            raw_display,
+            remaining,
+            actual_end_idx + 1,
+            hit_byte_cap,
+        ));
     }
     Ok((out, Vec::new()))
 }
 
-/// Build a continuation footer that re-states the address (and reminds the model to
-/// keep its `include` sections) so agents don't retry with modifiers alone.
+/// Build a continuation footer that re-states the address so agents can paginate cleanly.
 fn read_continuation_footer(
     display_path: &str,
     remaining: usize,
@@ -476,17 +353,15 @@ fn read_continuation_footer(
         ""
     };
     format!(
-        "... ({cap}{remaining} more lines; pass offset={next_offset} to continue with `read(path={shown_path}, offset={next_offset})` and the same `include`)\n"
+        "... ({cap}{remaining} more lines; pass offset={next_offset} to continue with `read_text(path={shown_path}, offset={next_offset})`)\n"
     )
 }
 
-/// Explain how to repair a `read` call that supplied only modifiers (`include`/offset/limit)
-/// without an address, echoing those modifiers so the retry doesn't drop them.
-fn missing_read_address_error(args: &Value) -> String {
+fn missing_symbol_address_error(args: &Value) -> String {
     let mut preserved = serde_json::Map::new();
     if let Some(obj) = args.as_object() {
         for (key, value) in obj {
-            if matches!(key.as_str(), "path" | "symbol" | "name") || value.is_null() {
+            if matches!(key.as_str(), "symbol" | "name") || value.is_null() {
                 continue;
             }
             preserved.insert(key.clone(), value.clone());
@@ -494,22 +369,45 @@ fn missing_read_address_error(args: &Value) -> String {
     }
 
     let mut msg = String::from(
-        "missing required parameter: `read` requires an address in every call — provide `path` (optionally with `:line`, `:start-end`, or `::symbol`) or `symbol`/`name`. `include`, `offset`, and `limit` only modify the addressed read; they cannot replace the address.",
+        "missing required parameter: `read_symbol` requires `symbol` (e.g. `read_symbol(symbol=\"MyType::method\")`).",
     );
-    if preserved.is_empty() {
-        msg.push_str(
-            " For example: `read(path=\"src/lib.rs\")` or `read(symbol=\"MyType::method\")`.",
+    if !preserved.is_empty() {
+        let mut example = serde_json::Map::new();
+        example.insert(
+            "symbol".to_string(),
+            Value::String("<symbol name or id>".to_string()),
         );
-    } else {
-        let supplied = preserved
-            .keys()
-            .map(|k| format!("`{k}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        for (key, value) in &preserved {
+            example.insert(key.clone(), value.clone());
+        }
+        let example_json = serde_json::to_string(&Value::Object(example))
+            .unwrap_or_else(|_| "{\"symbol\":\"<symbol>\"}".to_string());
+        msg.push_str(&format!(
+            " Re-issue with `symbol`, e.g. `read_symbol({example_json})`."
+        ));
+    }
+    msg
+}
+
+fn missing_text_path_error(args: &Value) -> String {
+    let mut preserved = serde_json::Map::new();
+    if let Some(obj) = args.as_object() {
+        for (key, value) in obj {
+            if key == "path" || value.is_null() {
+                continue;
+            }
+            preserved.insert(key.clone(), value.clone());
+        }
+    }
+
+    let mut msg = String::from(
+        "missing required parameter: `read_text` requires `path` (e.g. `read_text(path=\"src/lib.rs\")` or `read_text(path=\"src/lib.rs:40-80\")`).",
+    );
+    if !preserved.is_empty() {
         let mut example = serde_json::Map::new();
         example.insert(
             "path".to_string(),
-            Value::String("<repo-relative file path or file:start-end>".to_string()),
+            Value::String("<repo-relative file path>".to_string()),
         );
         for (key, value) in &preserved {
             example.insert(key.clone(), value.clone());
@@ -517,7 +415,7 @@ fn missing_read_address_error(args: &Value) -> String {
         let example_json = serde_json::to_string(&Value::Object(example))
             .unwrap_or_else(|_| "{\"path\":\"<file>\"}".to_string());
         msg.push_str(&format!(
-            " You supplied {supplied} without an address. Re-issue the call with the same options plus `path` or `symbol`, e.g. `read({example_json})` — do not drop previously requested `include`, `offset`, or `limit` on retry."
+            " Re-issue with `path`, e.g. `read_text({example_json})`."
         ));
     }
     msg

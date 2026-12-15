@@ -157,7 +157,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   onReset,
 }) => {
   const [status, setStatus] = useState<AgentStatus>("idle");
-  const [model, setModel] = useState<string>(FALLBACK_MODELS[0].id);
+  const [model, setModel] = useState<string>("");
   const [reasoningEffort, setReasoningEffort] = useState<string>("");
 
   // Dynamic model catalog shared by both selectors

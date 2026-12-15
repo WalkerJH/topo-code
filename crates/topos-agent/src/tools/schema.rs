@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 const ARTIFACT_NOTE: &str =
-    "Large outputs are saved to a scratch file; use `read` or `grep` on that path to inspect more.";
+    "Large outputs are saved to a scratch file; use `read_text` or `grep` on that path to inspect more.";
 
 pub fn tool_definitions() -> Value {
     tool_definitions_with_options(false)
@@ -12,21 +12,16 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
         {
             "type": "function",
             "function": {
-                "name": "read",
-                "description": "Read repo source or scratch files by semantic or physical address. Every call MUST include an address (`path` or `symbol`/`name`); `include`, `offset`, and `limit` only modify the addressed read and can never replace the address on their own. If a read fails for a missing address, re-issue the same call with the same `include`/`offset`/`limit` plus the intended address. Omit `include` to get only the source body. When you pass `include`, it exactly determines the sections returned; include `body` if you also want source text. Valid sections: `body`, `signature`, `imports`, `callers`, `callees`, `type_refs` (emitted in this fixed order). Prefer a single `read` call to combine related sections. Address forms (tolerant parser): a symbol name (`NodeDelta`, `ToposStore.output_artifacts`, `Type::method`, `Type.method`); a canonical id (`sym:path:name`); a file with optional line range (`src/lib.rs`, `src/lib.rs:40-60`, `src/lib.rs:40`); or a file-scoped symbol (`src/lib.rs::make_widget`). For path/range reads, `body` and `imports` apply to the file/window, while `signature`, `callers`, `callees`, and `type_refs` resolve to indexed symbols whose spans overlap the selected file/range/window. When a symbol is ambiguous or unresolved, or a path is missing, the tool returns candidate ids/paths as evidence rather than guessing. For whole files, `offset`/`limit` select a 1-based line range (and narrow the symbol-overlap window for `include` sections); only the file head is shown by default and a continuation `offset` is provided when truncated. Files above 1 MiB are truncated with a grep/range nudge.",
+                "name": "read_symbol",
+                "description": "Read a code symbol (function, method, struct, class, type, etc.) by name or id. Returns the symbol's source body with line numbers plus a compact reference summary (callers, callees, type_refs). Pass `include` to expand full `signature`, `imports`, `callers`, `callees`, or `type_refs` sections alongside the body. Supports symbol names (`NodeDelta`, `Type::method`, `Type.method`), canonical ids (`sym:path:name`), or file-scoped addresses (`path::symbol`).",
                 "parameters": {
                     "type": "object",
-                    "anyOf": [
-                        { "required": ["path"] },
-                        { "required": ["symbol"] },
-                        { "required": ["name"] }
-                    ],
+                    "required": ["symbol"],
                     "properties": {
-                        "path": { "type": "string", "description": "Repo-relative or absolute path (including scratch files), optionally with a `:line`/`:start-end` range or `::symbol` scope (address string). Required unless `symbol`/`name` is supplied." },
-                        "symbol": { "type": "string", "description": "Symbol name, qualified name, canonical id (`sym:path:name`), or file-scoped `path::symbol`. Required unless `path` or `name` is supplied." },
-                        "name": { "type": "string", "description": "Alias for `symbol`. Required unless `path` or `symbol` is supplied." },
-                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line; for whole files selects a line from the file head (and narrows the `include` symbol window), for symbol reads it offsets into the symbol body (relative to its start). Must accompany `path` or `symbol`/`name`." },
-                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines; for whole files caps lines read from the offset (and narrows the `include` symbol window), for symbol reads caps the body lines shown (default 2000, capped at 64 KB). Must accompany `path` or `symbol`/`name`." },
+                        "symbol": { "type": "string", "description": "Symbol name, qualified name (`Type::method` or `Type.method`), canonical id (`sym:path:name`), or file-scoped `path::symbol`." },
+                        "path": { "type": "string", "description": "Optional file path to disambiguate if multiple files define this symbol." },
+                        "offset": { "type": "integer", "minimum": 1, "description": "1-based line offset within the symbol body." },
+                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines of the symbol body to show (default 2000, capped at 64 KB)." },
                         "include": {
                             "type": "array",
                             "uniqueItems": true,
@@ -34,8 +29,24 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                                 "type": "string",
                                 "enum": ["body", "signature", "imports", "callers", "callees", "type_refs"]
                             },
-                            "description": "Sections to return. Omit for body only; otherwise list every desired section, including `body` when source text is wanted. Emitted in fixed order."
+                            "description": "Additional sections to expand alongside the source body (e.g. `[\"callers\", \"callees\"]`). Omit for body + compact reference summary."
                         }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_text",
+                "description": "Read raw file contents or a directory listing by file path. Use for non-indexed files, configs, scratch files, imports/module headers, or exact line ranges before editing; for code symbols, prefer `read_symbol`. Supports `path` (optionally with `:line` or `:start-end`), `offset`, and `limit`.",
+                "parameters": {
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Repo-relative or absolute file or directory path (including scratch files), optionally with `:line` or `:start-end`." },
+                        "offset": { "type": "integer", "minimum": 1, "description": "1-based starting line." },
+                        "limit": { "type": "integer", "minimum": 1, "description": "Max lines to read (default 2000, capped at 64 KB)." }
                     }
                 }
             }

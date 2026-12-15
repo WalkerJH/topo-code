@@ -1,9 +1,6 @@
-use super::{READ_MAX_BYTES, READ_MAX_SECTION_SYMBOLS};
 use anyhow::Result;
 use serde_json::Value;
 use std::fmt::Write;
-use std::path::Path;
-use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ReadSection {
@@ -23,21 +20,6 @@ pub(super) struct SectionSelection {
     pub(super) callers: bool,
     pub(super) callees: bool,
     pub(super) type_refs: bool,
-}
-
-impl SectionSelection {
-    pub(super) fn wants_graph(&self) -> bool {
-        self.callers || self.callees || self.type_refs
-    }
-
-    fn wants_symbol_sections(&self) -> bool {
-        self.signature || self.callers || self.callees || self.type_refs
-    }
-
-    /// A path read needs the structured renderer when it asks for anything beyond plain file source.
-    pub(super) fn wants_structured_path_read(&self) -> bool {
-        self.imports || self.wants_symbol_sections() || !self.body
-    }
 }
 
 /// Sections in canonical output order, independent of `include` array order.
@@ -99,216 +81,6 @@ pub(super) fn parse_sections(args: &Value) -> Result<SectionSelection> {
         }
     }
     Ok(selection)
-}
-
-pub(super) struct FileSectionSymbol {
-    sym: topos_core::lang::ExtractedSymbol,
-    neighborhood: Option<NeighborhoodData>,
-}
-
-pub(super) struct FileSectionData {
-    imports: String,
-    pub(super) symbols: Vec<FileSectionSymbol>,
-    total_symbols: usize,
-}
-
-fn symbol_overlaps_window(
-    sym: &topos_core::lang::ExtractedSymbol,
-    start_line: usize,
-    end_line: usize,
-) -> bool {
-    let sym_start = sym.span.start_line.max(1);
-    let sym_end = sym.span.end_line.max(sym_start);
-    start_line <= sym_end && end_line >= sym_start
-}
-
-pub(super) fn collect_file_section_data(
-    repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
-    rel_path: &str,
-    start_line: usize,
-    end_line: usize,
-    selection: &SectionSelection,
-) -> Result<FileSectionData> {
-    let mut cache = index_cache
-        .lock()
-        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-    let index = cache.get_or_refresh(repo)?;
-    let file = index.files.iter().find(|f| f.path == rel_path);
-    let imports = file
-        .map(|f| {
-            f.imports
-                .iter()
-                .map(|i| i.source.trim())
-                .filter(|s| !s.is_empty())
-                .take(25)
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
-
-    let mut selected: Vec<topos_core::lang::ExtractedSymbol> = file
-        .map(|f| {
-            f.symbols
-                .iter()
-                .filter(|s| symbol_overlaps_window(s, start_line, end_line))
-                .filter(|s| !(s.kind == topos_protocol::NodeKind::Module && s.body_span.is_none()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    selected.sort_by(|a, b| {
-        a.span
-            .start_line
-            .cmp(&b.span.start_line)
-            .then_with(|| a.span.end_line.cmp(&b.span.end_line))
-            .then_with(|| a.qualified_name.cmp(&b.qualified_name))
-    });
-    let total_symbols = selected.len();
-    selected.truncate(READ_MAX_SECTION_SYMBOLS);
-
-    let mut symbols = Vec::with_capacity(selected.len());
-    for sym in selected {
-        let neighborhood = if selection.wants_graph() {
-            let raw = index
-                .symbol_neighborhood_with_file(&sym.canonical_id(), "both", Some(&sym.file))
-                .unwrap_or_default();
-            Some(parse_neighborhood(&raw))
-        } else {
-            None
-        };
-        symbols.push(FileSectionSymbol { sym, neighborhood });
-    }
-
-    Ok(FileSectionData {
-        imports,
-        symbols,
-        total_symbols,
-    })
-}
-
-pub(super) fn render_structured_path_read(
-    display_path: &str,
-    start_line: usize,
-    end_line: usize,
-    body_lines: Option<&str>,
-    data: &FileSectionData,
-    ordered_sections: &[ReadSection],
-) -> String {
-    let symbol_sections: Vec<ReadSection> = ordered_sections
-        .iter()
-        .copied()
-        .filter(|s| {
-            matches!(
-                s,
-                ReadSection::Signature
-                    | ReadSection::Callers
-                    | ReadSection::Callees
-                    | ReadSection::TypeRefs
-            )
-        })
-        .collect();
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "// {}:{}-{} (file read; {} indexed symbol{} in scope)",
-        display_path,
-        start_line.max(1),
-        end_line.max(start_line.max(1)),
-        data.total_symbols,
-        if data.total_symbols == 1 { "" } else { "s" }
-    );
-
-    let mut symbols_emitted = false;
-    for section in ordered_sections {
-        match section {
-            ReadSection::Body => {
-                let _ = writeln!(out, "// Body:");
-                if let Some(body) = body_lines {
-                    out.push_str(body);
-                    if !body.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-            }
-            ReadSection::Imports => {
-                out.push_str(&format_imports_line(&data.imports));
-            }
-            ReadSection::Signature
-            | ReadSection::Callers
-            | ReadSection::Callees
-            | ReadSection::TypeRefs => {
-                if symbols_emitted {
-                    continue;
-                }
-                symbols_emitted = true;
-                render_file_symbol_blocks(
-                    &mut out,
-                    &data.symbols,
-                    data.total_symbols,
-                    &symbol_sections,
-                );
-            }
-        }
-    }
-    out
-}
-
-fn render_file_symbol_blocks(
-    out: &mut String,
-    symbols: &[FileSectionSymbol],
-    total_symbols: usize,
-    sections: &[ReadSection],
-) {
-    if symbols.is_empty() {
-        let _ = writeln!(out, "// Topos: symbols in scope (0): none");
-        return;
-    }
-    let mut emitted = 0usize;
-    let mut truncated_by_bytes = false;
-    for entry in symbols {
-        let mut block = String::new();
-        let start = entry.sym.span.start_line.max(1);
-        let end = entry.sym.span.end_line.max(start);
-        let _ = writeln!(
-            block,
-            "// {}:{}-{} ({})  id={}",
-            entry.sym.file,
-            start,
-            end,
-            entry.sym.qualified_name,
-            entry.sym.canonical_id()
-        );
-        for section in sections {
-            write_symbol_section(
-                &mut block,
-                &entry.sym,
-                entry.neighborhood.as_ref(),
-                *section,
-            );
-        }
-        let block = block.trim_end();
-        if emitted > 0 && out.len() + block.len() + 1 > READ_MAX_BYTES {
-            truncated_by_bytes = true;
-            break;
-        }
-        out.push_str(block);
-        out.push('\n');
-        emitted += 1;
-    }
-    let remaining = total_symbols.saturating_sub(emitted);
-    if remaining > 0 {
-        let reason = if truncated_by_bytes {
-            " (64 KB cap)"
-        } else {
-            ""
-        };
-        let _ = writeln!(
-            out,
-            "// ... ({remaining} more symbol{} in scope{reason}; narrow with `path:start-end` or `read(symbol=...)`)",
-            if remaining == 1 { "" } else { "s" }
-        );
-    }
 }
 
 #[derive(Clone)]
@@ -427,7 +199,7 @@ pub(super) fn format_imports_line(imports: &str) -> String {
 fn format_neighbor_section(label: &str, entries: &[NeighborEntry]) -> String {
     let mut out = String::new();
     if entries.is_empty() {
-        let _ = writeln!(out, "// Topos: {label} (0): none");
+        let _ = writeln!(out, "// {label} (0): none");
         return out;
     }
     let max_shown = 5;
@@ -436,14 +208,61 @@ fn format_neighbor_section(label: &str, entries: &[NeighborEntry]) -> String {
         .take(max_shown)
         .map(|e| e.display.as_str())
         .collect();
-    let mut line = format!(
-        "// Topos: {label} ({}): {}",
-        entries.len(),
-        shown.join(", ")
-    );
+    let mut line = format!("// {label} ({}): {}", entries.len(), shown.join(", "));
     if entries.len() > max_shown {
         line.push_str(&format!(", +{} more", entries.len() - max_shown));
     }
     let _ = writeln!(out, "{line}");
     out
+}
+
+pub(super) fn format_reference_summary(
+    neighborhood: Option<&NeighborhoodData>,
+    selection: &SectionSelection,
+) -> Option<String> {
+    let n = neighborhood?;
+    let callers_count = n.callers.len();
+    let callees_count = n.callees.len();
+    let type_refs_count = n
+        .callers
+        .iter()
+        .chain(n.callees.iter())
+        .filter(|e| e.edge_kind == "refs_type")
+        .count();
+
+    let mut unexpanded_hints: Vec<&str> = Vec::new();
+    if !selection.callers && callers_count > 0 {
+        unexpanded_hints.push("\"callers\"");
+    }
+    if !selection.callees && callees_count > 0 {
+        unexpanded_hints.push("\"callees\"");
+    }
+    if !selection.type_refs && type_refs_count > 0 {
+        unexpanded_hints.push("\"type_refs\"");
+    }
+
+    if selection.callers && selection.callees && (selection.type_refs || type_refs_count == 0) {
+        return None;
+    }
+
+    let caller_word = if callers_count == 1 { "caller" } else { "callers" };
+    let callee_word = if callees_count == 1 { "callee" } else { "callees" };
+    let mut parts = vec![
+        format!("{callers_count} {caller_word}"),
+        format!("{callees_count} {callee_word}"),
+    ];
+    if type_refs_count > 0 {
+        let tr_word = if type_refs_count == 1 { "type_ref" } else { "type_refs" };
+        parts.push(format!("{type_refs_count} {tr_word}"));
+    }
+
+    if unexpanded_hints.is_empty() {
+        Some(format!("// References: {}\n", parts.join(", ")))
+    } else {
+        Some(format!(
+            "// References: {} — pass include=[{}] to inspect.\n",
+            parts.join(", "),
+            unexpanded_hints.join(",")
+        ))
+    }
 }

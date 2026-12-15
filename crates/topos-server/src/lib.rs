@@ -1327,8 +1327,7 @@ async fn handle_agent_prompt(
     let model = req
         .model
         .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("anthropic/claude-sonnet-4.5")
+        .unwrap_or("")
         .to_string();
 
     let config = topos_agent::AgentConfig {

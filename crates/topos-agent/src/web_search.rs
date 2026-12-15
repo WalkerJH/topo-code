@@ -588,7 +588,7 @@ fn present_search_results(full: &str, output_artifacts: Option<&OutputArtifacts>
     {
         let preview = truncate_chars(full, 4_000);
         return format!(
-            "{preview}\n\n[Full results saved to \"{}\" ({} bytes, {} lines); use `read` or `grep` on that path to inspect more.]",
+            "{preview}\n\n[Full results saved to \"{}\" ({} bytes, {} lines); use `read_text` or `grep` on that path to inspect more.]",
             saved.display_path(),
             saved.raw_bytes,
             saved.total_lines
@@ -677,7 +677,7 @@ pub(crate) fn format_fetched_content(
     {
         let path = saved.display_path();
         let footer = format!(
-            "[Full content saved to \"{path}\" ({} bytes, {} lines); use `read` or `grep` on that path to inspect more.]",
+            "[Full content saved to \"{path}\" ({} bytes, {} lines); use `read_text` or `grep` on that path to inspect more.]",
             saved.raw_bytes, saved.total_lines
         );
 

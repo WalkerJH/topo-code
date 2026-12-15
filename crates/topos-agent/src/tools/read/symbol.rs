@@ -1,6 +1,7 @@
 use super::super::path::{reject_agent_hidden, resolve_path};
 use super::sections::{
-    ReadSection, SectionSelection, format_imports_line, parse_neighborhood, write_symbol_section,
+    ReadSection, SectionSelection, format_imports_line, format_reference_summary,
+    parse_neighborhood, write_symbol_section,
 };
 use super::suggest::{ambiguity_message, symbol_miss_message};
 use anyhow::{Context, Result};
@@ -61,13 +62,11 @@ pub(super) async fn read_symbol_bytes(
         }
 
         let mut neighborhoods = std::collections::HashMap::new();
-        if selection.wants_graph() {
-            for sym in &selected {
-                let raw = index
-                    .symbol_neighborhood_with_file(&sym.canonical_id(), "both", Some(&sym.file))
-                    .unwrap_or_default();
-                neighborhoods.insert(sym.canonical_id(), parse_neighborhood(&raw));
-            }
+        for sym in &selected {
+            let raw = index
+                .symbol_neighborhood_with_file(&sym.canonical_id(), "both", Some(&sym.file))
+                .unwrap_or_default();
+            neighborhoods.insert(sym.canonical_id(), parse_neighborhood(&raw));
         }
 
         let mut imports_by_file: std::collections::HashMap<String, String> =
@@ -163,6 +162,9 @@ pub(super) async fn read_symbol_bytes(
                 }
             }
         }
+        if let Some(summary) = format_reference_summary(neighborhood, &selection) {
+            sec.push_str(&summary);
+        }
         sections.push(sec.trim_end().to_string());
     }
 
@@ -170,7 +172,7 @@ pub(super) async fn read_symbol_bytes(
 }
 
 /// Recognize `path:symbol` sugar (repo-relative paths contain `/`).
-pub(super) fn split_path_symbol_sugar(s: &str) -> Option<(&str, &str)> {
+fn split_path_symbol_sugar(s: &str) -> Option<(&str, &str)> {
     if !s.contains('/') {
         return None;
     }

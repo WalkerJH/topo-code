@@ -34,14 +34,14 @@ fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
 }
 
 const SYSTEM_PROMPT: &str = "\
-You are a coding agent equipped with special codebase intelligence capabilities. Be efficient and concise.
+You are a coding agent equipped with codebase intelligence tools. Be efficient and concise.
 
-Many of your tools include special codebase intelligence capabilities. Use these capabilities to be efficient!
-Use ordinary tools when that's cleaner than special codebase intelligence tooling.
+Use `read_symbol` to read functions, types, and methods (it includes reference counts and supports `include` for callers, callees, signatures, imports, and type_refs). Use `read_text` for non-indexed files, configs, scratch files, or exact line ranges when preparing an `edit`.
+Use `find_references` over `grep` for symbol usages.
 
 Use your `shell` tool only for tasks that you can't accomplish using other tools.
 
-Batch independent `read` and `edit` calls in parallel in a single turn where appropriate (up to 16 calls).
+Batch independent `read_symbol`, `read_text`, and `edit` calls in parallel in a single turn where appropriate (up to 16 calls).
 
 For code modification tasks, start implementing the moment you have sufficient information. For research and exploration tasks, give the user a concise answer the moment you have sufficient information.
 In general, only research as much as you need to, and then move forward.
@@ -920,7 +920,7 @@ async fn run_agent_loop(
             });
 
             let tool_started = Instant::now();
-            let read_key = if tc.function.name == "read" {
+            let read_key = if tc.function.name == "read_text" {
                 ReadDedupCache::parse_read_key(&tc.function.arguments)
             } else {
                 None
@@ -960,37 +960,36 @@ async fn run_agent_loop(
                 if let Some(key) = read_key {
                     read_dedup.record(key, &result.output);
                 }
-                if tc.function.name == "read" {
-                    if !result.touched_files.is_empty() {
-                        let mut bumped_files: std::collections::HashSet<String> =
-                            std::collections::HashSet::new();
-                        for file in &result.touched_files {
-                            *read_def_file_counts.entry(file.clone()).or_insert(0) += 1;
-                            bumped_files.insert(file.clone());
-                        }
-                        let mut tips = Vec::new();
-                        for f in bumped_files {
-                            if let Some(&cnt) = read_def_file_counts.get(&f)
-                                && cnt >= 3
-                                && read_def_tipped_files.insert(f.clone())
-                            {
-                                tips.push(format!(
-                                    "// Tip: You've read {cnt} symbols in `{f}`. Use `read(path=\"{f}\")` if you need the rest of the file."
-                                ));
-                            }
-                        }
-                        if !tips.is_empty() {
-                            result.output.push('\n');
-                            result.output.push_str(&tips.join("\n"));
-                        }
-                    } else if let Ok(v) =
-                        serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
-                        && let Some(p) = v.get("path").and_then(|x| x.as_str())
-                    {
-                        let norm = p.replace('\\', "/").trim_start_matches("./").to_string();
-                        read_def_file_counts.remove(&norm);
-                        read_def_tipped_files.remove(&norm);
+                if tc.function.name == "read_symbol" && !result.touched_files.is_empty() {
+                    let mut bumped_files: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for file in &result.touched_files {
+                        *read_def_file_counts.entry(file.clone()).or_insert(0) += 1;
+                        bumped_files.insert(file.clone());
                     }
+                    let mut tips = Vec::new();
+                    for f in bumped_files {
+                        if let Some(&cnt) = read_def_file_counts.get(&f)
+                            && cnt >= 3
+                            && read_def_tipped_files.insert(f.clone())
+                        {
+                            tips.push(format!(
+                                "// Tip: You've read {cnt} symbols in `{f}`. Use `read_text(path=\"{f}\")` if you need the rest of the file."
+                            ));
+                        }
+                    }
+                    if !tips.is_empty() {
+                        result.output.push('\n');
+                        result.output.push_str(&tips.join("\n"));
+                    }
+                } else if tc.function.name == "read_text"
+                    && let Ok(v) =
+                        serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
+                    && let Some(p) = v.get("path").and_then(|x| x.as_str())
+                {
+                    let norm = p.replace('\\', "/").trim_start_matches("./").to_string();
+                    read_def_file_counts.remove(&norm);
+                    read_def_tipped_files.remove(&norm);
                 }
             }
 
@@ -1171,7 +1170,7 @@ impl ReadDedupCache {
         let info = self.entries.get(key)?;
         if let (Some(next), Some(rem)) = (info.next_offset, info.remaining_lines) {
             Some(format!(
-                "Already read lines {}-{} of `{}` (unchanged since last read). To read the remaining {rem} lines, call `read(path=\"{}\", offset={next})` with the same `include`.",
+                "Already read lines {}-{} of `{}` (unchanged since last read). To read the remaining {rem} lines, call `read_text(path=\"{}\", offset={next})`.",
                 info.start_line, info.end_line, key.path, key.path
             ))
         } else {
@@ -1253,7 +1252,7 @@ mod tests {
             id: format!("call_{idx}"),
             kind: "function".to_string(),
             function: ToolCallFunction {
-                name: "read".to_string(),
+                name: "read_text".to_string(),
                 arguments: "{}".to_string(),
             },
         }

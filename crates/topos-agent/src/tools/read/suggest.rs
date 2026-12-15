@@ -119,7 +119,7 @@ pub(super) fn symbol_miss_message(
     }
     let _ = write!(
         out,
-        "Use `read(symbol=\"sym:<file>:<symbol>\")`, `read(path=\"<file>\")`, or `grep` for text search."
+        "Use `read_symbol(symbol=\"sym:<file>:<symbol>\")`, `read_text(path=\"<file>\")`, or `grep` for text search."
     );
     out
 }
@@ -172,7 +172,7 @@ pub(super) fn path_miss_message(
     } else {
         let _ = writeln!(out, "Did you mean:");
         for (_, path) in candidates.into_iter().take(5) {
-            let _ = writeln!(out, "  - read(path=\"{path}\")");
+            let _ = writeln!(out, "  - read_text(path=\"{path}\")");
         }
     }
     out

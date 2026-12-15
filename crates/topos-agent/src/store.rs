@@ -391,7 +391,7 @@ impl ToposStore {
         );
 
         // Drop the legacy FTS5 output index tables. Large tool outputs are now
-        // stored as plain session-scoped files inspected with `read`/`grep`.
+        // stored as plain session-scoped files inspected with `read_text`/`grep`.
         conn.execute_batch(
             "
             DROP TABLE IF EXISTS output_chunks;
