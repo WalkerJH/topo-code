@@ -25,8 +25,10 @@ import {
   fetchBranches,
   fetchDelta,
   fetchFileLines,
+  fetchAgentState,
   fetchHealth,
   fetchMappedRepos,
+  loadRepo,
   fetchNeighborhood,
   pickRepoFolder,
   resetAgent,
@@ -257,6 +259,7 @@ export const App: React.FC = () => {
   });
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
+  const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(null);
   const [indexProgress, setIndexProgress] = useState<IndexProgressEvent | null>(null);
   const progressClearTimerRef = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -364,13 +367,27 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchHealth()
-      .then((h) => {
-        const initialRepo = h.default_repo || ".";
+    let cancelled = false;
+    (async () => {
+      try {
+        let h = await fetchHealth();
+        const initialRepo = h.active_repo || h.repo || h.default_repo || ".";
+        if (cancelled) return;
         setRepo(initialRepo);
-        return loadDelta(initialRepo, "HEAD");
-      })
-      .catch(() => loadDelta(".", "HEAD"));
+        while (!cancelled && h.ready === false) {
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
+          h = await fetchHealth();
+        }
+        if (!cancelled) {
+          await loadDelta(initialRepo, "HEAD");
+        }
+      } catch {
+        if (!cancelled) await loadDelta(".", "HEAD");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [loadDelta]);
 
   useEffect(() => {
@@ -476,13 +493,60 @@ export const App: React.FC = () => {
     [repo, headRef],
   );
 
+  const applyRepoNow = useCallback(
+    async (nextRepo: string) => {
+      setLoading(true);
+      setError(null);
+      setNeighborhood(null);
+      try {
+        const loaded = await loadRepo(nextRepo);
+        const canonical = loaded.repo;
+        setRepo(canonical);
+        setBase("HEAD");
+        let health = await fetchHealth();
+        while (health.ready === false) {
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
+          health = await fetchHealth();
+        }
+        await loadDelta(canonical, "HEAD");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        setLoading(false);
+      }
+    },
+    [loadDelta],
+  );
+
   const handleApplyRepo = useCallback(
     (nextRepo: string) => {
-      setRepo(nextRepo);
-      void loadDelta(nextRepo, base);
+      if (nextRepo === repo) return;
+      void (async () => {
+        try {
+          const session = await fetchAgentState();
+          if (session?.status === "running") {
+            setPendingSwitchRepo(nextRepo);
+            return;
+          }
+        } catch {
+          // If state cannot be loaded, proceed with the explicit repo load.
+        }
+        await applyRepoNow(nextRepo);
+      })();
     },
-    [base, loadDelta],
+    [repo, applyRepoNow],
   );
+
+  const confirmSwitchRepo = useCallback(async () => {
+    const nextRepo = pendingSwitchRepo;
+    if (!nextRepo) return;
+    setPendingSwitchRepo(null);
+    try {
+      await stopAgent();
+    } catch {
+      // Repo load also stops any in-flight agent server-side.
+    }
+    await applyRepoNow(nextRepo);
+  }, [pendingSwitchRepo, applyRepoNow]);
 
   const activeMode = hasVisitedModule ? mode : deferredMode;
   const showModule = hasVisitedModule || deferredMode === "module";
@@ -713,6 +777,40 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+
+      {pendingSwitchRepo && (
+        <div
+          className={styles.modalBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Switch repository"
+        >
+          <div className={styles.modal}>
+            <h3 className={styles.modalTitle}>Stop running agent and switch repo?</h3>
+            <p className={styles.modalBody}>
+              An agent turn is running in <code>{repo}</code>. Switching to{" "}
+              <code>{pendingSwitchRepo}</code> will stop the in-flight turn and clear
+              the active session binding. Persisted session history remains.
+            </p>
+            <div className={styles.modalActions}>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={() => setPendingSwitchRepo(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                onClick={() => void confirmSwitchRepo()}
+              >
+                Stop agent & switch
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <SettingsModal
         open={showSettingsModal}

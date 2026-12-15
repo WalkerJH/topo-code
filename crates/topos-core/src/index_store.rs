@@ -1,4 +1,5 @@
 use crate::boundary::{ContentHash, WorkingManifest};
+use crate::git::HeadIdentity;
 use crate::index::{FileStamp, IndexedFile};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -103,6 +104,14 @@ impl IndexDiskStore {
                 complete INTEGER NOT NULL,
                 generation INTEGER NOT NULL,
                 payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS repo_head_state (
+                repo_key TEXT PRIMARY KEY,
+                schema_version INTEGER NOT NULL,
+                head_oid TEXT,
+                symbolic_ref TEXT,
+                fingerprint TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS delta_cache (
                 repo_key TEXT NOT NULL,
@@ -217,6 +226,52 @@ impl IndexDiskStore {
             files,
             complete: complete_flag != 0,
         }))
+    }
+
+    pub fn load_head_identity(&self, repo_key: &str) -> Result<Option<HeadIdentity>> {
+        let row: Option<(u32, Option<String>, Option<String>, String)> = self
+            .conn
+            .query_row(
+                "SELECT schema_version, head_oid, symbolic_ref, fingerprint
+                 FROM repo_head_state WHERE repo_key = ?1",
+                params![repo_key],
+                |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((version, head_oid, symbolic_ref, fingerprint)) = row else {
+            return Ok(None);
+        };
+        if version != INDEX_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Ok(Some(HeadIdentity {
+            head_oid,
+            symbolic_ref,
+            fingerprint,
+        }))
+    }
+
+    pub fn save_head_identity(&mut self, repo_key: &str, identity: &HeadIdentity) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO repo_head_state
+                (repo_key, schema_version, head_oid, symbolic_ref, fingerprint, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(repo_key) DO UPDATE SET
+                schema_version = excluded.schema_version,
+                head_oid = excluded.head_oid,
+                symbolic_ref = excluded.symbolic_ref,
+                fingerprint = excluded.fingerprint,
+                updated_at = excluded.updated_at",
+            params![
+                repo_key,
+                INDEX_SCHEMA_VERSION,
+                identity.head_oid,
+                identity.symbolic_ref,
+                identity.fingerprint,
+                now_unix_secs()
+            ],
+        )?;
+        Ok(())
     }
 
     fn load_manifest(&self, repo_key: &str) -> Result<Option<WorkingManifest>> {
@@ -437,6 +492,10 @@ impl IndexDiskStore {
             "DELETE FROM working_manifests WHERE repo_key = ?1",
             params![repo_key],
         )?;
+        tx.execute(
+            "DELETE FROM repo_head_state WHERE repo_key = ?1",
+            params![repo_key],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -447,6 +506,7 @@ impl IndexDiskStore {
         tx.execute("DELETE FROM cached_repos", [])?;
         tx.execute("DELETE FROM delta_cache", [])?;
         tx.execute("DELETE FROM working_manifests", [])?;
+        tx.execute("DELETE FROM repo_head_state", [])?;
         tx.commit()?;
         Ok(())
     }

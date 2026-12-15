@@ -33,3 +33,11 @@ cargo run -p topos-server -- --repo . --port 4780 --dist apps/topo-code/dist
 # then open http://127.0.0.1:4780
 ```
 *(For native desktop packaging via Tauri v2, install OS WebKit/GTK dev packages and run from `apps/topo-code/src-tauri`.)*
+
+## Git metadata tracking
+
+The server tracks `HEAD` by reading `HEAD`, branch refs, `packed-refs`, and linked-worktree
+`commondir` metadata directly, with a metadata watcher for immediate UI refresh and a cheap
+ref-fingerprint check at request boundaries as a missed-event safety net. Git reftable ref storage
+(`extensions.refStorage=reftable`, `reftable/`) is intentionally not watched yet; reftable
+repositories fall back to request-boundary `git` resolution for `HEAD` changes.

@@ -25,10 +25,10 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Default)]
-struct DeltaCache {
-    key: Option<(PathBuf, String, Option<String>)>,
+struct WorktreeDeltaCache {
+    /// Keyed by `(canonical repo, head_oid or unborn, working snapshot generation)`.
+    key: Option<(PathBuf, Option<String>, u64)>,
     delta: Option<SystemDelta>,
-    enriched: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,13 +60,17 @@ struct ActiveRepo {
     error: Option<String>,
     warmup_token: u64,
     watcher: Option<RecommendedWatcher>,
+    git_watcher: Option<RecommendedWatcher>,
+    head_oid: Option<String>,
+    head_symbolic_ref: Option<String>,
+    head_fingerprint: Option<String>,
     progress: Option<IndexProgressPayload>,
 }
 
 struct AppState {
     default_repo: PathBuf,
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
-    delta_cache: Arc<Mutex<DeltaCache>>,
+    delta_cache: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     agent: Arc<topos_agent::AgentRuntime>,
@@ -115,7 +119,7 @@ async fn prepare_server(
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
-    let delta_cache = Arc::new(Mutex::new(DeltaCache::default()));
+    let delta_cache = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
     let agent = Arc::new(topos_agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
@@ -132,6 +136,10 @@ async fn prepare_server(
             error: None,
             warmup_token: 0,
             watcher: None,
+            git_watcher: None,
+            head_oid: None,
+            head_symbolic_ref: None,
+            head_fingerprint: None,
             progress: None,
         }),
         model_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -223,25 +231,35 @@ async fn prepare_server(
 
 async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf> {
     let canonical = topos_core::canonical_git_repo(requested)?;
+    let persisted_head = state
+        .index_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.load_head_identity(&canonical));
     let token = {
         let mut active = state
             .active
             .lock()
             .map_err(|_| anyhow::anyhow!("active repo mutex poisoned"))?;
         active.warmup_token = active.warmup_token.wrapping_add(1);
-        // Dropping the previous watcher stops watching the old repo immediately.
+        // Dropping the previous watchers stops watching the old repo immediately.
         active.watcher = None;
+        active.git_watcher = None;
         active.repo = canonical.clone();
         active.phase = "manifest_verification".to_string();
         active.ready = false;
         active.error = None;
         active.progress = None;
+        active.head_oid = persisted_head.as_ref().and_then(|h| h.head_oid.clone());
+        active.head_symbolic_ref = persisted_head
+            .as_ref()
+            .and_then(|h| h.symbolic_ref.clone());
+        active.head_fingerprint = persisted_head.as_ref().map(|h| h.fingerprint.clone());
         active.warmup_token
     };
     if let Ok(mut cache) = state.delta_cache.lock() {
         cache.key = None;
         cache.delta = None;
-        cache.enriched = false;
     }
     // Repo load clears active session binding / stops any in-flight agent run.
     state.agent.reset();
@@ -250,13 +268,16 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
     }
 
     let watcher = spawn_repo_watcher(state.clone(), &canonical, token);
+    let git_watcher = spawn_git_metadata_watcher(state.clone(), &canonical, token);
     if let Ok(mut active) = state.active.lock()
         && active.warmup_token == token
         && active.repo == canonical
     {
         active.watcher = watcher;
+        active.git_watcher = git_watcher;
     }
     spawn_warmup(state.clone(), canonical.clone(), token);
+    spawn_safety_net(state.clone(), canonical.clone(), token);
     Ok(canonical)
 }
 
@@ -459,18 +480,32 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
         );
         // Resolve current HEAD identity (unborn HEAD is an explicit empty base state).
         let repo_c = repo.clone();
-        let head_resolved = tokio::task::spawn_blocking(move || topos_core::git::resolve_sha(&repo_c, "HEAD"))
-            .await;
+        let head_resolved = tokio::task::spawn_blocking(move || {
+            topos_core::git::read_head_identity(&repo_c)
+        })
+        .await;
         if !is_current_active(&state, &repo, token) {
             return;
         }
-        if let Err(e) = head_resolved {
-            fail_warmup(&state, &repo, token, format!("HEAD resolution join error: {e}"));
-            return;
+        let identity = match head_resolved {
+            Ok(Ok(identity)) => identity,
+            Ok(Err(e)) => {
+                fail_warmup(&state, &repo, token, format!("HEAD resolution failed: {e:#}"));
+                return;
+            }
+            Err(e) => {
+                fail_warmup(&state, &repo, token, format!("HEAD resolution join error: {e}"));
+                return;
+            }
+        };
+        if let Ok(mut cache) = state.index_cache.lock() {
+            let _ = cache.store_head_identity(&repo, &identity);
         }
-
         let became_ready = if let Ok(mut active) = state.active.lock() {
             if active.warmup_token == token && active.repo == repo {
+                active.head_oid = identity.head_oid.clone();
+                active.head_symbolic_ref = identity.symbolic_ref.clone();
+                active.head_fingerprint = Some(identity.fingerprint.clone());
                 active.ready = true;
                 active.phase = "ready".to_string();
                 active.error = None;
@@ -514,6 +549,214 @@ async fn handle_repo_load(
         Ok(_) => json_ok(active_status_json(&state).to_string()),
         Err(e) => json_err(e),
     }
+}
+
+/// Cheap request-boundary HEAD check (no git subprocess for normal repos). Updates active
+/// HEAD identity, persists it, invalidates the worktree delta cache, and emits refresh on change.
+fn refresh_head_identity(state: &AppState, repo: &Path) -> Result<bool> {
+    let identity = topos_core::git::read_head_identity(repo)?;
+    let (changed, was_ready) = {
+        let Ok(mut active) = state.active.lock() else {
+            return Err(anyhow::anyhow!("active repo mutex poisoned"));
+        };
+        if active.repo != repo {
+            return Ok(false);
+        }
+        let changed = active.head_oid != identity.head_oid
+            || active.head_symbolic_ref != identity.symbolic_ref
+            || active.head_fingerprint.as_deref() != Some(identity.fingerprint.as_str());
+        let was_ready = active.ready;
+        if changed {
+            active.head_oid = identity.head_oid.clone();
+            active.head_symbolic_ref = identity.symbolic_ref.clone();
+            active.head_fingerprint = Some(identity.fingerprint.clone());
+        }
+        (changed, was_ready)
+    };
+    if changed {
+        if let Ok(mut cache) = state.index_cache.lock() {
+            let _ = cache.store_head_identity(repo, &identity);
+        }
+        if let Ok(mut cache) = state.delta_cache.lock() {
+            cache.key = None;
+            cache.delta = None;
+        }
+        if was_ready {
+            let _ = state.events_tx.send(DeltaUpdatedPayload {
+                repo: repo.to_string_lossy().to_string(),
+            });
+        }
+    }
+    Ok(changed)
+}
+
+fn is_ref_metadata_path(path: &Path, git_dir: &Path, common_dir: &Path) -> bool {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if file_name.ends_with(".lock") || file_name.contains(".tmp") {
+        return false;
+    }
+    if path == git_dir.join("HEAD") || path == common_dir.join("packed-refs") {
+        return true;
+    }
+    let common_refs = common_dir.join("refs");
+    if path.starts_with(&common_refs) {
+        return true;
+    }
+    if git_dir != common_dir && path.starts_with(git_dir.join("refs")) {
+        return true;
+    }
+    false
+}
+
+fn spawn_git_metadata_watcher(
+    state: Arc<AppState>,
+    repo: &Path,
+    token: u64,
+) -> Option<RecommendedWatcher> {
+    // Reftable repositories intentionally use request-boundary git fallback instead of a
+    // metadata watcher (documented limitation until a reftable watcher is added).
+    if topos_core::git::is_reftable_repo(repo) {
+        return None;
+    }
+    let (Some(git_dir), Some(common_dir)) = topos_core::boundary::resolve_git_layout(repo) else {
+        return None;
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let git_dir_cb = git_dir.clone();
+    let common_dir_cb = common_dir.clone();
+    let mut watcher = recommended_watcher(
+        move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
+            let Ok(ev) = res else { return };
+            if is_mutating_event(&ev)
+                && ev
+                    .paths
+                    .iter()
+                    .any(|p| is_ref_metadata_path(p, &git_dir_cb, &common_dir_cb))
+            {
+                let _ = tx.send(());
+            }
+        },
+    )
+    .ok()?;
+
+    if watcher.watch(&git_dir, RecursiveMode::NonRecursive).is_err() {
+        return None;
+    }
+    if common_dir != git_dir {
+        let _ = watcher.watch(&common_dir, RecursiveMode::NonRecursive);
+    }
+    for refs_root in [common_dir.join("refs"), git_dir.join("refs")] {
+        if refs_root.is_dir() {
+            let _ = watcher.watch(&refs_root, RecursiveMode::Recursive);
+        }
+    }
+
+    let repo = repo.to_path_buf();
+    tokio::spawn(async move {
+        const DEBOUNCE: Duration = Duration::from_millis(120);
+        while rx.recv().await.is_some() {
+            let started = Instant::now();
+            while started.elapsed() < DEBOUNCE {
+                let remaining = DEBOUNCE - started.elapsed();
+                if tokio::time::timeout(remaining, rx.recv()).await.is_err() {
+                    break;
+                }
+            }
+            if !is_current_active(&state, &repo, token) {
+                return;
+            }
+            if let Err(e) = refresh_head_identity(&state, &repo) {
+                eprintln!(
+                    "topos: HEAD metadata refresh failed for {}: {e:#}",
+                    repo.display()
+                );
+            }
+        }
+    });
+    Some(watcher)
+}
+
+fn spawn_safety_net(state: Arc<AppState>, repo: PathBuf, token: u64) {
+    tokio::spawn(async move {
+        const PERIOD: Duration = Duration::from_secs(2);
+        loop {
+            tokio::time::sleep(PERIOD).await;
+            if !is_current_active(&state, &repo, token) {
+                return;
+            }
+            let state_c = state.clone();
+            let repo_c = repo.clone();
+            let step = tokio::task::spawn_blocking(
+                move || -> Result<topos_core::IndexRefreshStats> {
+                    let mut cache = state_c
+                        .index_cache
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                    cache.safety_net_reconcile(&repo_c)
+                },
+            )
+            .await;
+            if let Ok(Ok(stats)) = step
+                && (stats.parsed_files > 0 || stats.removed_files > 0)
+            {
+                if !is_current_active(&state, &repo, token) {
+                    return;
+                }
+                if let Ok(mut cache) = state.delta_cache.lock() {
+                    cache.key = None;
+                    cache.delta = None;
+                }
+                let _ = state.events_tx.send(DeltaUpdatedPayload {
+                    repo: repo.to_string_lossy().to_string(),
+                });
+            }
+        }
+    });
+}
+
+/// Returns the cached worktree-vs-HEAD delta for the indexed working snapshot, keyed by
+/// `(repo, head_oid, working_generation)`. Runs the request-boundary HEAD fingerprint check.
+fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta> {
+    let _ = refresh_head_identity(state, repo)?;
+    let identity = {
+        let active = state
+            .active
+            .lock()
+            .map_err(|_| anyhow::anyhow!("active repo mutex poisoned"))?;
+        if active.repo != repo {
+            anyhow::bail!("repo not loaded/active: {}", repo.display());
+        }
+        topos_core::git::HeadIdentity {
+            head_oid: active.head_oid.clone(),
+            symbolic_ref: active.head_symbolic_ref.clone(),
+            fingerprint: active.head_fingerprint.clone().unwrap_or_default(),
+        }
+    };
+    let repo_key = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let mut index_cache = state
+        .index_cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+    if !index_cache.is_warm(repo) {
+        anyhow::bail!("working snapshot context index is not ready");
+    }
+    let generation = index_cache
+        .working_generation(repo)
+        .ok_or_else(|| anyhow::anyhow!("working manifest is not available"))?;
+    let key = (repo_key, identity.head_oid.clone(), generation);
+    if let Ok(cache) = state.delta_cache.lock()
+        && cache.key.as_ref() == Some(&key)
+        && let Some(delta) = &cache.delta
+    {
+        return Ok(delta.clone());
+    }
+    let delta = index_cache.compute_snapshot_delta(repo, "HEAD", None)?;
+    drop(index_cache);
+    if let Ok(mut cache) = state.delta_cache.lock() {
+        cache.key = Some(key);
+        cache.delta = Some(delta.clone());
+    }
+    Ok(delta)
 }
 
 fn is_mutating_event(ev: &NotifyEvent) -> bool {
@@ -633,7 +876,6 @@ fn spawn_repo_watcher(
                 if let Ok(mut cache) = state.delta_cache.lock() {
                     cache.key = None;
                     cache.delta = None;
-                    cache.enriched = false;
                 }
                 let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
             }
@@ -870,102 +1112,20 @@ async fn handle_delta(
     };
     let base = params
         .get("base")
-        .cloned()
-        .unwrap_or_else(|| "HEAD".to_string());
-    let head = params.get("head").filter(|s| !s.is_empty()).cloned();
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .unwrap_or("HEAD");
+    let head = params.get("head").filter(|s| !s.is_empty()).map(String::as_str);
+    if base != "HEAD" || head.is_some_and(|h| h != "working-tree") {
+        return json_err(anyhow::anyhow!(
+            "only worktree-vs-current-HEAD deltas are supported; arbitrary commit ranges are not available"
+        ));
+    }
 
+    let state_bg = state.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let cache_key = (repo.clone(), base.clone(), head.clone());
-        if let Ok(dcache) = state.delta_cache.lock()
-            && dcache.key.as_ref() == Some(&cache_key)
-            && let Some(cached) = &dcache.delta
-        {
-            return Ok(serde_json::to_string(cached)?);
-        }
-
-        // Disk-backed enriched-delta fast path. Only pursued when a prior session cached a
-        // complete index on disk, so cold first opens keep taking the fast path below.
-        let is_hydrated = state
-            .index_cache
-            .lock()
-            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-            .hydrate_from_disk(&repo);
-
-        if is_hydrated
-            && let Some((base_sha, head_sha)) =
-                topos_core::resolve_delta_key(&repo, &base, head.as_deref())
-        {
-            let mut idx_cache = state
-                .index_cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            let cached = idx_cache.get_cached_delta(&repo, &base_sha, head_sha.as_deref())?;
-
-            // Commit-range deltas are content-addressed by both SHAs and need no further
-            // validation. Working-tree deltas (`head_sha == None`) must confirm the current
-            // worktree still matches the index's last scan: `get_or_refresh` runs a cheap
-            // mtime re-scan and invalidates the worktree delta if the working tree changed.
-            let served = match head_sha {
-                Some(_) => cached,
-                None => {
-                    let _ = idx_cache.get_or_refresh(&repo)?;
-                    idx_cache.get_cached_delta(&repo, &base_sha, None)?
-                }
-            };
-
-            if let Some(served_delta) = served {
-                if let Ok(mut dcache) = state.delta_cache.lock() {
-                    dcache.key = Some(cache_key.clone());
-                    dcache.delta = Some(served_delta.clone());
-                    dcache.enriched = true;
-                }
-                return Ok(serde_json::to_string(&served_delta)?);
-            }
-        }
-
-        let is_warm = state
-            .index_cache
-            .lock()
-            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-            .hydrate_from_disk(&repo);
-
-        let (delta, enriched) = if is_warm {
-            let mut idx_cache = state
-                .index_cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            let delta = idx_cache.compute_snapshot_delta(&repo, &base, head.as_deref())?;
-            (delta, true)
-        } else {
-            return Err(anyhow::anyhow!(
-                "working snapshot context index is not complete; retry after warmup finishes"
-            ));
-        };
-
-        // Persist the *enriched* delta so future opens with an unchanged tree serve it
-        // directly from disk without re-parsing or re-enriching.
-        if enriched
-            && let Some((base_sha, head_sha)) =
-                topos_core::resolve_delta_key(&repo, &base, head.as_deref())
-            && let Ok(mut idx_cache) = state.index_cache.lock()
-        {
-            let _ = idx_cache.store_delta(
-                &repo,
-                &base_sha,
-                head_sha.as_deref(),
-                &base,
-                head.as_deref(),
-                &delta,
-            );
-        }
-
-        let body = serde_json::to_string(&delta)?;
-        if let Ok(mut dcache) = state.delta_cache.lock() {
-            dcache.key = Some(cache_key);
-            dcache.delta = Some(delta);
-            dcache.enriched = enriched;
-        }
-        Ok(body)
+        let delta = get_worktree_delta(&state_bg, &repo)?;
+        Ok(serde_json::to_string(&delta)?)
     })
     .await
     .map_err(|e| anyhow::anyhow!("task join error: {e}"))
@@ -988,9 +1148,15 @@ async fn handle_neighborhood(
     };
     let base = params
         .get("base")
-        .cloned()
-        .unwrap_or_else(|| "HEAD".to_string());
-    let head = params.get("head").filter(|s| !s.is_empty()).cloned();
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .unwrap_or("HEAD");
+    let head = params.get("head").filter(|s| !s.is_empty()).map(String::as_str);
+    if base != "HEAD" || head.is_some_and(|h| h != "working-tree") {
+        return json_err(anyhow::anyhow!(
+            "only worktree-vs-current-HEAD deltas are supported; arbitrary commit ranges are not available"
+        ));
+    }
     let Some(node_id) = params.get("node_id").cloned() else {
         return json_err(anyhow::anyhow!("missing node_id"));
     };
@@ -1000,28 +1166,8 @@ async fn handle_neighborhood(
         .unwrap_or_else(|| "both".to_string());
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let req_key = (repo.clone(), base.clone(), head.clone());
-        if let Ok(dcache) = state.delta_cache.lock()
-            && dcache.key.as_ref() == Some(&req_key)
-            && let Some(delta) = dcache.delta.as_ref()
-        {
-            let r = topos_core::get_neighborhood(delta, &repo, &node_id, &direction)?;
-            return Ok(serde_json::to_string(&r)?);
-        }
-
-        let delta = {
-            let mut idx_cache = state
-                .index_cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            idx_cache.compute_snapshot_delta(&repo, &base, head.as_deref())?
-        };
+        let delta = get_worktree_delta(&state, &repo)?;
         let r = topos_core::get_neighborhood(&delta, &repo, &node_id, &direction)?;
-        if let Ok(mut dcache) = state.delta_cache.lock() {
-            dcache.key = Some(req_key);
-            dcache.delta = Some(delta);
-            dcache.enriched = true;
-        }
         Ok(serde_json::to_string(&r)?)
     })
     .await
@@ -1055,6 +1201,7 @@ async fn handle_file_lines(
         None => return json_err(anyhow::anyhow!("missing or invalid end line")),
     };
     let git_ref = params.get("ref").filter(|s| !s.is_empty()).cloned();
+    let _ = refresh_head_identity(&state, &repo);
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let lines = topos_core::read_file_lines(&repo, &file, start, end, git_ref.as_deref())?;
@@ -1580,7 +1727,6 @@ async fn handle_index_repos_delete(
         {
             dcache.key = None;
             dcache.delta = None;
-            dcache.enriched = false;
         }
     }
 
@@ -1649,7 +1795,7 @@ mod tests {
         Arc::new(AppState {
             default_repo: repo.clone(),
             index_cache,
-            delta_cache: Arc::new(Mutex::new(DeltaCache::default())),
+            delta_cache: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
             events_tx,
             progress_tx,
             agent,
@@ -1660,10 +1806,32 @@ mod tests {
                 error: None,
                 warmup_token: 0,
                 watcher: None,
+                git_watcher: None,
+                head_oid: None,
+                head_symbolic_ref: None,
+                head_fingerprint: None,
                 progress: None,
             }),
             model_cache: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    fn warm_ready_state(repo: &Path) -> Arc<AppState> {
+        let state = test_state(repo.to_path_buf(), false, "manifest_verification");
+        {
+            let mut cache = state.index_cache.lock().unwrap();
+            cache.get_or_refresh(repo).unwrap();
+        }
+        let identity = topos_core::git::read_head_identity(repo).unwrap();
+        {
+            let mut active = state.active.lock().unwrap();
+            active.head_oid = identity.head_oid;
+            active.head_symbolic_ref = identity.symbolic_ref;
+            active.head_fingerprint = Some(identity.fingerprint);
+            active.ready = true;
+            active.phase = "ready".to_string();
+        }
+        state
     }
 
     async fn response_json(resp: Response) -> serde_json::Value {
@@ -1775,6 +1943,8 @@ mod tests {
             let active = state.active.lock().unwrap();
             assert!(active.ready, "expected warmup to finish");
             assert!(active.watcher.is_some(), "expected active watcher");
+            assert!(active.git_watcher.is_some(), "expected active git metadata watcher");
+            assert!(active.head_oid.is_some(), "expected resolved HEAD identity");
             assert_eq!(active.repo, repo2);
             assert!(active.warmup_token >= 1);
         }
@@ -1835,4 +2005,216 @@ mod tests {
         assert!(state.active.lock().unwrap().ready);
         let _ = std::fs::remove_dir_all(&repo);
     }
+    #[tokio::test]
+    async fn head_commit_and_branch_switch_invalidate_delta_and_emit_refresh() {
+        let repo = init_temp_repo("head_refresh");
+        let repo_str = repo.to_string_lossy().to_string();
+        let state = warm_ready_state(&repo);
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo_str.clone());
+
+        // Working-tree modification against v1 HEAD.
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn hello_v2() {}\n",
+        )
+        .unwrap();
+        {
+            let mut cache = state.index_cache.lock().unwrap();
+            cache.sync_paths(&repo, &["src/lib.rs".to_string()]).unwrap();
+        }
+        let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let first = response_json(resp).await;
+        assert!(first["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "hello_v2"));
+
+        let mut events = state.events_tx.subscribe();
+        // Commit the already-indexed working content: HEAD moves without a working-tree change.
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "v2"]).status().unwrap().success());
+
+        // No watcher is installed in this unit-test state; request-boundary fingerprint check
+        // acts as the missed-event safety net, invalidates the delta cache, and emits refresh.
+        let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let second = response_json(resp).await;
+        assert!(second["nodes"].as_array().unwrap().is_empty(), "{second}");
+        assert!(events.try_recv().is_ok(), "expected delta_updated refresh event");
+
+        // Branch switch to another ref at the same commit is also detected/refreshed.
+        let old_symbolic = state.active.lock().unwrap().head_symbolic_ref.clone();
+        assert!(Command::new("git").current_dir(&repo).args(["checkout", "-b", "feature"]).status().unwrap().success());
+        let resp = handle_delta(State(state.clone()), Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(events.try_recv().is_ok(), "expected refresh event on branch switch");
+        let new_symbolic = state.active.lock().unwrap().head_symbolic_ref.clone();
+        assert_ne!(old_symbolic, new_symbolic);
+        assert_eq!(new_symbolic.as_deref(), Some("refs/heads/feature"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn git_metadata_path_filter_ignores_index_locks_and_object_churn() {
+        let git_dir = Path::new("/repo/.git");
+        let common_dir = Path::new("/common/git");
+        assert!(is_ref_metadata_path(&git_dir.join("HEAD"), git_dir, common_dir));
+        assert!(is_ref_metadata_path(&common_dir.join("packed-refs"), git_dir, common_dir));
+        assert!(is_ref_metadata_path(
+            &common_dir.join("refs/heads/main"),
+            git_dir,
+            common_dir
+        ));
+        assert!(!is_ref_metadata_path(&git_dir.join("index"), git_dir, common_dir));
+        assert!(!is_ref_metadata_path(
+            &common_dir.join("refs/heads/main.lock"),
+            git_dir,
+            common_dir
+        ));
+        assert!(!is_ref_metadata_path(
+            &common_dir.join("objects/ab/cdef"),
+            git_dir,
+            common_dir
+        ));
+    }
+
+    #[tokio::test]
+    async fn linked_worktree_git_metadata_watcher_tracks_empty_commit() {
+        let main = init_temp_repo("linked_main");
+        let wt = main.join("wt");
+        assert!(Command::new("git")
+            .current_dir(&main)
+            .args(["worktree", "add", wt.to_string_lossy().as_ref(), "-b", "wtbranch"])
+            .status()
+            .unwrap()
+            .success());
+        let wt = std::fs::canonicalize(&wt).unwrap();
+        let state = test_state(wt.clone(), false, "manifest_verification");
+        let _ = activate_repo(state.clone(), &wt).await.unwrap();
+        for _ in 0..300 {
+            if state.active.lock().unwrap().ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let active = state.active.lock().unwrap();
+            assert!(active.ready);
+            assert!(active.git_watcher.is_some());
+            assert_eq!(active.head_symbolic_ref.as_deref(), Some("refs/heads/wtbranch"));
+        }
+        let old_oid = state.active.lock().unwrap().head_oid.clone();
+        let mut events = state.events_tx.subscribe();
+        assert!(Command::new("git")
+            .current_dir(&wt)
+            .args(["commit", "--allow-empty", "-m", "empty"])
+            .status()
+            .unwrap()
+            .success());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_event = false;
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(100), events.recv()).await {
+                Ok(Ok(_)) => {
+                    saw_event = true;
+                    break;
+                }
+                _ => {
+                    if state.active.lock().unwrap().head_oid != old_oid {
+                        break;
+                    }
+                }
+            }
+        }
+        let new_oid = state.active.lock().unwrap().head_oid.clone();
+        assert_ne!(old_oid, new_oid, "linked worktree HEAD should update");
+        assert!(saw_event, "linked worktree HEAD update should emit refresh");
+        let _ = Command::new("git")
+            .current_dir(&main)
+            .args(["worktree", "remove", "--force", wt.to_string_lossy().as_ref()])
+            .status();
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    #[tokio::test]
+    async fn working_tree_watcher_batch_updates_manifest_context_and_emits_refresh() {
+        let repo = init_temp_repo("watcher_tree");
+        let state = test_state(repo.clone(), false, "manifest_verification");
+        let _ = activate_repo(state.clone(), &repo).await.unwrap();
+        for _ in 0..300 {
+            if state.active.lock().unwrap().ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(state.active.lock().unwrap().ready);
+        let gen_before = state
+            .index_cache
+            .lock()
+            .unwrap()
+            .working_generation(&repo)
+            .unwrap();
+        let mut events = state.events_tx.subscribe();
+
+        // Two-file burst: watcher batches both mutations into one snapshot update.
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn hello_v2() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("src/second.rs"),
+            "pub fn second_fn() {}\n",
+        )
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut saw_event = false;
+        while Instant::now() < deadline {
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(150), events.recv()).await
+            {
+                saw_event = true;
+                break;
+            }
+        }
+        assert!(saw_event, "expected delta_updated refresh from working-tree watcher");
+        {
+            let cache = state.index_cache.lock().unwrap();
+            let manifest = cache.working_manifest(&repo).unwrap();
+            assert!(manifest.entries.contains_key("src/second.rs"));
+            assert!(manifest.generation > gen_before);
+            let index = cache.get_cached_index(&repo).unwrap();
+            assert!(index
+                .files
+                .iter()
+                .any(|f| f.path == "src/second.rs" && f.symbols.iter().any(|s| s.name == "second_fn")));
+            assert!(index
+                .files
+                .iter()
+                .any(|f| f.path == "src/lib.rs" && f.symbols.iter().any(|s| s.name == "hello_v2")));
+        }
+
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo.to_string_lossy().to_string());
+        let resp = handle_delta(State(state.clone()), Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let delta = response_json(resp).await;
+        assert!(delta["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "second_fn"));
+        assert!(delta["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "hello_v2"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
 }

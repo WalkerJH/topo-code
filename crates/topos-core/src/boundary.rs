@@ -371,9 +371,12 @@ fn load_ignore_file(repo: &Path, name: &str) -> Option<Gitignore> {
     builder.build().ok()
 }
 
-fn resolve_git_dirs(repo: &Path) -> Vec<PathBuf> {
+/// Resolves `(git_dir, common_git_dir)` directly from `.git` (dir or file) and `commondir`,
+/// without spawning a `git` subprocess. Linked worktrees have a per-worktree `git_dir` whose
+/// `commondir` points at the shared repository metadata containing refs and packed-refs.
+pub fn resolve_git_layout(repo: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let dotgit = repo.join(".git");
-    let mut git_dir = if dotgit.is_dir() {
+    let git_dir = if dotgit.is_dir() {
         Some(dotgit)
     } else if dotgit.is_file() {
         std::fs::read_to_string(&dotgit)
@@ -383,29 +386,34 @@ fn resolve_git_dirs(repo: &Path) -> Vec<PathBuf> {
                     .map(str::trim)
                     .map(PathBuf::from)
             })
-            .map(|p| {
-                if p.is_absolute() {
-                    p
-                } else {
-                    repo.join(p)
-                }
-            })
+            .map(|p| if p.is_absolute() { p } else { repo.join(p) })
     } else {
         None
     };
+    let Some(git_dir) = git_dir else {
+        return (None, None);
+    };
+    let git_dir = std::fs::canonicalize(&git_dir).unwrap_or(git_dir);
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|s| {
+            let p = PathBuf::from(s.trim());
+            if p.is_absolute() { p } else { git_dir.join(p) }
+        })
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+        .unwrap_or_else(|| git_dir.clone());
+    (Some(git_dir), Some(common_dir))
+}
 
+pub fn resolve_git_dirs(repo: &Path) -> Vec<PathBuf> {
+    let (git_dir, common_dir) = resolve_git_layout(repo);
     let mut dirs = Vec::new();
-    if let Some(gd) = git_dir.take() {
+    if let Some(gd) = git_dir {
         dirs.push(gd.clone());
-        if let Ok(common) = std::fs::read_to_string(gd.join("commondir")) {
-            let common = common.trim();
-            if !common.is_empty() {
-                let p = PathBuf::from(common);
-                let common_dir = if p.is_absolute() { p } else { gd.join(p) };
-                if common_dir != gd {
-                    dirs.push(common_dir);
-                }
-            }
+        if let Some(cd) = common_dir
+            && cd != gd
+        {
+            dirs.push(cd);
         }
     }
     dirs

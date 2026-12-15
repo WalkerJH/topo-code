@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use topos_protocol::{
     EdgeChange, EdgeDelta, EdgeKind, NodeDelta, NodeKind, NodeRole, RecommendedView, Resolution,
     SystemDelta,
@@ -511,6 +511,7 @@ struct CachedRepo {
     analyzed_hashes: HashMap<String, ContentHash>,
     manifest: WorkingManifest,
     parsed_cache: ParsedStateCache,
+    last_scan_wall: Option<SystemTime>,
     complete: bool,
     full_hash_verify: bool,
     pending_to_parse: Vec<PendingFile>,
@@ -526,6 +527,7 @@ impl Default for CachedRepo {
             analyzed_hashes: HashMap::new(),
             manifest: WorkingManifest::default(),
             parsed_cache: ParsedStateCache::default(),
+            last_scan_wall: None,
             complete: false,
             full_hash_verify: true,
             pending_to_parse: Vec::new(),
@@ -715,6 +717,7 @@ impl CachedRepo {
             )?;
         }
 
+        self.last_scan_wall = Some(SystemTime::now());
         Ok(IndexRefreshStats {
             reused_files,
             parsed_files: 0,
@@ -907,6 +910,7 @@ impl CachedRepo {
                 )?;
             }
         }
+        self.last_scan_wall = Some(SystemTime::now());
         Ok(stats)
     }
 
@@ -1115,6 +1119,7 @@ impl RepoIndexCache {
                         analyzed_hashes: loaded.hashes,
                         manifest: loaded.manifest,
                         parsed_cache: ParsedStateCache::default(),
+                        last_scan_wall: None,
                         complete,
                         full_hash_verify: true,
                         pending_to_parse: Vec::new(),
@@ -1135,6 +1140,26 @@ impl RepoIndexCache {
         if let Some(entry) = self.repos.get_mut(&key) {
             entry.full_hash_verify = true;
         }
+    }
+
+    /// Loads the persisted HEAD identity for `repo`, if present.
+    pub fn load_head_identity(&self, repo: &Path) -> Option<crate::git::HeadIdentity> {
+        let store = self.disk.as_ref()?;
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.load_head_identity(&key).ok().flatten()
+    }
+
+    /// Persists the current HEAD identity for `repo`.
+    pub fn store_head_identity(
+        &mut self,
+        repo: &Path,
+        identity: &crate::git::HeadIdentity,
+    ) -> Result<()> {
+        let Some(store) = self.disk.as_mut() else {
+            return Ok(());
+        };
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.save_head_identity(&key, identity)
     }
 
     /// Returns the working manifest for `repo` if its state has been loaded into memory.
@@ -1291,6 +1316,57 @@ impl RepoIndexCache {
             self.get_or_refresh(repo)?;
         }
         Ok(())
+    }
+
+    /// Missed-event safety net: scans supported file metadata and re-hashes changed or
+    /// ambiguous (recent/same-tick) candidate paths instead of trusting mtime/length alone.
+    pub fn safety_net_reconcile(&mut self, repo: &Path) -> Result<IndexRefreshStats> {
+        let key = cache_key(repo);
+        if !self.repos.contains_key(&key) {
+            self.hydrate_from_disk(repo);
+        }
+        let Some(entry) = self.repos.get(&key) else {
+            return Ok(IndexRefreshStats::default());
+        };
+        let classifier = FileClassifier::new(repo);
+        let supported = classifier.list_supported_files()?;
+        let reference = entry.last_scan_wall.unwrap_or_else(SystemTime::now);
+        let mut candidates = Vec::new();
+        for (rel, _) in supported {
+            let full = repo.join(&rel);
+            let meta = match std::fs::metadata(&full) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "failed to stat supported file {rel} during safety-net scan: {e}"
+                    ));
+                }
+            };
+            let stamp = FileStamp::from_metadata(&meta);
+            let changed = !entry
+                .stamps
+                .get(&rel)
+                .is_some_and(|prev| prev.matches(&stamp));
+            let within_coarse_tick = |m: SystemTime| {
+                m.duration_since(reference)
+                    .map(|d| d <= Duration::from_secs(2))
+                    .unwrap_or(false)
+                    || reference
+                        .duration_since(m)
+                        .map(|d| d <= Duration::from_secs(2))
+                        .unwrap_or(false)
+            };
+            let ambiguous =
+                stamp.modified.is_none() || stamp.modified.is_some_and(within_coarse_tick);
+            if changed || ambiguous {
+                candidates.push(rel);
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(IndexRefreshStats::default());
+        }
+        self.sync_paths(repo, &candidates)
     }
 
     /// Targeted reconcile of agent-touched paths: re-hashes and updates manifest/context/delta
@@ -2133,6 +2209,139 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         assert!(delta.unmapped_hunks.iter().all(|u| {
             u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
         }));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn safety_net_rehashes_missed_same_size_same_mtime_edit() {
+        let repo = init_temp_repo("safety_net");
+        let file = repo.join("src/a.rs");
+        std::fs::write(&file, "pub fn old_fn() {}\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let old_hash = cache.working_manifest(&repo).unwrap().entries["src/a.rs"];
+        let old_mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+        // Simulate a missed watcher event with a same-size edit whose mtime stays unchanged.
+        std::fs::write(&file, "pub fn new_fn() {}\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+
+        let stats = cache.safety_net_reconcile(&repo).unwrap();
+        assert_eq!(stats.parsed_files, 1);
+        assert_ne!(cache.working_manifest(&repo).unwrap().entries["src/a.rs"], old_hash);
+        let outline = cache.get_cached_index(&repo).unwrap().repo_outline(Some(10));
+        assert!(outline.contains("new_fn"));
+        assert!(!outline.contains("old_fn"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_covers_modify_add_delete_untracked_and_rename() {
+        let repo = init_temp_repo("worktree_cases");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        std::fs::write(
+            repo.join("src/del.ts"),
+            "export function gone(input: string): string {\n  const first = input.trim();\n  const second = first.toUpperCase();\n  return `${second}!`;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("src/old.ts"), "export function moved() { return 1; }\n").unwrap();
+        std::fs::write(repo.join(".topoindexignore"), "src/ignored.ts\n").unwrap();
+        std::fs::write(repo.join(".topoagentignore"), "src/hidden.ts\n").unwrap();
+        std::fs::write(repo.join("package.json"), "{\"v\":1}\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function alpha() { return 2; }\nexport function beta() { return 1; }\n",
+        )
+        .unwrap();
+        std::fs::remove_file(repo.join("src/del.ts")).unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["mv", "src/old.ts", "src/new.ts"]).status().unwrap().success());
+        std::fs::write(repo.join("src/untracked.ts"), "export function fresh() { return 1; }\n").unwrap();
+        std::fs::write(repo.join("src/ignored.ts"), "export const ignored = 1;\n").unwrap();
+        std::fs::write(repo.join("src/hidden.ts"), "export const hidden = 1;\n").unwrap();
+        std::fs::write(repo.join("package.json"), "{\"v\":2}\n").unwrap();
+
+        cache
+            .sync_paths(
+                &repo,
+                &[
+                    "src/a.ts".to_string(),
+                    "src/del.ts".to_string(),
+                    "src/old.ts".to_string(),
+                    "src/new.ts".to_string(),
+                    "src/untracked.ts".to_string(),
+                    "src/ignored.ts".to_string(),
+                    "src/hidden.ts".to_string(),
+                    "package.json".to_string(),
+                ],
+            )
+            .unwrap();
+
+        let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta.nodes.iter().any(|n| {
+            n.name == "alpha"
+                && (n.ops.contains(&topos_protocol::EditOp::BodyEdited)
+                    || n.ops.contains(&topos_protocol::EditOp::BodyRewritten))
+        }));
+        assert!(delta.nodes.iter().any(|n| n.name == "beta" && n.ops.contains(&topos_protocol::EditOp::Created)));
+        assert!(delta.nodes.iter().any(|n| n.name == "gone" && n.ops.contains(&topos_protocol::EditOp::Deleted)));
+        assert!(delta.nodes.iter().any(|n| n.name == "fresh"));
+        assert!(delta.nodes.iter().any(|n| n.name == "moved"));
+        assert!(delta.unmapped_hunks.iter().all(|u| {
+            u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
+        }));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn batch_sync_applies_multi_file_watcher_batch_atomically() {
+        let repo = init_temp_repo("batch_atomic");
+        std::fs::write(repo.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let gen_before = cache.working_manifest(&repo).unwrap().generation;
+
+        std::fs::write(repo.join("src/a.rs"), "pub fn a_v2() {}\n").unwrap();
+        std::fs::write(repo.join("src/c.rs"), "pub fn c() {}\n").unwrap();
+        std::fs::remove_file(repo.join("src/b.rs")).unwrap();
+
+        let stats = cache
+            .sync_paths(
+                &repo,
+                &["src/a.rs".to_string(), "src/b.rs".to_string(), "src/c.rs".to_string()],
+            )
+            .unwrap();
+        assert_eq!(stats.parsed_files, 2);
+        assert_eq!(stats.removed_files, 1);
+        let manifest = cache.working_manifest(&repo).unwrap();
+        assert_eq!(manifest.generation, gen_before + 1);
+        assert!(manifest.entries.contains_key("src/a.rs"));
+        assert!(manifest.entries.contains_key("src/c.rs"));
+        assert!(!manifest.entries.contains_key("src/b.rs"));
+        let index = cache.get_cached_index(&repo).unwrap();
+        assert!(index.files.iter().any(|f| f.symbols.iter().any(|s| s.name == "a_v2")));
+        assert!(index.files.iter().any(|f| f.symbols.iter().any(|s| s.name == "c")));
+        assert!(!index.files.iter().any(|f| f.path == "src/b.rs"));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

@@ -25,10 +25,37 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   return fetch(`${base}${path}`, init);
 }
 
-export async function fetchHealth(): Promise<{ default_repo: string }> {
+export interface HealthStatus {
+  status?: string;
+  default_repo?: string;
+  active_repo?: string;
+  repo?: string;
+  ready?: boolean;
+  phase?: string;
+  error?: string | null;
+}
+
+export async function fetchHealth(): Promise<HealthStatus> {
   const res = await apiFetch("/api/health");
   if (!res.ok) throw new Error(`Health check failed (${res.status})`);
   return res.json();
+}
+
+export async function loadRepo(repo: string): Promise<HealthStatus & { repo: string }> {
+  const res = await apiFetch("/api/repo/load", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function fetchAgentState(): Promise<SessionSnapshot | null> {
+  const res = await apiFetch("/api/agent/state");
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { session: SessionSnapshot | null };
+  return data.session;
 }
 
 /**
@@ -343,13 +370,6 @@ export interface UpsertSearchProviderRequest {
   base_url?: string;
   config?: SearchProviderConfig;
   activate?: boolean;
-}
-
-export async function fetchAgentState(): Promise<SessionSnapshot | null> {
-  const res = await apiFetch("/api/agent/state");
-  if (!res.ok) throw new Error(await extractErr(res));
-  const data = (await res.json()) as { session: SessionSnapshot | null };
-  return data.session;
 }
 
 export async function fetchAgentSessions(

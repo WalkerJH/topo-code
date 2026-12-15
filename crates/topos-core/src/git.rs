@@ -1,9 +1,10 @@
-use crate::boundary::{FileClassifier, MAX_INDEX_FILE_BYTES};
+use crate::boundary::{ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES, resolve_git_layout};
 use crate::lang::LanguageId;
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +83,204 @@ fn changed_file_is_supported(
                 .unwrap_or(true),
         }
     }
+}
+
+/// Current HEAD identity resolved from ref metadata (or git fallback for reftable repos).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadIdentity {
+    /// Current commit OID, or `None` for an explicit unborn HEAD.
+    pub head_oid: Option<String>,
+    /// Symbolic ref (e.g. `refs/heads/main`), or `None` for detached HEAD.
+    pub symbolic_ref: Option<String>,
+    /// Cheap fingerprint of the HEAD/ref metadata used for request-boundary change checks.
+    pub fingerprint: String,
+}
+
+/// True when the repository stores refs in git's reftable backend (out of scope for the
+/// direct ref-file watcher; callers fall back to request-boundary git resolution).
+pub fn is_reftable_repo(repo: &Path) -> bool {
+    let (git_dir, common_dir) = resolve_git_layout(repo);
+    for dir in git_dir.iter().chain(common_dir.iter()) {
+        if dir.join("reftable").is_dir() {
+            return true;
+        }
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in git_dir.iter().chain(common_dir.iter()) {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    for dir in dirs {
+        let config = dir.join("config");
+        let Ok(text) = std::fs::read_to_string(config) else {
+            continue;
+        };
+        let mut section = String::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+                continue;
+            }
+            if section == "extensions"
+                && let Some((key, value)) = line.split_once('=')
+                && key.trim().eq_ignore_ascii_case("refstorage")
+                && value.trim().eq_ignore_ascii_case("reftable")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_full_oid(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn read_loose_ref(git_dir: &Path, common_dir: &Path, ref_name: &str) -> Result<(Option<String>, Vec<u8>)> {
+    let mut current = ref_name.trim().to_string();
+    let mut evidence: Vec<u8> = Vec::new();
+    for _ in 0..8 {
+        if current.is_empty() || current.contains("..") || current.starts_with('/') {
+            return Ok((None, evidence));
+        }
+        let candidates = [git_dir.join(&current), common_dir.join(&current)];
+        let mut found: Option<(PathBuf, String)> = None;
+        for path in candidates {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    found = Some((path, text));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "failed to read git ref {}: {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        let Some((path, text)) = found else {
+            return Ok((None, evidence));
+        };
+        evidence.extend_from_slice(text.as_bytes());
+        evidence.push(0);
+        let trimmed = text.trim();
+        if let Some(target) = trimmed.strip_prefix("ref:") {
+            let _ = path;
+            current = target.trim().to_string();
+            continue;
+        }
+        if is_full_oid(trimmed) {
+            return Ok((Some(trimmed.to_string()), evidence));
+        }
+        return Ok((None, evidence));
+    }
+    Ok((None, evidence))
+}
+
+fn read_packed_ref(common_dir: &Path, ref_name: &str) -> Result<(Option<String>, Vec<u8>)> {
+    let path = common_dir.join("packed-refs");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, Vec::new())),
+        Err(e) => return Err(anyhow::anyhow!("failed to read {}: {e}", path.display())),
+    };
+    let mut found = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(oid), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if name == ref_name && is_full_oid(oid) {
+            found = Some(oid.to_string());
+        }
+    }
+    Ok((found, text.into_bytes()))
+}
+
+fn read_head_identity_via_git(repo: &Path) -> Result<HeadIdentity> {
+    let oid = Command::new("git")
+        .current_dir(repo)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| is_full_oid(s));
+    let symbolic = Command::new("git")
+        .current_dir(repo)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let fingerprint = ContentHash::hash_bytes(
+        format!("git\0{:?}\0{:?}", oid, symbolic).as_bytes(),
+    )
+    .to_hex();
+    Ok(HeadIdentity {
+        head_oid: oid,
+        symbolic_ref: symbolic,
+        fingerprint,
+    })
+}
+
+/// Resolves HEAD identity by reading HEAD/loose-ref/packed-refs directly (no git subprocess).
+/// Reftable repositories fall back to git at request boundaries; their metadata watcher is
+/// intentionally absent so updates are picked up by this boundary check instead.
+pub fn read_head_identity(repo: &Path) -> Result<HeadIdentity> {
+    if is_reftable_repo(repo) {
+        return read_head_identity_via_git(repo);
+    }
+    let (git_dir, common_dir) = resolve_git_layout(repo);
+    let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else {
+        bail!("repository has no .git directory: {}", repo.display());
+    };
+    let head_path = git_dir.join("HEAD");
+    let head_text = std::fs::read_to_string(&head_path)
+        .with_context(|| format!("failed to read {}", head_path.display()))?;
+    let trimmed = head_text.trim();
+
+    let (head_oid, symbolic_ref, mut evidence) = if let Some(target) = trimmed.strip_prefix("ref:") {
+        let ref_name = target.trim();
+        let (oid, mut ref_evidence) = read_loose_ref(&git_dir, &common_dir, ref_name)?;
+        let oid = if oid.is_some() {
+            oid
+        } else {
+            let (packed_oid, packed_evidence) = read_packed_ref(&common_dir, ref_name)?;
+            ref_evidence.extend_from_slice(&packed_evidence);
+            packed_oid
+        };
+        (oid, Some(ref_name.to_string()), ref_evidence)
+    } else if is_full_oid(trimmed) {
+        (Some(trimmed.to_string()), None, Vec::new())
+    } else {
+        bail!("invalid HEAD content in {}: {trimmed}", head_path.display());
+    };
+
+    let mut fingerprint_input = Vec::with_capacity(head_text.len() + 1 + evidence.len());
+    fingerprint_input.extend_from_slice(head_text.as_bytes());
+    fingerprint_input.push(0);
+    fingerprint_input.append(&mut evidence);
+    let fingerprint = ContentHash::hash_bytes(&fingerprint_input).to_hex();
+
+    Ok(HeadIdentity {
+        head_oid,
+        symbolic_ref,
+        fingerprint,
+    })
 }
 
 /// Resolves a ref name (or abbreviated SHA) to its canonical commit SHA.
@@ -652,4 +851,127 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    fn init_git_repo(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "topos_head_identity_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@topos.dev"][..],
+            &["config", "user.name", "Topos Test"][..],
+        ] {
+            assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+        }
+        dir
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn head_identity_tracks_unborn_commits_branches_detached_packed_and_worktrees() {
+        let repo = init_git_repo("main");
+        let unborn = read_head_identity(&repo).unwrap();
+        assert!(unborn.head_oid.is_none());
+        assert!(unborn.symbolic_ref.as_deref().unwrap().starts_with("refs/heads/"));
+
+        std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        assert!(git_ok(&repo, &["add", "-A"]));
+        assert!(git_ok(&repo, &["commit", "-m", "c1"]));
+        let c1 = read_head_identity(&repo).unwrap();
+        assert!(c1.head_oid.is_some());
+        assert_ne!(c1.fingerprint, unborn.fingerprint);
+
+        std::fs::write(repo.join("a.txt"), "v2\n").unwrap();
+        assert!(git_ok(&repo, &["add", "-A"]));
+        assert!(git_ok(&repo, &["commit", "-m", "c2"]));
+        let c2 = read_head_identity(&repo).unwrap();
+        assert_ne!(c2.head_oid, c1.head_oid);
+        assert_ne!(c2.fingerprint, c1.fingerprint);
+
+        // Packed refs resolution still works after loose ref files are removed.
+        assert!(git_ok(&repo, &["checkout", "-b", "feature"]));
+        let feature = read_head_identity(&repo).unwrap();
+        assert_eq!(feature.symbolic_ref.as_deref(), Some("refs/heads/feature"));
+        let _ = git_ok(&repo, &["pack-refs", "--all"]);
+        let packed = read_head_identity(&repo).unwrap();
+        assert_eq!(packed.head_oid, feature.head_oid);
+        assert_eq!(packed.symbolic_ref, feature.symbolic_ref);
+
+        // Detached HEAD is detected from the raw OID in HEAD.
+        assert!(git_ok(&repo, &["checkout", "--detach", "HEAD"]));
+        let detached = read_head_identity(&repo).unwrap();
+        assert!(detached.symbolic_ref.is_none());
+        assert_eq!(detached.head_oid, packed.head_oid);
+        assert_ne!(detached.fingerprint, packed.fingerprint);
+
+        // Linked worktree HEAD lives in the per-worktree gitdir while refs live in commondir.
+        let wt = repo.join("wt");
+        let orig_branch = unborn
+            .symbolic_ref
+            .as_deref()
+            .unwrap()
+            .strip_prefix("refs/heads/")
+            .unwrap()
+            .to_string();
+        assert!(git_ok(&repo, &["checkout", &orig_branch]));
+        assert!(git_ok(&repo, &["worktree", "add", wt.to_string_lossy().as_ref(), "-b", "wtbranch"]));
+        let (git_dir, common_dir) = resolve_git_layout(&wt);
+        assert!(git_dir.unwrap() != common_dir.unwrap());
+        let wt_id = read_head_identity(&wt).unwrap();
+        assert_eq!(wt_id.symbolic_ref.as_deref(), Some("refs/heads/wtbranch"));
+        assert!(wt_id.head_oid.is_some());
+        std::fs::write(wt.join("a.txt"), "wt-v3\n").unwrap();
+        assert!(git_ok(&wt, &["add", "-A"]));
+        assert!(git_ok(&wt, &["commit", "-m", "wt commit"]));
+        let wt_id2 = read_head_identity(&wt).unwrap();
+        assert_ne!(wt_id2.head_oid, wt_id.head_oid);
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn reftable_repos_use_git_fallback_and_are_detected() {
+        let repo = init_git_repo("reftable");
+        let supported = Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "--ref-format=reftable"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(git_ok(&repo, &["config", "user.email", "test@topos.dev"]));
+        assert!(git_ok(&repo, &["config", "user.name", "Topos Test"]));
+        if !supported {
+            // Older git cannot create reftable repos in this environment; detection still works
+            // when the reftable metadata directory exists.
+            std::fs::create_dir_all(repo.join(".git/reftable")).unwrap();
+            assert!(is_reftable_repo(&repo));
+            let _ = std::fs::remove_dir_all(&repo);
+            return;
+        }
+        assert!(is_reftable_repo(&repo));
+        let unborn = read_head_identity(&repo).unwrap();
+        assert!(unborn.head_oid.is_none());
+        std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        assert!(git_ok(&repo, &["add", "-A"]));
+        assert!(git_ok(&repo, &["commit", "-m", "c1"]));
+        let c1 = read_head_identity(&repo).unwrap();
+        assert!(c1.head_oid.is_some());
+        assert_ne!(c1.fingerprint, unborn.fingerprint);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
 }
