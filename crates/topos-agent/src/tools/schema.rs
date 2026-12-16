@@ -161,11 +161,11 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "review_changes",
-                "description": "Inspect uncommitted changes against HEAD as a compact structural summary of changed symbols, calls and imports, public interface changes, affected callers, and file-level changes. Use before writing a commit message for a multi-change commit, or whenever a structural summary is useful; prefer it over raw `git diff`/`git status`. Skip for trivial single-change commits and unrelated git operations like push. If only some changes are staged, scope the commit message to the staged changes (check with git).",
+                "description": "Inspect uncommitted changes against HEAD as a compact structural summary of changed symbols, calls and imports, public interface changes, affected callers, and file-level changes. Prefer over `git diff` when you want a broad summary of what changed.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "node": { "type": "string", "description": "Optional handle from the summary (e.g. `n1`) to show that entry's detailed structural or text diff." }
+                        "node": { "type": "string", "description": "Pass a handle from a previous summary to inspect that entry. Omit on the first call."}
                     }
                 }
             }
