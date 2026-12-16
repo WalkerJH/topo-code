@@ -13,7 +13,7 @@ Topo Code is an open-source AI coding workspace, powered by structural codebase 
 
 See [Guiding Principles](docs/PRINCIPLES.md) for the project direction, and see the [Roadmap](docs/ROADMAP.md) for upcoming feature work.
 
-### Getting Started
+### Prerequisites
 
 First, install these prerequisites:
 
