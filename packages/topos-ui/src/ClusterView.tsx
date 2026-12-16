@@ -2,6 +2,10 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { NodeDiffContent, UnifiedDiffBlock, type LoadContextFn } from "./DiffPane";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
+import { Button } from "./primitives/Button";
+import { Pill, type PillTone } from "./primitives/Pill";
+import { EmptyState } from "./primitives/EmptyState";
+import { Chevron } from "./primitives/Chevron";
 import {
   buildFlowDocument,
   compactFileLabel,
@@ -182,9 +186,9 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
 
   if (isEmpty) {
     return (
-      <main className={`${shared.main} ${shared.empty}`}>
-        <p>No changes detected between {delta.base_ref} and {delta.head_ref}.</p>
-      </main>
+      <EmptyState as="main" className={shared.main}>
+        <p>No changes detected.</p>
+      </EmptyState>
     );
   }
 
@@ -463,9 +467,7 @@ export const ChapterSection: React.FC<{
             </span>
           )}
           {lineDelta && <LineDeltaBadge lineDelta={lineDelta} className={styles.flowLineDelta} />}
-          <span className={`${shared.tierChevron} ${styles.flowChevron}`}>
-            {isCollapsed ? "▸" : "▾"}
-          </span>
+          <Chevron open={!isCollapsed} className={styles.flowChevron} />
         </div>
 
         {subtitle}
@@ -726,13 +728,13 @@ export const FileStepBlock: React.FC<{
         }}
       >
         <div className={styles.fileStepBlockTitleRow}>
-          <span className={shared.tierChevron}>{collapsed ? "▸" : "▾"}</span>
+          <Chevron open={!collapsed} />
           <span className={styles.fileStepBlockName} title={file}>
             {dirPrefix && <span className={styles.fileStepDir}>{dirPrefix}</span>}
             <span className={styles.fileStepBasename}>{fileName}</span>
           </span>
           {showNewFileBadge && (
-            <span className={`${shared.pill} ${styles.pillOpSm} ${styles.opCreated}`}>new</span>
+            <Pill tone="green">new</Pill>
           )}
           <span className={styles.fileStepBlockCount}>
             {steps.length} {steps.length === 1 ? "symbol" : "symbols"}
@@ -790,11 +792,11 @@ const edgeRelClass: Record<string, string> = {
   neutral: styles.edgeRelNeutral,
 };
 
-const opClass: Record<string, string> = {
-  created: styles.opCreated,
-  deleted: styles.opDeleted,
-  signature_changed: styles.opWarn,
-  visibility_changed: styles.opWarn,
+const opTone: Record<string, PillTone> = {
+  created: "green",
+  deleted: "red",
+  signature_changed: "amber",
+  visibility_changed: "amber",
 };
 
 const FlowStepCard: React.FC<{
@@ -882,7 +884,7 @@ const FlowStepCard: React.FC<{
           }}
         >
           <div className={styles.stepHeaderLeft}>
-            <span className={shared.tierChevron}>{isExpanded ? "▾" : "▸"}</span>
+            <Chevron open={isExpanded} />
             {relation && (
               <span
                 className={`${styles.stepRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
@@ -893,7 +895,7 @@ const FlowStepCard: React.FC<{
             )}
             <span className={styles.stepSymbolName}>{node.qualified_name}</span>
             {isSharedHub && hubCallerCount && (
-              <span className={`${shared.pill} ${styles.pillHub}`}>shared · {hubCallerCount} callers</span>
+              <Pill tone="purple">shared · {hubCallerCount} callers</Pill>
             )}
             {!embedded && (
               <span className={styles.stepFileChip} title={file}>
@@ -901,9 +903,9 @@ const FlowStepCard: React.FC<{
               </span>
             )}
             {visibleOps.map((op) => (
-              <span key={op} className={`${shared.pill} ${styles.pillOpSm} ${opClass[op] ?? ""}`}>
+              <Pill key={op} tone={opTone[op] ?? "accent"}>
                 {shortOp(op)}
-              </span>
+              </Pill>
             ))}
             {extractedFrom &&
               (extractedFrom.inDelta ? (
@@ -968,8 +970,10 @@ const FlowStepCard: React.FC<{
               </button>
             )}
             {isExpanded && hasViewToggle && (
-              <button
-                className={`${shared.btn} ${shared.btnXs} ${styles.stepGhostBtn} ${useRaw ? shared.btnActive : shared.btnGhost}`}
+              <Button
+                size="xs"
+                variant={useRaw ? "active" : "ghost"}
+                className={styles.stepGhostBtn}
                 onClick={() => setLocalRaw((v) => !v)}
               >
                 {isReplacement
@@ -979,7 +983,7 @@ const FlowStepCard: React.FC<{
                   : useRaw
                     ? "Auto"
                     : "Raw"}
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -1064,12 +1068,12 @@ export const UnmappedCard: React.FC<{
         }}
       >
         <div className={styles.fileStepBlockTitleRow}>
-          <span className={shared.tierChevron}>{expanded ? "▾" : "▸"}</span>
+          <Chevron open={expanded} />
           <span className={styles.fileStepBlockName} title={raw.file}>
             {dirPrefix && <span className={styles.fileStepDir}>{dirPrefix}</span>}
             <span className={styles.fileStepBasename}>{fileName}</span>
           </span>
-          <span className={shared.pill}>{raw.reason}</span>
+          <Pill>{raw.reason}</Pill>
           <span className={`${styles.fileStepBlockCount} ${styles.stepLineDelta}`}>
             <span className={styles.deltaAdd}>+{raw.added_lines}</span>
             <span className={styles.deltaDel}>-{raw.removed_lines}</span>

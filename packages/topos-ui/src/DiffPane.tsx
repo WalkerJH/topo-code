@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from "react";
 import styles from "./DiffPane.module.css";
 import shared from "./shared.module.css";
+import { Button } from "./primitives/Button";
+import { Pill } from "./primitives/Pill";
+import { CodeBlock } from "./primitives/CodeBlock";
+import { EmptyState } from "./primitives/EmptyState";
+import { Chevron } from "./primitives/Chevron";
 import { resolveExtractedFrom } from "./flowLayout";
 import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
 import { nodeFile, type NodeDelta, type RawFileDiff, type StructuralHunk } from "./types";
@@ -44,10 +49,10 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
         <div className={styles.nodeHeader}>
           <div>
             <h2>{unmapped.file}</h2>
-            <span className={shared.pill}>unmapped: {unmapped.reason}</span>
-            <span className={shared.pill}>
+            <Pill>unmapped: {unmapped.reason}</Pill>
+            <Pill>
               +{unmapped.added_lines} / -{unmapped.removed_lines}
-            </span>
+            </Pill>
           </div>
         </div>
         <UnifiedDiffBlock diff={unmapped.unified_diff} filePath={unmapped.file} />
@@ -57,9 +62,9 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
 
   if (!node) {
     return (
-      <main className={`${shared.main} ${shared.empty}`}>
+      <EmptyState as="main" className={shared.main}>
         <p>Select a symbol from the sidebar to inspect its diff.</p>
-      </main>
+      </EmptyState>
     );
   }
 
@@ -81,15 +86,15 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
         <div>
           <div className={styles.nodeTitleRow}>
             <h2>{node.qualified_name}</h2>
-            <span className={shared.pill}>{node.visibility}</span>
-            <span className={shared.pill}>{node.subkind ?? node.kind}</span>
+            <Pill>{node.visibility}</Pill>
+            <Pill>{node.subkind ?? node.kind}</Pill>
           </div>
           <div className={styles.metaRow}>
             <span className={shared.filepath}>{file}</span>
             {visibleOps.map((op) => (
-              <span key={op} className={`${shared.pill} ${shared.pillOp}`}>
+              <Pill key={op} tone="amber">
                 {op}
-              </span>
+              </Pill>
             ))}
             {extractedFrom &&
               (extractedFrom.inDelta && onJumpToNode ? (
@@ -120,16 +125,13 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
         </div>
 
         <div className={styles.headerActions}>
-          <button
-            className={`${shared.btn} ${shared.btnSecondary}`}
-            onClick={() => onOpenNeighborhood(node.id)}
-          >
+          <Button onClick={() => onOpenNeighborhood(node.id)}>
             Neighbors{" "}
             {impactedCallerCount > 0 ? `(${impactedCallerCount} callers)` : ""}
-          </button>
+          </Button>
           {hasViewToggle && (
-            <button
-              className={`${shared.btn} ${forceRaw ? shared.btnActive : shared.btnSecondary}`}
+            <Button
+              variant={forceRaw ? "active" : "default"}
               onClick={() => setForceRaw((v) => !v)}
             >
               {isReplacement
@@ -139,7 +141,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                 : forceRaw
                   ? "Auto View"
                   : "Raw Diff"}
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -307,7 +309,7 @@ export const StructuralHunkCard: React.FC<{
             <span className={`${styles.hunkBadge} ${styles.hunkBadgeInserted}`}>Inserted</span>
             <span className={styles.hunkMeta}>{formatLineRange(hunk.after_lines)}</span>
           </div>
-          <pre className={shared.codeBlock}>{hunk.snippet}</pre>
+          <CodeBlock code={hunk.snippet} />
         </div>
       );
     case "deleted":
@@ -317,7 +319,7 @@ export const StructuralHunkCard: React.FC<{
             <span className={`${styles.hunkBadge} ${styles.hunkBadgeDeleted}`}>Deleted</span>
             <span className={styles.hunkMeta}>{formatLineRange(hunk.before_lines)}</span>
           </div>
-          <pre className={shared.codeBlock}>{hunk.snippet}</pre>
+          <CodeBlock code={hunk.snippet} />
         </div>
       );
     case "literal_diff":
@@ -332,7 +334,7 @@ export const StructuralHunkCard: React.FC<{
           {hunk.context_diff ? (
             <UnifiedDiffBlock diff={hunk.context_diff} filePath={filePath} />
           ) : (
-            <pre className={shared.codeBlock}>{hunk.diff}</pre>
+            <CodeBlock code={hunk.diff} />
           )}
         </div>
       );
@@ -1243,9 +1245,10 @@ export const UnifiedDiffBlock: React.FC<{
                     onClick={() => toggleFold(item.id)}
                     aria-expanded={isExpanded}
                   >
-                    <span className={styles.diffFoldChevron}>
-                      {isExpanded ? "▾" : "▸"}
-                    </span>
+                    <Chevron
+                      open={isExpanded}
+                      className={styles.diffFoldChevron}
+                    />
                     <span className={styles.diffFoldCount}>
                       {item.lineCount} unchanged{" "}
                       {item.lineCount === 1 ? "line" : "lines"}

@@ -147,6 +147,7 @@ export interface TokenUsage {
   cached_tokens?: number;
   completion_tokens: number;
   total_tokens: number;
+  context_tokens?: number;
   cost_usd: number;
 }
 

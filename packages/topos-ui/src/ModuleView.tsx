@@ -9,6 +9,7 @@ import {
   type ScrollTarget,
   type ViewDensity,
 } from "./ClusterView";
+import { EmptyState } from "./primitives/EmptyState";
 import {
   buildModuleNarrative,
   fileAnchorId,
@@ -113,11 +114,9 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(function ModuleV
 
   if (isEmpty) {
     return (
-      <main className={`${shared.main} ${shared.empty}`}>
-        <p>
-          No changes detected between {delta.base_ref} and {delta.head_ref}.
-        </p>
-      </main>
+      <EmptyState as="main" className={shared.main}>
+        <p>No changes detected.</p>
+      </EmptyState>
     );
   }
 

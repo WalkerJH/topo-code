@@ -39,43 +39,6 @@
   min-width: 0;
 }
 
-.statusPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  border: 1px solid var(--border);
-  color: var(--muted);
-  background: var(--bg);
-}
-
-.statusRunning {
-  color: var(--accent);
-  border-color: rgba(88, 166, 255, 0.35);
-  background: rgba(88, 166, 255, 0.12);
-}
-
-.statusCompleted {
-  color: var(--green);
-  border-color: rgba(63, 185, 80, 0.35);
-  background: var(--green-bg);
-}
-
-.statusError {
-  color: var(--red);
-  border-color: rgba(248, 81, 73, 0.35);
-  background: var(--red-bg);
-}
-
-.statusCancelled {
-  color: var(--amber);
-  border-color: rgba(210, 153, 34, 0.35);
-  background: var(--amber-bg);
-}
-
 .pulseDot {
   width: 6px;
   height: 6px;
@@ -96,28 +59,7 @@
 }
 
 .reasoningSelect {
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 6px;
-  font-size: 0.75rem;
-  cursor: pointer;
   max-width: 96px;
-}
-
-.reasoningSelect:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.reasoningSelect option {
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-
-.reasoningSelect:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 .sessionsPickerWrap {
@@ -125,18 +67,8 @@
 }
 
 .sessionsPopover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
   width: 340px;
   max-width: calc(100vw - 24px);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
   overflow: hidden;
 }
 
@@ -153,13 +85,6 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-}
-
-.sessionsEmpty {
-  padding: 14px 12px;
-  font-size: 0.75rem;
-  color: var(--muted);
-  text-align: center;
 }
 
 .sessionOption {
@@ -193,7 +118,7 @@
 }
 
 .sessionSelectBtn:hover:not(:disabled) {
-  background: rgba(88, 166, 255, 0.08);
+  background: var(--accent-bg-subtle);
 }
 
 .sessionDeleteBtn {
@@ -239,32 +164,11 @@
   color: var(--muted);
 }
 
-.modelErrorBanner {
-  padding: 5px 8px;
-  font-size: 0.75rem;
-  color: var(--amber);
-  background: var(--amber-bg);
-  border-bottom: 1px solid var(--border);
-}
-
 .profileHeaderRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-
-.linkBtn {
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 0.75rem;
-  cursor: pointer;
-  padding: 0;
-}
-
-.linkBtn:hover {
-  text-decoration: underline;
 }
 
 .profileSelectRow {
@@ -290,7 +194,7 @@
   gap: 8px;
   padding: 8px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg);
 }
 
@@ -307,7 +211,7 @@
 
 .iconBtn {
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 4px 8px;
   font-size: 0.75rem;
   cursor: pointer;
@@ -322,7 +226,7 @@
 
 .iconBtnActive {
   color: var(--accent);
-  border-color: rgba(88, 166, 255, 0.4);
+  border-color: var(--accent-border-strong);
 }
 
 .settingsPanel {
@@ -350,10 +254,10 @@
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 5px 8px;
   font-size: 0.75rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .checkboxRow {
@@ -395,7 +299,7 @@
 }
 
 .timeValue {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .timeline {
@@ -454,8 +358,6 @@
 .emptyState {
   margin: auto;
   text-align: center;
-  color: var(--muted);
-  font-size: 0.875rem;
   line-height: 1.5;
   max-width: 280px;
 }
@@ -463,9 +365,9 @@
 .userMsg {
   align-self: flex-end;
   max-width: 90%;
-  background: rgba(31, 111, 235, 0.18);
-  border: 1px solid rgba(56, 139, 253, 0.35);
-  border-radius: 10px;
+  background: var(--primary-bg);
+  border: 1px solid var(--primary-border-soft);
+  border-radius: var(--radius-xl);
   padding: 8px 11px;
   font-size: 0.875rem;
   line-height: 1.45;
@@ -483,8 +385,8 @@
 
 .reasoningCard {
   border: 1px dashed var(--border);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.02);
+  border-radius: var(--radius-lg);
+  background: var(--bg-overlay);
   overflow: hidden;
 }
 
@@ -506,7 +408,7 @@
   word-break: break-word;
   max-height: 220px;
   overflow-y: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .systemMsg {
@@ -514,31 +416,20 @@
   font-size: 0.75rem;
   color: var(--muted);
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
 }
 
-.errorBanner {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--red-bg);
-  border: 1px solid rgba(248, 81, 73, 0.4);
-  color: var(--red);
-  font-size: 0.75rem;
-  line-height: 1.4;
-  word-break: break-word;
-}
-
 .toolCard {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   overflow: hidden;
 }
 
 .toolCardError {
-  border-color: rgba(248, 81, 73, 0.45);
+  border-color: var(--red-border-strong);
 }
 
 .toolHeader {
@@ -568,14 +459,14 @@
 }
 
 .toolName {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-weight: 700;
   color: var(--accent);
 }
 
 .toolArgPreview {
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -593,7 +484,7 @@
 
 .errBadge {
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--red-bg);
   color: var(--red);
   font-weight: 600;
@@ -617,7 +508,7 @@
 
 .toolPre {
   margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   line-height: 1.4;
   color: var(--text);
@@ -649,50 +540,6 @@
   gap: 6px;
 }
 
-.btn {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 9px;
-  font-size: 0.75rem;
-  cursor: pointer;
-  background: var(--bg);
-  color: var(--text);
-}
-
-.btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.btnPrimary {
-  background: #1f6feb;
-  border-color: #388bfd;
-  color: #fff;
-  font-weight: 600;
-}
-
-.btnPrimary:hover:not(:disabled) {
-  background: #2b7bf0;
-}
-
-.btnDanger {
-  background: var(--red-bg);
-  border-color: rgba(248, 81, 73, 0.45);
-  color: var(--red);
-  font-weight: 600;
-}
-
-.btnWarn {
-  background: var(--amber-bg);
-  border-color: rgba(210, 153, 34, 0.45);
-  color: var(--amber);
-  font-weight: 600;
-}
-
 .inputRow {
   display: flex;
   gap: 8px;
@@ -701,20 +548,5 @@
 
 .textarea {
   flex: 1;
-  min-height: 54px;
   max-height: 150px;
-  resize: vertical;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-family: inherit;
-  font-size: 0.875rem;
-  line-height: 1.4;
-}
-
-.textarea:focus {
-  outline: none;
-  border-color: var(--accent);
 }

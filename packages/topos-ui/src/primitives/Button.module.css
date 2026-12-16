@@ -1,0 +1,88 @@
+.btn {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 5px 10px;
+  font-size: 0.75rem;
+  cursor: pointer;
+  background: var(--bg-elevated);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.xs {
+  padding: 2px 7px;
+}
+
+.primary {
+  background: var(--primary);
+  border-color: var(--primary-border);
+  color: var(--on-primary);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.active {
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border-strong);
+  color: var(--accent);
+}
+
+.active:hover:not(:disabled) {
+  background: var(--accent-bg-strong);
+}
+
+.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.ghost:hover:not(:disabled) {
+  background: var(--bg-hover-strong);
+  color: var(--text);
+}
+
+.danger {
+  background: var(--red-bg);
+  border-color: var(--red-border-strong);
+  color: var(--red);
+  font-weight: 600;
+}
+
+.danger:hover:not(:disabled) {
+  background: var(--red-bg-hover);
+}
+
+.warn {
+  background: var(--amber-bg);
+  border-color: var(--amber-border-strong);
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.warn:hover:not(:disabled) {
+  background: var(--amber-bg);
+}
+
+.link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  padding: 0;
+}
+
+.link:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+}

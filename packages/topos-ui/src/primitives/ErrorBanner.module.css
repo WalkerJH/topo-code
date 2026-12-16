@@ -1,0 +1,38 @@
+.errorBanner {
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--red-bg);
+  border: 1px solid var(--red-border-strong);
+  color: var(--red);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.warning {
+  background: var(--amber-bg);
+  border-color: var(--amber-border-strong);
+  color: var(--amber);
+}
+
+.strip {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--red);
+  font-size: 0.8125rem;
+}
+
+.warning.strip {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+}
+
+.text {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.78rem;
+}

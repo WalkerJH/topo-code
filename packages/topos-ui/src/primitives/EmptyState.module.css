@@ -1,0 +1,18 @@
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.fill {
+  flex: 1;
+}
+
+.compact {
+  display: block;
+  padding: 12px 10px;
+  font-size: 0.75rem;
+  text-align: center;
+}

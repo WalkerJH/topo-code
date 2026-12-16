@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import styles from "./ImpactOutline.module.css";
-import shared from "./shared.module.css";
+import { Chevron } from "./primitives/Chevron";
 import {
   buildFlowDocument,
   compactFileLabel,
@@ -277,7 +277,7 @@ const TierGroup: React.FC<{
 }> = ({ title, count, open, onToggle, children }) => (
   <section className={styles.tierGroup}>
     <button className={styles.tierHeader} onClick={onToggle}>
-      <span className={shared.tierChevron}>{open ? "▾" : "▸"}</span>
+      <Chevron open={open} />
       <span className={styles.tierTitle}>{title}</span>
       <span className={styles.tierCount}>{count}</span>
     </button>
@@ -337,7 +337,7 @@ const FlowOutlineGroup: React.FC<{
           onClick={() => setOpen((v) => !v)}
           aria-label={open ? "Collapse cluster" : "Expand cluster"}
         >
-          <span className={shared.tierChevron}>{open ? "▾" : "▸"}</span>
+          <Chevron open={open} />
         </button>
         <button
           className={styles.clusterHeader}
@@ -387,7 +387,7 @@ const PackageGroup: React.FC<{
   return (
     <section className={styles.tierGroup}>
       <button className={styles.tierHeader} onClick={() => setOpen((v) => !v)}>
-        <span className={shared.tierChevron}>{open ? "▾" : "▸"}</span>
+        <Chevron open={open} />
         <span className={styles.tierTitle}>{pkg.name}</span>
         <span className={styles.tierCount}>{total}</span>
       </button>

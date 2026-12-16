@@ -1,6 +1,9 @@
 import React from "react";
 import styles from "./NeighborhoodDrawer.module.css";
 import shared from "./shared.module.css";
+import { Button } from "./primitives/Button";
+import { Pill } from "./primitives/Pill";
+import { CodeBlock } from "./primitives/CodeBlock";
 import type { NeighborEntry, NeighborhoodResponse } from "./types";
 
 interface NeighborhoodDrawerProps {
@@ -57,33 +60,29 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
           ) : (
             <strong>{n.qualified_name}</strong>
           )}
-          <span className={shared.pill}>{n.resolution}</span>
-          <span className={shared.pill}>{n.edge_kind}</span>
+          <Pill>{n.resolution}</Pill>
+          <Pill>{n.edge_kind}</Pill>
         </div>
         <div className={shared.filepath}>
           {n.file}
           {n.span ? `:${n.span.start_line}-${n.span.end_line}` : ""}
         </div>
-        {n.snippet && <pre className={shared.codeBlock}>{n.snippet}</pre>}
+        {n.snippet && <CodeBlock code={n.snippet} />}
         {(canJump || canInspect) && (
           <div className={styles.actions}>
             {canJump && (
-              <button
-                type="button"
-                className={`${shared.btn} ${shared.btnSecondary} ${shared.btnXs}`}
-                onClick={() => onJumpToNode!(n.id)}
-              >
+              <Button size="xs" onClick={() => onJumpToNode!(n.id)}>
                 Jump to diff ↗
-              </button>
+              </Button>
             )}
             {canInspect && (
-              <button
-                type="button"
-                className={`${shared.btn} ${shared.btnGhost} ${shared.btnXs}`}
+              <Button
+                size="xs"
+                variant="ghost"
                 onClick={() => onInspectNeighbor!(n.id)}
               >
                 Neighbors →
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -97,15 +96,15 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
         <div className={styles.headerTitle}>
           <strong>Neighbors</strong>
           {neighborhood && (
-            <span className={shared.pill}>
+            <Pill>
               {callers.length} {callers.length === 1 ? "caller" : "callers"} ·{" "}
               {callees.length} {callees.length === 1 ? "callee" : "callees"}
-            </span>
+            </Pill>
           )}
         </div>
-        <button className={`${shared.btn} ${shared.btnGhost} ${shared.btnXs}`} onClick={onClose}>
+        <Button size="xs" variant="ghost" onClick={onClose}>
           Close
-        </button>
+        </Button>
       </div>
 
       {loading && <div className={styles.muted}>Loading neighbors…</div>}

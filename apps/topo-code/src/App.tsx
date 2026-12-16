@@ -8,8 +8,12 @@ import React, {
 } from "react";
 import styles from "./App.module.css";
 import {
+  Button,
   ClusterView,
+  EmptyState,
+  ErrorBanner,
   ImpactOutline,
+  Modal,
   ModuleView,
   NeighborhoodDrawer,
   type NeighborhoodResponse,
@@ -79,15 +83,13 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
       <span className={styles.repoPickerPath} title={repo}>
         {repoBasename(repo)}
       </span>
-      <button
-        type="button"
-        className={styles.btn}
+      <Button
         onClick={() => void handlePick()}
         disabled={loading || picking}
         title="Open folder picker…"
       >
         {picking ? "Picking…" : "Choose Folder"}
-      </button>
+      </Button>
     </div>
   );
 };
@@ -124,19 +126,18 @@ const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
   return (
     <div className={styles.app}>
-      {error && <div className={styles.error}>{error}</div>}
+      {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
       <div className={styles.welcome}>
         <p className={styles.welcomeText}>
           Welcome to Topo Code. Choose a folder to continue.
         </p>
-        <button
-          type="button"
-          className={`${styles.btn} ${styles.btnPrimary}`}
+        <Button
+          variant="primary"
           onClick={() => void handleChoose()}
           disabled={loading || picking}
         >
           {picking ? "Choosing…" : "Choose Folder"}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -459,7 +460,7 @@ export const App: React.FC = () => {
   if (booting) {
     return (
       <div className={styles.app}>
-        <div className={styles.empty}>Loading…</div>
+        <EmptyState>Loading…</EmptyState>
       </div>
     );
   }
@@ -539,18 +540,17 @@ export const App: React.FC = () => {
             onError={(message) => setError(message)}
           />
 
-          <button
-            type="button"
-            className={`${styles.btn} ${showSettingsModal ? styles.btnActive : ""}`}
+          <Button
+            variant={showSettingsModal ? "active" : "default"}
             onClick={() => setShowSettingsModal(true)}
             title="App, Model & Search Settings"
           >
             Settings
-          </button>
+          </Button>
         </div>
       </header>
 
-      {error && <div className={styles.error}>{error}</div>}
+      {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
 
       <div className={styles.workspace}>
         <div className={styles.agentWrap} style={{ width: agentWidth }}>
@@ -654,49 +654,45 @@ export const App: React.FC = () => {
               />
             </>
           ) : (
-            <div className={styles.empty}>
+            <EmptyState>
               {!snapshotReady
                 ? "Preparing repository snapshot…"
                 : loading
                   ? "Analyzing changes…"
                   : "No repository loaded."}
-            </div>
+            </EmptyState>
           )}
         </div>
       </div>
 
       {pendingSwitchRepo && (
-        <div
-          className={styles.modalBackdrop}
-          role="dialog"
-          aria-modal="true"
+        <Modal
           aria-label="Switch repository"
-        >
-          <div className={styles.modal}>
-            <h3 className={styles.modalTitle}>Stop running agent and switch repo?</h3>
-            <p className={styles.modalBody}>
-              An agent turn is running in <code>{repo}</code>. Switching to{" "}
-              <code>{pendingSwitchRepo}</code> will stop the in-flight turn and clear
-              the active session binding. Persisted session history remains.
-            </p>
-            <div className={styles.modalActions}>
-              <button
-                type="button"
-                className={styles.btn}
-                onClick={() => setPendingSwitchRepo(null)}
-              >
+          header={
+            <h3 className={styles.modalTitle}>
+              Stop running agent and switch repo?
+            </h3>
+          }
+          actions={
+            <>
+              <Button onClick={() => setPendingSwitchRepo(null)}>
                 Cancel
-              </button>
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPrimary}`}
+              </Button>
+              <Button
+                variant="primary"
                 onClick={() => void confirmSwitchRepo()}
               >
                 Stop agent & switch
-              </button>
-            </div>
-          </div>
-        </div>
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.modalBody}>
+            An agent turn is running in <code>{repo}</code>. Switching to{" "}
+            <code>{pendingSwitchRepo}</code> will stop the in-flight turn and clear
+            the active session binding. Persisted session history remains.
+          </p>
+        </Modal>
       )}
 
       <SettingsModal

@@ -40,7 +40,7 @@
 
 .card {
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   padding: 10px 12px;
   background: var(--bg-surface);
   display: flex;
@@ -68,7 +68,7 @@
 }
 
 .nameBtn:hover {
-  color: #58a6ff;
+  color: var(--accent);
   text-decoration: underline;
 }
 

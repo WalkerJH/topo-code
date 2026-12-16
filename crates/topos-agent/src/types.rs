@@ -59,6 +59,10 @@ pub struct TokenUsage {
     pub cached_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    /// Tokens occupying the model's context window after the latest request
+    /// (not cumulative across the session).
+    #[serde(default)]
+    pub context_tokens: u64,
     pub cost_usd: f64,
 }
 

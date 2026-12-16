@@ -14,7 +14,7 @@
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 4px 8px;
   font-size: 0.75rem;
   cursor: pointer;
@@ -41,32 +41,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .selectLabelEmpty {
   color: var(--muted);
 }
 
-.selectCaret {
-  color: var(--muted);
-  font-size: 0.75rem;
-  flex-shrink: 0;
-}
-
 .popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
   width: 340px;
   max-width: calc(100vw - 24px);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
   overflow: hidden;
 }
 
@@ -81,19 +65,13 @@
 .searchInput {
   flex: 1;
   min-width: 0;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 5px 8px;
-  font-size: 0.75rem;
 }
 
 .refreshBtn {
   background: transparent;
   color: var(--muted);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 4px 8px;
   font-size: 0.75rem;
   cursor: pointer;
@@ -133,14 +111,6 @@
   color: var(--muted);
 }
 
-.errorBanner {
-  padding: 5px 8px;
-  font-size: 0.75rem;
-  color: var(--amber);
-  background: var(--amber-bg);
-  border-bottom: 1px solid var(--border);
-}
-
 .list {
   max-height: 290px;
   overflow-y: auto;
@@ -156,7 +126,7 @@
   text-align: left;
   padding: 7px 10px;
   border: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--border-faint);
   background: transparent;
   color: var(--text);
   cursor: pointer;
@@ -167,7 +137,7 @@
 }
 
 .optionActive {
-  background: rgba(88, 166, 255, 0.12);
+  background: var(--accent-bg);
 }
 
 .optionTop {
@@ -180,7 +150,7 @@
 .optionId {
   font-size: 0.75rem;
   font-weight: 600;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -189,7 +159,7 @@
 .noToolsBadge {
   font-size: 0.75rem;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--amber);
   background: var(--amber-bg);
   flex-shrink: 0;
@@ -211,12 +181,4 @@
 
 .optionMeta span:last-child {
   flex-shrink: 0;
-}
-
-.empty,
-.moreHint {
-  padding: 10px;
-  font-size: 0.75rem;
-  color: var(--muted);
-  text-align: center;
 }

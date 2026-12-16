@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Chevron, EmptyState, ErrorBanner, Input, Popover } from "@topos/ui";
 import type { ModelInfo } from "./client";
 import styles from "./ModelSelect.module.css";
 
@@ -111,14 +112,15 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
         >
           {displayLabel}
         </span>
-        <span className={styles.selectCaret}>▾</span>
+        <Chevron />
       </button>
 
       {open && (
-        <div className={styles.popover}>
+        <Popover placement="bottom-start" className={styles.popover}>
           <div className={styles.searchRow}>
-            <input
+            <Input
               ref={searchRef}
+              size="sm"
               className={styles.searchInput}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -157,9 +159,9 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
           </div>
 
           {modelsError && (
-            <div className={styles.errorBanner}>
+            <ErrorBanner tone="warning" variant="strip">
               Using fallback list ({modelsError})
-            </div>
+            </ErrorBanner>
           )}
 
           <div className={styles.list}>
@@ -192,9 +194,9 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
             )}
 
             {visibleModels.length === 0 && !showEmptyOption ? (
-              <div className={styles.empty}>
+              <EmptyState compact>
                 No matching models. Press Enter to use &ldquo;{query.trim()}&rdquo;.
-              </div>
+              </EmptyState>
             ) : (
               visibleModels.map((m) => {
                 const isSelected = m.id === value;
@@ -229,13 +231,13 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
             )}
 
             {filteredModels.length > visibleModels.length && (
-              <div className={styles.moreHint}>
+              <EmptyState compact>
                 Showing first {visibleModels.length} of {filteredModels.length}{" "}
                 matches — type to narrow down.
-              </div>
+              </EmptyState>
             )}
           </div>
-        </div>
+        </Popover>
       )}
     </div>
   );

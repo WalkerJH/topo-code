@@ -34,17 +34,17 @@
   font-size: 0.75rem;
   line-height: 1.3;
   padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(210, 168, 255, 0.28);
-  background: rgba(210, 168, 255, 0.12);
-  color: #d2a8ff;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--purple-border);
+  background: var(--purple-bg);
+  color: var(--purple);
   font-family: inherit;
 }
 
 .extractedFromBadge strong {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-weight: 600;
-  color: #e6d0ff;
+  color: var(--purple-strong);
 }
 
 .extractedFromClickable {
@@ -53,13 +53,13 @@
 }
 
 .extractedFromClickable:hover {
-  background: rgba(210, 168, 255, 0.22);
-  border-color: rgba(210, 168, 255, 0.48);
-  color: #f0e4ff;
+  background: var(--purple-bg-strong);
+  border-color: var(--purple-border-strong);
+  color: var(--purple-strong);
 }
 
 .extractedFromClickable:hover strong {
-  color: #fff;
+  color: var(--text-strong);
 }
 
 .headerActions {
@@ -82,19 +82,19 @@
 }
 
 .hunkWrapper {
-  border-left-color: rgba(88, 166, 255, 0.55);
+  border-left-color: var(--accent-emphasis);
 }
 
 .hunkInserted {
-  border-left-color: rgba(63, 185, 80, 0.55);
+  border-left-color: var(--green-border-strong);
 }
 
 .hunkDeleted {
-  border-left-color: rgba(248, 81, 73, 0.55);
+  border-left-color: var(--red-border-strong);
 }
 
 .hunkLiteral {
-  border-left-color: rgba(210, 153, 34, 0.55);
+  border-left-color: var(--amber-border-strong);
 }
 
 .hunkUnchanged {
@@ -124,11 +124,11 @@
   font-weight: 600;
   line-height: 1.4;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .hunkBadgeWrapper {
-  background: rgba(88, 166, 255, 0.16);
+  background: var(--accent-bg-strong);
   color: var(--accent);
 }
 
@@ -153,17 +153,17 @@
 }
 
 .hunkMeta code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text);
 }
 
 .unifiedDiff {
   margin: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg-code);
   border: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   line-height: 1.5;
   overflow-x: auto;
@@ -252,13 +252,13 @@
 }
 
 .diffInlineAdd {
-  background: rgba(46, 160, 67, 0.42);
-  border-radius: 3px;
+  background: var(--diff-add-bg);
+  border-radius: var(--radius-xs);
 }
 
 .diffInlineDel {
-  background: rgba(248, 81, 73, 0.42);
-  border-radius: 3px;
+  background: var(--diff-del-bg);
+  border-radius: var(--radius-xs);
 }
 
 .diffGapCell {
@@ -299,7 +299,7 @@
   border: none;
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(88, 166, 255, 0.08);
+  background: var(--accent-bg-subtle);
   color: var(--accent);
   font-family: inherit;
   font-size: 0.75rem;
@@ -309,11 +309,11 @@
 }
 
 .diffFoldBtn:hover {
-  background: rgba(88, 166, 255, 0.14);
+  background: var(--accent-bg-strong);
 }
 
 .diffFoldChevron {
-  font-size: 0.75rem;
+  color: inherit;
   opacity: 0.85;
 }
 
@@ -326,7 +326,7 @@
 }
 
 .diffReindent {
-  background: rgba(88, 166, 255, 0.05);
+  background: var(--accent-bg-faint);
   color: var(--muted);
 }
 
@@ -358,7 +358,7 @@
   gap: 6px;
   padding: 1px 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   font-family: inherit;
   font-size: 0.75rem;
@@ -370,7 +370,7 @@
 }
 
 .diffExpandBtn:hover:not(:disabled) {
-  background: rgba(88, 166, 255, 0.14);
+  background: var(--accent-bg-strong);
 }
 
 .diffExpandBtnSecondary {
@@ -378,7 +378,7 @@
 }
 
 .diffExpandBtnSecondary:hover:not(:disabled) {
-  background: rgba(139, 148, 158, 0.14);
+  background: var(--neutral-bg-hover);
   color: var(--text);
 }
 
@@ -397,7 +397,7 @@
 }
 
 .diffExpandedCtx {
-  background: rgba(139, 148, 158, 0.04);
+  background: var(--neutral-bg-faint);
 }
 
 .diffResetBar {
@@ -467,14 +467,14 @@
 }
 
 .splitEmpty {
-  background: rgba(139, 148, 158, 0.04);
+  background: var(--neutral-bg-faint);
   user-select: none;
 }
 
 /* GitHub-dark-aligned syntax highlighting tokens */
 .unifiedDiff :global(.hljs-comment),
 .unifiedDiff :global(.hljs-quote) {
-  color: #8b949e;
+  color: var(--muted);
   font-style: italic;
 }
 
@@ -506,7 +506,7 @@
 .unifiedDiff :global(.hljs-title),
 .unifiedDiff :global(.hljs-title.function_),
 .unifiedDiff :global(.hljs-section) {
-  color: #d2a8ff;
+  color: var(--purple);
 }
 
 .unifiedDiff :global(.hljs-type),
@@ -525,10 +525,10 @@
 .unifiedDiff :global(.hljs-template-variable),
 .unifiedDiff :global(.hljs-params),
 .unifiedDiff :global(.hljs-property) {
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .unifiedDiff :global(.hljs-meta),
 .unifiedDiff :global(.hljs-decorator) {
-  color: #d2a8ff;
+  color: var(--purple);
 }

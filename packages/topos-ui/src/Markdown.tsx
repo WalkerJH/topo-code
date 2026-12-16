@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
+import React, { createContext, useContext, useMemo } from "react";
 import { Streamdown, type Components } from "streamdown";
 import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
+import { CodeBlock } from "./primitives/CodeBlock";
 import styles from "./Markdown.module.css";
 
 const InPreContext = createContext(false);
@@ -32,44 +33,27 @@ function FencedCodeBlock({
   language: string | undefined;
   rawLanguage: string | undefined;
 }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = useCallback(() => {
-    if (!navigator.clipboard) return;
-    navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    }).catch(() => {});
-  }, [code]);
-
   const lines = useMemo(() => {
     const trimmed = code.endsWith("\n") ? code.slice(0, -1) : code;
     return trimmed.split("\n");
   }, [code]);
 
   return (
-    <div className={styles.codeBlock}>
-      <div className={styles.codeHeader}>
-        <span className={styles.codeLang}>{rawLanguage || "text"}</span>
-        <button
-          type="button"
-          className={styles.copyBtn}
-          onClick={handleCopy}
-          title="Copy code"
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <pre className={styles.codePre}>
-        <code>
-          {lines.map((line, idx) => (
-            <span key={idx} className={styles.codeLine}>
-              {renderHighlightedCode(line, language, undefined, undefined)}
-            </span>
-          ))}
-        </code>
-      </pre>
-    </div>
+    <CodeBlock
+      framed
+      header={rawLanguage || "text"}
+      copyText={code}
+      className={styles.codeBlock}
+      preClassName={styles.codePre}
+    >
+      <code>
+        {lines.map((line, idx) => (
+          <span key={idx} className={styles.codeLine}>
+            {renderHighlightedCode(line, language, undefined, undefined)}
+          </span>
+        ))}
+      </code>
+    </CodeBlock>
   );
 }
 

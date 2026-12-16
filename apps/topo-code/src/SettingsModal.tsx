@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Button,
+  Chevron,
+  EmptyState,
+  ErrorBanner,
+  Field,
+  Input,
+  Modal,
+  Popover,
+  Select,
+} from "@topos/ui";
+import {
   activateModelProvider,
   activateSearchProvider,
   deactivateModelProviders,
@@ -100,24 +111,27 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
 
   return (
     <div className={styles.dropdownWrap} ref={wrapRef}>
-      <button
-        type="button"
-        className={styles.btn}
+      <Button
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
         title="View or delete repo indexes saved to disk"
       >
-        Mapped Repos <span className={styles.caret}>▾</span>
-      </button>
+        Mapped Repos <Chevron />
+      </Button>
 
       {open && (
-        <div className={styles.dropdownMenu} role="menu" aria-label="Mapped Repos">
-          {listError && <div className={styles.dropdownError}>{listError}</div>}
+        <Popover
+          placement="top-start"
+          className={styles.dropdownMenu}
+          role="menu"
+          aria-label="Mapped Repos"
+        >
+          {listError && <ErrorBanner>{listError}</ErrorBanner>}
           {listLoading && items.length === 0 ? (
-            <div className={styles.dropdownEmpty}>Loading…</div>
+            <EmptyState compact>Loading…</EmptyState>
           ) : items.length === 0 ? (
-            <div className={styles.dropdownEmpty}>No mapped repos saved to disk</div>
+            <EmptyState compact>No mapped repos saved to disk</EmptyState>
           ) : (
             <div className={styles.dropdownList}>
               {items.map((item) => {
@@ -169,7 +183,7 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
               })}
             </div>
           )}
-        </div>
+        </Popover>
       )}
     </div>
   );
@@ -272,15 +286,6 @@ export function SettingsModal({
       cancelled = true;
     };
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -505,44 +510,31 @@ export function SettingsModal({
   };
 
   return (
-    <div
-      className={styles.backdrop}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      role="dialog"
-      aria-modal="true"
+    <Modal
+      size="lg"
       aria-label="Settings"
-    >
-      <div className={styles.modal}>
-        <div className={styles.header}>
+      onClose={onClose}
+      header={
+        <>
           <h2 className={styles.title}>Settings</h2>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-          >
+          <Button variant="ghost" onClick={onClose}>
             Close
-          </button>
-        </div>
-
-        <div className={styles.body}>
-          {/* 1. Model Provider */}
+          </Button>
+        </>
+      }
+    >
+      <div className={styles.body}>
+        {/* 1. Model Provider */}
           <section className={styles.section}>
             <div className={styles.sectionHeader}>
               <h3 className={styles.sectionTitle}>Model Provider</h3>
-              <button
-                type="button"
-                className={styles.linkBtn}
-                onClick={openNewModelForm}
-              >
+              <Button variant="link" onClick={openNewModelForm}>
                 + New model provider
-              </button>
+              </Button>
             </div>
 
             <div className={styles.selectRow}>
-              <select
-                className={styles.input}
+              <Select
                 value={activeModelProvider?.id ?? ""}
                 onChange={(e) => {
                   void handleSelectModelProvider(e.target.value);
@@ -555,25 +547,19 @@ export function SettingsModal({
                     {p.api_key_preview ? ` (${p.api_key_preview})` : " (env key)"}
                   </option>
                 ))}
-              </select>
+              </Select>
               {activeModelProvider && (
                 <>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    onClick={() => openEditModelForm(activeModelProvider)}
-                  >
+                  <Button onClick={() => openEditModelForm(activeModelProvider)}>
                     Edit
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.btn}
+                  </Button>
+                  <Button
                     onClick={() => {
                       void handleDeleteModelProvider(activeModelProvider.id);
                     }}
                   >
                     Delete
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -586,59 +572,57 @@ export function SettingsModal({
               </div>
             )}
 
-            {modelError && <div className={styles.error}>{modelError}</div>}
+            {modelError && <ErrorBanner variant="text">{modelError}</ErrorBanner>}
 
             {showModelForm && (
               <form className={styles.form} onSubmit={handleSaveModelProvider}>
-                <label className={styles.field}>
-                  <span className={styles.label}>Name</span>
-                  <input
-                    className={styles.input}
+                <Field label="Name" htmlFor="model-provider-name">
+                  <Input
+                    id="model-provider-name"
                     value={modelName}
                     onChange={(e) => setModelName(e.target.value)}
                     placeholder="Personal OpenRouter"
                   />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>
-                    API Key{" "}
-                    {editingModelId &&
-                    modelProviders.find((p) => p.id === editingModelId)?.api_key_preview
-                      ? `(saved: ${modelProviders.find((p) => p.id === editingModelId)?.api_key_preview} — leave blank to keep)`
-                      : "(OpenRouter API key)"}
-                  </span>
-                  <input
+                </Field>
+                <Field
+                  htmlFor="model-provider-api-key"
+                  label={
+                    <>
+                      API Key{" "}
+                      {editingModelId &&
+                      modelProviders.find((p) => p.id === editingModelId)?.api_key_preview
+                        ? `(saved: ${modelProviders.find((p) => p.id === editingModelId)?.api_key_preview} — leave blank to keep)`
+                        : "(OpenRouter API key)"}
+                    </>
+                  }
+                >
+                  <Input
+                    id="model-provider-api-key"
                     type="password"
-                    className={styles.input}
                     value={modelApiKey}
                     onChange={(e) => setModelApiKey(e.target.value)}
                     placeholder="sk-or-v1-..."
                   />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>Base URL (optional)</span>
-                  <input
-                    className={styles.input}
+                </Field>
+                <Field label="Base URL (optional)" htmlFor="model-provider-base-url">
+                  <Input
+                    id="model-provider-base-url"
                     value={modelBaseUrl}
                     onChange={(e) => setModelBaseUrl(e.target.value)}
                     placeholder="https://openrouter.ai/api/v1"
                   />
-                </label>
+                </Field>
                 <div className={styles.formActions}>
-                  <button
+                  <Button
                     type="submit"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
+                    variant="primary"
                     disabled={modelSaving}
                   >
                     {modelSaving ? "Saving…" : "Save Model Provider"}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    onClick={() => setShowModelForm(false)}
-                  >
+                  </Button>
+                  <Button onClick={() => setShowModelForm(false)}>
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -648,18 +632,13 @@ export function SettingsModal({
           <section className={styles.section}>
             <div className={styles.sectionHeader}>
               <h3 className={styles.sectionTitle}>Search Provider</h3>
-              <button
-                type="button"
-                className={styles.linkBtn}
-                onClick={openNewSearchForm}
-              >
+              <Button variant="link" onClick={openNewSearchForm}>
                 + New search provider
-              </button>
+              </Button>
             </div>
 
             <div className={styles.selectRow}>
-              <select
-                className={styles.input}
+              <Select
                 value={activeSearchProvider?.id ?? ""}
                 onChange={(e) => {
                   void handleSelectSearchProvider(e.target.value);
@@ -672,25 +651,19 @@ export function SettingsModal({
                     {sp.api_key_preview ? ` (${sp.api_key_preview})` : " (env key)"}
                   </option>
                 ))}
-              </select>
+              </Select>
               {activeSearchProvider && (
                 <>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    onClick={() => openEditSearchForm(activeSearchProvider)}
-                  >
+                  <Button onClick={() => openEditSearchForm(activeSearchProvider)}>
                     Edit
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.btn}
+                  </Button>
+                  <Button
                     onClick={() => {
                       void handleDeleteSearchProvider(activeSearchProvider.id);
                     }}
                   >
                     Delete
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -701,23 +674,21 @@ export function SettingsModal({
               </div>
             )}
 
-            {searchError && <div className={styles.error}>{searchError}</div>}
+            {searchError && <ErrorBanner variant="text">{searchError}</ErrorBanner>}
 
             {showSearchForm && (
               <form className={styles.form} onSubmit={handleSaveSearchProvider}>
-                <label className={styles.field}>
-                  <span className={styles.label}>Name</span>
-                  <input
-                    className={styles.input}
+                <Field label="Name" htmlFor="search-provider-name">
+                  <Input
+                    id="search-provider-name"
                     value={searchName}
                     onChange={(e) => setSearchName(e.target.value)}
                     placeholder="OpenRouter Search"
                   />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>Provider</span>
-                  <select
-                    className={styles.input}
+                </Field>
+                <Field label="Provider" htmlFor="search-provider-type">
+                  <Select
+                    id="search-provider-type"
                     value={searchProviderType}
                     onChange={(e) => {
                       const provider = e.target.value;
@@ -728,38 +699,40 @@ export function SettingsModal({
                     <option value="openrouter">OpenRouter</option>
                     <option value="exa">Exa</option>
                     <option value="tinyfish">TinyFish (free)</option>
-                  </select>
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>
-                    API Key{" "}
-                    {editingSearchId &&
-                    searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview
-                      ? `(saved: ${searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview} — leave blank to keep)`
-                      : "(or set provider env var)"}
-                  </span>
-                  <input
+                  </Select>
+                </Field>
+                <Field
+                  htmlFor="search-provider-api-key"
+                  label={
+                    <>
+                      API Key{" "}
+                      {editingSearchId &&
+                      searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview
+                        ? `(saved: ${searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview} — leave blank to keep)`
+                        : "(or set provider env var)"}
+                    </>
+                  }
+                >
+                  <Input
+                    id="search-provider-api-key"
                     type="password"
-                    className={styles.input}
                     value={searchApiKey}
                     onChange={(e) => setSearchApiKey(e.target.value)}
                     placeholder="sk-or-... / exa-... / TinyFish API key"
                   />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>Default Mode</span>
-                  <select
-                    className={styles.input}
+                </Field>
+                <Field label="Default Mode" htmlFor="search-provider-mode">
+                  <Select
+                    id="search-provider-mode"
                     value={searchMode}
                     onChange={(e) => setSearchMode(e.target.value)}
                   >
                     <option value="fast">Fast (low token cost)</option>
                     <option value="deep">Deep (broader coverage)</option>
-                  </select>
-                </label>
+                  </Select>
+                </Field>
                 {searchProviderType === "openrouter" && (
-                  <div className={styles.field}>
-                    <span className={styles.label}>Search Model (optional)</span>
+                  <Field label="Search Model (optional)">
                     <ModelSelect
                       value={searchModel}
                       onChange={(next) => setSearchModel(next)}
@@ -774,35 +747,30 @@ export function SettingsModal({
                       defaultToolsOnly={false}
                       fullWidth
                     />
-                  </div>
+                  </Field>
                 )}
-                <label className={styles.field}>
-                  <span className={styles.label}>Base URL (optional)</span>
-                  <input
-                    className={styles.input}
+                <Field label="Base URL (optional)" htmlFor="search-provider-base-url">
+                  <Input
+                    id="search-provider-base-url"
                     value={searchBaseUrl}
                     onChange={(e) => setSearchBaseUrl(e.target.value)}
                     placeholder="Leave blank for default endpoint"
                   />
-                </label>
+                </Field>
                 <div className={styles.hint}>
                   Search fees are billed by the provider and included in the Agent cost total.
                 </div>
                 <div className={styles.formActions}>
-                  <button
+                  <Button
                     type="submit"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
+                    variant="primary"
                     disabled={searchSaving}
                   >
                     {searchSaving ? "Saving…" : "Save Search Provider"}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    onClick={() => setShowSearchForm(false)}
-                  >
+                  </Button>
+                  <Button onClick={() => setShowSearchForm(false)}>
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -812,8 +780,7 @@ export function SettingsModal({
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>General</h3>
 
-            <div className={styles.field}>
-              <span className={styles.label}>Summary model</span>
+            <Field label="Summary model">
               <ModelSelect
                 value={summaryModel}
                 onChange={(next) => {
@@ -830,7 +797,7 @@ export function SettingsModal({
                 defaultToolsOnly={false}
                 fullWidth
               />
-            </div>
+            </Field>
           </section>
 
           {/* 4. Data */}
@@ -838,8 +805,7 @@ export function SettingsModal({
             <h3 className={styles.sectionTitle}>Data</h3>
             <MappedReposMenu currentRepo={currentRepo} onSelectRepo={onSelectRepo} />
           </section>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

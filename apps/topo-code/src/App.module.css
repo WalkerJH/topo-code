@@ -39,72 +39,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.75rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   color: var(--muted);
-}
-
-.controlLabel {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-
-.input {
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 5px 8px;
-  font-size: 0.75rem;
-}
-
-.btn {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 5px 10px;
-  font-size: 0.75rem;
-  cursor: pointer;
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-
-.btn:hover {
-  background: var(--bg-hover);
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.btn:disabled:hover {
-  background: var(--bg-elevated);
-}
-
-.btnPrimary {
-  background: #1f6feb;
-  border-color: #388bfd;
-  color: #fff;
-}
-
-.btnPrimary:disabled:hover {
-  background: #1f6feb;
-}
-
-.btnActive {
-  background: rgba(88, 166, 255, 0.14);
-  border-color: rgba(88, 166, 255, 0.45);
-  color: var(--accent);
-}
-
-.error {
-  padding: 8px 16px;
-  background: var(--red-bg);
-  color: var(--red);
-  border-bottom: 1px solid var(--red);
-  font-size: 0.8125rem;
 }
 
 .workspace {
@@ -132,7 +68,7 @@
 
 .resizer:hover,
 .resizerActive {
-  background: rgba(88, 166, 255, 0.5);
+  background: var(--accent-emphasis);
 }
 
 .inspectorPane {
@@ -166,15 +102,6 @@
   z-index: -1;
 }
 
-.empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
 .welcome {
   display: flex;
   flex-direction: column;
@@ -192,39 +119,14 @@
   color: var(--text);
 }
 
-.modalBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  background: rgba(2, 6, 23, 0.65);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.modal {
-  width: min(460px, calc(100vw - 32px));
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 18px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
-}
-
 .modalTitle {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: 1rem;
 }
 
 .modalBody {
-  margin: 0 0 16px;
+  margin: 0;
   font-size: 0.85rem;
   line-height: 1.45;
   color: var(--muted);
-}
-
-.modalActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }

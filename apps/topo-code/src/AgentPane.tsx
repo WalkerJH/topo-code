@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Markdown } from "@topos/ui";
+import {
+  Button,
+  Chevron,
+  EmptyState,
+  ErrorBanner,
+  Markdown,
+  Pill,
+  Popover,
+  Select,
+  Textarea,
+  type PillTone,
+} from "@topos/ui";
 import { ModelSelect } from "./ModelSelect";
 import styles from "./AgentPane.module.css";
 import {
@@ -19,6 +30,14 @@ import {
   type SessionSnapshot,
   type TokenUsage,
 } from "./client";
+
+const STATUS_TONE: Record<AgentStatus, PillTone> = {
+  idle: "neutral",
+  running: "accent",
+  completed: "green",
+  cancelled: "amber",
+  error: "red",
+};
 
 const FALLBACK_MODELS: ModelInfo[] = [
   {
@@ -504,7 +523,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             }
           >
             <span className={styles.toolTitle}>
-              <span>{isExpanded ? "▾" : "▸"}</span>
+              <Chevron open={isExpanded} />
               <span className={styles.reasoningLabel}>
                 {item.active ? "Thinking…" : "Thought process"}
               </span>
@@ -540,7 +559,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           }
         >
           <span className={styles.toolTitle}>
-            <span>{isExpanded ? "▾" : "▸"}</span>
+            <Chevron open={isExpanded} />
             <span className={styles.toolName}>{item.name}</span>
             <span className={styles.toolArgPreview}>
               {formatArgPreview(item.arguments)}
@@ -596,9 +615,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return selectedModelInfo?.context_length ?? 200000;
   }, [selectedModelInfo]);
 
+  const contextTokens = usage.context_tokens ?? 0;
   const contextRemainingPct = Math.max(
     0,
-    Math.min(100, Math.round((1 - usage.total_tokens / contextLength) * 100)),
+    Math.min(100, Math.round((1 - contextTokens / contextLength) * 100)),
   );
 
   const totalWorkingMs = useMemo(() => {
@@ -668,7 +688,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       setStatus("idle");
       setSessionSummary(null);
       setCanRevert(false);
-      setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });
+      setUsage({
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        context_tokens: 0,
+        cost_usd: 0,
+      });
       setLastError(null);
       setTimeline([]);
       setExpandedTools({});
@@ -751,26 +777,15 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  const statusClass =
-    status === "running"
-      ? styles.statusRunning
-      : status === "completed"
-        ? styles.statusCompleted
-        : status === "error"
-          ? styles.statusError
-          : status === "cancelled"
-            ? styles.statusCancelled
-            : "";
-
   return (
     <aside className={styles.pane} aria-label="Agent Session">
       <div className={styles.header}>
         <div className={styles.headerLeft}>
           <span className={styles.title}>Agent</span>
-          <span className={`${styles.statusPill} ${statusClass}`}>
+          <Pill tone={STATUS_TONE[status]} bordered>
             {isRunning && <span className={styles.pulseDot} />}
             {status}
-          </span>
+          </Pill>
           {sessionSummary && (
             <span className={styles.sessionSummary} title={sessionSummary}>
               {sessionSummary}
@@ -790,7 +805,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             title={`Model: ${model}`}
           />
 
-          <select
+          <Select
+            size="sm"
             className={styles.reasoningSelect}
             value={effectiveReasoningEffort}
             onChange={(e) => setReasoningEffort(e.target.value)}
@@ -808,7 +824,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 {effort}
               </option>
             ))}
-          </select>
+          </Select>
 
           <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
             <button
@@ -822,22 +838,24 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   : "Browse prior sessions for this repository"
               }
             >
-              Sessions ▾
+              Sessions <Chevron />
             </button>
 
             {sessionsOpen && (
-              <div className={styles.sessionsPopover}>
+              <Popover placement="bottom-end" className={styles.sessionsPopover}>
                 <div className={styles.sessionsPopoverHeader}>
                   <span>Prior Sessions</span>
                 </div>
                 {sessionsLoading ? (
-                  <div className={styles.sessionsEmpty}>Loading sessions…</div>
+                  <EmptyState compact>Loading sessions…</EmptyState>
                 ) : sessionsError ? (
-                  <div className={styles.modelErrorBanner}>{sessionsError}</div>
+                  <ErrorBanner tone="warning" variant="strip">
+                    {sessionsError}
+                  </ErrorBanner>
                 ) : sessions.length === 0 ? (
-                  <div className={styles.sessionsEmpty}>
+                  <EmptyState compact>
                     No prior sessions for this repository yet.
-                  </div>
+                  </EmptyState>
                 ) : (
                   <div className={styles.sessionsList}>
                     {sessions.map((s) => {
@@ -882,7 +900,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                     })}
                   </div>
                 )}
-              </div>
+              </Popover>
             )}
           </div>
         </div>
@@ -892,7 +910,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         <div className={styles.metricsGroup}>
           <span
             className={styles.contextLabel}
-            title={`${usage.total_tokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens used`}
+            title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
           >
             {contextRemainingPct}% Context Remaining
           </span>
@@ -909,10 +927,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
       <div className={styles.timeline}>
         {timeline.length === 0 && !lastError && (
-          <div className={styles.emptyState}>
+          <EmptyState fill={false} className={styles.emptyState}>
             Ask Topo Code to implement a change in <strong>{repo}</strong>.
             <br />
-          </div>
+          </EmptyState>
         )}
 
         {segments.map((segment) => {
@@ -947,7 +965,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   }
                   aria-expanded={runExpanded}
                 >
-                  <span>{runExpanded ? "▾" : "▸"}</span>
+                  <Chevron open={runExpanded} />
                   <span>{label}</span>
                 </button>
                 {runExpanded && (
@@ -986,61 +1004,53 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           return renderThoughtOrTool(item);
         })}
 
-        {lastError && <div className={styles.errorBanner}>{lastError}</div>}
+        {lastError && <ErrorBanner>{lastError}</ErrorBanner>}
       </div>
 
       <form className={styles.composer} onSubmit={handleSubmit}>
         <div className={styles.actionRow}>
           <div className={styles.actionGroup}>
             {isRunning && (
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnDanger}`}
+              <Button
+                variant="danger"
                 disabled={!snapshotReady}
                 onClick={() => void onStop()}
               >
                 Stop
-              </button>
+              </Button>
             )}
             {!isRunning && canRevert && (
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnWarn}`}
+              <Button
+                variant="warn"
                 onClick={() => void handleRevert()}
                 title="Revert working tree to session start checkpoint"
               >
                 Revert session changes
-              </button>
+              </Button>
             )}
           </div>
           {!isRunning && (timeline.length > 0 || lastError !== null) && (
-            <button
-              type="button"
-              className={styles.btn}
+            <Button
               disabled={!snapshotReady}
               onClick={() => void handleReset()}
             >
               New Session
-            </button>
+            </Button>
           )}
         </div>
 
         {!hasModelProvider && (
           <div className={styles.authStatusNote} style={{ marginBottom: 8 }}>
             No Model Provider configured.{" "}
-            <button
-              type="button"
-              className={styles.linkBtn}
-              onClick={onOpenSettings}
-            >
+            <Button variant="link" onClick={onOpenSettings}>
               Open Settings
-            </button>{" "}
+            </Button>{" "}
             to add one.
           </div>
         )}
 
         <div className={styles.inputRow}>
-          <textarea
+          <Textarea
             className={styles.textarea}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -1061,13 +1071,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             }
             disabled={!snapshotReady || !hasModelProvider || isRunning || submitting}
           />
-          <button
+          <Button
             type="submit"
-            className={`${styles.btn} ${styles.btnPrimary}`}
+            variant="primary"
             disabled={!snapshotReady || !hasModelProvider || isRunning || submitting || !prompt.trim()}
           >
             {submitting ? "Sending…" : "Send"}
-          </button>
+          </Button>
         </div>
       </form>
     </aside>

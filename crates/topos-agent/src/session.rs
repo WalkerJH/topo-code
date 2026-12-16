@@ -56,11 +56,7 @@ Your tools don't have persistent state. The arguments you pass to one tool call 
 
 Batch independent read-only calls (`read`, `grep`, `glob`, `find_references`, `review_changes`) in a single turn where appropriate (up to 16 calls); they may run concurrently. Any `edit`, `write`, or `shell` calls in a batch are applied in the order given.
 
-Switch from exploration to editing (for code change tasks) or responding (for research tasks) once you have enough information. Once you have enough information, don't continue checking every possible edge case, mechanism, or adjacent subsystem -- instead, move on to the next stage of the task. 
-
-If a requirement has multiple reasonable interpretations, pick the smallest interpretation consistent with local precedent, note the assumption briefly, and implement it.
-
-After you finish editing code, do the simplest possible verification pass that still validates the changes, and move into a concise summary of your work.
+While working on a coding or research task, don't get stuck on a particular phase of the task. Complete the phase (the phase could be gathering information, making changes, validating changes, etc), then move to the next phase at a brisk pace instead of exhaustively investigating edge cases and theories.
 ";
 
 fn current_utc_date() -> String {
@@ -1082,6 +1078,14 @@ async fn run_agent_loop(
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("session missing"))?;
             sess.usage.accumulate(&completion.usage);
+            let context_tokens = if completion.usage.total_tokens > 0 {
+                completion.usage.total_tokens
+            } else {
+                completion.usage.prompt_tokens + completion.usage.completion_tokens
+            };
+            if context_tokens > 0 {
+                sess.usage.context_tokens = context_tokens;
+            }
             if has_content || !completion.tool_calls.is_empty() {
                 sess.messages.push(ChatMessage::assistant_with_reasoning(
                     completion.content.clone(),
