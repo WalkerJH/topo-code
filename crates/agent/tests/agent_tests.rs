@@ -2,10 +2,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use agent::OutputArtifacts;
 use agent::checkpoint::{create_checkpoint, revert_checkpoint};
 use agent::store::{Store, UpsertModelProviderInput};
-use agent::tools::{execute_tool, execute_tool_with_artifacts};
+use agent::tools::execute_tool;
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -60,19 +59,6 @@ fn commit_all(dir: &PathBuf, msg: &str) {
             .unwrap()
             .success()
     );
-}
-
-fn saved_path_from_output(output: &str) -> PathBuf {
-    let marker = "saved to \"";
-    let start = output
-        .find(marker)
-        .expect("output should mention saved path")
-        + marker.len();
-    let end = output[start..]
-        .find('"')
-        .map(|offset| start + offset)
-        .expect("saved path should be quoted");
-    PathBuf::from(&output[start..end])
 }
 
 #[tokio::test]
@@ -428,98 +414,35 @@ fn store_persists_model_providers_masks_keys_and_switches_active() {
 }
 
 #[tokio::test]
-async fn shell_externalizes_large_output_to_a_readable_artifact() {
-    let dir = init_temp_repo("shell_artifact");
+async fn shell_truncates_large_output_inline() {
+    let dir = init_temp_repo("shell_truncation");
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
-    let artifacts = OutputArtifacts::new(dir.join("test_outputs"));
 
-    // 1. Small shell output stays inline without creating an artifact
-    let small = execute_tool_with_artifacts(
+    // 1. Small shell output stays inline
+    let small = execute_tool(
         &dir,
         &cache,
-        Some(&artifacts),
         "shell",
         r#"{"command":"echo hello_inline"}"#,
     )
     .await;
     assert!(!small.is_error, "{}", small.output);
     assert!(small.output.contains("hello_inline"));
-    assert!(!small.output.contains("saved to"));
-    assert!(!artifacts.dir().exists());
+    assert!(!small.output.contains("truncated"));
 
-    // 2. Large shell output (> 16 KB) is saved as a file with head + tail preview
-    let large_cmd = r#"{"command":"python3 -c 'print(\"HEAD_MARKER\"); [print(f\"line {i}: filler_payload_abcdef\") for i in range(400)]; print(\"MIDDLE_FAILURE: BillingAccount::charge_card failed\"); [print(f\"line {i}: trailing_payload_xyz\") for i in range(400)]; print(\"TAIL_MARKER\")'"}"#;
-    let large =
-        execute_tool_with_artifacts(&dir, &cache, Some(&artifacts), "shell", large_cmd).await;
+    // 2. Large shell output is truncated to a head preview without writing files
+    let large_cmd = r#"{"command":"python3 -c 'print(\"HEAD_MARKER\"); [print(f\"line {i}: filler_payload_abcdef\") for i in range(400)]; print(\"TAIL_MARKER\")'"}"#;
+    let large = execute_tool(&dir, &cache, "shell", large_cmd).await;
     assert!(!large.is_error, "{}", large.output);
     assert!(large.output.contains("HEAD_MARKER"));
-    assert!(large.output.contains("TAIL_MARKER"));
-    assert!(
-        !large.output.contains("BillingAccount::charge_card"),
-        "middle line should be out of context until inspected"
-    );
-    let artifact_path = saved_path_from_output(&large.output);
-    assert_eq!(
-        artifact_path.file_name().and_then(|n| n.to_str()),
-        Some("shell-1.txt")
-    );
-    assert_eq!(
-        std::fs::read_to_string(&artifact_path)
-            .unwrap()
-            .lines()
-            .count(),
-        803
-    );
-
-    // 3. Existing grep works directly on the artifact path (line numbers preserved)
-    let artifact_str = artifact_path.to_string_lossy();
-    let grep_res = execute_tool(
-        &dir,
-        &cache,
-        "grep",
-        &serde_json::json!({"pattern": "MIDDLE_FAILURE", "path": artifact_str}).to_string(),
-    )
-    .await;
-    assert!(!grep_res.is_error, "{}", grep_res.output);
-    assert!(
-        grep_res
-            .output
-            .contains(":402: MIDDLE_FAILURE: BillingAccount::charge_card failed"),
-        "{}",
-        grep_res.output
-    );
-
-    // 4. `read` + offset/limit reads the middle line range sequentially
-    let range_res = execute_tool(
-        &dir,
-        &cache,
-        "read",
-        &serde_json::json!({"path": artifact_str, "offset": 401, "limit": 3}).to_string(),
-    )
-    .await;
-    assert!(!range_res.is_error, "{}", range_res.output);
-    assert!(
-        range_res
-            .output
-            .contains("401: line 399: filler_payload_abcdef")
-    );
-    assert!(
-        range_res
-            .output
-            .contains("402: MIDDLE_FAILURE: BillingAccount::charge_card failed")
-    );
-    assert!(
-        range_res
-            .output
-            .contains("403: line 0: trailing_payload_xyz")
-    );
-    assert!(range_res.output.contains("pass offset=404 to continue"));
+    assert!(large.output.contains("[truncated: showing first 12000 of"));
+    assert!(!large.output.contains("saved to"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn session_persistence_output_artifacts_and_can_revert_work() {
+fn session_persistence_and_can_revert_work() {
     use std::sync::Arc;
     use agent::checkpoint::create_checkpoint;
     use agent::session::AgentRuntime;
@@ -552,45 +475,7 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
         Some("openai/gpt-4o-mini")
     );
 
-    // 2. Persist output artifacts scoped by session_id via shared Store
-    {
-        let os1 = store.output_artifacts("sess-1");
-        let saved1 = os1
-            .save("shell", "txt", "line1\nUNIQUE_SESSION_ONE_MARKER\nline3\n")
-            .unwrap();
-        assert_eq!(
-            saved1.path.file_name().and_then(|n| n.to_str()),
-            Some("shell-1.txt")
-        );
-
-        let os2 = store.output_artifacts("sess-2");
-        let saved2 = os2
-            .save("shell", "txt", "line1\nUNIQUE_SESSION_TWO_MARKER\n")
-            .unwrap();
-        assert_eq!(
-            saved2.path.file_name().and_then(|n| n.to_str()),
-            Some("shell-1.txt")
-        );
-        assert_ne!(saved1.path, saved2.path);
-    }
-
-    // Reopen and verify artifact files persist and stay session-isolated
-    let store_reopened = Arc::new(Store::open(&db_path).unwrap());
-    let os1_reopened = store_reopened.output_artifacts("sess-1");
-    let contents1 = std::fs::read_to_string(os1_reopened.dir().join("shell-1.txt")).unwrap();
-    assert!(contents1.contains("UNIQUE_SESSION_ONE_MARKER"));
-    assert!(!contents1.contains("UNIQUE_SESSION_TWO_MARKER"));
-    let contents2 = std::fs::read_to_string(
-        store_reopened
-            .output_artifacts("sess-2")
-            .dir()
-            .join("shell-1.txt"),
-    )
-    .unwrap();
-    assert!(contents2.contains("UNIQUE_SESSION_TWO_MARKER"));
-    assert!(!contents2.contains("UNIQUE_SESSION_ONE_MARKER"));
-
-    // 3. Persist two sessions on the same repo
+    // 2. Persist two sessions on the same repo
     let cp = create_checkpoint(&repo).unwrap();
     let repo_str = repo.to_string_lossy().to_string();
     let empty_usage = TokenUsage::default();
@@ -684,19 +569,11 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
         "session should not be revertible after HEAD moved"
     );
 
-    // Deleting sess-1 removes its session row, messages, and artifact directory while leaving sess-2 intact
+    // Deleting sess-1 removes its session row and messages while leaving sess-2 intact
     assert!(store.delete_session("sess-1").unwrap());
     assert!(!store.delete_session("sess-1").unwrap());
     assert!(store.load_session("sess-1").unwrap().is_none());
-    assert!(!store.output_artifacts("sess-1").dir().exists());
     assert!(store.load_session("sess-2").unwrap().is_some());
-    let sess2_path = store.output_artifacts("sess-2").dir().join("shell-1.txt");
-    assert!(sess2_path.exists());
-    assert!(
-        std::fs::read_to_string(sess2_path)
-            .unwrap()
-            .contains("UNIQUE_SESSION_TWO_MARKER")
-    );
 
     let _ = std::fs::remove_dir_all(&repo);
 }

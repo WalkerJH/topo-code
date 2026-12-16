@@ -1,8 +1,5 @@
 use serde_json::{Value, json};
 
-const ARTIFACT_NOTE: &str =
-    "Large outputs are saved to a temporary file; use `read` or `grep` on the reported path to inspect the full output.";
-
 const INCLUDE_IGNORED_NOTE: &str =
     "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden.";
 
@@ -130,7 +127,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "shell",
-                "description": format!("Run a bash command. Use only for tasks other tools cannot accomplish. {ARTIFACT_NOTE}"),
+                "description": "Run a bash command. Use only for tasks other tools cannot accomplish.",
                 "parameters": {
                     "type": "object",
                     "required": ["command"],
@@ -180,7 +177,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": format!("Search the web for current documentation, APIs, error messages, or external references. Returns ranked results with URLs and excerpts. {ARTIFACT_NOTE}"),
+                "description": "Search the web for current documentation, APIs, error messages, or external references. Returns ranked results with URLs and excerpts.",
                 "parameters": {
                     "type": "object",
                     "required": ["query"],
@@ -216,7 +213,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "web_fetch",
-                "description": format!("Fetch a public HTTP/HTTPS URL and extract its content as Markdown. Large pages return an outline or matching sections when `query` is provided. {ARTIFACT_NOTE}"),
+                "description": "Fetch a public HTTP/HTTPS URL and extract its content as Markdown. Large pages return an outline or matching sections when `query` is provided.",
                 "parameters": {
                     "type": "object",
                     "required": ["url"],

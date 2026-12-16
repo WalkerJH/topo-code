@@ -1,5 +1,4 @@
 use crate::checkpoint::GitCheckpoint;
-use crate::output_artifacts::OutputArtifacts;
 use crate::types::{AgentStatus, ChatMessage, PromptTimings, TokenUsage};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -285,16 +284,6 @@ impl Store {
 
     pub fn db_path(&self) -> &Path {
         &self.db_path
-    }
-
-    pub fn output_artifacts(&self, session_id: &str) -> OutputArtifacts {
-        let root = self
-            .db_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .join("topo-code-outputs");
-        OutputArtifacts::for_session(&root, session_id)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -1328,7 +1317,6 @@ impl Store {
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
-        let output_dir = self.output_artifacts(session_id).dir().to_path_buf();
         let mut conn = self
             .conn
             .lock()
@@ -1339,9 +1327,6 @@ impl Store {
             params![session_id],
         )?;
         tx.commit()?;
-        if deleted > 0 && output_dir.exists() {
-            let _ = std::fs::remove_dir_all(&output_dir);
-        }
         Ok(deleted > 0)
     }
 }

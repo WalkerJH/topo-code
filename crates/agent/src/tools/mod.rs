@@ -1,4 +1,3 @@
-use crate::output_artifacts::OutputArtifacts;
 use crate::store::ResolvedSearchProvider;
 use anyhow::Result;
 use serde_json::Value;
@@ -46,7 +45,6 @@ pub struct ToolExecResult {
 pub struct ToolContext<'a> {
     pub repo: &'a Path,
     pub index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
-    pub output_artifacts: Option<&'a OutputArtifacts>,
     pub http_client: Option<&'a reqwest::Client>,
     pub search_provider: Option<&'a ResolvedSearchProvider>,
 }
@@ -57,21 +55,10 @@ pub async fn execute_tool(
     name: &str,
     args_json: &str,
 ) -> ToolExecResult {
-    execute_tool_with_artifacts(repo, index_cache, None, name, args_json).await
-}
-
-pub async fn execute_tool_with_artifacts(
-    repo: &Path,
-    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
-    output_artifacts: Option<&OutputArtifacts>,
-    name: &str,
-    args_json: &str,
-) -> ToolExecResult {
     execute_tool_with_context(
         &ToolContext {
             repo,
             index_cache,
-            output_artifacts,
             http_client: None,
             search_provider: None,
         },
@@ -117,10 +104,7 @@ pub async fn execute_tool_with_context(
             false,
         ),
         "glob" => wrap(tool_glob(ctx.repo, &args), false),
-        "shell" => wrap(
-            tool_shell(ctx.repo, ctx.output_artifacts, &args).await,
-            true,
-        ),
+        "shell" => wrap(tool_shell(ctx.repo, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),
         "review_changes" => wrap(tool_review_changes(ctx.repo, ctx.index_cache, &args), false),
         "web_search" => wrap_with_cost(tool_web_search(ctx, &args).await, false),

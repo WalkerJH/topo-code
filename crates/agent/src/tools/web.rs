@@ -69,7 +69,6 @@ pub(super) async fn tool_web_search(ctx: &ToolContext<'_>, args: &Value) -> Resu
     let outcome = execute_web_search(
         client,
         provider,
-        ctx.output_artifacts,
         WebSearchRequest {
             query,
             max_results,
@@ -100,5 +99,5 @@ pub(super) async fn tool_web_fetch(ctx: &ToolContext<'_>, args: &Value) -> Resul
             &owned_client
         }
     };
-    execute_web_fetch(client, url, query, ctx.output_artifacts).await
+    execute_web_fetch(client, url, query).await
 }

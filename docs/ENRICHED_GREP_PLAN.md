@@ -130,9 +130,10 @@ Tests (module-level): def/ref/text/unindexed; import-scoped positive and negativ
 (same-named unrelated symbol not linked); qualified names (`AgentSession::new`,
 `Cache::new`); CRLF and multi-byte lines; call byte offsets on multi-line calls.
 
-### 2. Hit freshness API (`RepoIndexCache`)
+### 2. Hit freshness API (`analysis-cache::RepoIndexCache`)
 
-Add one public method, e.g.:
+Add one public method to `RepoIndexCache` in `crates/analysis-cache/src/cache.rs`,
+e.g.:
 
 ```rust
 pub fn sync_stale_hit_paths(
@@ -143,13 +144,20 @@ pub fn sync_stale_hit_paths(
 ) -> Result<HitSyncOutcome>
 ```
 
+The per-repo cache state, manifest, disk persistence, and lock-owning facade live in
+`analysis-cache`; `code-analysis` stays a pure parsing/index layer and owns no cache
+freshness orchestration. This method lives on `RepoIndexCache` alongside `is_warm`,
+`reconcile_touched_paths`, `sync_paths`, and `get_cached_index`, delegating snapshot
+updates to `SnapshotState`/`SnapshotState::sync_paths` through the existing single
+per-repo state lock.
+
 Behavior:
 
 - If `!is_warm(repo)` -> `NotReady`; never call `get_or_refresh` from `grep`.
 - When warm, call `reconcile_touched_paths(repo)` (targeted; keeps edit -> grep on the fast
   path).
-- Compare each hit hash against the cached manifest entry (manifest is private in
-  `CachedRepo`, so this lives in core). Drop paths not in the manifest.
+- Compare each hit hash against the cached manifest entry (accessible from the composed
+  snapshot state inside `analysis-cache`). Drop paths not in the manifest.
 - Pre-filter to indexed paths so structural files (`.gitignore`, `Cargo.toml`) never reach
   the `is_structural_path` full-refresh branch in `sync_paths`.
 - If mismatched count is non-zero and <= `max_stale` (recommended cap: `4`–`8` files),
@@ -160,10 +168,15 @@ Behavior:
 - Note: `sync_paths` always re-reads and re-hashes explicit paths, but unchanged files
   short-circuit parsing via `analyzed_hashes` and cause no disk-store writes. The hash
   pre-check avoids double-read and the per-call manifest clone in the common case.
+- Preserve the refactor's runtime invariants: hashing happens outside the cache lock,
+  freshness goes through the existing shared `SnapshotState`/`ParsedStateCache` and
+  `sync_paths`, and the edit -> grep path still parses touched files once under one
+  per-repo lock. No extra locks, clones, or separate parsed cache.
 
-Tests: unchanged -> zero parses, no disk write, fresh annotations; one changed hit file ->
-reparsed and fresh; structural hit -> no refresh; cold cache -> `NotReady` and cache stays
-cold; over-cap -> raw fallback for stale files.
+Tests (in `crates/analysis-cache/src/tests.rs`): unchanged -> zero parses, no disk write,
+fresh annotations; one changed hit file -> reparsed and fresh; structural hit -> no
+refresh; cold cache -> `NotReady` and cache stays cold; over-cap -> raw fallback for stale
+files.
 
 ### 3. Wire into `grep` (`agent`)
 
@@ -222,7 +235,8 @@ cold; over-cap -> raw fallback for stale files.
 ## Files touched
 
 - `crates/code-analysis/src/search.rs` (new), `crates/code-analysis/src/lib.rs`
-- `crates/code-analysis/src/index.rs` (cache freshness API)
+- `crates/analysis-cache/src/cache.rs` (`sync_stale_hit_paths` freshness API),
+  `crates/analysis-cache/src/tests.rs` (freshness tests)
 - `crates/agent/src/tools/search.rs` (`tool_grep`)
 - `crates/agent/src/tools/mod.rs` (dispatch/signature, `tool_is_mutating`)
 - `crates/agent/src/tools/schema.rs` (tool descriptions)

@@ -1,4 +1,3 @@
-use crate::output_artifacts::OutputArtifacts;
 use crate::store::ResolvedSearchProvider;
 use anyhow::{Context, Result};
 use regex::Regex;
@@ -80,7 +79,6 @@ fn sanitize_cost(cost: f64) -> f64 {
 pub async fn execute_web_search(
     client: &reqwest::Client,
     provider: &ResolvedSearchProvider,
-    output_artifacts: Option<&OutputArtifacts>,
     req: WebSearchRequest,
 ) -> Result<WebSearchOutcome> {
     let query = req.query.trim().to_string();
@@ -126,7 +124,7 @@ pub async fn execute_web_search(
     };
     if let Some(full_text) = cached {
         return Ok(WebSearchOutcome {
-            output: present_search_results(&full_text, output_artifacts),
+            output: present_search_results(&full_text),
             cost_usd: 0.0,
         });
     }
@@ -166,7 +164,7 @@ pub async fn execute_web_search(
     }
 
     Ok(WebSearchOutcome {
-        output: present_search_results(&full_text, output_artifacts),
+        output: present_search_results(&full_text),
         cost_usd: sanitize_cost(provider_result.cost_usd),
     })
 }
@@ -578,21 +576,9 @@ fn format_search_results_items(query: &str, items: &[WebSearchResultItem]) -> St
     out.trim_end().to_string()
 }
 
-fn present_search_results(full: &str, output_artifacts: Option<&OutputArtifacts>) -> String {
+fn present_search_results(full: &str) -> String {
     if full.len() <= MAX_INLINE_BYTES {
         return full.to_string();
-    }
-
-    if let Some(artifacts) = output_artifacts
-        && let Ok(saved) = artifacts.save("web-search", "txt", full)
-    {
-        let preview = truncate_chars(full, 4_000);
-        return format!(
-            "{preview}\n\n[Full results saved to \"{}\" ({} bytes, {} lines); use `read` or `grep` on that path to inspect more.]",
-            saved.display_path(),
-            saved.raw_bytes,
-            saved.total_lines
-        );
     }
 
     let total_bytes = full.len();
@@ -606,7 +592,6 @@ pub async fn execute_web_fetch(
     client: &reqwest::Client,
     url_raw: &str,
     query: Option<&str>,
-    output_artifacts: Option<&OutputArtifacts>,
 ) -> Result<String> {
     let url = validate_public_url(url_raw)?;
 
@@ -652,71 +637,47 @@ pub async fn execute_web_fetch(
         return Ok(format!("Fetched {url}, but extracted content was empty."));
     }
 
-    Ok(format_fetched_content(
-        url.as_str(),
-        cleaned,
-        query,
-        output_artifacts,
-    ))
+    Ok(format_fetched_content(url.as_str(), cleaned, query))
 }
 
-pub(crate) fn format_fetched_content(
-    url: &str,
-    cleaned: &str,
-    query: Option<&str>,
-    output_artifacts: Option<&OutputArtifacts>,
-) -> String {
+pub(crate) fn format_fetched_content(url: &str, cleaned: &str, query: Option<&str>) -> String {
     if cleaned.len() <= MAX_INLINE_BYTES {
         return format!("Source: {url}\n\n{cleaned}");
     }
 
     let query_trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+    let total_bytes = cleaned.len();
+    let total_lines = cleaned.lines().count();
 
-    if let Some(artifacts) = output_artifacts
-        && let Ok(saved) = artifacts.save("web-fetch", "md", cleaned)
+    if let Some(q) = query_trimmed
+        && let Some((sections, excerpts)) =
+            matching_excerpts(cleaned, q, MAX_FETCH_MATCH_SECTIONS, MAX_FETCH_MATCH_BYTES)
     {
-        let path = saved.display_path();
-        let footer = format!(
-            "[Full content saved to \"{path}\" ({} bytes, {} lines); use `read` or `grep` on that path to inspect more.]",
-            saved.raw_bytes, saved.total_lines
+        return format!(
+            "Fetched {url} ({total_bytes} bytes, {total_lines} lines).\nShowing {sections} matching section(s) for \"{q}\":\n\n{excerpts}\n\n[truncated: showing matching sections of a large page; re-fetch with a more specific `query` to inspect other parts.]"
         );
-
-        if let Some(q) = query_trimmed
-            && let Some((sections, excerpts)) =
-                matching_excerpts(cleaned, q, MAX_FETCH_MATCH_SECTIONS, MAX_FETCH_MATCH_BYTES)
-        {
-            return format!(
-                "Fetched {url} ({} bytes, {} lines). Full content saved to \"{path}\".\nShowing {sections} matching section(s) for \"{q}\":\n\n{excerpts}\n\n{footer}",
-                saved.raw_bytes, saved.total_lines
-            );
-        }
-
-        let outline = extract_markdown_outline(cleaned, 25);
-        let preview = truncate_chars(cleaned, 2_000);
-        let mut msg = String::new();
-        if let Some(q) = query_trimmed {
-            msg.push_str(&format!(
-                "No matches for \"{q}\" on {url}; showing page outline instead.\n\n"
-            ));
-        }
-        msg.push_str(&format!(
-            "Fetched {url} ({} bytes, {} lines). Full content saved to \"{path}\".\n",
-            saved.raw_bytes, saved.total_lines
-        ));
-        if !outline.is_empty() {
-            msg.push_str("\nHeadings:\n");
-            msg.push_str(&outline);
-            msg.push('\n');
-        }
-        msg.push_str(&format!("\nPreview:\n{preview}\n\n{footer}"));
-        return msg;
     }
 
-    format!(
-        "Source: {url}\n\n{}\n\n[truncated: showing first {MAX_INLINE_BYTES} of {} bytes]",
-        truncate_chars(cleaned, MAX_INLINE_BYTES),
-        cleaned.len()
-    )
+    let outline = extract_markdown_outline(cleaned, 25);
+    let preview = truncate_chars(cleaned, 2_000);
+    let mut msg = String::new();
+    if let Some(q) = query_trimmed {
+        msg.push_str(&format!(
+            "No matches for \"{q}\" on {url}; showing page outline instead.\n\n"
+        ));
+    }
+    msg.push_str(&format!(
+        "Fetched {url} ({total_bytes} bytes, {total_lines} lines).\n"
+    ));
+    if !outline.is_empty() {
+        msg.push_str("\nHeadings:\n");
+        msg.push_str(&outline);
+        msg.push('\n');
+    }
+    msg.push_str(&format!(
+        "\nPreview:\n{preview}\n\n[truncated: showing outline and preview of a {total_bytes}-byte page; re-fetch with `query` to find specific sections.]"
+    ));
+    msg
 }
 
 /// Find case-insensitive phrase matches (or lines containing all whitespace-separated terms)
@@ -926,15 +887,6 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    fn test_artifacts(name: &str) -> OutputArtifacts {
-        let dir = std::env::temp_dir().join(format!(
-            "topo_code_web_search_test_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        OutputArtifacts::new(dir)
-    }
-
     #[test]
     fn markdown_outline_skips_fences_and_includes_line_numbers() {
         let md = "# Intro\nText\n```\n# Not a heading\n```\n## Details\n";
@@ -944,21 +896,14 @@ mod tests {
 
     #[test]
     fn web_fetch_small_page_bypasses_query_filter() {
-        let artifacts = test_artifacts("small");
         let small = "# Title\nSome concise docs without the exact keyword.";
-        let out = format_fetched_content(
-            "https://example.com",
-            small,
-            Some("missing_term"),
-            Some(&artifacts),
-        );
+        let out = format_fetched_content("https://example.com", small, Some("missing_term"));
         assert!(out.contains("Some concise docs without the exact keyword."));
-        assert!(!out.contains("saved to"));
+        assert!(!out.contains("truncated"));
     }
 
     #[test]
     fn web_fetch_large_page_outline_query_and_zero_hit_fallback() {
-        let artifacts = test_artifacts("large");
         let mut large = String::from("# Overview\nIntro text.\n```\n# Fake comment\n```\n");
         for i in 0..250 {
             large.push_str(&format!("Filler line {i}: padding content for size.\n"));
@@ -968,41 +913,28 @@ mod tests {
             large.push_str(&format!("Trailing line {i}: more padding content.\n"));
         }
 
-        // 1. Without query -> heading outline with line numbers + saved file path
-        let outline_res =
-            format_fetched_content("https://example.com/docs", &large, None, Some(&artifacts));
+        // 1. Without query -> heading outline with line numbers
+        let outline_res = format_fetched_content("https://example.com/docs", &large, None);
         let headings_section = outline_res.split("\nPreview:\n").next().unwrap();
         assert!(headings_section.contains("# Overview [L1]"));
         assert!(headings_section.contains("## Rate Limits [L256]"));
         assert!(!headings_section.contains("# Fake comment"));
-        assert!(outline_res.contains("web-fetch-1.md"));
-        let saved1 = std::fs::read_to_string(artifacts.dir().join("web-fetch-1.md")).unwrap();
-        assert_eq!(saved1, large);
 
-        // 2. With matching query -> direct matching excerpts + saved file path
-        let hit_res = format_fetched_content(
-            "https://example.com/docs",
-            &large,
-            Some("Rate Limits"),
-            Some(&artifacts),
-        );
+        // 2. With matching query -> direct matching excerpts
+        let hit_res =
+            format_fetched_content("https://example.com/docs", &large, Some("Rate Limits"));
         assert!(hit_res.contains("100 req/s per token"));
         assert!(hit_res.contains("L256: ## Rate Limits"));
         assert!(hit_res.contains("Showing 1 matching section(s) for \"Rate Limits\""));
-        assert!(hit_res.contains("web-fetch-2.md"));
 
         // 3. With zero-hit query -> graceful fallback to outline
         let miss_res = format_fetched_content(
             "https://example.com/docs",
             &large,
             Some("nonexistent_xyz_token"),
-            Some(&artifacts),
         );
         assert!(miss_res.contains("No matches for \"nonexistent_xyz_token\" on https://example.com/docs; showing page outline instead."));
         assert!(miss_res.contains("## Rate Limits [L256]"));
-        assert!(miss_res.contains("web-fetch-3.md"));
-
-        let _ = std::fs::remove_dir_all(artifacts.dir());
     }
 
     #[test]

@@ -1,7 +1,6 @@
 use crate::checkpoint::{
     GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
 };
-use crate::output_artifacts::OutputArtifacts;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
     PersistedSessionMeta, PersistedSessionRecord, ResolvedSearchProvider, SETTING_SUMMARY_MODEL,
@@ -119,7 +118,6 @@ pub struct AgentSession {
     pub turn: usize,
     pub last_error: Option<String>,
     pub timings: Vec<PromptTimings>,
-    pub output_artifacts: Arc<OutputArtifacts>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -127,15 +125,10 @@ pub struct AgentSession {
 impl AgentSession {
     pub fn new(config: AgentConfig) -> Self {
         let session_id = Uuid::new_v4().to_string();
-        let output_artifacts = Arc::new(OutputArtifacts::temp_for_session(&session_id));
-        Self::new_with_output_artifacts(session_id, config, output_artifacts)
+        Self::with_session_id(session_id, config)
     }
 
-    pub fn new_with_output_artifacts(
-        session_id: String,
-        config: AgentConfig,
-        output_artifacts: Arc<OutputArtifacts>,
-    ) -> Self {
+    fn with_session_id(session_id: String, config: AgentConfig) -> Self {
         let now = now_epoch_ms();
         Self {
             session_id,
@@ -149,7 +142,6 @@ impl AgentSession {
             turn: 0,
             last_error: None,
             timings: Vec::new(),
-            output_artifacts,
             created_at: now,
             updated_at: now,
         }
@@ -309,13 +301,6 @@ impl AgentRuntime {
         true
     }
 
-    fn open_output_artifacts(&self, session_id: &str) -> Arc<OutputArtifacts> {
-        if let Some(store) = &self.store {
-            return Arc::new(store.output_artifacts(session_id));
-        }
-        Arc::new(OutputArtifacts::temp_for_session(session_id))
-    }
-
     fn persist_session(&self, sess: &mut AgentSession) {
         sess.updated_at = now_epoch_ms();
         if let Some(store) = &self.store {
@@ -384,7 +369,6 @@ impl AgentRuntime {
             .ok_or_else(|| anyhow::anyhow!("session '{session_id}' not found"))?;
         let persisted_message_count = rec.messages.len();
 
-        let output_artifacts = self.open_output_artifacts(&rec.session_id);
         let status = if rec.status == AgentStatus::Running {
             AgentStatus::Cancelled
         } else {
@@ -412,7 +396,6 @@ impl AgentRuntime {
             turn: rec.turn,
             last_error: rec.last_error,
             timings: rec.timings,
-            output_artifacts,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         };
@@ -558,12 +541,7 @@ impl AgentRuntime {
             is_new_session = needs_new;
             if needs_new {
                 let session_id = Uuid::new_v4().to_string();
-                let output_artifacts = self.open_output_artifacts(&session_id);
-                let mut sess = AgentSession::new_with_output_artifacts(
-                    session_id,
-                    config.clone(),
-                    output_artifacts,
-                );
+                let mut sess = AgentSession::with_session_id(session_id, config.clone());
                 sess.summary = Some(fallback_summary.clone());
                 sess.checkpoint = create_checkpoint(&config.repo).ok();
                 let checkpoint_ms = Some(prompt_started.elapsed().as_millis() as u64);
@@ -736,7 +714,6 @@ impl AgentRuntime {
 struct ToolExecEnv<'a> {
     repo: &'a Path,
     index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
-    output_artifacts: &'a OutputArtifacts,
     http_client: &'a reqwest::Client,
     search_provider: Option<&'a ResolvedSearchProvider>,
 }
@@ -850,7 +827,6 @@ async fn execute_tool_phase(
                         &ToolContext {
                             repo: env.repo,
                             index_cache: env.index_cache,
-                            output_artifacts: Some(env.output_artifacts),
                             http_client: Some(env.http_client),
                             search_provider: env.search_provider,
                         },
@@ -956,7 +932,7 @@ async fn run_agent_loop(
     prompt_idx: usize,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<AgentStatus> {
-    let (repo, model, reasoning_effort, max_turns, needs_init, output_artifacts) = {
+    let (repo, model, reasoning_effort, max_turns, needs_init) = {
         let guard = session_arc
             .lock()
             .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
@@ -969,7 +945,6 @@ async fn run_agent_loop(
             sess.config.reasoning_effort.clone(),
             sess.config.max_turns,
             sess.messages.is_empty(),
-            sess.output_artifacts.clone(),
         )
     };
 
@@ -1143,7 +1118,6 @@ async fn run_agent_loop(
         let env = ToolExecEnv {
             repo: repo.as_path(),
             index_cache: index_cache.as_ref(),
-            output_artifacts: output_artifacts.as_ref(),
             http_client: &http_client,
             search_provider: search_provider.as_ref(),
         };
@@ -1335,7 +1309,6 @@ mod tests {
         AgentSession, MAX_PARALLEL_TOOL_CALLS_PER_TURN, ReadDedupCache, ToolExecEnv,
         execute_tool_phase, tool_execution_phases, validate_parallel_tool_call_batch,
     };
-    use crate::output_artifacts::OutputArtifacts;
     use crate::types::{AgentConfig, TokenUsage, ToolCall, ToolCallFunction};
     use std::sync::{Arc, Mutex};
     use tokio::sync::{broadcast, watch};
@@ -1394,12 +1367,10 @@ mod tests {
         std::fs::write(dir.join("note.txt"), "alpha\nbeta\n").unwrap();
 
         let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
-        let artifacts = OutputArtifacts::new(dir.join("artifacts"));
         let http = reqwest::Client::new();
         let env = ToolExecEnv {
             repo: &dir,
             index_cache: &cache,
-            output_artifacts: &artifacts,
             http_client: &http,
             search_provider: None,
         };
