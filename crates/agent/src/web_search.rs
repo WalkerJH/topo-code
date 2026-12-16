@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
@@ -15,6 +16,13 @@ const MAX_FETCH_MATCH_SECTIONS: usize = 5;
 const MAX_FETCH_MATCH_BYTES: usize = 6_000;
 const MAX_FETCH_EXCERPT_SECTION_BYTES: usize = 2_000;
 const FETCH_MATCH_CONTEXT_LINES: usize = 3;
+const MAX_JSON_ARRAY_ITEMS: usize = 100;
+const MAX_JSON_DEPTH: usize = 12;
+const MAX_JSON_LEAF_CHARS: usize = 240;
+const MAX_JSON_RENDER_LINES: usize = 20_000;
+const MAX_JSON_RENDER_BYTES: usize = 512 * 1024;
+const MAX_JSON_OUTLINE_LINES: usize = 80;
+const MAX_JSON_OUTLINE_DEPTH: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -592,12 +600,20 @@ pub async fn execute_web_fetch(
     client: &reqwest::Client,
     url_raw: &str,
     query: Option<&str>,
+    json_path: Option<&str>,
 ) -> Result<String> {
     let url = validate_public_url(url_raw)?;
 
     let resp = client
         .get(url.clone())
-        .header("User-Agent", "TopoCode/1.0 (+https://github.com/WalkerJH/topo-code)")
+        .header(
+            "User-Agent",
+            "TopoCode/1.0 (+https://github.com/WalkerJH/topo-code)",
+        )
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/html;q=0.9, */*;q=0.8",
+        )
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -608,12 +624,15 @@ pub async fn execute_web_fetch(
         anyhow::bail!("HTTP {status} fetching {url}");
     }
 
+    let final_url = resp.url().clone();
     let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
+        .trim()
         .to_lowercase();
+    let content_type_opt = (!content_type.is_empty()).then_some(content_type.as_str());
 
     let bytes = resp
         .bytes()
@@ -626,6 +645,51 @@ pub async fn execute_web_fetch(
     };
     let raw_text = String::from_utf8_lossy(capped);
 
+    let json_candidate = content_type.contains("application/json")
+        || content_type.contains("+json")
+        || looks_like_json(&raw_text);
+    let parsed_json = if json_candidate {
+        serde_json::from_str::<Value>(&raw_text).ok()
+    } else {
+        None
+    };
+
+    let json_path_trimmed = json_path.map(str::trim).filter(|p| !p.is_empty());
+    if let Some(json_path) = json_path_trimmed {
+        let Some(root) = parsed_json.as_ref() else {
+            anyhow::bail!(
+                "`json_path` was provided, but the response from {final_url} is not valid JSON (content-type: {})",
+                content_type_opt.unwrap_or("unknown")
+            );
+        };
+        let (selected, canonical) = select_json_pointer(root, json_path)?;
+        let rendered = render_json(selected, &canonical);
+        return Ok(format_fetched_content_with_outline(
+            final_url.as_str(),
+            content_type_opt,
+            &rendered,
+            query,
+            OutlineKind::Json {
+                value: selected,
+                base_pointer: &canonical,
+            },
+        ));
+    }
+
+    if let Some(root) = parsed_json.as_ref() {
+        let rendered = render_json(root, "");
+        return Ok(format_fetched_content_with_outline(
+            final_url.as_str(),
+            content_type_opt,
+            &rendered,
+            query,
+            OutlineKind::Json {
+                value: root,
+                base_pointer: "",
+            },
+        ));
+    }
+
     let cleaned = if content_type.contains("text/html") || raw_text.trim_start().starts_with('<') {
         html_to_markdown(&raw_text)
     } else {
@@ -634,15 +698,41 @@ pub async fn execute_web_fetch(
 
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
-        return Ok(format!("Fetched {url}, but extracted content was empty."));
+        return Ok(format!(
+            "Fetched {final_url}, but extracted content was empty."
+        ));
     }
 
-    Ok(format_fetched_content(url.as_str(), cleaned, query))
+    Ok(format_fetched_content_with_outline(
+        final_url.as_str(),
+        content_type_opt,
+        cleaned,
+        query,
+        OutlineKind::Markdown,
+    ))
 }
 
-pub(crate) fn format_fetched_content(url: &str, cleaned: &str, query: Option<&str>) -> String {
+enum OutlineKind<'a> {
+    Markdown,
+    Json {
+        value: &'a Value,
+        base_pointer: &'a str,
+    },
+}
+
+fn format_fetched_content_with_outline(
+    url: &str,
+    content_type: Option<&str>,
+    cleaned: &str,
+    query: Option<&str>,
+    outline_kind: OutlineKind<'_>,
+) -> String {
+    let display_url = match content_type.map(str::trim).filter(|ct| !ct.is_empty()) {
+        Some(ct) => format!("{url} ({ct})"),
+        None => url.to_string(),
+    };
     if cleaned.len() <= MAX_INLINE_BYTES {
-        return format!("Source: {url}\n\n{cleaned}");
+        return format!("Source: {display_url}\n\n{cleaned}");
     }
 
     let query_trimmed = query.map(str::trim).filter(|s| !s.is_empty());
@@ -654,30 +744,342 @@ pub(crate) fn format_fetched_content(url: &str, cleaned: &str, query: Option<&st
             matching_excerpts(cleaned, q, MAX_FETCH_MATCH_SECTIONS, MAX_FETCH_MATCH_BYTES)
     {
         return format!(
-            "Fetched {url} ({total_bytes} bytes, {total_lines} lines).\nShowing {sections} matching section(s) for \"{q}\":\n\n{excerpts}\n\n[truncated: showing matching sections of a large page; re-fetch with a more specific `query` to inspect other parts.]"
+            "Fetched {display_url} ({total_bytes} bytes, {total_lines} lines).\nShowing {sections} matching section(s) for \"{q}\":\n\n{excerpts}\n\n[truncated: showing matching sections of a large page; re-fetch with a more specific `query` to inspect other parts.]"
         );
     }
 
-    let outline = extract_markdown_outline(cleaned, 25);
+    let (outline_heading, outline, outline_noun, truncation_note) = match outline_kind {
+        OutlineKind::Markdown => (
+            "Headings",
+            extract_markdown_outline(cleaned, 25),
+            "page",
+            format!(
+                "[truncated: showing outline and preview of a {total_bytes}-byte page; re-fetch with `query` to find specific sections.]"
+            ),
+        ),
+        OutlineKind::Json {
+            value,
+            base_pointer,
+        } => (
+            "Structure",
+            json_structure_outline(value, base_pointer, MAX_JSON_OUTLINE_LINES),
+            "JSON",
+            format!(
+                "[truncated: showing structure and preview of a {total_bytes}-byte JSON response; re-fetch with `query` or `json_path` to inspect specific fields.]"
+            ),
+        ),
+    };
     let preview = truncate_chars(cleaned, 2_000);
     let mut msg = String::new();
     if let Some(q) = query_trimmed {
         msg.push_str(&format!(
-            "No matches for \"{q}\" on {url}; showing page outline instead.\n\n"
+            "No matches for \"{q}\" on {display_url}; showing {outline_noun} outline instead.\n\n"
         ));
     }
     msg.push_str(&format!(
-        "Fetched {url} ({total_bytes} bytes, {total_lines} lines).\n"
+        "Fetched {display_url} ({total_bytes} bytes, {total_lines} lines).\n"
     ));
     if !outline.is_empty() {
-        msg.push_str("\nHeadings:\n");
+        msg.push_str(&format!("\n{outline_heading}:\n"));
         msg.push_str(&outline);
         msg.push('\n');
     }
-    msg.push_str(&format!(
-        "\nPreview:\n{preview}\n\n[truncated: showing outline and preview of a {total_bytes}-byte page; re-fetch with `query` to find specific sections.]"
-    ));
+    msg.push_str(&format!("\nPreview:\n{preview}\n\n{truncation_note}"));
     msg
+}
+
+fn looks_like_json(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with('{') || trimmed.starts_with('[')
+}
+
+fn json_pointer_escape(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn join_json_pointer(base: &str, token: &str) -> String {
+    format!("{base}/{}", json_pointer_escape(token))
+}
+
+fn display_json_pointer(pointer: &str) -> &str {
+    if pointer.is_empty() {
+        "(root)"
+    } else {
+        pointer
+    }
+}
+
+fn parse_json_pointer(pointer: &str) -> Vec<String> {
+    let trimmed = pointer.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let body = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    body.split('/')
+        .map(|token| token.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+
+fn select_json_pointer<'a>(root: &'a Value, pointer: &str) -> Result<(&'a Value, String)> {
+    let tokens = parse_json_pointer(pointer);
+    let mut current = root;
+    let mut canonical = String::new();
+    for token in tokens {
+        match current {
+            Value::Object(map) => {
+                let Some(next) = map.get(&token) else {
+                    let keys: Vec<&str> = map.keys().take(12).map(String::as_str).collect();
+                    let suffix = if map.len() > keys.len() { ", …" } else { "" };
+                    anyhow::bail!(
+                        "json_path '{pointer}' not found: key '{token}' is missing at {} (available keys: {}{suffix})",
+                        display_json_pointer(&canonical),
+                        keys.join(", ")
+                    );
+                };
+                canonical = join_json_pointer(&canonical, &token);
+                current = next;
+            }
+            Value::Array(items) => {
+                let idx: usize = token.parse().with_context(|| {
+                    format!(
+                        "json_path '{pointer}' is invalid: '{token}' is not an array index at {}",
+                        display_json_pointer(&canonical)
+                    )
+                })?;
+                let Some(next) = items.get(idx) else {
+                    anyhow::bail!(
+                        "json_path '{pointer}' not found: index {idx} is out of range at {} (array has {} items)",
+                        display_json_pointer(&canonical),
+                        items.len()
+                    );
+                };
+                canonical = join_json_pointer(&canonical, &token);
+                current = next;
+            }
+            _ => anyhow::bail!(
+                "json_path '{pointer}' not found: cannot descend into a scalar value at {}",
+                display_json_pointer(&canonical)
+            ),
+        }
+    }
+    Ok((current, canonical))
+}
+
+struct JsonLineRenderer {
+    lines: Vec<String>,
+    bytes: usize,
+    budget_exceeded: bool,
+}
+
+impl JsonLineRenderer {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            bytes: 0,
+            budget_exceeded: false,
+        }
+    }
+
+    fn push(&mut self, line: String) {
+        if self.budget_exceeded {
+            return;
+        }
+        let addition = line.len() + 1;
+        if self.lines.len() >= MAX_JSON_RENDER_LINES
+            || self.bytes + addition > MAX_JSON_RENDER_BYTES
+        {
+            self.budget_exceeded = true;
+            return;
+        }
+        self.bytes += addition;
+        self.lines.push(line);
+    }
+
+    fn finish(mut self) -> String {
+        if self.budget_exceeded {
+            self.lines.push(
+                "[truncated: JSON response exceeded the display budget; use `json_path` to select a smaller subtree.]"
+                    .to_string(),
+            );
+        }
+        self.lines.join("\n")
+    }
+}
+
+fn render_json(value: &Value, base_pointer: &str) -> String {
+    let mut renderer = JsonLineRenderer::new();
+    render_json_value(value, base_pointer, 0, &mut renderer);
+    renderer.finish()
+}
+
+fn render_json_value(value: &Value, pointer: &str, depth: usize, out: &mut JsonLineRenderer) {
+    if out.budget_exceeded {
+        return;
+    }
+    let label = display_json_pointer(pointer);
+    if depth >= MAX_JSON_DEPTH {
+        let serialized = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+        out.push(format!(
+            "{label}: {}",
+            truncate_chars(&serialized, MAX_JSON_LEAF_CHARS)
+        ));
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if map.is_empty() {
+                out.push(format!("{label}: {{}}"));
+                return;
+            }
+            for (key, child) in map {
+                let child_pointer = join_json_pointer(pointer, key);
+                render_json_value(child, &child_pointer, depth + 1, out);
+                if out.budget_exceeded {
+                    return;
+                }
+            }
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                out.push(format!("{label}: []"));
+                return;
+            }
+            let shown = items.len().min(MAX_JSON_ARRAY_ITEMS);
+            if items.len() > shown {
+                out.push(format!(
+                    "{label}: [array of {} items; showing first {shown}]",
+                    items.len()
+                ));
+            } else {
+                out.push(format!("{label}: [array of {} items]", items.len()));
+            }
+            for (idx, child) in items.iter().take(shown).enumerate() {
+                let child_pointer = join_json_pointer(pointer, &idx.to_string());
+                render_json_value(child, &child_pointer, depth + 1, out);
+                if out.budget_exceeded {
+                    return;
+                }
+            }
+            if items.len() > shown {
+                let next_pointer = join_json_pointer(pointer, &shown.to_string());
+                out.push(format!(
+                    "{label}/*: … ({} more items not shown; use json_path=\"{next_pointer}\")",
+                    items.len() - shown
+                ));
+            }
+        }
+        _ => {
+            let serialized = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+            out.push(format!(
+                "{label}: {}",
+                truncate_chars(&serialized, MAX_JSON_LEAF_CHARS)
+            ));
+        }
+    }
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn json_structure_outline(value: &Value, base_pointer: &str, max_lines: usize) -> String {
+    let mut lines = Vec::new();
+    let mut truncated = false;
+    push_json_outline(
+        value,
+        base_pointer,
+        0,
+        &mut lines,
+        max_lines,
+        &mut truncated,
+    );
+    if truncated {
+        lines.push("… (outline truncated; use `json_path` to select a subtree)".to_string());
+    }
+    lines.join("\n")
+}
+
+fn push_json_outline(
+    value: &Value,
+    pointer: &str,
+    depth: usize,
+    lines: &mut Vec<String>,
+    max_lines: usize,
+    truncated: &mut bool,
+) {
+    if lines.len() >= max_lines {
+        *truncated = true;
+        return;
+    }
+    let label = display_json_pointer(pointer);
+    match value {
+        Value::Object(map) => {
+            if map.is_empty() {
+                lines.push(format!("{label}: object (empty)"));
+                return;
+            }
+            lines.push(format!("{label}: object ({} keys)", map.len()));
+            if depth >= MAX_JSON_OUTLINE_DEPTH {
+                return;
+            }
+            for (key, child) in map {
+                if lines.len() >= max_lines {
+                    *truncated = true;
+                    return;
+                }
+                let child_pointer = join_json_pointer(pointer, key);
+                push_json_outline(
+                    child,
+                    &child_pointer,
+                    depth + 1,
+                    lines,
+                    max_lines,
+                    truncated,
+                );
+            }
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                lines.push(format!("{label}: array (empty)"));
+                return;
+            }
+            let first = &items[0];
+            let first_is_container = matches!(first, Value::Object(_) | Value::Array(_));
+            let detail = if first_is_container {
+                if items.len() > 1 {
+                    let sample_pointer = join_json_pointer(pointer, "0");
+                    format!("; sample at {sample_pointer}")
+                } else {
+                    String::new()
+                }
+            } else {
+                format!(" of {}", json_type_name(first))
+            };
+            lines.push(format!("{label}: array ({} items{detail})", items.len()));
+            if depth >= MAX_JSON_OUTLINE_DEPTH {
+                return;
+            }
+            if first_is_container {
+                let first_pointer = join_json_pointer(pointer, "0");
+                push_json_outline(
+                    first,
+                    &first_pointer,
+                    depth + 1,
+                    lines,
+                    max_lines,
+                    truncated,
+                );
+            }
+        }
+        other => lines.push(format!("{label}: {}", json_type_name(other))),
+    }
 }
 
 /// Find case-insensitive phrase matches (or lines containing all whitespace-separated terms)
@@ -888,6 +1290,131 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_renders_minified_response_as_pointer_lines() {
+        let value: Value = serde_json::from_str(
+            r#"{"data":{"results":[{"id":1,"title":"Widget","tags":["a","b"]}],"meta":{"total":1}}}"#,
+        )
+        .unwrap();
+        let rendered = render_json(&value, "");
+        assert!(rendered.contains("/data/results/0/id: 1"), "{rendered}");
+        assert!(
+            rendered.contains("/data/results/0/title: \"Widget\""),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("/data/results/0/tags/0: \"a\""),
+            "{rendered}"
+        );
+        assert!(rendered.contains("/data/meta/total: 1"), "{rendered}");
+    }
+
+    #[test]
+    fn json_large_array_collapses_with_pointer_hint() {
+        let value = serde_json::json!({"items": (0..125).collect::<Vec<_>>()});
+        let rendered = render_json(&value, "");
+        assert!(
+            rendered.contains("/items: [array of 125 items; showing first 100]"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("/items/99: 99"), "{rendered}");
+        assert!(!rendered.contains("/items/100: 100"), "{rendered}");
+        assert!(
+            rendered
+                .contains("/items/*: … (25 more items not shown; use json_path=\"/items/100\")"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn json_query_on_large_response_returns_matching_pointer_line() {
+        let items: Vec<Value> = (0..50)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i,
+                    "title": format!("Widget {i}"),
+                    "description": "x".repeat(200)
+                })
+            })
+            .collect();
+        let value = serde_json::json!({"data": {"results": items}});
+        let rendered = render_json(&value, "");
+        let out = format_fetched_content_with_outline(
+            "https://example.com/api",
+            Some("application/json"),
+            &rendered,
+            Some("Widget 42"),
+            OutlineKind::Json {
+                value: &value,
+                base_pointer: "",
+            },
+        );
+        assert!(
+            out.contains("/data/results/42/title: \"Widget 42\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("Showing 1 matching section(s) for \"Widget 42\""),
+            "{out}"
+        );
+        assert!(!out.contains("Widget 10"), "{out}");
+    }
+
+    #[test]
+    fn json_outline_lists_structure_and_sample_item() {
+        let value = serde_json::json!({
+            "data": {
+                "results": [
+                    {"id": 1, "title": "Widget"},
+                    {"id": 2, "title": "Gadget"}
+                ],
+                "meta": {"total": 2}
+            }
+        });
+        let outline = json_structure_outline(&value, "", MAX_JSON_OUTLINE_LINES);
+        assert!(outline.contains("(root): object (1 keys)"), "{outline}");
+        assert!(
+            outline.contains("/data/results: array (2 items; sample at /data/results/0)"),
+            "{outline}"
+        );
+        assert!(outline.contains("/data/results/0/id: number"), "{outline}");
+        assert!(outline.contains("/data/meta/total: number"), "{outline}");
+    }
+
+    #[test]
+    fn json_path_selection_handles_arrays_and_escaped_keys() {
+        let value = serde_json::json!({"a/b": {"c~d": [{"ok": true}]}});
+        let (selected, canonical) = select_json_pointer(&value, "/a~1b/c~0d/0/ok").unwrap();
+        assert_eq!(selected, &Value::Bool(true));
+        assert_eq!(canonical, "/a~1b/c~0d/0/ok");
+        assert_eq!(render_json(selected, &canonical), "/a~1b/c~0d/0/ok: true");
+
+        let err = select_json_pointer(&value, "/missing")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("available keys: a/b"), "{err}");
+
+        let err = select_json_pointer(&value, "/a~1b/c~0d/5")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("out of range"), "{err}");
+    }
+
+    #[test]
+    fn fetched_content_header_includes_content_type() {
+        let out = format_fetched_content_with_outline(
+            "https://example.com/api",
+            Some("application/json"),
+            "/a: 1",
+            None,
+            OutlineKind::Markdown,
+        );
+        assert_eq!(
+            out,
+            "Source: https://example.com/api (application/json)\n\n/a: 1"
+        );
+    }
+
+    #[test]
     fn markdown_outline_skips_fences_and_includes_line_numbers() {
         let md = "# Intro\nText\n```\n# Not a heading\n```\n## Details\n";
         let outline = extract_markdown_outline(md, 10);
@@ -897,7 +1424,13 @@ mod tests {
     #[test]
     fn web_fetch_small_page_bypasses_query_filter() {
         let small = "# Title\nSome concise docs without the exact keyword.";
-        let out = format_fetched_content("https://example.com", small, Some("missing_term"));
+        let out = format_fetched_content_with_outline(
+            "https://example.com",
+            None,
+            small,
+            Some("missing_term"),
+            OutlineKind::Markdown,
+        );
         assert!(out.contains("Some concise docs without the exact keyword."));
         assert!(!out.contains("truncated"));
     }
@@ -914,24 +1447,37 @@ mod tests {
         }
 
         // 1. Without query -> heading outline with line numbers
-        let outline_res = format_fetched_content("https://example.com/docs", &large, None);
+        let outline_res = format_fetched_content_with_outline(
+            "https://example.com/docs",
+            None,
+            &large,
+            None,
+            OutlineKind::Markdown,
+        );
         let headings_section = outline_res.split("\nPreview:\n").next().unwrap();
         assert!(headings_section.contains("# Overview [L1]"));
         assert!(headings_section.contains("## Rate Limits [L256]"));
         assert!(!headings_section.contains("# Fake comment"));
 
         // 2. With matching query -> direct matching excerpts
-        let hit_res =
-            format_fetched_content("https://example.com/docs", &large, Some("Rate Limits"));
+        let hit_res = format_fetched_content_with_outline(
+            "https://example.com/docs",
+            None,
+            &large,
+            Some("Rate Limits"),
+            OutlineKind::Markdown,
+        );
         assert!(hit_res.contains("100 req/s per token"));
         assert!(hit_res.contains("L256: ## Rate Limits"));
         assert!(hit_res.contains("Showing 1 matching section(s) for \"Rate Limits\""));
 
         // 3. With zero-hit query -> graceful fallback to outline
-        let miss_res = format_fetched_content(
+        let miss_res = format_fetched_content_with_outline(
             "https://example.com/docs",
+            None,
             &large,
             Some("nonexistent_xyz_token"),
+            OutlineKind::Markdown,
         );
         assert!(miss_res.contains("No matches for \"nonexistent_xyz_token\" on https://example.com/docs; showing page outline instead."));
         assert!(miss_res.contains("## Rate Limits [L256]"));

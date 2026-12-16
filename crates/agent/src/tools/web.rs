@@ -83,14 +83,12 @@ pub(super) async fn tool_web_search(ctx: &ToolContext<'_>, args: &Value) -> Resu
 }
 
 pub(super) async fn tool_web_fetch(ctx: &ToolContext<'_>, args: &Value) -> Result<String> {
-    if ctx.search_provider.is_none() {
-        anyhow::bail!("No active search provider configured in Settings.");
-    }
     let url = args
         .get("url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing `url`"))?;
     let query = args.get("query").and_then(|v| v.as_str());
+    let json_path = args.get("json_path").and_then(|v| v.as_str());
     let owned_client;
     let client = match ctx.http_client {
         Some(c) => c,
@@ -99,5 +97,5 @@ pub(super) async fn tool_web_fetch(ctx: &ToolContext<'_>, args: &Value) -> Resul
             &owned_client
         }
     };
-    execute_web_fetch(client, url, query).await
+    execute_web_fetch(client, url, query, json_path).await
 }

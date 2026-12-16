@@ -8,6 +8,7 @@ import {
   shortPath,
   stripPrefix,
   treeRelationTooltip,
+  type ChangeSignal,
   type FlowSection,
   type FlowStep,
 } from "./flowLayout";
@@ -99,7 +100,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                     relation="shared"
                     edgeChange={step.edgeChange}
                     showFile
-                    hasWarning={step.signals.length > 0}
+                    signals={step.signals}
                     active={
                       selection?.type === "node" &&
                       selection.id === step.node.id
@@ -156,7 +157,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                         node={step.node}
                         depth={0}
                         edgeChange={step.edgeChange}
-                        hasWarning={step.signals.length > 0}
+                        signals={step.signals}
                         active={
                           selection?.type === "node" &&
                           selection.id === step.node.id
@@ -315,7 +316,7 @@ const FlowOutlineGroup: React.FC<{
       relation={step.isSharedHub ? "shared" : step.relation}
       edgeChange={step.edgeChange}
       showFile
-      hasWarning={step.signals.length > 0}
+      signals={step.signals}
       active={selection?.type === "node" && selection.id === step.node.id}
       onSelect={() => onSelectNode(step.node.id)}
     />
@@ -435,10 +436,13 @@ const NodeRow: React.FC<{
   relation?: string;
   edgeChange?: EdgeDelta["change"];
   showFile?: boolean;
-  hasWarning?: boolean;
+  signals?: ChangeSignal[];
   active: boolean;
   onSelect: () => void;
-}> = ({ node, depth, relation, edgeChange, showFile, hasWarning, active, onSelect }) => {
+}> = ({ node, depth, relation, edgeChange, showFile, signals, active, onSelect }) => {
+  const signalTooltip = signals
+    ?.map((signal) => signal.title ?? signal.label)
+    .join(" · ");
   const file = nodeFile(node);
   const relChangeClass =
     edgeChange === "added"
@@ -476,7 +480,9 @@ const NodeRow: React.FC<{
               </span>
             )}
             <span className={styles.nodeName}>{node.qualified_name}</span>
-            {hasWarning && <span className={styles.nodeWarnDot} title="Change signal" />}
+            {signalTooltip && (
+              <span className={styles.nodeWarnDot} title={signalTooltip} />
+            )}
             <span className={styles.nodeOpTag}>
               {shortOp(
                 node.ops.includes("extracted_from")

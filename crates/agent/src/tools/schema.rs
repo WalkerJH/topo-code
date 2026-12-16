@@ -4,6 +4,7 @@ const INCLUDE_IGNORED_NOTE: &str =
     "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden.";
 
 pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
+    // `web_search` is gated on a configured search provider; `web_fetch` is always available.
     let mut defs = match json!([
         {
             "type": "function",
@@ -205,22 +206,23 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                 }
             }
         }));
-        defs.push(json!({
-            "type": "function",
-            "function": {
-                "name": "web_fetch",
-                "description": "Fetch a public HTTP/HTTPS URL and extract its content as Markdown. Large pages return an outline or matching sections when `query` is provided.",
-                "parameters": {
-                    "type": "object",
-                    "required": ["url"],
-                    "properties": {
-                        "url": { "type": "string", "description": "Public HTTP or HTTPS URL to fetch." },
-                        "query": { "type": "string", "description": "Search term for a large page; returns matching sections instead of an outline." }
-                    }
+    }
+    defs.push(json!({
+        "type": "function",
+        "function": {
+            "name": "web_fetch",
+            "description": "Fetch a public HTTP/HTTPS URL and extract its content. HTML is converted to Markdown; JSON responses are rendered as line-oriented RFC 6901 JSON Pointer paths, one leaf per line. Large responses return an outline or matching sections when `query` is provided.",
+            "parameters": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "description": "Public HTTP or HTTPS URL to fetch." },
+                    "query": { "type": "string", "description": "Search term for a large page or JSON response; returns matching sections instead of an outline." },
+                    "json_path": { "type": "string", "description": "For JSON responses, an RFC 6901 JSON Pointer selecting a subtree to return (for example `/data/results/0`). Omit or pass an empty string for the whole document." }
                 }
             }
-        }));
-    }
+        }
+    }));
 
     Value::Array(defs)
 }

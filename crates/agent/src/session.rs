@@ -44,7 +44,7 @@ You have access to standard agent tools (`grep`, `glob`, `read`, `edit`, `write`
 - `find_references` uses an AST to get the references to a symbol.
 - `review_changes` inspect uncommitted changes as a compact structural summary of code changes and their impact.
 - `web_search` search the web for up-to-date documentation, APIs, error messages, or external references.
-- `web_fetch` fetch a known public URL and extract its content as clean Markdown.
+- `web_fetch` fetch a known public URL and extract its content as clean Markdown or structured line-oriented JSON with `json_path` selection.
 
 Use `grep` to find a UI label, a code comment, or cast a wide net across multiple types of symbols. Use `find_references` when you want to find a specific entity in the codebase, without noisy distractions.
 

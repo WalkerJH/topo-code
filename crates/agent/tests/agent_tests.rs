@@ -1358,7 +1358,7 @@ async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
 }
 
 #[test]
-fn tool_definitions_gate_web_tools_on_search_provider() {
+fn tool_definitions_gate_web_search_but_not_web_fetch_on_search_provider() {
     let without_web = agent::tools::tool_definitions_with_options(false);
     let names_without: Vec<&str> = without_web
         .as_array()
@@ -1367,7 +1367,7 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
         .filter_map(|v| v["function"]["name"].as_str())
         .collect();
     assert!(!names_without.contains(&"web_search"));
-    assert!(!names_without.contains(&"web_fetch"));
+    assert!(names_without.contains(&"web_fetch"));
     assert!(!names_without.contains(&"search_output"));
 
     let with_web = agent::tools::tool_definitions_with_options(true);
@@ -1387,6 +1387,7 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
         .find(|v| v["function"]["name"].as_str() == Some("web_fetch"))
         .unwrap();
     assert!(web_fetch_def["function"]["parameters"]["properties"]["query"].is_object());
+    assert!(web_fetch_def["function"]["parameters"]["properties"]["json_path"].is_object());
     let req = web_fetch_def["function"]["parameters"]["required"]
         .as_array()
         .unwrap();
