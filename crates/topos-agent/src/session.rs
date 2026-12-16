@@ -34,25 +34,26 @@ fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
 }
 
 const SYSTEM_PROMPT: &str = "\
-You are a coding agent equipped with codebase intelligence tools. Be efficient and concise.
+You are a coding agent.
 
-Use `read` to inspect files and exact line ranges.
-Use `repo_outline` or `grep` to locate code and files.
-Use `find_references` whenever you need to get the references to a symbol. Only fall back to `grep` if `find_references` is insufficient.
+You have access to standard agent tools (`grep`, `glob`, `read`, `edit`, `write`), as well as several specialized tools:
+- `repo_outline` get a compact structural outline of the repository by package, with files and key symbols.
+- `find_references` get the references to a symbol. It's less prone to false positives/noise than `grep`.
+- `review_changes` inspect uncommitted changes as a compact structural summary of code changes and their impact.
+- `web_search` search the web for up-to-date documentation, APIs, error messages, or external references.
+- `web_fetch` fetch a known public URL and extract its content as clean Markdown.
 
-Do not use `shell` for reading files, searching, or listing files. Use your other tools instead.
+`shell` runs a bash command. Prefer your other tools over `shell`.
+
+Your tools don't have persistent state. The arguments you pass to one tool call don't affect subsequent tool calls, and each `shell` call gets a fresh session.
 
 Batch independent `read`, `grep`, and `edit` calls in parallel in a single turn where appropriate (up to 16 calls).
 
-Switch from exploration to editing (for code change tasks) or responding (for research tasks) once you have sufficient information. Sufficient information means:
-1. the symptom or requirement,
-2. the files/functions involved, and
-3. where the relevant state/data flows or is owned.
-Once you know those three things, do not continue checking every possible edge case, mechanism, or adjacent subsystem. Stop exploring, state any assumption you are making, and start editing. 
+Switch from exploration to editing (for code change tasks) or responding (for research tasks) once you have enough information. Once you have enough information, don't continue checking every possible edge case, mechanism, or adjacent subsystem -- instead, move on to the next stage of the task. 
 
 If a requirement has multiple reasonable interpretations, pick the smallest interpretation consistent with local precedent, note the assumption briefly, and implement it.
 
-After you finish editing code, 
+After you finish editing code, do the simplest possible verification pass that still validates the changes, and move into a concise summary of your work.
 ";
 
 fn current_utc_date() -> String {
@@ -863,9 +864,11 @@ async fn run_agent_loop(
                 .ok_or_else(|| anyhow::anyhow!("session missing"))?;
             sess.usage.accumulate(&completion.usage);
             if has_content || !completion.tool_calls.is_empty() {
-                sess.messages.push(ChatMessage::assistant(
+                sess.messages.push(ChatMessage::assistant_with_reasoning(
                     completion.content.clone(),
                     Some(completion.tool_calls.clone()),
+                    completion.reasoning.clone(),
+                    completion.reasoning_details.clone(),
                 ));
             }
             sess.usage.clone()

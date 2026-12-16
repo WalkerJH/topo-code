@@ -13,6 +13,8 @@ use tokio::sync::watch;
 pub struct CompletionResult {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
+    pub reasoning: Option<String>,
+    pub reasoning_details: Option<Vec<Value>>,
     pub finish_reason: Option<String>,
     pub usage: TokenUsage,
     pub headers_ms: u64,
@@ -52,7 +54,75 @@ struct StreamDelta {
     #[serde(default)]
     reasoning_content: Option<String>,
     #[serde(default)]
+    reasoning_details: Option<Vec<Value>>,
+    #[serde(default)]
     tool_calls: Option<Vec<StreamToolCallDelta>>,
+}
+
+/// Accumulates streamed OpenRouter `reasoning_details` fragments into the complete
+/// blocks that must be replayed verbatim on the assistant message in later turns.
+#[derive(Debug, Default)]
+struct ReasoningDetailsAccumulator {
+    seen: bool,
+    blocks: BTreeMap<u64, Value>,
+    next_implicit_index: u64,
+}
+
+impl ReasoningDetailsAccumulator {
+    fn push(&mut self, fragments: &[Value]) {
+        self.seen = true;
+        for fragment in fragments {
+            let Some(obj) = fragment.as_object() else {
+                continue;
+            };
+            let index = obj.get("index").and_then(Value::as_u64).unwrap_or_else(|| {
+                let implicit = self.next_implicit_index;
+                self.next_implicit_index += 1;
+                implicit
+            });
+            self.next_implicit_index = self.next_implicit_index.max(index + 1);
+            match self.blocks.get_mut(&index) {
+                Some(existing) => merge_reasoning_detail_fragment(existing, fragment),
+                None => {
+                    self.blocks.insert(index, fragment.clone());
+                }
+            }
+        }
+    }
+
+    fn finish(self) -> Option<Vec<Value>> {
+        if !self.seen {
+            return None;
+        }
+        Some(self.blocks.into_values().collect())
+    }
+}
+
+fn merge_reasoning_detail_fragment(existing: &mut Value, fragment: &Value) {
+    let (Some(dst), Some(src)) = (existing.as_object_mut(), fragment.as_object()) else {
+        *existing = fragment.clone();
+        return;
+    };
+    for (key, value) in src {
+        if value.is_null() {
+            continue;
+        }
+        match key.as_str() {
+            "text" | "summary" | "data" => {
+                if let (Some(prev), Some(next)) = (
+                    dst.get(key).and_then(Value::as_str).map(str::to_string),
+                    value.as_str(),
+                ) {
+                    dst.insert(key.clone(), Value::String(format!("{prev}{next}")));
+                } else {
+                    dst.insert(key.clone(), value.clone());
+                }
+            }
+            _ => {
+                dst.insert(key.clone(), value.clone());
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -324,6 +394,8 @@ where
     let mut byte_stream = resp.bytes_stream();
     let mut line_buf = String::new();
     let mut content_buf = String::new();
+    let mut reasoning_buf = String::new();
+    let mut reasoning_details = ReasoningDetailsAccumulator::default();
     let mut tool_acc: BTreeMap<usize, ToolCall> = BTreeMap::new();
     let mut finish_reason: Option<String> = None;
     let mut usage = TokenUsage::default();
@@ -383,17 +455,48 @@ where
                     finish_reason = Some(reason);
                 }
                 if let Some(delta) = choice.delta {
+                    if let Some(details) = delta.reasoning_details.as_deref() {
+                        reasoning_details.push(details);
+                    }
                     let reasoning_txt = delta
                         .reasoning
                         .as_deref()
-                        .or(delta.reasoning_content.as_deref());
-                    if let Some(txt) = reasoning_txt
-                        && !txt.is_empty()
-                    {
+                        .or(delta.reasoning_content.as_deref())
+                        .filter(|txt| !txt.is_empty());
+                    let details_txt = if reasoning_txt.is_none() {
+                        delta
+                            .reasoning_details
+                            .as_deref()
+                            .map(|details| {
+                                details
+                                    .iter()
+                                    .filter_map(|detail| {
+                                        detail
+                                            .get("text")
+                                            .and_then(Value::as_str)
+                                            .or_else(|| {
+                                                detail.get("summary").and_then(Value::as_str)
+                                            })
+                                            .filter(|txt| !txt.is_empty())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("")
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    if let Some(txt) = reasoning_txt {
                         if first_delta_ms.is_none() {
                             first_delta_ms = Some(request_started.elapsed().as_millis() as u64);
                         }
+                        reasoning_buf.push_str(txt);
                         on_reasoning_delta(txt);
+                    } else if !details_txt.is_empty() {
+                        if first_delta_ms.is_none() {
+                            first_delta_ms = Some(request_started.elapsed().as_millis() as u64);
+                        }
+                        on_reasoning_delta(&details_txt);
                     }
                     if let Some(txt) = delta.content
                         && !txt.is_empty()
@@ -455,6 +558,12 @@ where
             Some(content_buf)
         },
         tool_calls,
+        reasoning: if reasoning_buf.is_empty() {
+            None
+        } else {
+            Some(reasoning_buf)
+        },
+        reasoning_details: reasoning_details.finish(),
         finish_reason,
         usage,
         headers_ms,
@@ -728,6 +837,221 @@ mod tests {
             .unwrap();
         assert_eq!(completion.content.as_deref(), Some("hello"));
         assert_eq!(text, "hello");
+    }
+
+    #[tokio::test]
+    async fn stream_captures_and_merges_reasoning_details_for_replay() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"Need to \",",
+            "\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"Need to \",",
+            "\"index\":0,\"format\":\"deepseek-v4\",\"signature\":null}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"check files.\",",
+            "\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"check files.\",",
+            "\"index\":0,\"signature\":\"sig-1\"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,",
+            "\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",",
+            "\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let (base_url, release, handle) = spawn_stream_server(Some(body));
+        let client = reqwest::Client::new();
+        let messages = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        let mut reasoning_deltas = String::new();
+
+        let completion = stream_chat_completion(
+            &client,
+            &base_url,
+            "test-key",
+            "test/model",
+            &messages,
+            &tools,
+            None,
+            &mut cancel_rx,
+            |_| {},
+            |delta| reasoning_deltas.push_str(delta),
+        )
+        .await
+        .unwrap();
+        let _ = release.send(());
+        let _ = handle.join();
+
+        assert_eq!(
+            completion.reasoning.as_deref(),
+            Some("Need to check files.")
+        );
+        assert_eq!(reasoning_deltas, "Need to check files.");
+        let details = completion
+            .reasoning_details
+            .expect("reasoning_details should be captured");
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0]["type"], "reasoning.text");
+        assert_eq!(details[0]["text"], "Need to check files.");
+        assert_eq!(details[0]["index"], 0);
+        assert_eq!(details[0]["format"], "deepseek-v4");
+        assert_eq!(details[0]["signature"], "sig-1");
+    }
+
+    #[tokio::test]
+    async fn empty_reasoning_details_are_preserved_and_replayed() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"short thought\",",
+            "\"reasoning_details\":[]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,",
+            "\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",",
+            "\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let (base_url, release, handle) = spawn_stream_server(Some(body));
+        let client = reqwest::Client::new();
+        let messages = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+
+        let completion = stream_chat_completion(
+            &client,
+            &base_url,
+            "test-key",
+            "test/model",
+            &messages,
+            &tools,
+            None,
+            &mut cancel_rx,
+            |_| {},
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let _ = release.send(());
+        let _ = handle.join();
+
+        assert_eq!(completion.reasoning.as_deref(), Some("short thought"));
+        assert_eq!(completion.reasoning_details, Some(vec![]));
+
+        let assistant = ChatMessage::assistant_with_reasoning(
+            completion.content,
+            Some(completion.tool_calls),
+            completion.reasoning,
+            completion.reasoning_details,
+        );
+        let value = serde_json::to_value(&assistant).unwrap();
+        assert_eq!(value["reasoning"], "short thought");
+        assert_eq!(value["reasoning_details"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn assistant_reasoning_is_replayed_in_outgoing_request() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (request_tx, request_rx) = mpsc::channel::<String>();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let mut req = Vec::new();
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let header_end = req
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|i| i + 4)
+                .unwrap_or(req.len());
+            let headers = String::from_utf8_lossy(&req[..header_end]).to_ascii_lowercase();
+            let content_length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while req.len() < header_end + content_length {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let body = String::from_utf8_lossy(&req[header_end..]).to_string();
+            let _ = request_tx.send(body);
+
+            let sse = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let tool_calls = vec![ToolCall {
+            id: "call_1".to_string(),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: "read".to_string(),
+                arguments: "{\"path\":\"src/lib.rs\"}".to_string(),
+            },
+        }];
+        let reasoning_details = vec![json!({
+            "type": "reasoning.text",
+            "text": "Need to inspect the file.",
+            "index": 0,
+            "format": "deepseek-v4",
+            "signature": "sig-1"
+        })];
+        let messages = vec![
+            ChatMessage::user("hi"),
+            ChatMessage::assistant_with_reasoning(
+                None,
+                Some(tool_calls),
+                Some("Need to inspect the file.".to_string()),
+                Some(reasoning_details),
+            ),
+            ChatMessage::tool_result("call_1", "read", "contents"),
+        ];
+        let client = reqwest::Client::new();
+        let tools = json!([]);
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+
+        let _ = stream_chat_completion(
+            &client,
+            &format!("http://{addr}"),
+            "test-key",
+            "test/model",
+            &messages,
+            &tools,
+            None,
+            &mut cancel_rx,
+            |_| {},
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let request = request_rx.recv().unwrap();
+        let _ = handle.join();
+
+        let payload: Value = serde_json::from_str(&request).unwrap();
+        let assistant = &payload["messages"][1];
+        assert_eq!(assistant["role"], "assistant");
+        assert_eq!(assistant["reasoning"], "Need to inspect the file.");
+        assert_eq!(
+            assistant["reasoning_details"][0]["signature"],
+            json!("sig-1")
+        );
+        assert_eq!(
+            assistant["reasoning_details"][0]["text"],
+            json!("Need to inspect the file.")
+        );
+        assert_eq!(assistant["tool_calls"][0]["id"], json!("call_1"));
     }
 
     #[tokio::test]

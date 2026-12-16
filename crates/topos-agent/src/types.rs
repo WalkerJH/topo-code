@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +107,10 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_details: Option<Vec<Value>>,
 }
 
 impl ChatMessage {
@@ -116,6 +121,8 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            reasoning: None,
+            reasoning_details: None,
         }
     }
 
@@ -126,16 +133,29 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            reasoning: None,
+            reasoning_details: None,
         }
     }
 
     pub fn assistant(content: Option<String>, tool_calls: Option<Vec<ToolCall>>) -> Self {
+        Self::assistant_with_reasoning(content, tool_calls, None, None)
+    }
+
+    pub fn assistant_with_reasoning(
+        content: Option<String>,
+        tool_calls: Option<Vec<ToolCall>>,
+        reasoning: Option<String>,
+        reasoning_details: Option<Vec<Value>>,
+    ) -> Self {
         Self {
             role: "assistant".to_string(),
             content,
             tool_calls: tool_calls.filter(|v| !v.is_empty()),
             tool_call_id: None,
             name: None,
+            reasoning,
+            reasoning_details,
         }
     }
 
@@ -150,6 +170,8 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
             name: Some(name.into()),
+            reasoning: None,
+            reasoning_details: None,
         }
     }
 }

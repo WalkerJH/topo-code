@@ -1380,7 +1380,7 @@ fn tool_definitions_include_review_changes() {
         .expect("review_changes tool should be always available");
     let description = def["function"]["description"].as_str().unwrap();
     assert!(description.contains("commit message"));
-    assert!(description.contains("System Graph Delta"));
+    assert!(description.contains("structural summary"));
     let props = def["function"]["parameters"]["properties"]
         .as_object()
         .unwrap();
