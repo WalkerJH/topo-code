@@ -362,14 +362,14 @@ fn decode_error_produces_distinct_raw_entry_without_textual_hunks() {
 fn enriches_delta_with_unchanged_repo_callers() {
     use std::process::Command;
 
-    let tmp = std::env::temp_dir().join(format!("topos_index_test_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("topo_code_index_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(tmp.join("src")).unwrap();
 
     // Init temp git repo
     assert!(Command::new("git").current_dir(&tmp).args(["init"]).status().unwrap().success());
-    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.email", "test@topos.dev"]).status().unwrap().success());
-    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.name", "Topos Test"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.email", "test@topo-code.dev"]).status().unwrap().success());
+    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.name", "Topo Code Test"]).status().unwrap().success());
 
     std::fs::write(
         tmp.join("src/retry.ts"),

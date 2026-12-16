@@ -59,8 +59,8 @@ fn main() {
         .expect("tokio runtime");
 
     let (port, server_handle) = tokio_rt
-        .block_on(topos_server::spawn_server(None, 0, None))
-        .expect("failed to start embedded topos-server");
+        .block_on(server::spawn_server(None, 0, None))
+        .expect("failed to start embedded server");
 
     let state = TauriAppState {
         server_url: format!("http://127.0.0.1:{port}"),

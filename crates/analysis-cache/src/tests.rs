@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
     fn init_temp_repo(label: &str) -> PathBuf {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "topos_cache_test_{label}_{}_{id}",
+            "topo_code_cache_test_{label}_{}_{id}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -34,7 +34,7 @@ use std::time::{Duration, SystemTime};
         assert!(
             Command::new("git")
                 .current_dir(&dir)
-                .args(["config", "user.email", "test@topos.dev"])
+                .args(["config", "user.email", "test@topo-code.dev"])
                 .status()
                 .unwrap()
                 .success()
@@ -42,7 +42,7 @@ use std::time::{Duration, SystemTime};
         assert!(
             Command::new("git")
                 .current_dir(&dir)
-                .args(["config", "user.name", "Topos Test"])
+                .args(["config", "user.name", "Topo Code Test"])
                 .status()
                 .unwrap()
                 .success()

@@ -14,4 +14,4 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 code-analysis = { path = "../../../crates/code-analysis" }
-topos-server = { path = "../../../crates/topos-server" }
+server = { path = "../../../crates/server" }

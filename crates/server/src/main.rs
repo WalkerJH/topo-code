@@ -33,8 +33,8 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: topos-server [--repo PATH] [--port PORT] [--dist DIR]\n\n\
-                     Runs the local Topos HTTP/SSE server used by Topo Code."
+                    "Usage: server [--repo PATH] [--port PORT] [--dist DIR]\n\n\
+                     Runs the local Topo Code HTTP/SSE server."
                 );
                 return Ok(());
             }
@@ -42,5 +42,5 @@ fn main() -> Result<()> {
         }
     }
 
-    topos_server::run_http_server(repo, port, dist)
+    server::run_http_server(repo, port, dist)
 }

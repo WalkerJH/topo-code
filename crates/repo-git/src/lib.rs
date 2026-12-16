@@ -676,13 +676,13 @@ mod tests {
 
     #[test]
     fn read_file_lines_serves_current_worktree_and_head_for_unsupported_files() {
-        let dir = std::env::temp_dir().join(format!("topos_file_lines_head_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_file_lines_head_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
         }
@@ -706,7 +706,7 @@ mod tests {
 
     #[test]
     fn read_file_lines_rejects_binary_paths() {
-        let dir = std::env::temp_dir().join(format!("topos_file_lines_bin_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_file_lines_bin_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("bin.dat"), [0xff, 0xfe, 0x00]).unwrap();
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn read_file_lines_slices_1_based_inclusive_and_rejects_traversal() {
-        let dir = std::env::temp_dir().join(format!("topos_file_lines_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_file_lines_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("sample.ts"), "line1\nline2\nline3\nline4\nline5\n").unwrap();
@@ -735,14 +735,14 @@ mod tests {
 
     #[test]
     fn git_show_batch_reads_multiple_blobs_and_handles_missing_and_binary() {
-        let dir = std::env::temp_dir().join(format!("topos_git_batch_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_git_batch_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub dir")).unwrap();
 
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(
                 Command::new("git")
@@ -796,14 +796,14 @@ mod tests {
 
     #[test]
     fn resolve_delta_key_content_addresses_refs_and_handles_worktree() {
-        let dir = std::env::temp_dir().join(format!("topos_resolve_key_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_resolve_key_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
         }
@@ -835,7 +835,7 @@ mod tests {
     }
     fn init_git_repo(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "topos_head_identity_{label}_{}_{}",
+            "topo_code_head_identity_{label}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -846,8 +846,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
         }
@@ -934,8 +934,8 @@ mod tests {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        assert!(git_ok(&repo, &["config", "user.email", "test@topos.dev"]));
-        assert!(git_ok(&repo, &["config", "user.name", "Topos Test"]));
+        assert!(git_ok(&repo, &["config", "user.email", "test@topo-code.dev"]));
+        assert!(git_ok(&repo, &["config", "user.name", "Topo Code Test"]));
         if !supported {
             // Older git cannot create reftable repos in this environment; detection still works
             // when the reftable metadata directory exists.

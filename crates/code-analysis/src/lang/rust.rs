@@ -348,7 +348,7 @@ fn rust_path_matches_module(
         return true;
     }
     // Re-exports at a crate root can make a symbol importable without exposing its
-    // defining module path (e.g. `use topos_core::compute_delta`).
+    // defining module path (e.g. `use code_analysis::compute_delta`).
     external_crate_prefix && !symbol_name.is_empty() && last == symbol_name && resolved.len() == 1
 }
 

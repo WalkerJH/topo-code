@@ -3,6 +3,28 @@
 version = 4
 
 [[package]]
+name = "agent"
+version = "0.1.0"
+dependencies = [
+ "analysis-cache",
+ "anyhow",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
+ "dirs",
+ "futures-util",
+ "globset",
+ "ignore",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1541,6 +1563,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "analysis-cache",
+ "anyhow",
+ "axum",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
+ "notify-debouncer-mini",
+ "repo-git",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tower-http",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1762,48 +1804,6 @@ dependencies = [
  "futures-sink",
  "pin-project-lite",
  "tokio",
-]
-
-[[package]]
-name = "topos-agent"
-version = "0.1.0"
-dependencies = [
- "analysis-cache",
- "anyhow",
- "change-analysis",
- "change-model",
- "code-analysis",
- "dirs",
- "futures-util",
- "globset",
- "ignore",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "topos-server"
-version = "0.1.0"
-dependencies = [
- "analysis-cache",
- "anyhow",
- "axum",
- "change-analysis",
- "change-model",
- "code-analysis",
- "notify-debouncer-mini",
- "repo-git",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "topos-agent",
- "tower-http",
 ]
 
 [[package]]

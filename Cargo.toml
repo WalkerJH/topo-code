@@ -6,8 +6,8 @@ members = [
     "crates/code-analysis",
     "crates/change-analysis",
     "crates/analysis-cache",
-    "crates/topos-agent",
-    "crates/topos-server",
+    "crates/agent",
+    "crates/server",
 ]
 
 [workspace.package]

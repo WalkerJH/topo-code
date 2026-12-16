@@ -1,6 +1,6 @@
 # Guiding Principles
 
-These north stars guide what we build and how we evaluate every change in `topos` and **Topo Code**.
+These north stars guide what we build and how we evaluate every change in **Topo Code**.
 
 1. **Speed, quality, and cost efficiency for AI agents.**
    Give AI agents the tools to produce the highest-quality code at the lowest cost and with the shortest wait times.

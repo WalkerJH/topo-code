@@ -351,7 +351,7 @@ where
             res = client
                 .post(&url)
                 .header("Authorization", format!("Bearer {api_key}"))
-                .header("HTTP-Referer", "https://github.com/topos-dev/topos")
+                .header("HTTP-Referer", "https://github.com/WalkerJH/topo-code")
                 .header("X-Title", "Topo Code")
                 .json(&body)
                 .send() => res,
@@ -613,7 +613,7 @@ pub async fn complete_short_text(
     let resp = client
         .post(&url)
         .header("Authorization", format!("Bearer {api_key}"))
-        .header("HTTP-Referer", "https://github.com/topos-dev/topos")
+        .header("HTTP-Referer", "https://github.com/WalkerJH/topo-code")
         .header("X-Title", "Topo Code")
         .timeout(std::time::Duration::from_secs(15))
         .json(&body)
@@ -698,7 +698,7 @@ pub async fn fetch_models(
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let mut req = client
         .get(&url)
-        .header("HTTP-Referer", "https://github.com/topos-dev/topos")
+        .header("HTTP-Referer", "https://github.com/WalkerJH/topo-code")
         .header("X-Title", "Topo Code");
     if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.header("Authorization", format!("Bearer {key}"));

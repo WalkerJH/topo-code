@@ -1,4 +1,4 @@
-import type { NeighborhoodResponse, SystemDelta } from "@topos/ui";
+import type { NeighborhoodResponse, SystemDelta } from "@topo-code/ui";
 
 declare global {
   interface Window {

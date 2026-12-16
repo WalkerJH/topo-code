@@ -1,5 +1,5 @@
 [package]
-name = "topos-server"
+name = "server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,4 +18,4 @@ change-analysis = { path = "../change-analysis" }
 change-model = { path = "../change-model" }
 code-analysis = { path = "../code-analysis" }
 repo-git = { path = "../repo-git" }
-topos-agent = { path = "../topos-agent" }
+agent = { path = "../agent" }

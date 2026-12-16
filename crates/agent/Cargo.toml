@@ -1,5 +1,5 @@
 [package]
-name = "topos-agent"
+name = "agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

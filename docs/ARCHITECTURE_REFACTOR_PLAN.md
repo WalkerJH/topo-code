@@ -1,8 +1,10 @@
 # Architecture Refactor Plan
 
-Status: **proposal**
+Status: **implemented**
 
 Companion to: `docs/PRINCIPLES.md`, `docs/ROADMAP.md`, `docs/FUNCTIONAL_DELTA_MIGRATION.md`.
+
+Historical note: references to `topos-protocol` and `topos-core` below describe pre-refactor crate names; they have been replaced by the role-based crates in the target architecture.
 
 This plan covers three related changes:
 
@@ -43,7 +45,7 @@ This plan covers three related changes:
 - **`analysis-cache`** (new thin facade): owns the per-repo state that composes `code-analysis` snapshot state with `change-analysis` projection/delta state, plus all stateful caching, disk hydration/persistence (`IndexDiskStore`, `HeadIdentity`), warmup/reconcile orchestration, and the existing `RepoIndexCache` surface. Depends on both analysis crates; contains no parsing, diffing, or change semantics itself.
 - **Agent/server/UI**: render the shared model differently. Manifest/tool text rendering and agent-facing display labels live on the agent side; UI display labels live in the TypeScript UI. The shared model carries structured values, not preformatted labels.
 
-`topos-agent` and `topos-server` can retain their current names for this refactor; only the model/engine boundaries change.
+`agent` and `server` can retain their current names for this refactor; only the model/engine boundaries change.
 
 ---
 
@@ -51,9 +53,9 @@ This plan covers three related changes:
 
 ### Current state
 
-- `packages/topos-ui/src/types.ts` manually mirrors `crates/topos-protocol/src/lib.rs`.
+- `packages/ui/src/types.ts` manually mirrors `crates/topos-protocol/src/lib.rs`.
 - `apps/topo-code/src/client.ts` manually declares agent/server types (`SessionSnapshot`, `AgentEvent`, settings, model/search providers, etc.). These are app-local and intentionally hand-maintained.
-- `topos-server` constructs several responses with `json!` and private serializable structs. These are also app-local; named DTOs are optional cleanup, not a contract-generation requirement.
+- `server` constructs several responses with `json!` and private serializable structs. These are also app-local; named DTOs are optional cleanup, not a contract-generation requirement.
 - `schemars` is already a dependency, the change-model types already derive `JsonSchema`, and `SystemDelta::json_schema()` exists, but the generated schema is unused.
 - Display labels are duplicated between Rust and TypeScript (`ClusterArchetype::label()` vs `archetypeLabel()`). This is accepted: each renderer owns its own labels.
 
@@ -77,7 +79,7 @@ Rust is the source of truth for the change model (`change-model`). Agent/server 
 
 3. **Commit generated TypeScript**
    - Generated change-model modules are checked into the repo so typechecking and editor support work on a fresh clone without compiling Rust.
-   - `packages/topos-ui/src/types.ts` re-exports generated change-model types instead of declaring them.
+   - `packages/ui/src/types.ts` re-exports generated change-model types instead of declaring them.
    - `apps/topo-code/src/client.ts` remains hand-written for agent/server API types.
    - Keep API fetch/SSE wrappers hand-written initially; generating typed routes is optional follow-up work.
 
@@ -109,7 +111,7 @@ Rust is the source of truth for the change model (`change-model`). Agent/server 
 
 ### Acceptance criteria
 
-- No hand-maintained duplication of change-model types in `packages/topos-ui`; `types.ts` re-exports generated types.
+- No hand-maintained duplication of change-model types in `packages/ui`; `types.ts` re-exports generated types.
 - The change-model contract generator adds no new Cargo or npm dependencies and uses a narrow printer over schemars' `RootSchema`, not a general JSON Schema parser.
 - Agent/server API types remain app-local in `apps/topo-code` and Rust; no contract crate or `JsonSchema` derivation is required for them.
 - `contract:check` fails when Rust change-model types change without regenerated TypeScript.
@@ -145,7 +147,7 @@ Prefer structured facts (kinds, counts, relationships) over preformatted strings
 
 ### Presentation stays in the UI
 
-Keep these in `packages/topos-ui`:
+Keep these in `packages/ui`:
 
 - grouping consecutive steps by file,
 - visual depth caps and layout density,
@@ -198,7 +200,7 @@ The UI's `flowLayout` becomes a pure view-model builder over the shared delta fa
 - per-node diff formatting,
 - LLM-facing text formatting and agent-facing display labels.
 
-UI display labels live in `packages/topos-ui`. The two renderers own their labels independently; no shared label table is generated. `Cluster` carries `archetype` and `scope`; renderers format titles from those fields.
+UI display labels live in `packages/ui`. The two renderers own their labels independently; no shared label table is generated. `Cluster` carries `archetype` and `scope`; renderers format titles from those fields.
 
 If an external agent/CLI contract is ever needed, a real versioned protocol facade can be introduced then. It is not part of this plan.
 
@@ -246,17 +248,17 @@ No `rusqlite` or `dirs` disk persistence in `code-analysis`; keep it purely in-m
 - Move `RepoIndexCache`/`CachedRepo` state composition, locking, and warmup/reconcile orchestration into `analysis-cache`; keep in-memory snapshot/refresh primitives in `code-analysis` and delta/projection logic in `change-analysis`.
 - Move `manifest.rs` and presentation labels out of `change-model`.
 - Keep `query.rs` (delta neighborhood) in `change-analysis` and `explore.rs` (code queries) in `code-analysis`.
-- Move `git.rs` and git-layout helpers (`canonical_git_repo`, `resolve_git_layout`, `resolve_git_dirs`) into `repo-git` so `code-analysis`, `change-analysis`, `analysis-cache`, and `topos-server` share one git layer.
+- Move `git.rs` and git-layout helpers (`canonical_git_repo`, `resolve_git_layout`, `resolve_git_dirs`) into `repo-git` so `code-analysis`, `change-analysis`, `analysis-cache`, and `server` share one git layer.
 
 ### 3.3 Dependency rule
 
 ```
 analysis-cache → change-analysis → code-analysis → change-model
 analysis-cache → code-analysis
-code-analysis, change-analysis, analysis-cache, topos-server → repo-git
+code-analysis, change-analysis, analysis-cache, server → repo-git
 ```
 
-No edge from `code-analysis` to `change-analysis` or `analysis-cache`, no edge from `change-analysis` to `analysis-cache`, and no edges out of `change-model` or `repo-git` into the analysis/cache crates. Both analysis crates may depend on `change-model` and `repo-git`. `analysis-cache` may depend on both analysis crates; `topos-agent` and `topos-server` depend on `analysis-cache` (and directly on `repo-git` or the analysis crates as needed).
+No edge from `code-analysis` to `change-analysis` or `analysis-cache`, no edge from `change-analysis` to `analysis-cache`, and no edges out of `change-model` or `repo-git` into the analysis/cache crates. Both analysis crates may depend on `change-model` and `repo-git`. `analysis-cache` may depend on both analysis crates; `agent` and `server` depend on `analysis-cache` (and directly on `repo-git` or the analysis crates as needed).
 
 Expose a focused public API from `code-analysis` for parsing/AST helpers, `ParsedStateCache`, and read-only `RepoIndex` queries. Do not leak private index internals.
 
@@ -313,7 +315,7 @@ Returning a delta and cloning it at the server cache boundary already exists and
 2. **Clean up the model boundary**
    - Rename `topos-protocol` to `change-model`.
    - Move manifest/text rendering and agent-facing display labels to the agent/render side.
-   - Keep pure data types and schema in the model crate; UI display labels stay in `packages/topos-ui`.
+   - Keep pure data types and schema in the model crate; UI display labels stay in `packages/ui`.
 
 3. **Consolidate shared change facts**
    - Move shared derivations from `flowLayout.ts` into Rust and add structured fields to the change model.

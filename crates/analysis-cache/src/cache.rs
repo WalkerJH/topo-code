@@ -53,7 +53,7 @@ impl RepoIndexCache {
             Ok(cache) => cache,
             Err(err) => {
                 eprintln!(
-                    "topos: failed to open disk index cache at {}: {err:#}; falling back to in-memory cache",
+                    "topo-code: failed to open disk index cache at {}: {err:#}; falling back to in-memory cache",
                     path.display()
                 );
                 Self::new()

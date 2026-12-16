@@ -14,21 +14,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub(crate) const INDEX_SCHEMA_VERSION: u32 = 4;
 
 pub fn default_index_cache_path() -> PathBuf {
-    if let Ok(p) = std::env::var("TOPOS_INDEX_CACHE_PATH")
+    if let Ok(p) = std::env::var("TOPO_CODE_INDEX_CACHE_PATH")
         && !p.trim().is_empty()
     {
         return PathBuf::from(p.trim());
     }
     if let Some(base) = dirs::cache_dir() {
-        return base.join("topos").join("index.db");
+        return base.join("topo-code").join("index.db");
     }
     if let Some(base) = dirs::data_local_dir() {
-        return base.join("topos").join("index.db");
+        return base.join("topo-code").join("index.db");
     }
     if let Some(home) = dirs::home_dir() {
-        return home.join(".topos").join("index.db");
+        return home.join(".topo-code").join("index.db");
     }
-    PathBuf::from(".topos").join("index.db")
+    PathBuf::from(".topo-code").join("index.db")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

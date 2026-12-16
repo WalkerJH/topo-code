@@ -40,7 +40,7 @@ the hit files are outside the index, `grep` returns exactly what it returns toda
 - Exact totals beyond `limit` (current grep early-exits at the limit; keep that cost
   profile).
 
-## Grounding: what Topos can actually derive
+## Grounding: what Topo Code can actually derive
 
 From `RepoIndex` / `IndexedFile`:
 
@@ -101,9 +101,9 @@ Rules:
 
 ## Implementation milestones
 
-### 1. Core annotator and renderer (`topos-core`)
+### 1. Core annotator and renderer (`code-analysis`)
 
-Add `crates/topos-core/src/search.rs` (exported from `lib.rs`).
+Add `crates/code-analysis/src/search.rs` (exported from `lib.rs`).
 
 - Input type, e.g. `SearchHit { path, line (1-based), line_byte_start, line_byte_end, line_text }`.
   Byte ranges come from the caller using `split_inclusive('\n')` so CRLF offsets agree with
@@ -165,7 +165,7 @@ Tests: unchanged -> zero parses, no disk write, fresh annotations; one changed h
 reparsed and fresh; structural hit -> no refresh; cold cache -> `NotReady` and cache stays
 cold; over-cap -> raw fallback for stale files.
 
-### 3. Wire into `grep` (`topos-agent`)
+### 3. Wire into `grep` (`agent`)
 
 - `tool_grep` takes `index_cache: &Mutex<RepoIndexCache>`; update the dispatch call in
   `tools/mod.rs`. No new tool parameters.
@@ -221,10 +221,10 @@ cold; over-cap -> raw fallback for stale files.
 
 ## Files touched
 
-- `crates/topos-core/src/search.rs` (new), `crates/topos-core/src/lib.rs`
-- `crates/topos-core/src/index.rs` (cache freshness API)
-- `crates/topos-agent/src/tools/search.rs` (`tool_grep`)
-- `crates/topos-agent/src/tools/mod.rs` (dispatch/signature, `tool_is_mutating`)
-- `crates/topos-agent/src/tools/schema.rs` (tool descriptions)
-- `crates/topos-agent/src/session.rs` (system prompt; test fixtures)
-- `crates/topos-agent/tests/agent_tests.rs` (updated + new tests)
+- `crates/code-analysis/src/search.rs` (new), `crates/code-analysis/src/lib.rs`
+- `crates/code-analysis/src/index.rs` (cache freshness API)
+- `crates/agent/src/tools/search.rs` (`tool_grep`)
+- `crates/agent/src/tools/mod.rs` (dispatch/signature, `tool_is_mutating`)
+- `crates/agent/src/tools/schema.rs` (tool descriptions)
+- `crates/agent/src/session.rs` (system prompt; test fixtures)
+- `crates/agent/tests/agent_tests.rs` (updated + new tests)

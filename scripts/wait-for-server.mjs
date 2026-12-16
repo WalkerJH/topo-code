@@ -1,15 +1,15 @@
-const baseUrl = process.env.TOPOS_SERVER_URL ?? "http://127.0.0.1:4780";
+const baseUrl = process.env.TOPO_CODE_SERVER_URL ?? "http://127.0.0.1:4780";
 const healthUrl = new URL("/api/health", baseUrl);
-const timeoutMs = Number(process.env.TOPOS_SERVER_WAIT_TIMEOUT_MS ?? 600_000);
+const timeoutMs = Number(process.env.TOPO_CODE_SERVER_WAIT_TIMEOUT_MS ?? 600_000);
 const deadline = Date.now() + timeoutMs;
 
-console.log(`waiting for Topos API at ${healthUrl} ...`);
+console.log(`waiting for Topo Code API at ${healthUrl} ...`);
 
 while (Date.now() < deadline) {
   try {
     const res = await fetch(healthUrl, { signal: AbortSignal.timeout(1_000) });
     if (res.ok) {
-      console.log(`Topos API is ready at ${baseUrl}`);
+      console.log(`Topo Code API is ready at ${baseUrl}`);
       process.exit(0);
     }
   } catch {
@@ -19,6 +19,6 @@ while (Date.now() < deadline) {
 }
 
 console.error(
-  `timed out after ${timeoutMs}ms waiting for Topos API at ${healthUrl}`,
+  `timed out after ${timeoutMs}ms waiting for Topo Code API at ${healthUrl}`,
 );
 process.exit(1);

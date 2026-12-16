@@ -21,7 +21,7 @@ import {
   type Selection,
   type SidebarMode,
   type SystemDelta,
-} from "@topos/ui";
+} from "@topo-code/ui";
 import { AgentPane } from "./AgentPane";
 import { SettingsModal } from "./SettingsModal";
 import {

@@ -48,7 +48,7 @@ struct IndexProgressPayload {
 
 struct ModelCacheEntry {
     fetched_at: Instant,
-    models: Vec<topos_agent::ModelInfo>,
+    models: Vec<agent::ModelInfo>,
 }
 
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(600);
@@ -72,7 +72,7 @@ struct AppState {
     latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
-    agent: Arc<topos_agent::AgentRuntime>,
+    agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
 }
@@ -104,7 +104,7 @@ pub async fn spawn_server(
 
 async fn serve_async(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
     let (listener, bound_port, app) = prepare_server(repo, port, dist_dir).await?;
-    eprintln!("topos server listening on http://127.0.0.1:{bound_port}");
+    eprintln!("topo-code server listening on http://127.0.0.1:{bound_port}");
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -122,7 +122,7 @@ async fn prepare_server(
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
-    let agent = Arc::new(topos_agent::AgentRuntime::new(index_cache.clone()));
+    let agent = Arc::new(agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
         index_cache,
@@ -329,7 +329,7 @@ fn emit_progress(
 
 fn fail_warmup(state: &Arc<AppState>, repo: &Path, token: u64, message: String) {
     eprintln!(
-        "topos: snapshot warmup failed for {}: {message}",
+        "topo-code: snapshot warmup failed for {}: {message}",
         repo.display()
     );
     if let Ok(mut active) = state.active.lock()
@@ -687,7 +687,7 @@ fn spawn_git_metadata_watcher(
             }
             if let Err(e) = refresh_head_identity(&state, &repo) {
                 eprintln!(
-                    "topos: HEAD metadata refresh failed for {}: {e:#}",
+                    "topo-code: HEAD metadata refresh failed for {}: {e:#}",
                     repo.display()
                 );
             }
@@ -1368,7 +1368,7 @@ async fn handle_agent_prompt(
         .unwrap_or("")
         .to_string();
 
-    let config = topos_agent::AgentConfig {
+    let config = agent::AgentConfig {
         repo,
         model,
         model_provider_id: req.model_provider_id,
@@ -1471,7 +1471,7 @@ async fn handle_agent_settings_get(State(state): State<Arc<AppState>>) -> Respon
         .agent
         .store()
         .and_then(|s| {
-            s.get_setting(topos_agent::store::SETTING_SUMMARY_MODEL)
+            s.get_setting(agent::store::SETTING_SUMMARY_MODEL)
                 .ok()
         })
         .flatten();
@@ -1492,13 +1492,13 @@ async fn handle_agent_settings_put(
         return json_err(anyhow::anyhow!("agent store is not available"));
     };
     if let Err(e) = store.set_setting(
-        topos_agent::store::SETTING_SUMMARY_MODEL,
+        agent::store::SETTING_SUMMARY_MODEL,
         req.summary_model.as_deref(),
     ) {
         return json_err(e);
     }
     let summary_model = store
-        .get_setting(topos_agent::store::SETTING_SUMMARY_MODEL)
+        .get_setting(agent::store::SETTING_SUMMARY_MODEL)
         .ok()
         .flatten();
     json_ok(json!({ "summary_model": summary_model }).to_string())
@@ -1509,7 +1509,7 @@ async fn handle_agent_model_providers_list(State(state): State<Arc<AppState>>) -
         return json_ok(
             json!({
                 "model_providers": [],
-                "env_fallback_available": topos_agent::store::env_openrouter_key_available(),
+                "env_fallback_available": agent::store::env_openrouter_key_available(),
             })
             .to_string(),
         );
@@ -1518,7 +1518,7 @@ async fn handle_agent_model_providers_list(State(state): State<Arc<AppState>>) -
         Ok(model_providers) => json_ok(
             json!({
                 "model_providers": model_providers,
-                "env_fallback_available": topos_agent::store::env_openrouter_key_available(),
+                "env_fallback_available": agent::store::env_openrouter_key_available(),
             })
             .to_string(),
         ),
@@ -1528,7 +1528,7 @@ async fn handle_agent_model_providers_list(State(state): State<Arc<AppState>>) -
 
 async fn handle_agent_model_providers_upsert(
     State(state): State<Arc<AppState>>,
-    Json(input): Json<topos_agent::UpsertModelProviderInput>,
+    Json(input): Json<agent::UpsertModelProviderInput>,
 ) -> Response {
     let Some(store) = state.agent.store() else {
         return json_err(anyhow::anyhow!("persistent store unavailable"));
@@ -1599,7 +1599,7 @@ async fn handle_agent_search_providers_list(State(state): State<Arc<AppState>>) 
 
 async fn handle_agent_search_providers_upsert(
     State(state): State<Arc<AppState>>,
-    Json(input): Json<topos_agent::UpsertSearchProviderInput>,
+    Json(input): Json<agent::UpsertSearchProviderInput>,
 ) -> Response {
     let Some(store) = state.agent.store() else {
         return json_err(anyhow::anyhow!("persistent auth store unavailable"));
@@ -1681,7 +1681,7 @@ async fn handle_agent_models(
         }
         None => (
             "openrouter".to_string(),
-            topos_agent::store::DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            agent::store::DEFAULT_OPENROUTER_BASE_URL.to_string(),
             std::env::var("OPENROUTER_API_KEY")
                 .ok()
                 .map(|s| s.trim().to_string())
@@ -1695,7 +1695,7 @@ async fn handle_agent_models(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&resolved_provider);
-    let provider_kind = match topos_agent::provider::ProviderKind::from_str(provider_str) {
+    let provider_kind = match agent::provider::ProviderKind::from_str(provider_str) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -1718,7 +1718,7 @@ async fn handle_agent_models(
         );
     }
 
-    let models = match topos_agent::provider::fetch_models(
+    let models = match agent::provider::fetch_models(
         provider_kind,
         state.agent.http_client(),
         &base_url,
@@ -1804,7 +1804,7 @@ mod tests {
 
     fn init_temp_repo(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "topos_server_{label}_{}_{}",
+            "server_{label}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1815,8 +1815,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(
                 Command::new("git")
@@ -1859,7 +1859,7 @@ mod tests {
         let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
         let (events_tx, _) = broadcast::channel(16);
         let (progress_tx, _) = broadcast::channel(16);
-        let agent = Arc::new(topos_agent::AgentRuntime::with_store(
+        let agent = Arc::new(agent::AgentRuntime::with_store(
             index_cache.clone(),
             None,
         ));
@@ -2249,13 +2249,13 @@ mod tests {
             .unwrap_or(false);
         assert!(Command::new("git")
             .current_dir(&repo)
-            .args(["config", "user.email", "test@topos.dev"])
+            .args(["config", "user.email", "test@topo-code.dev"])
             .status()
             .unwrap()
             .success());
         assert!(Command::new("git")
             .current_dir(&repo)
-            .args(["config", "user.name", "Topos Test"])
+            .args(["config", "user.name", "Topo Code Test"])
             .status()
             .unwrap()
             .success());

@@ -1,5 +1,5 @@
 {
-  "name": "@topos/topo-code",
+  "name": "@topo-code/topo-code",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@topos/ui": "0.1.0",
+    "@topo-code/ui": "0.1.0",
     "@tauri-apps/api": "^2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

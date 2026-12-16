@@ -58,13 +58,13 @@ mod tests {
 
     #[test]
     fn read_changed_files_filters_to_supported_non_ignored_files() {
-        let dir = std::env::temp_dir().join(format!("topos_changed_filter_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_changed_filter_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
         }

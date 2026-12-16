@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn generated_contract_matches_committed_golden() {
         let generated = generate_typescript().unwrap();
-        let committed = include_str!("../../../packages/topos-ui/src/generated/change-model.ts");
+        let committed = include_str!("../../../packages/ui/src/generated/change-model.ts");
         assert_eq!(
             generated, committed,
             "commit the regenerated contract via `npm run contract:gen`"

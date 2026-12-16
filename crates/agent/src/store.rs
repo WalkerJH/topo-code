@@ -259,26 +259,26 @@ pub fn env_openrouter_key_available() -> bool {
 }
 
 pub fn default_db_path() -> PathBuf {
-    if let Ok(p) = std::env::var("TOPOS_DB_PATH")
+    if let Ok(p) = std::env::var("TOPO_CODE_DB_PATH")
         && !p.trim().is_empty()
     {
         return PathBuf::from(p.trim());
     }
     if let Some(base) = dirs::data_local_dir() {
-        return base.join("topos").join("topos.db");
+        return base.join("topo-code").join("topo-code.db");
     }
     if let Some(home) = dirs::home_dir() {
-        return home.join(".topos").join("topos.db");
+        return home.join(".topo-code").join("topo-code.db");
     }
-    PathBuf::from(".topos").join("topos.db")
+    PathBuf::from(".topo-code").join("topo-code.db")
 }
 
-pub struct ToposStore {
+pub struct Store {
     conn: Arc<Mutex<Connection>>,
     db_path: PathBuf,
 }
 
-impl ToposStore {
+impl Store {
     pub fn open_default() -> Result<Self> {
         Self::open(&default_db_path())
     }
@@ -293,7 +293,7 @@ impl ToposStore {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
-            .join("topo-outputs");
+            .join("topo-code-outputs");
         OutputArtifacts::for_session(&root, session_id)
     }
 

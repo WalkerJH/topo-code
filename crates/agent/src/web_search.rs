@@ -326,8 +326,8 @@ async fn search_openrouter(
     let resp = client
         .post(&url)
         .bearer_auth(&provider.api_key)
-        .header("HTTP-Referer", "https://github.com/topos-ai/topos")
-        .header("X-Title", "Topos")
+        .header("HTTP-Referer", "https://github.com/WalkerJH/topo-code")
+        .header("X-Title", "Topo Code")
         // This is a full LLM chat-completion round trip (tool call + Exa
         // search + cited summary generation), not a simple API call. A 30s
         // cap consistently times out; 120s accommodates the multi-hop turn.
@@ -612,7 +612,7 @@ pub async fn execute_web_fetch(
 
     let resp = client
         .get(url.clone())
-        .header("User-Agent", "TopoCode/1.0 (+https://github.com/topos)")
+        .header("User-Agent", "TopoCode/1.0 (+https://github.com/WalkerJH/topo-code)")
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -928,7 +928,7 @@ mod tests {
 
     fn test_artifacts(name: &str) -> OutputArtifacts {
         let dir = std::env::temp_dir().join(format!(
-            "topos_web_search_test_{name}_{}",
+            "topo_code_web_search_test_{name}_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

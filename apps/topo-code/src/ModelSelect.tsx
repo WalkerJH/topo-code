@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Chevron, EmptyState, ErrorBanner, Input, Popover } from "@topos/ui";
+import { Chevron, EmptyState, ErrorBanner, Input, Popover } from "@topo-code/ui";
 import type { ModelInfo } from "./client";
 import styles from "./ModelSelect.module.css";
 

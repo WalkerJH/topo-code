@@ -2724,14 +2724,14 @@ mod tests {
             NodeKind::Function,
             Visibility::Public,
             vec![EditOp::Created],
-            "crates/topos-core/src/session.rs",
+            "crates/code-analysis/src/session.rs",
         );
         let mut nfmap = HashMap::new();
         nfmap.insert("nf1", &nf);
         let (arch, scope) =
             classify_cluster(&["nf1".into()], &nfmap, &[], ClusterCategory::Boundary, 0);
         assert_eq!(arch, ClusterArchetype::NewFeature);
-        assert_eq!(scope, "topos-core/session.rs");
+        assert_eq!(scope, "code-analysis/session.rs");
 
         // Public signature change -> API Change
         let sig = make_node(
@@ -2808,10 +2808,10 @@ mod tests {
 
         // 4 files in one package -> "<pkg> (4 files)"
         let files = [
-            ("f1", "crates/topos-core/src/a.rs"),
-            ("f2", "crates/topos-core/src/b.rs"),
-            ("f3", "crates/topos-core/src/c.rs"),
-            ("f4", "crates/topos-core/src/d.rs"),
+            ("f1", "crates/code-analysis/src/a.rs"),
+            ("f2", "crates/code-analysis/src/b.rs"),
+            ("f3", "crates/code-analysis/src/c.rs"),
+            ("f4", "crates/code-analysis/src/d.rs"),
         ];
         let owned: Vec<NodeDelta> = files
             .iter()
@@ -2832,7 +2832,7 @@ mod tests {
         let ids: Vec<String> = owned.iter().map(|n| n.id.clone()).collect();
         let (_, scope) =
             classify_cluster(&ids, &fmap, &[], ClusterCategory::Logic, 0);
-        assert_eq!(scope, "topos-core (4 files)");
+        assert_eq!(scope, "code-analysis (4 files)");
     }
 
     #[test]

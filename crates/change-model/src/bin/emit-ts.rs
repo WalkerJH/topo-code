@@ -9,7 +9,7 @@ fn default_output_path() -> PathBuf {
         .join("..")
         .join("..")
         .join("packages")
-        .join("topos-ui")
+        .join("ui")
         .join("src")
         .join("generated")
         .join("change-model.ts")

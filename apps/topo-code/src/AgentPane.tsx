@@ -10,7 +10,7 @@ import {
   Select,
   Textarea,
   type PillTone,
-} from "@topos/ui";
+} from "@topo-code/ui";
 import { ModelSelect } from "./ModelSelect";
 import styles from "./AgentPane.module.css";
 import {

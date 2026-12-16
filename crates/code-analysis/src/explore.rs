@@ -1109,19 +1109,19 @@ mod tests {
         use crate::lang::parse_file;
 
         let core_src = "pub struct SystemDelta { pub x: i32 }\npub fn compute_delta() -> SystemDelta { SystemDelta { x: 1 } }\n";
-        let cli_src = "fn dispatch() { let _ = topos_core::compute_delta(); }\n";
+        let cli_src = "fn dispatch() { let _ = code_analysis::compute_delta(); }\n";
         let ts_src = "export interface SystemDelta { x: number }\nexport function compute_delta(): SystemDelta { return { x: 1 }; }\n";
 
         let core_parsed = parse_file(
-            "crates/topos-core/src/engine.rs",
+            "crates/code-analysis/src/engine.rs",
             LanguageId::Rust,
             core_src,
         )
         .unwrap();
         let cli_parsed =
-            parse_file("crates/topos-server/src/mcp.rs", LanguageId::Rust, cli_src).unwrap();
+            parse_file("crates/server/src/lib.rs", LanguageId::Rust, cli_src).unwrap();
         let ts_parsed = parse_file(
-            "packages/topos-ui/src/types.ts",
+            "packages/ui/src/types.ts",
             LanguageId::TypeScript,
             ts_src,
         )
@@ -1138,9 +1138,9 @@ mod tests {
 
         let idx = RepoIndex {
             package_roots: vec![
-                "crates/topos-core".to_string(),
-                "crates/topos-server".to_string(),
-                "packages/topos-ui".to_string(),
+                "crates/code-analysis".to_string(),
+                "crates/server".to_string(),
+                "packages/ui".to_string(),
             ],
             lookup: std::sync::OnceLock::new(),
             files: vec![
@@ -1152,16 +1152,16 @@ mod tests {
 
         // 1. Ambiguous name (2 matches) renders inline without erroring
         let both = idx.symbol_neighborhood("compute_delta", "both").unwrap();
-        assert!(both.contains("crates/topos-core/src/engine.rs"));
-        assert!(both.contains("packages/topos-ui/src/types.ts"));
+        assert!(both.contains("crates/code-analysis/src/engine.rs"));
+        assert!(both.contains("packages/ui/src/types.ts"));
 
         // 2. Qualified Rust call without `use` is found, and TS SystemDelta is NOT leaked as a callee
         let rust_only = idx
             .symbol_neighborhood_with_file("compute_delta", "both", Some("engine.rs"))
             .unwrap();
-        assert!(rust_only.contains("[calls] fn dispatch  crates/topos-server/src/mcp.rs"));
-        assert!(!rust_only.contains("packages/topos-ui/src/types.ts"));
-        assert!(!rust_only.contains("  id=sym:crates/topos-server"));
+        assert!(rust_only.contains("[calls] fn dispatch  crates/server/src/lib.rs"));
+        assert!(!rust_only.contains("packages/ui/src/types.ts"));
+        assert!(!rust_only.contains("  id=sym:crates/server"));
     }
 
     #[test]

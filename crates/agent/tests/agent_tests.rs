@@ -2,17 +2,17 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use topos_agent::OutputArtifacts;
-use topos_agent::checkpoint::{create_checkpoint, revert_checkpoint};
-use topos_agent::store::{ToposStore, UpsertModelProviderInput};
-use topos_agent::tools::{execute_tool, execute_tool_with_artifacts};
+use agent::OutputArtifacts;
+use agent::checkpoint::{create_checkpoint, revert_checkpoint};
+use agent::store::{Store, UpsertModelProviderInput};
+use agent::tools::{execute_tool, execute_tool_with_artifacts};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
 fn init_temp_repo(prefix: &str) -> PathBuf {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir =
-        std::env::temp_dir().join(format!("topos_agent_{prefix}_{}_{id}", std::process::id()));
+        std::env::temp_dir().join(format!("agent_{prefix}_{}_{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
 
@@ -27,7 +27,7 @@ fn init_temp_repo(prefix: &str) -> PathBuf {
     assert!(
         Command::new("git")
             .current_dir(&dir)
-            .args(["config", "user.email", "test@topos.dev"])
+            .args(["config", "user.email", "test@topo-code.dev"])
             .status()
             .unwrap()
             .success()
@@ -35,7 +35,7 @@ fn init_temp_repo(prefix: &str) -> PathBuf {
     assert!(
         Command::new("git")
             .current_dir(&dir)
-            .args(["config", "user.name", "Topos Test"])
+            .args(["config", "user.name", "Topo Code Test"])
             .status()
             .unwrap()
             .success()
@@ -155,7 +155,7 @@ fn checkpoint_and_revert_restores_tracked_and_cleans_untracked() {
 }
 
 #[tokio::test]
-async fn tools_read_edit_write_grep_glob_and_topos_work() {
+async fn tools_read_edit_write_grep_glob_and_topo_code_work() {
     let dir = init_temp_repo("tools");
     std::fs::write(
         dir.join("src/math.ts"),
@@ -229,7 +229,7 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
 
     // Mutating tools outside the repo warn but succeed
     let tmp_file = format!(
-        "{}/topos_outside_test.txt",
+        "{}/topo_code_outside_test.txt",
         std::env::temp_dir().to_string_lossy()
     );
     let write_res = execute_tool(
@@ -326,11 +326,11 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
 #[test]
 fn store_persists_model_providers_masks_keys_and_switches_active() {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let db_dir = std::env::temp_dir().join(format!("topos_auth_{}_{id}", std::process::id()));
-    let db_path = db_dir.join("topos.db");
+    let db_dir = std::env::temp_dir().join(format!("topo_code_auth_{}_{id}", std::process::id()));
+    let db_path = db_dir.join("topo-code.db");
     let _ = std::fs::remove_dir_all(&db_dir);
 
-    let store = ToposStore::open(&db_path).unwrap();
+    let store = Store::open(&db_path).unwrap();
 
     #[cfg(unix)]
     {
@@ -521,10 +521,10 @@ async fn shell_externalizes_large_output_to_a_readable_artifact() {
 #[test]
 fn session_persistence_output_artifacts_and_can_revert_work() {
     use std::sync::Arc;
-    use topos_agent::checkpoint::create_checkpoint;
-    use topos_agent::session::AgentRuntime;
-    use topos_agent::store::{PersistedSessionMeta, SETTING_SUMMARY_MODEL, ToposStore};
-    use topos_agent::types::{AgentStatus, ChatMessage, TokenUsage};
+    use agent::checkpoint::create_checkpoint;
+    use agent::session::AgentRuntime;
+    use agent::store::{PersistedSessionMeta, SETTING_SUMMARY_MODEL, Store};
+    use agent::types::{AgentStatus, ChatMessage, TokenUsage};
 
     let repo = init_temp_repo("session_persist");
     std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
@@ -539,8 +539,8 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
         .status()
         .unwrap();
 
-    let db_path = repo.join("test_topos.db");
-    let store = Arc::new(ToposStore::open(&db_path).unwrap());
+    let db_path = repo.join("test_topo-code.db");
+    let store = Arc::new(Store::open(&db_path).unwrap());
 
     // 1. Settings persistence (summary_model)
     assert_eq!(store.get_setting(SETTING_SUMMARY_MODEL).unwrap(), None);
@@ -552,7 +552,7 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
         Some("openai/gpt-4o-mini")
     );
 
-    // 2. Persist output artifacts scoped by session_id via shared ToposStore
+    // 2. Persist output artifacts scoped by session_id via shared Store
     {
         let os1 = store.output_artifacts("sess-1");
         let saved1 = os1
@@ -575,7 +575,7 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
     }
 
     // Reopen and verify artifact files persist and stay session-isolated
-    let store_reopened = Arc::new(ToposStore::open(&db_path).unwrap());
+    let store_reopened = Arc::new(Store::open(&db_path).unwrap());
     let os1_reopened = store_reopened.output_artifacts("sess-1");
     let contents1 = std::fs::read_to_string(os1_reopened.dir().join("shell-1.txt")).unwrap();
     assert!(contents1.contains("UNIQUE_SESSION_ONE_MARKER"));
@@ -820,16 +820,16 @@ fn batch_read_and_filtered_glob_grep_work() {
 #[test]
 fn incremental_session_persistence_works() {
     use std::sync::Arc;
-    use topos_agent::{AgentConfig, AgentSession, ChatMessage};
+    use agent::{AgentConfig, AgentSession, ChatMessage};
 
     let dir = std::env::temp_dir().join(format!(
-        "topos_agent_inc_persist_{}_{}",
+        "agent_inc_persist_{}_{}",
         std::process::id(),
         TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    let db_path = dir.join("topos.db");
-    let store = Arc::new(ToposStore::open(&db_path).unwrap());
+    let db_path = dir.join("topo-code.db");
+    let store = Arc::new(Store::open(&db_path).unwrap());
 
     let make_cfg = |repo: PathBuf| AgentConfig {
         repo,
@@ -1090,7 +1090,7 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // Tool surface exposes one simple path-based `read` tool.
-    let defs = topos_agent::tools::tool_definitions();
+    let defs = agent::tools::tool_definitions();
     let names: Vec<&str> = defs
         .as_array()
         .unwrap()
@@ -1122,11 +1122,11 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
 #[test]
 fn search_providers_crud_and_none_state() {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let db_dir = std::env::temp_dir().join(format!("topos_search_{}_{id}", std::process::id()));
-    let db_path = db_dir.join("topos.db");
+    let db_dir = std::env::temp_dir().join(format!("topo_code_search_{}_{id}", std::process::id()));
+    let db_path = db_dir.join("topo-code.db");
     let _ = std::fs::remove_dir_all(&db_dir);
 
-    let store = ToposStore::open(&db_path).unwrap();
+    let store = Store::open(&db_path).unwrap();
 
     // Fresh store defaults to None for both Model Provider and Search Provider
     assert!(store.list_model_providers().unwrap().is_empty());
@@ -1136,7 +1136,7 @@ fn search_providers_crud_and_none_state() {
     // Removed providers are rejected.
     for removed in ["perplexity", "tavily"] {
         let err = store
-            .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+            .upsert_search_provider(agent::UpsertSearchProviderInput {
                 id: None,
                 name: "Removed".to_string(),
                 provider: removed.to_string(),
@@ -1155,14 +1155,14 @@ fn search_providers_crud_and_none_state() {
 
     // Create a search provider without activating -> still None active
     let s1 = store
-        .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+        .upsert_search_provider(agent::UpsertSearchProviderInput {
             id: None,
             name: "Exa".to_string(),
             provider: "exa".to_string(),
             api_key: Some("exa-secret-1234567890".to_string()),
             clear_api_key: None,
             base_url: None,
-            config: Some(topos_agent::SearchProviderConfig {
+            config: Some(agent::SearchProviderConfig {
                 mode: Some("fast".to_string()),
                 max_results: Some(5),
                 model: None,
@@ -1215,14 +1215,14 @@ fn search_providers_crud_and_none_state() {
 
     // OpenRouter search provider resolves with default OpenRouter base URL
     let s_or = store
-        .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+        .upsert_search_provider(agent::UpsertSearchProviderInput {
             id: None,
             name: "OpenRouter Search".to_string(),
             provider: "openrouter".to_string(),
             api_key: Some("sk-or-v1-search-key-1234".to_string()),
             clear_api_key: None,
             base_url: None,
-            config: Some(topos_agent::SearchProviderConfig {
+            config: Some(agent::SearchProviderConfig {
                 mode: Some("deep".to_string()),
                 max_results: Some(5),
                 model: Some("openai/gpt-4o-mini".to_string()),
@@ -1241,14 +1241,14 @@ fn search_providers_crud_and_none_state() {
 
     // TinyFish search provider resolves with default TinyFish Search base URL
     let s_tf = store
-        .upsert_search_provider(topos_agent::UpsertSearchProviderInput {
+        .upsert_search_provider(agent::UpsertSearchProviderInput {
             id: None,
             name: "TinyFish Search".to_string(),
             provider: "tinyfish".to_string(),
             api_key: Some("tf-search-key-1234".to_string()),
             clear_api_key: None,
             base_url: None,
-            config: Some(topos_agent::SearchProviderConfig {
+            config: Some(agent::SearchProviderConfig {
                 mode: Some("fast".to_string()),
                 max_results: Some(5),
                 model: None,
@@ -1318,10 +1318,10 @@ async fn edit_followed_immediately_by_review_changes_and_find_references_sees_ed
 #[test]
 fn runtime_revert_refreshes_snapshot_index() {
     use std::sync::Arc;
-    use topos_agent::checkpoint::create_checkpoint;
-    use topos_agent::session::AgentRuntime;
-    use topos_agent::store::PersistedSessionMeta;
-    use topos_agent::types::{AgentStatus, ChatMessage, TokenUsage};
+    use agent::checkpoint::create_checkpoint;
+    use agent::session::AgentRuntime;
+    use agent::store::PersistedSessionMeta;
+    use agent::types::{AgentStatus, ChatMessage, TokenUsage};
 
     let repo = init_temp_repo("revert_refresh");
     std::fs::write(repo.join("src/lib.rs"), "pub fn old_fn() {}\n").unwrap();
@@ -1343,7 +1343,7 @@ fn runtime_revert_refreshes_snapshot_index() {
     }
 
     let db_path = repo.join("revert_store.db");
-    let store = Arc::new(ToposStore::open(&db_path).unwrap());
+    let store = Arc::new(Store::open(&db_path).unwrap());
     let repo_str = repo.to_string_lossy().to_string();
     let usage = TokenUsage::default();
     store
@@ -1386,7 +1386,7 @@ fn runtime_revert_refreshes_snapshot_index() {
 
 #[test]
 fn tool_definitions_include_review_changes() {
-    let tools = topos_agent::tools::tool_definitions();
+    let tools = agent::tools::tool_definitions();
     let def = tools
         .as_array()
         .unwrap()
@@ -1463,7 +1463,7 @@ async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
 
 #[test]
 fn tool_definitions_gate_web_tools_on_search_provider() {
-    let without_web = topos_agent::tools::tool_definitions_with_options(false);
+    let without_web = agent::tools::tool_definitions_with_options(false);
     let names_without: Vec<&str> = without_web
         .as_array()
         .unwrap()
@@ -1474,7 +1474,7 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
     assert!(!names_without.contains(&"web_fetch"));
     assert!(!names_without.contains(&"search_output"));
 
-    let with_web = topos_agent::tools::tool_definitions_with_options(true);
+    let with_web = agent::tools::tool_definitions_with_options(true);
     let names_with: Vec<&str> = with_web
         .as_array()
         .unwrap()
@@ -1500,7 +1500,7 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
 
 #[test]
 fn read_tool_schema_requires_path() {
-    let tools = topos_agent::tools::tool_definitions();
+    let tools = agent::tools::tool_definitions();
     let arr = tools.as_array().unwrap();
     assert!(
         arr.iter()
@@ -1531,7 +1531,7 @@ fn edit_tool_schema_preserves_declared_property_order() {
     // in the JSON schema for tool calls. serde_json must preserve insertion order
     // (enabled via the `preserve_order` feature) so `edit` advertises its fields
     // in the declared order: path, old_string, new_string, replace_all, edits.
-    let tools = topos_agent::tools::tool_definitions();
+    let tools = agent::tools::tool_definitions();
     let edit = tools
         .as_array()
         .unwrap()

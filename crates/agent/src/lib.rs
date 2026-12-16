@@ -12,7 +12,7 @@ pub mod web_search;
 pub use output_artifacts::{OutputArtifacts, SavedOutput};
 pub use session::{AgentRuntime, AgentSession};
 pub use store::{
-    ModelProviderView, SearchProviderConfig, SearchProviderView, ToposStore,
+    ModelProviderView, SearchProviderConfig, SearchProviderView, Store,
     UpsertModelProviderInput, UpsertSearchProviderInput,
 };
 pub use types::{

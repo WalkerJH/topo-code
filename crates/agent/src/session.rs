@@ -5,7 +5,7 @@ use crate::output_artifacts::OutputArtifacts;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
     PersistedSessionMeta, PersistedSessionRecord, ResolvedSearchProvider, SETTING_SUMMARY_MODEL,
-    ToposStore,
+    Store,
 };
 use crate::tools::{
     ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
@@ -204,7 +204,7 @@ impl AgentSession {
         }
     }
 
-    pub fn persist_to(&mut self, store: &ToposStore) {
+    pub fn persist_to(&mut self, store: &Store) {
         let repo_str = self.config.repo.to_string_lossy();
         let meta = PersistedSessionMeta {
             session_id: &self.session_id,
@@ -248,18 +248,18 @@ pub struct AgentRuntime {
     events_tx: broadcast::Sender<AgentEvent>,
     cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     http_client: reqwest::Client,
-    store: Option<Arc<ToposStore>>,
+    store: Option<Arc<Store>>,
 }
 
 impl AgentRuntime {
     pub fn new(index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>) -> Self {
-        let store = ToposStore::open_default().ok().map(Arc::new);
+        let store = Store::open_default().ok().map(Arc::new);
         Self::with_store(index_cache, store)
     }
 
     pub fn with_store(
         index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
-        store: Option<Arc<ToposStore>>,
+        store: Option<Arc<Store>>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(256);
         Self {
@@ -272,7 +272,7 @@ impl AgentRuntime {
         }
     }
 
-    pub fn store(&self) -> Option<&Arc<ToposStore>> {
+    pub fn store(&self) -> Option<&Arc<Store>> {
         self.store.as_ref()
     }
 
@@ -947,7 +947,7 @@ async fn run_agent_loop(
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
     http_client: reqwest::Client,
-    store: Option<Arc<ToposStore>>,
+    store: Option<Arc<Store>>,
     provider_kind: ProviderKind,
     base_url: String,
     api_key: String,
@@ -1192,7 +1192,7 @@ async fn run_agent_loop(
 
 fn record_turn_timings(
     session_arc: &Arc<Mutex<Option<AgentSession>>>,
-    store: &Option<Arc<ToposStore>>,
+    store: &Option<Arc<Store>>,
     prompt_idx: usize,
     turn_timings: TurnTimings,
 ) -> Option<PromptTimings> {
@@ -1382,7 +1382,7 @@ mod tests {
     #[tokio::test]
     async fn tool_phase_preserves_order_dedups_and_observes_mutation_barrier() {
         let dir = std::env::temp_dir().join(format!(
-            "topos_agent_tool_phase_{}_{}",
+            "agent_tool_phase_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

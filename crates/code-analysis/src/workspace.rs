@@ -39,7 +39,7 @@ const CONTAINER_DIRS: &[&str] = &[
     "pkg",
 ];
 
-/// Discovers non-root package directories (relative to `repo`, e.g. `"crates/topos-core"`,
+/// Discovers non-root package directories (relative to `repo`, e.g. `"crates/code-analysis"`,
 /// `"services/billing"`) by checking ancestor directories of `files` for ecosystem manifests.
 pub fn discover_package_roots<'a>(
     repo: &Path,
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn discovers_package_roots_from_manifests_and_formats_labels() {
-        let dir = std::env::temp_dir().join(format!("topos_ws_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_ws_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("services/billing/handlers")).unwrap();
         fs::write(dir.join("services/billing/go.mod"), "module billing\n").unwrap();

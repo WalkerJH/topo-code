@@ -199,19 +199,19 @@ function getEdgesByFrom(delta: SystemDelta): Map<string, EdgeDelta[]> {
 }
 
 export function nodeAnchorId(nodeId: string): string {
-  return `topos-node-${encodeURIComponent(nodeId)}`;
+  return `topo-code-node-${encodeURIComponent(nodeId)}`;
 }
 
 export function flowAnchorId(clusterId: string): string {
-  return `topos-flow-${encodeURIComponent(clusterId)}`;
+  return `topo-code-flow-${encodeURIComponent(clusterId)}`;
 }
 
 export function unmappedAnchorId(file: string): string {
-  return `topos-unmapped-${encodeURIComponent(file)}`;
+  return `topo-code-unmapped-${encodeURIComponent(file)}`;
 }
 
 export function fileAnchorId(file: string): string {
-  return `topos-file-${encodeURIComponent(file)}`;
+  return `topo-code-file-${encodeURIComponent(file)}`;
 }
 
 export function groupConsecutiveStepsByFile(steps: FlowStep[]): FileStepGroup[] {

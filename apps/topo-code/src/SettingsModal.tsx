@@ -9,7 +9,7 @@ import {
   Modal,
   Popover,
   Select,
-} from "@topos/ui";
+} from "@topo-code/ui";
 import {
   activateModelProvider,
   activateSearchProvider,

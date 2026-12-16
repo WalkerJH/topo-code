@@ -4131,11 +4131,11 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
- "topos-server",
+ "server",
 ]
 
 [[package]]
-name = "topos-agent"
+name = "agent"
 version = "0.1.0"
 dependencies = [
  "analysis-cache",
@@ -4157,7 +4157,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "topos-server"
+name = "server"
 version = "0.1.0"
 dependencies = [
  "analysis-cache",
@@ -4172,7 +4172,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
- "topos-agent",
+ "agent",
  "tower-http",
 ]
 

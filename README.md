@@ -1,12 +1,12 @@
 # Topo Code
 
-Topo Code is an open-source AI coding workspace, built on the Topos codebase-indexing engine.
+Topo Code is an open-source AI coding workspace, powered by structural codebase indexing.
 
-**Build Faster.** Give your agents precise, powerful tools, allowing them to build fast with minimal cost. Topos protects your context window while enhancing your agents' capabilities.
+**Build Faster.** Give your AI agents precise, powerful tools, allowing them to build fast with minimal cost. Topo Code protects your context window while enhancing your AI agents' capabilities.
 
-**Review with Confidence.** See exactly what your agents are building in a UI built to make code review actually intuitive. Your agents get the same tools.
+**Review with Confidence.** See exactly what your AI agents are building in a UI that makes code review intuitive. Your AI agents get the same tools to review their own work.
 
-**Build, Review, and Edit, All in One.** Prompt your agents, review changes, and edit code by hand, all in the same interface, with seamless integration.
+**Build, Review, and Edit, All in One.** Build with AI agents, review changes, and edit code by hand, all in the same interface, with seamless integration.
 
 
 ## Development
@@ -23,14 +23,18 @@ First, install these prerequisites:
 
 #### Run in Browser
 
+Running the UI in a browser window is the quickest way to get started.
+The browser UI is just for testing; it's missing some features from the desktop UI.
+Production polish is reserved for the desktop UI.
+
 ```bash
 npm install
 npm run dev
 ```
 
-The app starts with no repository loaded; click **Choose Folder** to pick a git repository.
-
 #### Run Desktop App
+
+Run the desktop app to test the polished production UI.
 
 ```bash
 npm install

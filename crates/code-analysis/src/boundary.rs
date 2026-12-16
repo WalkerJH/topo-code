@@ -420,7 +420,7 @@ mod tests {
 
     fn init_repo(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "topos_boundary_{label}_{}_{}",
+            "topo_code_boundary_{label}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -431,8 +431,8 @@ mod tests {
         fs::create_dir_all(dir.join("src")).unwrap();
         for args in [
             &["init"][..],
-            &["config", "user.email", "test@topos.dev"][..],
-            &["config", "user.name", "Topos Test"][..],
+            &["config", "user.email", "test@topo-code.dev"][..],
+            &["config", "user.name", "Topo Code Test"][..],
         ] {
             assert!(
                 Command::new("git")
