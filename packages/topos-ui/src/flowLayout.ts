@@ -18,6 +18,66 @@ export interface CrossRef {
   name: string;
   relation: string;
   scope: "shared" | "other_flow";
+  change?: EdgeDelta["change"];
+}
+
+export function treeRelationTooltip(
+  relation: string,
+  edgeChange?: EdgeDelta["change"],
+): string | undefined {
+  switch (relation) {
+    case "calls":
+      return "Existing call edge: the parent symbol calls this symbol (unchanged in this diff).";
+    case "new call":
+      return "New call edge added in this change: the parent symbol now calls this symbol.";
+    case "call removed":
+      return "Call edge removed in this change: the parent symbol no longer calls this symbol.";
+    case "type ref":
+      return "Existing type reference: the parent symbol references this type (unchanged in this diff).";
+    case "new type ref":
+      return "New type reference added in this change: the parent symbol now references this type.";
+    case "type ref removed":
+      return "Type reference removed in this change: the parent symbol no longer references this type.";
+    case "method":
+      return edgeChange === "added"
+        ? "New method: this symbol is a new member of the parent type."
+        : edgeChange === "removed"
+          ? "Removed method: this symbol is no longer a member of the parent type."
+          : "Method: this symbol is a member of the parent type.";
+    case "extracted":
+      return "Extracted from the parent symbol.";
+    case "shared":
+      return "Shared across clusters.";
+    default:
+      return undefined;
+  }
+}
+
+export function crossRefTooltip(
+  relation: string,
+  targetName: string,
+  edgeChange?: EdgeDelta["change"],
+): string {
+  switch (relation) {
+    case "calls":
+      return `Existing call edge (unchanged): this symbol calls ${targetName}.`;
+    case "new call":
+      return `New call edge added in this change: this symbol now calls ${targetName}.`;
+    case "call removed":
+      return `Call edge removed in this change: this symbol no longer calls ${targetName}.`;
+    case "type ref":
+      return `Existing type reference (unchanged): this symbol references ${targetName}.`;
+    case "new type ref":
+      return `New type reference added in this change: this symbol now references ${targetName}.`;
+    case "type ref removed":
+      return `Type reference removed in this change: this symbol no longer references ${targetName}.`;
+    default:
+      return edgeChange === "added"
+        ? `New relation to ${targetName}.`
+        : edgeChange === "removed"
+          ? `Removed relation to ${targetName}.`
+          : `Existing relation to ${targetName}.`;
+  }
 }
 
 export interface ExtractedFromRef {
@@ -568,19 +628,19 @@ function buildFlowSection(
       if (e.kind === "calls") {
         const rel =
           e.change === "added"
-            ? "+ calls"
+            ? "new call"
             : e.change === "removed"
-              ? "- calls"
+              ? "call removed"
               : "calls";
         children.get(e.from)!.push({ id: e.to, rel, change: e.change });
         inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
       } else if (e.kind === "references_type") {
         const rel =
           e.change === "added"
-            ? "+ type"
+            ? "new type ref"
             : e.change === "removed"
-              ? "- type"
-              : "type";
+              ? "type ref removed"
+              : "type ref";
         children.get(e.from)!.push({ id: e.to, rel, change: e.change });
         inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
       } else if (e.kind === "member_of") {
@@ -734,11 +794,15 @@ function findExternalRefs(
     const rel =
       e.kind === "references_type"
         ? e.change === "added"
-          ? "+ type"
-          : "type"
+          ? "new type ref"
+          : e.change === "removed"
+            ? "type ref removed"
+            : "type ref"
         : e.change === "added"
-          ? "+ calls"
-          : "calls";
+          ? "new call"
+          : e.change === "removed"
+            ? "call removed"
+            : "calls";
 
     if (sharedHubIds.has(e.to) && !seen.has(e.to)) {
       seen.add(e.to);
@@ -747,6 +811,7 @@ function findExternalRefs(
         name: target.qualified_name,
         relation: rel,
         scope: "shared",
+        change: e.change,
       });
     } else if (!memberSet.has(e.to) && !seen.has(e.to)) {
       seen.add(e.to);
@@ -755,6 +820,7 @@ function findExternalRefs(
         name: target.qualified_name,
         relation: rel,
         scope: "other_flow",
+        change: e.change,
       });
     }
   }

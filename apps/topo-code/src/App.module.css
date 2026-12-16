@@ -175,6 +175,23 @@
   font-size: 0.875rem;
 }
 
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+}
+
+.welcomeText {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text);
+}
+
 .modalBackdrop {
   position: fixed;
   inset: 0;

@@ -92,8 +92,59 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
   );
 };
 
+interface WelcomeScreenProps {
+  error: string | null;
+  loading: boolean;
+  onChoose: (repoPath: string) => void;
+  onError: (message: string) => void;
+}
+
+const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
+  error,
+  loading,
+  onChoose,
+  onError,
+}) => {
+  const [picking, setPicking] = useState(false);
+
+  const handleChoose = async () => {
+    if (loading || picking) return;
+    setPicking(true);
+    try {
+      const picked = await pickRepoFolder();
+      if (picked) {
+        onChoose(picked);
+      }
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  return (
+    <div className={styles.app}>
+      {error && <div className={styles.error}>{error}</div>}
+      <div className={styles.welcome}>
+        <p className={styles.welcomeText}>
+          Welcome to Topo Code. Choose a folder to continue.
+        </p>
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.btnPrimary}`}
+          onClick={() => void handleChoose()}
+          disabled={loading || picking}
+        >
+          {picking ? "Choosing…" : "Choose Folder"}
+        </button>
+      </div>
+    </div>
+  );
+};
+
 export const App: React.FC = () => {
-  const [repo, setRepo] = useState(".");
+  const [repo, setRepo] = useState<string | null>(null);
+  const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
   const [mode, setMode] = useState<SidebarMode>("flow");
   const deferredMode = useDeferredValue(mode);
@@ -214,8 +265,8 @@ export const App: React.FC = () => {
     (async () => {
       try {
         let h = await fetchHealth();
-        const initialRepo = h.active_repo || h.repo || h.default_repo || ".";
-        if (cancelled) return;
+        const initialRepo = h.active_repo || h.repo || h.default_repo || null;
+        if (cancelled || !initialRepo) return;
         setRepo(initialRepo);
         while (!cancelled && h.ready === false) {
           await new Promise((resolve) => window.setTimeout(resolve, 100));
@@ -225,10 +276,13 @@ export const App: React.FC = () => {
           setSnapshotReady(true);
           await loadDelta(initialRepo);
         }
-      } catch {
+      } catch (e) {
         if (!cancelled) {
-          setSnapshotReady(true);
-          await loadDelta(".");
+          setError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!cancelled) {
+          setBooting(false);
         }
       }
     })();
@@ -238,6 +292,7 @@ export const App: React.FC = () => {
   }, [loadDelta]);
 
   useEffect(() => {
+    if (!repo) return;
     return subscribeDeltaEvents(
       () => {
         refreshDelta(repo);
@@ -317,6 +372,7 @@ export const App: React.FC = () => {
 
   const handleOpenNeighborhood = useCallback(
     async (nodeId: string) => {
+      if (!repo) return;
       setNeighborLoading(true);
       try {
         const res = await fetchNeighborhood(repo, nodeId);
@@ -333,6 +389,7 @@ export const App: React.FC = () => {
   const headRef = delta?.head_ref;
   const handleLoadContext = useCallback(
     (file: string, startLine: number, endLine: number) => {
+      if (!repo) return Promise.resolve([]);
       const gitRef =
         headRef && headRef !== "working-tree" ? headRef : undefined;
       return fetchFileLines(repo, file, startLine, endLine, gitRef);
@@ -398,6 +455,25 @@ export const App: React.FC = () => {
 
   const activeMode = hasVisitedModule ? mode : deferredMode;
   const showModule = hasVisitedModule || deferredMode === "module";
+
+  if (booting) {
+    return (
+      <div className={styles.app}>
+        <div className={styles.empty}>Loading…</div>
+      </div>
+    );
+  }
+
+  if (!repo) {
+    return (
+      <WelcomeScreen
+        error={error}
+        loading={loading}
+        onChoose={handleApplyRepo}
+        onError={(message) => setError(message)}
+      />
+    );
+  }
 
   return (
     <div className={styles.app}>

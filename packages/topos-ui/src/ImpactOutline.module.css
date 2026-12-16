@@ -225,6 +225,15 @@
 .treeConnector {
   color: var(--muted);
   font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.relAdded {
+  color: var(--green);
+}
+
+.relRemoved {
+  color: var(--red);
 }
 
 .moduleFileGroup {

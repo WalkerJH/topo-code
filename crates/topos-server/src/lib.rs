@@ -54,7 +54,7 @@ struct ModelCacheEntry {
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(600);
 
 struct ActiveRepo {
-    repo: PathBuf,
+    repo: Option<PathBuf>,
     phase: String,
     ready: bool,
     error: Option<String>,
@@ -68,7 +68,6 @@ struct ActiveRepo {
 }
 
 struct AppState {
-    default_repo: PathBuf,
     index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
     latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
@@ -80,22 +79,22 @@ struct AppState {
 
 /// Runs an async HTTP + SSE server for the Topo Code Inspector & Harness UI (with CORS enabled).
 /// Optionally serves built static UI assets if `dist_dir` is provided.
-pub fn run_http_server(default_repo: PathBuf, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
+pub fn run_http_server(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
-    rt.block_on(serve_async(default_repo, port, dist_dir))
+    rt.block_on(serve_async(repo, port, dist_dir))
 }
 
 /// Binds the HTTP + SSE server (pass `port = 0` for an ephemeral port) and spawns it
 /// on the current Tokio runtime, returning the bound port and server task handle.
 pub async fn spawn_server(
-    default_repo: PathBuf,
+    repo: Option<PathBuf>,
     port: u16,
     dist_dir: Option<PathBuf>,
 ) -> Result<(u16, tokio::task::JoinHandle<Result<()>>)> {
-    let (listener, bound_port, app) = prepare_server(default_repo, port, dist_dir).await?;
+    let (listener, bound_port, app) = prepare_server(repo, port, dist_dir).await?;
     let handle = tokio::spawn(async move {
         axum::serve(listener, app).await?;
         Ok(())
@@ -103,19 +102,22 @@ pub async fn spawn_server(
     Ok((bound_port, handle))
 }
 
-async fn serve_async(default_repo: PathBuf, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
-    let (listener, bound_port, app) = prepare_server(default_repo, port, dist_dir).await?;
+async fn serve_async(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
+    let (listener, bound_port, app) = prepare_server(repo, port, dist_dir).await?;
     eprintln!("topos server listening on http://127.0.0.1:{bound_port}");
     axum::serve(listener, app).await?;
     Ok(())
 }
 
 async fn prepare_server(
-    default_repo: PathBuf,
+    repo: Option<PathBuf>,
     port: u16,
     dist_dir: Option<PathBuf>,
 ) -> Result<(tokio::net::TcpListener, u16, Router)> {
-    let canonical_default = topos_core::canonical_git_repo(&default_repo)?;
+    let canonical_repo = match repo {
+        Some(repo) => Some(topos_core::canonical_git_repo(&repo)?),
+        None => None,
+    };
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
@@ -123,15 +125,18 @@ async fn prepare_server(
     let agent = Arc::new(topos_agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
-        default_repo: canonical_default.clone(),
         index_cache,
         latest_worktree_delta,
         events_tx,
         progress_tx,
         agent,
         active: Mutex::new(ActiveRepo {
-            repo: canonical_default.clone(),
-            phase: "manifest_verification".to_string(),
+            repo: canonical_repo.clone(),
+            phase: if canonical_repo.is_some() {
+                "manifest_verification".to_string()
+            } else {
+                "idle".to_string()
+            },
             ready: false,
             error: None,
             warmup_token: 0,
@@ -145,7 +150,9 @@ async fn prepare_server(
         model_cache: Arc::new(Mutex::new(HashMap::new())),
     });
 
-    activate_repo(state.clone(), &canonical_default).await?;
+    if let Some(repo) = &canonical_repo {
+        activate_repo(state.clone(), repo).await?;
+    }
 
     let mut app = Router::new()
         .route("/api/health", get(handle_health))
@@ -245,7 +252,7 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
         // Dropping the previous watchers stops watching the old repo immediately.
         active.watcher = None;
         active.git_watcher = None;
-        active.repo = canonical.clone();
+        active.repo = Some(canonical.clone());
         active.phase = "manifest_verification".to_string();
         active.ready = false;
         active.error = None;
@@ -271,7 +278,7 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
     let git_watcher = spawn_git_metadata_watcher(state.clone(), &canonical, token);
     if let Ok(mut active) = state.active.lock()
         && active.warmup_token == token
-        && active.repo == canonical
+        && active.repo.as_deref() == Some(canonical.as_path())
     {
         active.watcher = watcher;
         active.git_watcher = git_watcher;
@@ -285,7 +292,7 @@ fn is_current_active(state: &AppState, repo: &Path, token: u64) -> bool {
     state
         .active
         .lock()
-        .is_ok_and(|active| active.warmup_token == token && active.repo == repo)
+        .is_ok_and(|active| active.warmup_token == token && active.repo.as_deref() == Some(repo))
 }
 
 fn emit_progress(
@@ -312,7 +319,7 @@ fn emit_progress(
         finished,
     };
     if let Ok(mut active) = state.active.lock()
-        && active.repo == repo
+        && active.repo.as_deref() == Some(repo)
         && token.is_none_or(|token| active.warmup_token == token)
     {
         active.progress = Some(payload.clone());
@@ -327,7 +334,7 @@ fn fail_warmup(state: &Arc<AppState>, repo: &Path, token: u64, message: String) 
     );
     if let Ok(mut active) = state.active.lock()
         && active.warmup_token == token
-        && active.repo == repo
+        && active.repo.as_deref() == Some(repo)
     {
         active.ready = false;
         active.phase = "error".to_string();
@@ -502,7 +509,7 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
             let _ = cache.store_head_identity(&repo, &identity);
         }
         let became_ready = if let Ok(mut active) = state.active.lock() {
-            if active.warmup_token == token && active.repo == repo {
+            if active.warmup_token == token && active.repo.as_deref() == Some(repo.as_path()) {
                 active.head_oid = identity.head_oid.clone();
                 active.head_symbolic_ref = identity.symbolic_ref.clone();
                 active.head_fingerprint = Some(identity.fingerprint.clone());
@@ -559,7 +566,7 @@ fn refresh_head_identity(state: &AppState, repo: &Path) -> Result<bool> {
         let Ok(mut active) = state.active.lock() else {
             return Err(anyhow::anyhow!("active repo mutex poisoned"));
         };
-        if active.repo != repo {
+        if active.repo.as_deref() != Some(repo) {
             return Ok(false);
         }
         let changed = active.head_oid != identity.head_oid
@@ -736,7 +743,7 @@ fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta>
             .active
             .lock()
             .map_err(|_| anyhow::anyhow!("active repo mutex poisoned"))?;
-        if active.repo != repo {
+        if active.repo.as_deref() != Some(repo) {
             anyhow::bail!("repo not loaded/active: {}", repo.display());
         }
         topos_core::git::HeadIdentity {
@@ -985,29 +992,31 @@ fn active_status_json(state: &AppState) -> serde_json::Value {
             active.progress.clone(),
         ),
         Err(_) => (
-            state.default_repo.clone(),
+            None,
             false,
             "error".to_string(),
             Some("active repo mutex poisoned".to_string()),
             None,
         ),
     };
-    let generation = state
-        .index_cache
-        .lock()
-        .ok()
-        .and_then(|cache| cache.working_generation(&repo));
-    let repo = repo.to_string_lossy().to_string();
+    let generation = repo.as_deref().and_then(|repo| {
+        state
+            .index_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.working_generation(repo))
+    });
+    let repo_json = repo.map(|p| p.to_string_lossy().to_string());
     json!({
-        "repo": repo,
-        "active_repo": repo,
+        "repo": repo_json,
+        "active_repo": repo_json.clone(),
         "ready": ready,
         "phase": phase,
         "error": error,
         "working_generation": generation,
         "warmup": progress,
         "readiness": {
-            "repo": repo,
+            "repo": repo_json.clone(),
             "ready": ready,
             "phase": phase,
             "error": error,
@@ -1016,20 +1025,27 @@ fn active_status_json(state: &AppState) -> serde_json::Value {
     })
 }
 
-fn active_repo_path(state: &AppState) -> PathBuf {
+fn active_repo_path(state: &AppState) -> Option<PathBuf> {
     state
         .active
         .lock()
-        .map(|active| active.repo.clone())
-        .unwrap_or_else(|_| state.default_repo.clone())
+        .ok()
+        .and_then(|active| active.repo.clone())
 }
 
-fn requested_repo_from_params(state: &AppState, params: &HashMap<String, String>) -> PathBuf {
+fn no_active_repo_response() -> Response {
+    json_error_status(StatusCode::CONFLICT, "no repository loaded/active")
+}
+
+fn requested_repo_from_params(
+    state: &AppState,
+    params: &HashMap<String, String>,
+) -> Option<PathBuf> {
     params
         .get("repo")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| active_repo_path(state))
+        .or_else(|| active_repo_path(state))
 }
 
 fn require_active_repo(state: &AppState, requested: &Path) -> Result<PathBuf, Response> {
@@ -1038,24 +1054,29 @@ fn require_active_repo(state: &AppState, requested: &Path) -> Result<PathBuf, Re
         .active
         .lock()
         .map_err(|_| json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "active repo mutex poisoned"))?;
-    if canonical != active.repo {
+    let Some(active_repo) = active.repo.as_ref() else {
+        return Err(no_active_repo_response());
+    };
+    if canonical != *active_repo {
         return Err(json_error_status(
             StatusCode::CONFLICT,
             &format!("repo not loaded/active: {}", requested.display()),
         ));
     }
-    Ok(active.repo.clone())
+    Ok(active_repo.clone())
 }
 
 fn require_ready_active(state: &AppState) -> Result<PathBuf, Response> {
-    let repo = active_repo_path(state);
     let active = state
         .active
         .lock()
         .map_err(|_| json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "active repo mutex poisoned"))?;
+    let Some(repo) = active.repo.clone() else {
+        return Err(no_active_repo_response());
+    };
     if !active.ready {
         return Err(snapshot_not_ready_response(
-            &active.repo,
+            &repo,
             &active.phase,
             &format!("working snapshot is not ready (phase: {})", active.phase),
         ));
@@ -1095,7 +1116,10 @@ async fn handle_delta(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let requested = requested_repo_from_params(&state, &params);
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
     let repo = match require_ready_repo(&state, &requested) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -1130,7 +1154,10 @@ async fn handle_neighborhood(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let requested = requested_repo_from_params(&state, &params);
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
     let repo = match require_ready_repo(&state, &requested) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -1174,7 +1201,10 @@ async fn handle_node_detail(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let requested = requested_repo_from_params(&state, &params);
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
     let repo = match require_ready_repo(&state, &requested) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -1212,7 +1242,10 @@ async fn handle_file_lines(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let requested = requested_repo_from_params(&state, &params);
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
     let repo = match require_ready_repo(&state, &requested) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -1314,12 +1347,13 @@ async fn handle_agent_prompt(
     State(state): State<Arc<AppState>>,
     Json(req): Json<AgentPromptRequest>,
 ) -> Response {
-    let requested = req
-        .repo
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| active_repo_path(&state));
+    let requested = match req.repo.as_deref().filter(|s| !s.is_empty()) {
+        Some(repo) => PathBuf::from(repo),
+        None => match active_repo_path(&state) {
+            Some(repo) => repo,
+            None => return no_active_repo_response(),
+        },
+    };
     let repo = match require_ready_repo(&state, &requested) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -1389,12 +1423,13 @@ async fn handle_agent_sessions_list(
     State(state): State<Arc<AppState>>,
     Query(q): Query<SessionsQuery>,
 ) -> Response {
-    let repo = q
-        .repo
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| active_repo_path(&state));
+    let repo = match q.repo.as_deref().filter(|s| !s.is_empty()) {
+        Some(repo) => PathBuf::from(repo),
+        None => match active_repo_path(&state) {
+            Some(repo) => repo,
+            None => return no_active_repo_response(),
+        },
+    };
     match state.agent.list_sessions(&repo) {
         Ok(sessions) => serialize_json(&json!({ "sessions": sessions })),
         Err(e) => json_err(e),
@@ -1809,6 +1844,14 @@ mod tests {
     }
 
     fn test_state(repo: PathBuf, ready: bool, phase: &str) -> Arc<AppState> {
+        test_state_with_repo(Some(repo), ready, phase)
+    }
+
+    fn test_state_with_repo(
+        repo: Option<PathBuf>,
+        ready: bool,
+        phase: &str,
+    ) -> Arc<AppState> {
         let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
         let (events_tx, _) = broadcast::channel(16);
         let (progress_tx, _) = broadcast::channel(16);
@@ -1817,7 +1860,6 @@ mod tests {
             None,
         ));
         Arc::new(AppState {
-            default_repo: repo.clone(),
             index_cache,
             latest_worktree_delta: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
             events_tx,
@@ -1861,6 +1903,26 @@ mod tests {
     async fn response_json(resp: Response) -> serde_json::Value {
         let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_repo_state_reports_null_repo_and_rejects_repo_endpoints() {
+        let state = test_state_with_repo(None, false, "idle");
+
+        let health = handle_health(State(state.clone())).await;
+        assert_eq!(health.status(), StatusCode::OK);
+        let body = response_json(health).await;
+        assert!(body["repo"].is_null());
+        assert!(body["active_repo"].is_null());
+        assert_eq!(body["ready"], false);
+        assert_eq!(body["phase"], "idle");
+
+        let resp = handle_delta(State(state.clone()), Query(HashMap::new())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = response_json(resp).await;
+        assert!(body["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("no repository loaded/active")));
     }
 
     #[tokio::test]
@@ -1968,7 +2030,7 @@ mod tests {
             assert!(active.watcher.is_some(), "expected active watcher");
             assert!(active.git_watcher.is_some(), "expected active git metadata watcher");
             assert!(active.head_oid.is_some(), "expected resolved HEAD identity");
-            assert_eq!(active.repo, repo2);
+            assert_eq!(active.repo, Some(repo2.clone()));
             assert!(active.warmup_token >= 1);
         }
         assert_eq!(

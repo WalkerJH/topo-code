@@ -4,7 +4,7 @@ use std::path::PathBuf;
 fn main() -> Result<()> {
     topos_core::init_thread_pool(None);
 
-    let mut repo = PathBuf::from(".");
+    let mut repo: Option<PathBuf> = None;
     let mut port: u16 = 4780;
     let mut dist: Option<PathBuf> = None;
 
@@ -15,7 +15,7 @@ fn main() -> Result<()> {
                 let value = args
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("--repo requires a path"))?;
-                repo = PathBuf::from(value);
+                repo = Some(PathBuf::from(value));
             }
             "--port" => {
                 let value = args

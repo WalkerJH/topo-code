@@ -6,6 +6,7 @@ import {
   buildFlowDocument,
   compactFileLabel,
   computeLineDelta,
+  crossRefTooltip,
   fileAnchorId,
   flowAnchorId,
   groupConsecutiveStepsByFile,
@@ -14,6 +15,7 @@ import {
   shortOp,
   splitFlowTitle,
   sumLineDeltas,
+  treeRelationTooltip,
   unmappedAnchorId,
   type FlowSection,
   type FlowStep,
@@ -884,6 +886,7 @@ const FlowStepCard: React.FC<{
             {relation && (
               <span
                 className={`${styles.stepRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
+                title={treeRelationTooltip(relation, edgeChange)}
               >
                 <span className={styles.stepEdgeArrow}>↳</span> {relation}
               </span>
@@ -986,9 +989,17 @@ const FlowStepCard: React.FC<{
             {crossRefs.map((ref) => (
               <button
                 key={ref.targetId}
-                className={`${styles.crossrefChip} ${ref.scope === "shared" ? styles.crossrefShared : ""}`}
+                className={`${styles.crossrefChip} ${
+                  ref.scope === "shared" ? styles.crossrefShared : ""
+                } ${
+                  ref.change === "added"
+                    ? styles.crossrefAdded
+                    : ref.change === "removed"
+                      ? styles.crossrefRemoved
+                      : ""
+                }`}
                 onClick={() => onJumpToNode(ref.targetId)}
-                title={`Jump to ${ref.name}`}
+                title={`${crossRefTooltip(ref.relation, ref.name, ref.change)} Jump to ${ref.name}`}
               >
                 <span>
                   → {ref.relation} <strong>{ref.name}</strong>

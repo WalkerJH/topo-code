@@ -27,9 +27,9 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
 
 export interface HealthStatus {
   status?: string;
-  default_repo?: string;
-  active_repo?: string;
-  repo?: string;
+  default_repo?: string | null;
+  active_repo?: string | null;
+  repo?: string | null;
   ready?: boolean;
   phase?: string;
   error?: string | null;
@@ -61,7 +61,8 @@ export async function fetchAgentState(): Promise<SessionSnapshot | null> {
 /**
  * Opens the OS folder picker and returns the selected folder path,
  * or `null` if the user cancelled. Throws when the picked folder
- * is not a git repository.
+ * is not a git repository. In browser development the native picker
+ * is unavailable, so the user is prompted for a path instead.
  */
 export async function pickRepoFolder(initial?: string): Promise<string | null> {
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
@@ -71,7 +72,9 @@ export async function pickRepoFolder(initial?: string): Promise<string | null> {
     );
     return picked;
   }
-  throw new Error("Folder picker is only available in the desktop app");
+  const input = window.prompt("Path to git repository", initial ?? "");
+  const trimmed = input?.trim();
+  return trimmed ? trimmed : null;
 }
 
 export async function fetchDelta(repo: string): Promise<SystemDelta> {

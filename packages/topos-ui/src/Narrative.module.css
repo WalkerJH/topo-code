@@ -713,6 +713,26 @@
   color: #d2a8ff;
 }
 
+.crossrefAdded,
+.crossrefAdded strong {
+  color: var(--green);
+}
+
+.crossrefAdded:hover,
+.crossrefAdded:hover strong {
+  color: var(--green);
+}
+
+.crossrefRemoved,
+.crossrefRemoved strong {
+  color: var(--red);
+}
+
+.crossrefRemoved:hover,
+.crossrefRemoved:hover strong {
+  color: var(--red);
+}
+
 .crossrefArrow {
   opacity: 0.7;
 }

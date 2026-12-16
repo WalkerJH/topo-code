@@ -28,6 +28,8 @@ npm install
 npm run dev
 ```
 
+The app starts with no repository loaded; click **Choose Folder** to pick a git repository.
+
 #### Run Desktop App
 
 ```bash

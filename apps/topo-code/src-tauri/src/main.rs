@@ -58,9 +58,8 @@ fn main() {
         .build()
         .expect("tokio runtime");
 
-    let repo_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let (port, server_handle) = tokio_rt
-        .block_on(topos_server::spawn_server(repo_path, 0, None))
+        .block_on(topos_server::spawn_server(None, 0, None))
         .expect("failed to start embedded topos-server");
 
     let state = TauriAppState {

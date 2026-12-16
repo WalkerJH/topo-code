@@ -7,6 +7,7 @@ import {
   shortOp,
   shortPath,
   stripPrefix,
+  treeRelationTooltip,
   type FlowSection,
   type FlowStep,
 } from "./flowLayout";
@@ -15,6 +16,7 @@ import {
   nodeFile,
   type ClusterArchetype,
   type ClusterSummaryState,
+  type EdgeDelta,
   type NodeDelta,
   type RawFileDiff,
   type SystemDelta,
@@ -94,6 +96,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                     node={step.node}
                     depth={0}
                     relation="shared"
+                    edgeChange={step.edgeChange}
                     showFile
                     hasWarning={step.signals.length > 0}
                     active={
@@ -151,6 +154,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                         key={step.node.id}
                         node={step.node}
                         depth={0}
+                        edgeChange={step.edgeChange}
                         hasWarning={step.signals.length > 0}
                         active={
                           selection?.type === "node" &&
@@ -308,6 +312,7 @@ const FlowOutlineGroup: React.FC<{
       node={step.node}
       depth={step.depth}
       relation={step.isSharedHub ? "shared" : step.relation}
+      edgeChange={step.edgeChange}
       showFile
       hasWarning={step.signals.length > 0}
       active={selection?.type === "node" && selection.id === step.node.id}
@@ -426,12 +431,19 @@ const NodeRow: React.FC<{
   node: NodeDelta;
   depth: number;
   relation?: string;
+  edgeChange?: EdgeDelta["change"];
   showFile?: boolean;
   hasWarning?: boolean;
   active: boolean;
   onSelect: () => void;
-}> = ({ node, depth, relation, showFile, hasWarning, active, onSelect }) => {
+}> = ({ node, depth, relation, edgeChange, showFile, hasWarning, active, onSelect }) => {
   const file = nodeFile(node);
+  const relChangeClass =
+    edgeChange === "added"
+      ? styles.relAdded
+      : edgeChange === "removed"
+        ? styles.relRemoved
+        : "";
   return (
     <li style={{ paddingLeft: `${depth * 12}px` }}>
       <button
@@ -441,15 +453,27 @@ const NodeRow: React.FC<{
       >
         <div className={styles.nodeRowContent}>
           <div className={styles.nodeRowMain}>
-            {depth > 0 && <span className={styles.treeConnector}>↳</span>}
-            <span className={styles.nodeName}>{node.qualified_name}</span>
-            {relation && (
+            {depth > 0 && (
+              <span
+                className={`${styles.treeConnector} ${relation ? relChangeClass : ""}`}
+                title={
+                  relation
+                    ? treeRelationTooltip(relation, edgeChange)
+                    : "Nested under the symbol above"
+                }
+              >
+                ↳{relation ? ` ${relation}` : ""}
+              </span>
+            )}
+            {relation && depth === 0 && (
               <span
                 className={`${styles.nodeRelTag} ${relation === "shared" ? styles.relShared : ""}`}
+                title={treeRelationTooltip(relation, edgeChange)}
               >
                 {relation}
               </span>
             )}
+            <span className={styles.nodeName}>{node.qualified_name}</span>
             {hasWarning && <span className={styles.nodeWarnDot} title="Change signal" />}
             <span className={styles.nodeOpTag}>
               {shortOp(
