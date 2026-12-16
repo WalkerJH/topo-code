@@ -526,7 +526,7 @@ const FlowSectionBlock: React.FC<{
   onOpenNeighborhood,
   onLoadContext,
 }) => {
-  const scopeText = flow.cluster.scope || flow.cluster.title;
+  const scopeText = flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
   const { primary, secondary } = splitFlowTitle(scopeText);
   const summaryText = summaryState?.text ?? flow.cluster.summary;
   const summaryLoading = Boolean(summaryState?.loading && !summaryText);

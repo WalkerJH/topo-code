@@ -4,7 +4,7 @@ use crate::ast_diff::{
 };
 use crate::boundary::ContentHash;
 use crate::parsed::{ParsedOutcome, ParsedStateCache};
-use crate::projection::materialize_delta_projections_with_cache;
+use crate::projection::{ProjectionKeys, materialize_delta_projections_with_cache};
 use crate::git::{ChangedFile, FileStatus, read_changed_files};
 use crate::lang::{
     ExtractedSymbol, LanguageId, ParseOptions, ParsedFile, call_matches_symbol,
@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use topos_protocol::{
     Cluster, ClusterArchetype, ClusterCategory, ClusterStats, EdgeChange, EdgeDelta, EdgeKind,
-    EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, PROTOCOL_VERSION, RawFileDiff,
+    EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, RawFileDiff,
     RecommendedView, Resolution, SystemDelta, Visibility,
 };
 
@@ -62,6 +62,18 @@ pub fn compute_delta_unified_with_cache(
     head_ref: Option<&str>,
     cache: &mut ParsedStateCache,
 ) -> Result<SystemDelta> {
+    compute_delta_unified_with_cache_with_keys(repo, base_ref, head_ref, cache)
+        .map(|(delta, _keys)| delta)
+}
+
+/// Like [`compute_delta_unified_with_cache`], also returning the internal content-hash
+/// projection keys for the computed delta.
+pub(crate) fn compute_delta_unified_with_cache_with_keys(
+    repo: &Path,
+    base_ref: &str,
+    head_ref: Option<&str>,
+    cache: &mut ParsedStateCache,
+) -> Result<(SystemDelta, ProjectionKeys)> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
     let package_roots = discover_package_roots(
@@ -118,7 +130,7 @@ pub fn compute_delta_from_files_with_roots(
     package_roots: &[String],
 ) -> Result<SystemDelta> {
     let mut cache = ParsedStateCache::default();
-    let mut delta = compute_delta_from_files_with_roots_cached(
+    let (mut delta, projection_keys) = compute_delta_from_files_with_roots_cached(
         base_ref,
         head_ref,
         changed_files,
@@ -127,7 +139,12 @@ pub fn compute_delta_from_files_with_roots(
         false,
     )?;
     let mut projections = HashMap::new();
-    materialize_delta_projections_with_cache(&mut delta, &cache, &mut projections)?;
+    materialize_delta_projections_with_cache(
+        &mut delta,
+        &projection_keys,
+        &cache,
+        &mut projections,
+    )?;
     Ok(delta)
 }
 
@@ -138,7 +155,7 @@ fn compute_delta_from_files_with_roots_cached(
     package_roots: &[String],
     parse_cache: &mut ParsedStateCache,
     include_projection: bool,
-) -> Result<SystemDelta> {
+) -> Result<(SystemDelta, ProjectionKeys)> {
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
     let mut before_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
     let mut after_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
@@ -339,6 +356,7 @@ fn compute_delta_from_files_with_roots_cached(
     );
 
     let mut nodes: Vec<NodeDelta> = Vec::new();
+    let mut projection_keys = ProjectionKeys::default();
     // Track which lines in each after/before file are covered by changed nodes (for conservation of diff)
     let mut covered_after_lines: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let mut covered_before_lines: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
@@ -428,6 +446,11 @@ fn compute_delta_from_files_with_roots_cached(
                     .or_default()
                     .push((a.span.start_line, a.span.end_line));
 
+                projection_keys.insert(
+                    a.canonical_id(),
+                    before_file_hashes.get(&b.file).cloned(),
+                    after_file_hashes.get(&a.file).cloned(),
+                );
                 nodes.push(NodeDelta {
                     handle: String::new(),
                     id: a.canonical_id(),
@@ -454,8 +477,6 @@ fn compute_delta_from_files_with_roots_cached(
                     } else {
                         None
                     },
-                    before_content_hash: before_file_hashes.get(&b.file).cloned(),
-                    after_content_hash: after_file_hashes.get(&a.file).cloned(),
                 });
             }
             MatchedEntity::Created {
@@ -478,6 +499,11 @@ fn compute_delta_from_files_with_roots_cached(
                     .or_default()
                     .push((a.span.start_line, a.span.end_line));
 
+                projection_keys.insert(
+                    a.canonical_id(),
+                    None,
+                    after_file_hashes.get(&a.file).cloned(),
+                );
                 nodes.push(NodeDelta {
                     handle: String::new(),
                     id: a.canonical_id(),
@@ -511,8 +537,6 @@ fn compute_delta_from_files_with_roots_cached(
                     } else {
                         None
                     },
-                    before_content_hash: None,
-                    after_content_hash: after_file_hashes.get(&a.file).cloned(),
                 });
             }
             MatchedEntity::Deleted {
@@ -534,6 +558,11 @@ fn compute_delta_from_files_with_roots_cached(
                     );
                 }
 
+                projection_keys.insert(
+                    b.canonical_id(),
+                    before_file_hashes.get(&b.file).cloned(),
+                    None,
+                );
                 nodes.push(NodeDelta {
                     handle: String::new(),
                     id: b.canonical_id(),
@@ -567,8 +596,6 @@ fn compute_delta_from_files_with_roots_cached(
                     } else {
                         None
                     },
-                    before_content_hash: before_file_hashes.get(&b.file).cloned(),
-                    after_content_hash: None,
                 });
             }
         }
@@ -618,16 +645,18 @@ fn compute_delta_from_files_with_roots_cached(
     // Cluster changed nodes into connected components
     let clusters = build_clusters(&nodes, &edges, package_roots);
 
-    Ok(SystemDelta {
-        version: PROTOCOL_VERSION.to_string(),
-        base_ref: base_ref.to_string(),
-        head_ref: head_ref.to_string(),
-        fidelity,
-        nodes,
-        edges,
-        clusters,
-        unmapped_hunks,
-    })
+    Ok((
+        SystemDelta {
+            base_ref: base_ref.to_string(),
+            head_ref: head_ref.to_string(),
+            fidelity,
+            nodes,
+            edges,
+            clusters,
+            unmapped_hunks,
+        },
+        projection_keys,
+    ))
 }
 
 /// Detects newly created functions or methods whose body matches a substantial
@@ -1410,7 +1439,7 @@ fn build_clusters(
             .filter_map(|f| added_imports_by_file.get(f))
             .sum();
 
-        let (archetype, scope, title) = classify_cluster_with_roots(
+        let (archetype, scope) = classify_cluster_with_roots(
             &comp,
             &node_map,
             edges,
@@ -1421,7 +1450,6 @@ fn build_clusters(
 
         clusters.push(Cluster {
             id: String::new(),
-            title,
             archetype,
             scope,
             summary: None,
@@ -1446,7 +1474,7 @@ fn build_clusters(
 
     if !mechanical_ids.is_empty() {
         mechanical_ids.sort();
-        let (archetype, scope, title) = classify_cluster_with_roots(
+        let (archetype, scope) = classify_cluster_with_roots(
             &mechanical_ids,
             &node_map,
             edges,
@@ -1456,7 +1484,6 @@ fn build_clusters(
         );
         clusters.push(Cluster {
             id: String::new(),
-            title,
             archetype,
             scope,
             summary: None,
@@ -1483,7 +1510,7 @@ fn classify_cluster(
     edges: &[EdgeDelta],
     category: ClusterCategory,
     added_cross_module_edges: usize,
-) -> (ClusterArchetype, String, String) {
+) -> (ClusterArchetype, String) {
     classify_cluster_with_roots(
         comp,
         node_map,
@@ -1501,14 +1528,13 @@ fn classify_cluster_with_roots(
     category: ClusterCategory,
     added_cross_module_edges: usize,
     package_roots: &[String],
-) -> (ClusterArchetype, String, String) {
+) -> (ClusterArchetype, String) {
     let nodes: Vec<&NodeDelta> = comp
         .iter()
         .filter_map(|id| node_map.get(id.as_str()).copied())
         .collect();
     if nodes.is_empty() {
-        let archetype = ClusterArchetype::LogicUpdate;
-        return (archetype, String::new(), archetype.label().to_string());
+        return (ClusterArchetype::LogicUpdate, String::new());
     }
 
     let comp_set: HashSet<&str> = comp.iter().map(|s| s.as_str()).collect();
@@ -1578,13 +1604,8 @@ fn classify_cluster_with_roots(
         buckets.len(),
     );
     let scope = derive_cluster_scope(&nodes, &comp_set, edges, package_roots);
-    let title = if scope.is_empty() {
-        archetype.label().to_string()
-    } else {
-        format!("{} · {}", archetype.label(), scope)
-    };
 
-    (archetype, scope, title)
+    (archetype, scope)
 }
 
 fn node_file_path(n: &NodeDelta) -> Option<&str> {
@@ -2103,7 +2124,7 @@ mod tests {
             mk("src/b.ts", Some(b_before), Some(b_after)),
         ];
         let mut projections = HashMap::new();
-        let mut cached_v1 = compute_delta_from_files_with_roots_cached(
+        let (mut cached_v1, keys_v1) = compute_delta_from_files_with_roots_cached(
             "main",
             "working-tree",
             &files_v1,
@@ -2112,7 +2133,13 @@ mod tests {
             false,
         )
         .unwrap();
-        materialize_delta_projections_with_cache(&mut cached_v1, &cache, &mut projections).unwrap();
+        materialize_delta_projections_with_cache(
+            &mut cached_v1,
+            &keys_v1,
+            &cache,
+            &mut projections,
+        )
+        .unwrap();
         let fresh_v1 = compute_delta_from_files("main", "working-tree", &files_v1).unwrap();
         assert_eq!(
             serde_json::to_value(&cached_v1).unwrap(),
@@ -2132,7 +2159,7 @@ mod tests {
             mk("src/a.ts", Some(a_before), Some(a_after_v2)),
             mk("src/b.ts", Some(b_before), Some(b_after)),
         ];
-        let mut cached_v2 = compute_delta_from_files_with_roots_cached(
+        let (mut cached_v2, keys_v2) = compute_delta_from_files_with_roots_cached(
             "main",
             "working-tree",
             &files_v2,
@@ -2141,7 +2168,13 @@ mod tests {
             false,
         )
         .unwrap();
-        materialize_delta_projections_with_cache(&mut cached_v2, &cache, &mut projections).unwrap();
+        materialize_delta_projections_with_cache(
+            &mut cached_v2,
+            &keys_v2,
+            &cache,
+            &mut projections,
+        )
+        .unwrap();
         let fresh_v2 = compute_delta_from_files("main", "working-tree", &files_v2).unwrap();
         assert_eq!(
             serde_json::to_value(&cached_v2).unwrap(),
@@ -2217,8 +2250,6 @@ mod tests {
             recommended_view: RecommendedView::TextDiff,
             text_diff: None,
             structural_hunks: None,
-            before_content_hash: None,
-            after_content_hash: None,
         }
     }
 
@@ -2246,7 +2277,7 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("n1", &n1);
         map.insert("n2", &n2);
-        let (arch, scope, title) = classify_cluster(
+        let (arch, scope) = classify_cluster(
             &["n1".into(), "n2".into()],
             &map,
             &[],
@@ -2255,7 +2286,6 @@ mod tests {
         );
         assert_eq!(arch, ClusterArchetype::LogicUpdate);
         assert_eq!(scope, "src/engine.rs, src/flowLayout.ts");
-        assert_eq!(title, "Logic Update · src/engine.rs, src/flowLayout.ts");
 
         // Directed cross-package wiring (2 packages, private/non-boundary edits)
         let w1 = make_node(
@@ -2286,7 +2316,7 @@ mod tests {
             change: EdgeChange::Added,
             resolution: Resolution::Exact,
         }];
-        let (arch, scope, title) = classify_cluster(
+        let (arch, scope) = classify_cluster(
             &["w1".into(), "w2".into()],
             &wmap,
             &wedges,
@@ -2295,7 +2325,6 @@ mod tests {
         );
         assert_eq!(arch, ClusterArchetype::Wiring);
         assert_eq!(scope, "web/App.tsx, ui/label.ts");
-        assert_eq!(title, "Cross-Module Wiring · web/App.tsx, ui/label.ts");
     }
 
     #[test]
@@ -2322,7 +2351,7 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("e1", &ext);
         map.insert("e2", &caller);
-        let (arch, scope, _) = classify_cluster(
+        let (arch, scope) = classify_cluster(
             &["e1".into(), "e2".into()],
             &map,
             &[],
@@ -2344,7 +2373,7 @@ mod tests {
         );
         let mut tmap = HashMap::new();
         tmap.insert("t1", &t1);
-        let (arch, scope, _) =
+        let (arch, scope) =
             classify_cluster(&["t1".into()], &tmap, &[], ClusterCategory::Logic, 0);
         assert_eq!(arch, ClusterArchetype::Tests);
         assert_eq!(scope, "tests/auth_tests.rs");
@@ -2361,7 +2390,7 @@ mod tests {
         );
         let mut nfmap = HashMap::new();
         nfmap.insert("nf1", &nf);
-        let (arch, scope, _) =
+        let (arch, scope) =
             classify_cluster(&["nf1".into()], &nfmap, &[], ClusterCategory::Boundary, 0);
         assert_eq!(arch, ClusterArchetype::NewFeature);
         assert_eq!(scope, "topos-core/session.rs");
@@ -2378,7 +2407,7 @@ mod tests {
         );
         let mut smap = HashMap::new();
         smap.insert("s1", &sig);
-        let (arch, scope, _) =
+        let (arch, scope) =
             classify_cluster(&["s1".into()], &smap, &[], ClusterCategory::Boundary, 0);
         assert_eq!(arch, ClusterArchetype::ApiChange);
         assert_eq!(scope, "src/auth.ts");
@@ -2405,7 +2434,7 @@ mod tests {
         let mut mmap = HashMap::new();
         mmap.insert("m1", &m1);
         mmap.insert("m2", &m2);
-        let (arch, scope, _) = classify_cluster(
+        let (arch, scope) = classify_cluster(
             &["m1".into(), "m2".into()],
             &mmap,
             &[],
@@ -2429,7 +2458,7 @@ mod tests {
         );
         let mut map = HashMap::new();
         map.insert("m1", &fmt);
-        let (arch, scope, title) = classify_cluster(
+        let (arch, scope) = classify_cluster(
             &["m1".into()],
             &map,
             &[],
@@ -2438,7 +2467,6 @@ mod tests {
         );
         assert_eq!(arch, ClusterArchetype::Mechanical);
         assert_eq!(scope, "src/session_store.ts");
-        assert_eq!(title, "Mechanical · src/session_store.ts");
 
         // 4 files in one package -> "<pkg> (4 files)"
         let files = [
@@ -2464,7 +2492,7 @@ mod tests {
         let fmap: HashMap<&str, &NodeDelta> =
             owned.iter().map(|n| (n.id.as_str(), n)).collect();
         let ids: Vec<String> = owned.iter().map(|n| n.id.clone()).collect();
-        let (_, scope, _) =
+        let (_, scope) =
             classify_cluster(&ids, &fmap, &[], ClusterCategory::Logic, 0);
         assert_eq!(scope, "topos-core (4 files)");
     }
@@ -2499,10 +2527,10 @@ mod tests {
         map.insert("tm", &test_mod);
         map.insert("it1", &inner_test);
 
-        let (arch, _, _) =
+        let (arch, _) =
             classify_cluster(&["tm".into()], &map, &[], ClusterCategory::Logic, 0);
         assert_eq!(arch, ClusterArchetype::Tests);
-        let (arch, _, _) =
+        let (arch, _) =
             classify_cluster(&["it1".into()], &map, &[], ClusterCategory::Logic, 0);
         assert_eq!(arch, ClusterArchetype::Tests);
 
@@ -2554,7 +2582,7 @@ mod tests {
                 resolution: Resolution::Exact,
             },
         ];
-        let (arch, scope, _) = classify_cluster(
+        let (arch, scope) = classify_cluster(
             &["r1".into(), "h1".into(), "h2".into()],
             &rmap,
             &edges,

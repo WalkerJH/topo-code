@@ -1,15 +1,13 @@
+pub mod contract;
 pub mod manifest;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const PROTOCOL_VERSION: &str = "0.1";
-
 /// Top-level System Graph Delta representing all changes between `base_ref` and `head_ref`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SystemDelta {
-    pub version: String,
     pub base_ref: String,
     pub head_ref: String,
     /// Per-language analysis fidelity so consumers never mistake approximations for certainty.
@@ -143,12 +141,6 @@ pub struct NodeDelta {
     /// Lazily materialized unified diff fallback for this node's span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_diff: Option<String>,
-    /// BLAKE3 content hash (hex) of the before-side file, for content-keyed projection materialization.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before_content_hash: Option<String>,
-    /// BLAKE3 content hash (hex) of the after-side file, for content-keyed projection materialization.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after_content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -302,21 +294,6 @@ pub enum ClusterArchetype {
     Mechanical,
 }
 
-impl ClusterArchetype {
-    pub fn label(self) -> &'static str {
-        match self {
-            ClusterArchetype::ApiChange => "API Change",
-            ClusterArchetype::NewFeature => "New Feature",
-            ClusterArchetype::Removal => "Removal",
-            ClusterArchetype::Refactor => "Refactor",
-            ClusterArchetype::Wiring => "Cross-Module Wiring",
-            ClusterArchetype::Tests => "Tests",
-            ClusterArchetype::LogicUpdate => "Logic Update",
-            ClusterArchetype::Mechanical => "Mechanical",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ClusterStats {
     pub changed_nodes: usize,
@@ -328,7 +305,6 @@ pub struct ClusterStats {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Cluster {
     pub id: String,
-    pub title: String,
     pub archetype: ClusterArchetype,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

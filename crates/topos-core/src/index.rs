@@ -270,8 +270,6 @@ impl RepoIndex {
                             after_span: Some(caller_sym.span.clone()),
                             structural_hunks: None,
                             text_diff: None,
-                            before_content_hash: None,
-                            after_content_hash: None,
                         });
                     }
 
@@ -343,8 +341,6 @@ impl RepoIndex {
                             after_span: Some(consumer_sym.span.clone()),
                             structural_hunks: None,
                             text_diff: None,
-                            before_content_hash: None,
-                            after_content_hash: None,
                         });
                     }
 
@@ -515,6 +511,7 @@ struct CachedRepo {
     analyzed_hashes: HashMap<String, ContentHash>,
     manifest: WorkingManifest,
     parsed_cache: ParsedStateCache,
+    projection_keys: crate::projection::ProjectionKeys,
     projection_cache: HashMap<crate::projection::ProjectionKey, crate::projection::NodeProjection>,
     last_scan_wall: Option<SystemTime>,
     complete: bool,
@@ -532,6 +529,7 @@ impl Default for CachedRepo {
             analyzed_hashes: HashMap::new(),
             manifest: WorkingManifest::default(),
             parsed_cache: ParsedStateCache::default(),
+            projection_keys: crate::projection::ProjectionKeys::default(),
             projection_cache: HashMap::new(),
             last_scan_wall: None,
             complete: false,
@@ -1119,6 +1117,7 @@ impl RepoIndexCache {
                         analyzed_hashes: loaded.hashes,
                         manifest: loaded.manifest,
                         parsed_cache: ParsedStateCache::default(),
+                        projection_keys: crate::projection::ProjectionKeys::default(),
                         projection_cache: HashMap::new(),
                         last_scan_wall: None,
                         complete,
@@ -1257,12 +1256,13 @@ impl RepoIndexCache {
                 entry.complete
             );
         }
-        let mut delta = crate::engine::compute_delta_unified_with_cache(
+        let (mut delta, projection_keys) = crate::engine::compute_delta_unified_with_cache_with_keys(
             repo,
             base_ref,
             head_ref,
             &mut entry.parsed_cache,
         )?;
+        entry.projection_keys = projection_keys;
         if delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
             entry.index.enrich_cached_delta(&mut delta);
         }
@@ -1280,6 +1280,7 @@ impl RepoIndexCache {
         let entry = self.repos.entry(key).or_default();
         crate::projection::materialize_delta_projections_with_cache(
             delta,
+            &entry.projection_keys,
             &entry.parsed_cache,
             &mut entry.projection_cache,
         )
@@ -1295,6 +1296,7 @@ impl RepoIndexCache {
         let entry = self.repos.entry(key).or_default();
         crate::projection::materialize_node_in_place(
             node,
+            &entry.projection_keys,
             &entry.parsed_cache,
             &mut entry.projection_cache,
         )
@@ -2366,8 +2368,6 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         let node = &delta.nodes[0];
         assert!(node.structural_hunks.is_none());
         assert!(node.text_diff.is_none());
-        assert!(node.before_content_hash.is_some());
-        assert!(node.after_content_hash.is_some());
         assert_eq!(cache.projection_cache_len(&repo), Some(0));
         let parse_count = cache.parsed_parse_count(&repo).unwrap();
 

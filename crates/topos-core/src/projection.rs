@@ -9,6 +9,34 @@ use topos_protocol::{EditOp, NodeDelta, NodeRole, SourceSpan, StructuralHunk, Sy
 
 pub type ProjectionKey = (Option<String>, Option<String>, String);
 
+/// Internal per-node content-hash keys captured while computing a delta.
+///
+/// These keys intentionally live outside the serialized change model so the wire surface does
+/// not expose projection cache internals, while `ProjectionCache` can still key entries by
+/// before/after file content hashes.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectionKeys {
+    keys: HashMap<String, ProjectionKey>,
+}
+
+impl ProjectionKeys {
+    pub fn insert(
+        &mut self,
+        node_id: String,
+        before_content_hash: Option<String>,
+        after_content_hash: Option<String>,
+    ) {
+        self.keys.insert(
+            node_id.clone(),
+            (before_content_hash, after_content_hash, node_id),
+        );
+    }
+
+    pub fn get(&self, node_id: &str) -> Option<&ProjectionKey> {
+        self.keys.get(node_id)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NodeProjection {
     pub structural_hunks: Vec<StructuralHunk>,
@@ -18,7 +46,7 @@ pub struct NodeProjection {
 fn parsed_for(
     cache: &ParsedStateCache,
     path: &str,
-    hash_hex: Option<&String>,
+    hash_hex: Option<&str>,
 ) -> Option<Arc<ParsedFile>> {
     let hash = ContentHash::from_hex(hash_hex?)?;
     match cache.get(path, hash) {
@@ -55,8 +83,11 @@ fn find_symbol(
 /// cache, keyed by the node's before/after content hashes.
 pub fn materialize_node_projection(
     node: &NodeDelta,
+    key: &ProjectionKey,
     cache: &ParsedStateCache,
 ) -> Result<NodeProjection> {
+    let before_hash = key.0.as_deref();
+    let after_hash = key.1.as_deref();
     if node.role != NodeRole::Changed {
         return Ok(NodeProjection::default());
     }
@@ -69,7 +100,7 @@ pub fn materialize_node_projection(
         let Some(span) = after_span else {
             return Ok(NodeProjection::default());
         };
-        let Some(a_pf) = parsed_for(cache, &span.file, node.after_content_hash.as_ref())
+        let Some(a_pf) = parsed_for(cache, &span.file, after_hash)
         else {
             return Ok(NodeProjection::default());
         };
@@ -84,7 +115,7 @@ pub fn materialize_node_projection(
         let Some(span) = before_span else {
             return Ok(NodeProjection::default());
         };
-        let Some(b_pf) = parsed_for(cache, &span.file, node.before_content_hash.as_ref())
+        let Some(b_pf) = parsed_for(cache, &span.file, before_hash)
         else {
             return Ok(NodeProjection::default());
         };
@@ -99,10 +130,10 @@ pub fn materialize_node_projection(
     let (Some(b_span), Some(a_span)) = (before_span, after_span) else {
         return Ok(NodeProjection::default());
     };
-    let Some(b_pf) = parsed_for(cache, &b_span.file, node.before_content_hash.as_ref()) else {
+    let Some(b_pf) = parsed_for(cache, &b_span.file, before_hash) else {
         return Ok(NodeProjection::default());
     };
-    let Some(a_pf) = parsed_for(cache, &a_span.file, node.after_content_hash.as_ref()) else {
+    let Some(a_pf) = parsed_for(cache, &a_span.file, after_hash) else {
         return Ok(NodeProjection::default());
     };
 
@@ -188,6 +219,7 @@ pub fn materialize_node_projection(
 /// entries so repeated folds over identical file content do not recompute projections.
 pub fn materialize_delta_projections_with_cache(
     delta: &mut SystemDelta,
+    projection_keys: &ProjectionKeys,
     parsed_cache: &ParsedStateCache,
     projection_cache: &mut HashMap<ProjectionKey, NodeProjection>,
 ) -> Result<()> {
@@ -198,17 +230,16 @@ pub fn materialize_delta_projections_with_cache(
         if node.structural_hunks.is_some() || node.text_diff.is_some() {
             continue;
         }
-        let key: ProjectionKey = (
-            node.before_content_hash.clone(),
-            node.after_content_hash.clone(),
-            node.id.clone(),
-        );
+        let key: ProjectionKey = projection_keys
+            .get(&node.id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("missing projection key for changed node {}", node.id))?;
         if let Some(proj) = projection_cache.get(&key).cloned() {
             node.structural_hunks = Some(proj.structural_hunks);
             node.text_diff = proj.text_diff;
             continue;
         }
-        let proj = materialize_node_projection(node, parsed_cache)?;
+        let proj = materialize_node_projection(node, &key, parsed_cache)?;
         node.structural_hunks = Some(proj.structural_hunks.clone());
         node.text_diff = proj.text_diff.clone();
         projection_cache.insert(key, proj);
@@ -219,6 +250,7 @@ pub fn materialize_delta_projections_with_cache(
 /// Materializes projections for a single node in place.
 pub fn materialize_node_in_place(
     node: &mut NodeDelta,
+    projection_keys: &ProjectionKeys,
     parsed_cache: &ParsedStateCache,
     projection_cache: &mut HashMap<ProjectionKey, NodeProjection>,
 ) -> Result<()> {
@@ -228,17 +260,16 @@ pub fn materialize_node_in_place(
     if node.structural_hunks.is_some() || node.text_diff.is_some() {
         return Ok(());
     }
-    let key: ProjectionKey = (
-        node.before_content_hash.clone(),
-        node.after_content_hash.clone(),
-        node.id.clone(),
-    );
+    let key: ProjectionKey = projection_keys
+        .get(&node.id)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("missing projection key for changed node {}", node.id))?;
     if let Some(proj) = projection_cache.get(&key).cloned() {
         node.structural_hunks = Some(proj.structural_hunks);
         node.text_diff = proj.text_diff;
         return Ok(());
     }
-    let proj = materialize_node_projection(node, parsed_cache)?;
+    let proj = materialize_node_projection(node, &key, parsed_cache)?;
     node.structural_hunks = Some(proj.structural_hunks.clone());
     node.text_diff = proj.text_diff.clone();
     projection_cache.insert(key, proj);

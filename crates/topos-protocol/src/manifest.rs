@@ -1,6 +1,6 @@
 use crate::{
-    ClusterCategory, EdgeChange, EdgeKind, EditOp, Fidelity, NodeDelta, NodeKind, NodeRole,
-    RecommendedView, Resolution, SystemDelta, Visibility,
+    Cluster, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, Fidelity, NodeDelta,
+    NodeKind, NodeRole, RecommendedView, Resolution, SystemDelta, Visibility,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -186,7 +186,7 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                 let _ = writeln!(
                     out,
                     "\n## {} [{cat}] ({} changed, {} unchanged callers) [id: {}]",
-                    cluster.title,
+                    cluster_title(cluster),
                     cluster.stats.changed_nodes,
                     cluster.stats.impacted_unchanged_callers,
                     cluster.id
@@ -319,6 +319,28 @@ pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>
     out
 }
 
+fn cluster_title(cluster: &Cluster) -> String {
+    let label = archetype_label(cluster.archetype);
+    if cluster.scope.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} · {}", cluster.scope)
+    }
+}
+
+fn archetype_label(archetype: ClusterArchetype) -> &'static str {
+    match archetype {
+        ClusterArchetype::ApiChange => "API Change",
+        ClusterArchetype::NewFeature => "New Feature",
+        ClusterArchetype::Removal => "Removal",
+        ClusterArchetype::Refactor => "Refactor",
+        ClusterArchetype::Wiring => "Cross-Module Wiring",
+        ClusterArchetype::Tests => "Tests",
+        ClusterArchetype::LogicUpdate => "Logic Update",
+        ClusterArchetype::Mechanical => "Mechanical",
+    }
+}
+
 fn short_id(id: &str) -> &str {
     id.strip_prefix("sym:")
         .or_else(|| id.strip_prefix("mod:"))
@@ -407,7 +429,7 @@ fn resolution_label(r: Resolution) -> &'static str {
 mod tests {
     use super::*;
     use crate::{
-        Cluster, ClusterArchetype, ClusterStats, EdgeDelta, PROTOCOL_VERSION,
+        Cluster, ClusterArchetype, ClusterStats, EdgeDelta,
     };
     use std::collections::BTreeMap;
 
@@ -437,14 +459,11 @@ mod tests {
             after_span: None,
             structural_hunks: None,
             text_diff: None,
-            before_content_hash: None,
-            after_content_hash: None,
         }
     }
 
     fn make_delta(nodes: Vec<NodeDelta>, edges: Vec<EdgeDelta>, clusters: Vec<Cluster>) -> SystemDelta {
         SystemDelta {
-            version: PROTOCOL_VERSION.to_string(),
             base_ref: "main".to_string(),
             head_ref: "working-tree".to_string(),
             fidelity: BTreeMap::new(),
@@ -484,7 +503,6 @@ mod tests {
 
         let cluster = Cluster {
             id: "c1".to_string(),
-            title: "Refactor orders".to_string(),
             archetype: ClusterArchetype::Refactor,
             scope: "src/orders.ts".to_string(),
             summary: None,

@@ -6,10 +6,14 @@
     "apps/topo-code"
   ],
   "scripts": {
+    "contract:gen": "cargo run -q -p topos-protocol --bin emit-ts",
+    "contract:check": "cargo run -q -p topos-protocol --bin emit-ts -- --check",
+    "predev": "npm run contract:gen",
     "dev": "concurrently --kill-others -n server,ui -c blue,green \"npm run dev:server\" \"npm run dev:ui:wait\"",
     "dev:server": "cargo run -p topos-server --",
     "dev:ui": "npm --workspace @topos/topo-code run dev",
     "dev:ui:wait": "node scripts/wait-for-server.mjs && npm run dev:ui",
+    "prebuild:ui": "npm run contract:check",
     "build:ui": "npm --workspace @topos/topo-code run build"
   },
   "devDependencies": {

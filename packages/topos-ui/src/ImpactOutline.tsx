@@ -13,6 +13,7 @@ import {
 } from "./flowLayout";
 import {
   archetypeLabel,
+  clusterTitle,
   nodeFile,
   type ClusterArchetype,
   type ClusterSummaryState,
@@ -320,14 +321,15 @@ const FlowOutlineGroup: React.FC<{
     />
   );
 
-  const scopeText = flow.cluster.scope || flow.cluster.title;
+  const scopeText = flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
   const archetypeText = archetypeLabel(flow.cluster.archetype);
   const summaryText = summaryState?.text ?? flow.cluster.summary;
   const archetypeClass =
     outlineArchetypeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
+  const title = clusterTitle(flow.cluster);
   const tooltip = summaryText
-    ? `${flow.cluster.title}\n${summaryText} — click to scroll to this cluster`
-    : `${flow.cluster.title} — click to scroll to this cluster`;
+    ? `${title}\n${summaryText} — click to scroll to this cluster`
+    : `${title} — click to scroll to this cluster`;
 
   return (
     <div className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}>
