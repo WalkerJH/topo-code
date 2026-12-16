@@ -33,16 +33,6 @@ pub enum MatchedEntity {
 /// Pass 3: Cross-file move / move+rename (identical body hash, same-name + high similarity,
 ///         or compatible-kind + high AST token similarity >= 0.72, including Function <-> Method).
 /// Pass 4: Detect duplicate deletions consolidated into a moved/created symbol.
-pub fn match_entities(
-    before: &[ExtractedSymbol],
-    after: &[ExtractedSymbol],
-    renamed_files: &HashMap<String, String>,
-) -> Vec<MatchedEntity> {
-    let mut before_buf = before.to_vec();
-    let mut after_buf = after.to_vec();
-    match_entities_inner(&mut before_buf, &mut after_buf, renamed_files, None)
-}
-
 pub fn match_entities_lazy(
     before: &mut [ExtractedSymbol],
     after: &mut [ExtractedSymbol],

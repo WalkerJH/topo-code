@@ -4,7 +4,26 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use agent::checkpoint::{create_checkpoint, revert_checkpoint};
 use agent::store::{Store, UpsertModelProviderInput};
-use agent::tools::execute_tool;
+use agent::tools::{ToolContext, ToolExecResult, execute_tool_with_context};
+
+async fn execute_tool(
+    repo: &std::path::Path,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
+    name: &str,
+    args_json: &str,
+) -> ToolExecResult {
+    execute_tool_with_context(
+        &ToolContext {
+            repo,
+            index_cache,
+            http_client: None,
+            search_provider: None,
+        },
+        name,
+        args_json,
+    )
+    .await
+}
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -967,7 +986,7 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // Tool surface exposes one simple path-based `read` tool.
-    let defs = agent::tools::tool_definitions();
+    let defs = agent::tools::tool_definitions_with_options(false);
     let names: Vec<&str> = defs
         .as_array()
         .unwrap()
@@ -1263,7 +1282,7 @@ fn runtime_revert_refreshes_snapshot_index() {
 
 #[test]
 fn tool_definitions_include_review_changes() {
-    let tools = agent::tools::tool_definitions();
+    let tools = agent::tools::tool_definitions_with_options(false);
     let def = tools
         .as_array()
         .unwrap()
@@ -1377,7 +1396,7 @@ fn tool_definitions_gate_web_tools_on_search_provider() {
 
 #[test]
 fn read_tool_schema_requires_path() {
-    let tools = agent::tools::tool_definitions();
+    let tools = agent::tools::tool_definitions_with_options(false);
     let arr = tools.as_array().unwrap();
     assert!(
         arr.iter()
@@ -1408,7 +1427,7 @@ fn edit_tool_schema_preserves_declared_property_order() {
     // in the JSON schema for tool calls. serde_json must preserve insertion order
     // (enabled via the `preserve_order` feature) so `edit` advertises its fields
     // in the declared order: path, old_string, new_string, replace_all, edits.
-    let tools = agent::tools::tool_definitions();
+    let tools = agent::tools::tool_definitions_with_options(false);
     let edit = tools
         .as_array()
         .unwrap()

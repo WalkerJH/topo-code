@@ -3,8 +3,7 @@ use crate::checkpoint::{
 };
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
-    PersistedSessionMeta, PersistedSessionRecord, ResolvedSearchProvider, SETTING_SUMMARY_MODEL,
-    Store,
+    PersistedSessionMeta, ResolvedSearchProvider, SETTING_SUMMARY_MODEL, Store,
 };
 use crate::tools::{
     ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
@@ -172,27 +171,6 @@ impl AgentSession {
             turn: self.turn,
             last_error: self.last_error.clone(),
             timings: self.timings.clone(),
-        }
-    }
-
-    pub fn to_persisted_record(&self) -> PersistedSessionRecord {
-        PersistedSessionRecord {
-            session_id: self.session_id.clone(),
-            repo: self.config.repo.to_string_lossy().to_string(),
-            summary: self.summary.clone(),
-            model: self.config.model.clone(),
-            status: self.status,
-            checkpoint: self.checkpoint.clone(),
-            messages: self.messages.clone(),
-            usage: self.usage.clone(),
-            turn: self.turn,
-            last_error: self.last_error.clone(),
-            timings: self.timings.clone(),
-            max_turns: self.config.max_turns,
-            model_provider_id: self.config.model_provider_id.clone(),
-            reasoning_effort: self.config.reasoning_effort.clone(),
-            created_at: self.created_at,
-            updated_at: self.updated_at,
         }
     }
 

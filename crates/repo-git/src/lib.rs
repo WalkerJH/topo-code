@@ -246,38 +246,6 @@ pub fn read_head_identity(repo: &Path) -> Result<HeadIdentity> {
     })
 }
 
-/// Resolves a ref name (or abbreviated SHA) to its canonical commit SHA.
-/// Returns `None` if `r` does not resolve to a commit (e.g. an unborn branch).
-pub fn resolve_sha(repo: &Path, r: &str) -> Option<String> {
-    let out = run_git(
-        repo,
-        &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")],
-    )
-    .ok()?;
-    let s = String::from_utf8_lossy(&out).trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
-}
-
-/// Resolves a `(base_ref, head_ref)` pair to content-addressed SHAs for delta caching.
-/// `head_ref == None` denotes the working tree, whose SHA is not resolvable; returns
-/// `head_sha = None` in that case (staleness is instead tracked by the index file stamps).
-pub fn resolve_delta_key(
-    repo: &Path,
-    base_ref: &str,
-    head_ref: Option<&str>,
-) -> Option<(String, Option<String>)> {
-    let base_sha = resolve_sha(repo, base_ref)?;
-    let head_sha = match head_ref {
-        Some(h) => Some(resolve_sha(repo, h)?),
-        None => None,
-    };
-    Some((base_sha, head_sha))
-}
-
 fn hash_fingerprint(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
@@ -794,45 +762,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn resolve_delta_key_content_addresses_refs_and_handles_worktree() {
-        let dir = std::env::temp_dir().join(format!("topo_code_resolve_key_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        for args in [
-            &["init"][..],
-            &["config", "user.email", "test@topo-code.dev"][..],
-            &["config", "user.name", "Topo Code Test"][..],
-        ] {
-            assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
-        }
-
-        std::fs::write(dir.join("a.txt"), "v1\n").unwrap();
-        assert!(Command::new("git").current_dir(&dir).args(["add", "-A"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&dir).args(["commit", "-m", "c1"]).status().unwrap().success());
-
-        // base_ref resolves; head_ref=None means working tree (head_sha None).
-        let base_sha = resolve_sha(&dir, "HEAD").unwrap();
-        let (b, h) = resolve_delta_key(&dir, "HEAD", None).unwrap();
-        assert_eq!(b, base_sha);
-        assert!(h.is_none());
-
-        // A subsequent commit changes HEAD, so the key differs.
-        std::fs::write(dir.join("a.txt"), "v2\n").unwrap();
-        assert!(Command::new("git").current_dir(&dir).args(["add", "-A"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&dir).args(["commit", "-m", "c2"]).status().unwrap().success());
-        let base_sha2 = resolve_sha(&dir, "HEAD").unwrap();
-        assert_ne!(base_sha, base_sha2);
-
-        // Commit range key preserves both SHAs; base resolves to HEAD~1, head to HEAD.
-        let (b2, h2) = resolve_delta_key(&dir, "HEAD~1", Some("HEAD")).unwrap();
-        assert_eq!(b2, base_sha); // HEAD~1 == c1
-        assert_eq!(h2.as_deref(), Some(base_sha2.as_str())); // HEAD == c2
-        assert_ne!(b2, base_sha2);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
     fn init_git_repo(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "topo_code_head_identity_{label}_{}_{}",

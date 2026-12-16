@@ -162,12 +162,6 @@ pub fn package_name_for_file<'a>(
     None
 }
 
-/// Extracts a package/crate identifier for `target_file` if it lives in a discovered
-/// package root or a `<container>/<pkg>/...` layout.
-pub fn package_ident_for_file(target_file: &str, package_roots: &[String]) -> Option<String> {
-    package_name_for_file(target_file, package_roots).map(|pkg| pkg.replace('-', "_"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

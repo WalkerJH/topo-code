@@ -313,14 +313,6 @@ impl RepoIndexCache {
         )
     }
 
-    /// Number of cached materialized projections for `repo`.
-    pub fn projection_cache_len(&self, repo: &Path) -> Option<usize> {
-        let key = cache_key(repo);
-        self.repos
-            .get(&key)
-            .map(|e| e.projection_cache.len())
-    }
-
     /// Number of actual parses performed by the shared parsed-state cache for `repo`.
     pub fn parsed_parse_count(&self, repo: &Path) -> Option<usize> {
         let key = cache_key(repo);
@@ -452,16 +444,6 @@ impl RepoIndexCache {
             store.delete_repo(repo_key)?;
         }
         Ok(())
-    }
-
-    /// Drops cached index state for `repo` (both in-memory and on disk).
-    pub fn invalidate(&mut self, repo: &Path) {
-        let key = cache_key(repo);
-        self.repos.remove(&key);
-        self.pending_touched.remove(&key);
-        if let Some(store) = self.disk.as_mut() {
-            let _ = store.delete_repo(&key.to_string_lossy());
-        }
     }
 
     /// Clears all cached repositories (both in-memory and on disk).

@@ -31,29 +31,6 @@ fn vis_label(vis: Visibility) -> &'static str {
     }
 }
 
-fn matches_kind_filter(sym: &ExtractedSymbol, filter: &str) -> bool {
-    let f = filter.trim().to_ascii_lowercase();
-    if let Some(sk) = &sym.subkind {
-        if sk.to_ascii_lowercase() == f {
-            return true;
-        }
-    }
-    let kind_matches = match f.as_str() {
-        "fn" | "function" => sym.kind == NodeKind::Function,
-        "method" => sym.kind == NodeKind::Method,
-        "class" => sym.kind == NodeKind::Class,
-        "type" | "struct" | "interface" | "trait" | "enum" | "type_alias" => {
-            sym.kind == NodeKind::Type && f == "type"
-        }
-        "var" | "variable" | "const" => sym.kind == NodeKind::Variable,
-        "macro" => sym.kind == NodeKind::Macro,
-        "mod" | "module" => sym.kind == NodeKind::Module,
-        "file" => sym.kind == NodeKind::File,
-        _ => false,
-    };
-    kind_matches
-}
-
 impl RepoIndex {
     /// Generates a compact structural outline of the repository grouped by package/crate root.
     pub fn repo_outline(&self, max_symbols_per_file: Option<usize>) -> String {
@@ -497,145 +474,6 @@ impl RepoIndex {
             .collect()
     }
 
-    /// Searches symbols across the repo by name, qualified name, or file path.
-    pub fn find_symbol(
-        &self,
-        query: &str,
-        kind_filter: Option<&str>,
-        limit: Option<usize>,
-    ) -> String {
-        let q = query.trim();
-        let q_lower = q.to_ascii_lowercase();
-        let max_results = limit.unwrap_or(25).max(1);
-
-        let mut matches: Vec<(u8, &ExtractedSymbol)> = Vec::new();
-        for file in &self.files {
-            for sym in &file.symbols {
-                if let Some(kf) = kind_filter {
-                    if !matches_kind_filter(sym, kf) {
-                        continue;
-                    }
-                }
-                if q_lower.is_empty() {
-                    matches.push((3, sym));
-                    continue;
-                }
-
-                let name_lower = sym.name.to_ascii_lowercase();
-                let qname_lower = sym.qualified_name.to_ascii_lowercase();
-                let file_lower = sym.file.to_ascii_lowercase();
-
-                let rank = if name_lower == q_lower || qname_lower == q_lower {
-                    0
-                } else if name_lower.starts_with(&q_lower) || qname_lower.starts_with(&q_lower) {
-                    1
-                } else if name_lower.contains(&q_lower) || qname_lower.contains(&q_lower) {
-                    2
-                } else if file_lower.contains(&q_lower) {
-                    3
-                } else {
-                    continue;
-                };
-                matches.push((rank, sym));
-            }
-        }
-
-        matches.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.file.cmp(&b.1.file))
-                .then_with(|| a.1.span.start_line.cmp(&b.1.span.start_line))
-        });
-
-        let total = matches.len();
-        if total == 0 {
-            return format!("No symbols found matching '{query}'.");
-        }
-
-        let mut out = String::new();
-        let _ = writeln!(out, "Found {total} symbol(s) matching '{query}':");
-        for (_, sym) in matches.into_iter().take(max_results) {
-            let vis = vis_label(sym.visibility);
-            let vis_tag = if vis.is_empty() {
-                String::new()
-            } else {
-                format!(" [{vis}]")
-            };
-            let _ = writeln!(
-                out,
-                "- {} {}  {}:{}-{}{}  id={}",
-                kind_label(sym.kind, sym.subkind.as_deref()),
-                sym.qualified_name,
-                sym.file,
-                sym.span.start_line,
-                sym.span.end_line,
-                vis_tag,
-                sym.canonical_id()
-            );
-            let sig = sym.signature_text.trim();
-            if !sig.is_empty() {
-                let first_line = sig.lines().next().unwrap_or(sig);
-                let _ = writeln!(out, "    {first_line}");
-            }
-        }
-        if total > max_results {
-            let _ = writeln!(
-                out,
-                "... ({} more omitted; refine query or increase limit)",
-                total - max_results
-            );
-        }
-        out
-    }
-
-    /// Reads the exact source code span for a symbol by canonical id, qualified_name, or name.
-    pub fn read_symbol(&self, repo: &Path, target: &str) -> Result<String> {
-        let sym = self.resolve_symbol(target)?;
-        let snippet = read_span_snippet(repo, &sym.span).ok_or_else(|| {
-            anyhow::anyhow!(
-                "failed to read span {}:{}-{}",
-                sym.file,
-                sym.span.start_line,
-                sym.span.end_line
-            )
-        })?;
-
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "// {}:{}-{} ({} {}) id={}",
-            sym.file,
-            sym.span.start_line,
-            sym.span.end_line,
-            kind_label(sym.kind, sym.subkind.as_deref()),
-            sym.qualified_name,
-            sym.canonical_id()
-        );
-        if let Some(file_entry) = self.files.iter().find(|f| f.path == sym.file)
-            && !file_entry.imports.is_empty()
-        {
-            let imports: Vec<&str> = file_entry
-                .imports
-                .iter()
-                .map(|i| i.source.trim())
-                .filter(|s| !s.is_empty())
-                .take(25)
-                .collect();
-            if !imports.is_empty() {
-                let _ = writeln!(out, "// Imports: {}", imports.join(", "));
-            }
-        }
-        for (idx, line) in snippet.lines().enumerate() {
-            let line_no = sym.span.start_line + idx;
-            let _ = writeln!(out, "{line_no:>4}: {line}");
-        }
-        Ok(out)
-    }
-
-    /// Returns callers and/or callees for any symbol in the repo index.
-    pub fn symbol_neighborhood(&self, target: &str, direction: &str) -> Result<String> {
-        self.symbol_neighborhood_with_file(target, direction, None)
-    }
-
     /// Returns callers and/or callees for a symbol, optionally narrowed by a file path filter.
     /// When `target` matches 2-3 symbols and no `file_filter` narrows it further, renders all
     /// matching neighborhoods inline to avoid an extra disambiguation round-trip.
@@ -899,15 +737,6 @@ impl RepoIndex {
         Ok(sections.join("\n---\n\n"))
     }
 
-    fn resolve_symbol(&self, target: &str) -> Result<&ExtractedSymbol> {
-        let matches = self.resolve_symbols(target, None)?;
-        if matches.len() == 1 {
-            Ok(matches[0])
-        } else {
-            Err(ambiguous_error(target, &matches))
-        }
-    }
-
     fn resolve_symbols(
         &self,
         target: &str,
@@ -1085,14 +914,17 @@ mod tests {
         assert!(outline.contains("## crates/app"));
         assert!(outline.contains("pub fn run [L1-5]"));
 
-        let found = idx.find_symbol("helper", Some("fn"), Some(10));
-        assert!(found.contains("crates/app/src/util.rs:1-3"));
-
-        let hood = idx.symbol_neighborhood("helper", "both").unwrap();
+        let hood = idx
+            .symbol_neighborhood_with_file("helper", "both", None)
+            .unwrap();
         assert!(hood.contains("[calls] fn run"));
         assert!(
-            idx.symbol_neighborhood("sym:crates/app/src/util.rs:helper", "both")
-                .is_ok()
+            idx.symbol_neighborhood_with_file(
+                "sym:crates/app/src/util.rs:helper",
+                "both",
+                None
+            )
+            .is_ok()
         );
 
         // Ranked/budgeted outline & package filter
@@ -1106,24 +938,31 @@ mod tests {
 
     #[test]
     fn symbol_neighborhood_handles_qualified_calls_cross_lang_and_ambiguity() {
-        use crate::lang::parse_file;
+        use crate::lang::{ParseOptions, parse_file_with_options};
 
         let core_src = "pub struct SystemDelta { pub x: i32 }\npub fn compute_delta() -> SystemDelta { SystemDelta { x: 1 } }\n";
         let cli_src = "fn dispatch() { let _ = code_analysis::compute_delta(); }\n";
         let ts_src = "export interface SystemDelta { x: number }\nexport function compute_delta(): SystemDelta { return { x: 1 }; }\n";
 
-        let core_parsed = parse_file(
+        let core_parsed = parse_file_with_options(
             "crates/code-analysis/src/engine.rs",
             LanguageId::Rust,
             core_src,
+            ParseOptions::default(),
         )
         .unwrap();
-        let cli_parsed =
-            parse_file("crates/server/src/lib.rs", LanguageId::Rust, cli_src).unwrap();
-        let ts_parsed = parse_file(
+        let cli_parsed = parse_file_with_options(
+            "crates/server/src/lib.rs",
+            LanguageId::Rust,
+            cli_src,
+            ParseOptions::default(),
+        )
+        .unwrap();
+        let ts_parsed = parse_file_with_options(
             "packages/ui/src/types.ts",
             LanguageId::TypeScript,
             ts_src,
+            ParseOptions::default(),
         )
         .unwrap();
 
@@ -1151,7 +990,9 @@ mod tests {
         };
 
         // 1. Ambiguous name (2 matches) renders inline without erroring
-        let both = idx.symbol_neighborhood("compute_delta", "both").unwrap();
+        let both = idx
+            .symbol_neighborhood_with_file("compute_delta", "both", None)
+            .unwrap();
         assert!(both.contains("crates/code-analysis/src/engine.rs"));
         assert!(both.contains("packages/ui/src/types.ts"));
 
@@ -1166,7 +1007,7 @@ mod tests {
 
     #[test]
     fn call_resolution_filters_common_method_names_and_unrelated_defaults() {
-        use crate::lang::parse_file;
+        use crate::lang::{ParseOptions, parse_file_with_options};
 
         let session_src = "\
 pub struct AgentSession { pub id: i32 }
@@ -1199,7 +1040,8 @@ pub fn mixed() -> (AgentSession, OtherThing) {
 }
 ";
         let to_indexed = |path: &str, src: &str| {
-            let p = parse_file(path, LanguageId::Rust, src).unwrap();
+            let p = parse_file_with_options(path, LanguageId::Rust, src, ParseOptions::default())
+                .unwrap();
             IndexedFile {
                 path: p.path,
                 lang: p.lang,
@@ -1243,7 +1085,7 @@ pub fn mixed() -> (AgentSession, OtherThing) {
 
     #[test]
     fn call_resolution_handles_relative_module_imports_and_external_qualified_calls() {
-        use crate::lang::parse_file;
+        use crate::lang::{ParseOptions, parse_file_with_options};
 
         let read_symbol_src = "\
 pub(super) fn read_symbol_bytes() {}
@@ -1265,7 +1107,8 @@ pub fn parse() {
 }
 ";
         let to_indexed = |path: &str, src: &str| {
-            let p = parse_file(path, LanguageId::Rust, src).unwrap();
+            let p = parse_file_with_options(path, LanguageId::Rust, src, ParseOptions::default())
+                .unwrap();
             IndexedFile {
                 path: p.path,
                 lang: p.lang,

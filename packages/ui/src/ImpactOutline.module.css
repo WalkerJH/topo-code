@@ -145,13 +145,6 @@
   white-space: nowrap;
 }
 
-.clusterMetaLine {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 .clusterArchetypeTag {
   font-size: 0.75rem;
   font-weight: 600;

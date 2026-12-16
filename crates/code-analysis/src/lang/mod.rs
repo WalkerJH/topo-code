@@ -350,10 +350,6 @@ pub struct ParsedFile {
     pub type_refs: Vec<ExtractedTypeRef>,
 }
 
-pub fn parse_file(path: &str, lang: LanguageId, source: &str) -> Result<ParsedFile> {
-    parse_file_with_options(path, lang, source, ParseOptions::default())
-}
-
 pub fn ensure_symbol_fingerprints(pf: &ParsedFile, sym: &mut ExtractedSymbol) {
     if sym.normalized_ast_hash != 0 || !sym.body_tokens.is_empty() {
         return;

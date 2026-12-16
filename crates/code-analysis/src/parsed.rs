@@ -84,23 +84,6 @@ impl ParsedStateCache {
         outcome
     }
 
-    /// Parses source text, reusing a cached outcome for the same path/content hash.
-    pub fn parse_source(
-        &mut self,
-        path: &str,
-        lang: LanguageId,
-        source: &str,
-        options: ParseOptions,
-    ) -> ParsedOutcome {
-        let hash = ContentHash::hash_bytes(source.as_bytes());
-        if let Some(cached) = self.get(path, hash) {
-            return cached.clone();
-        }
-        let outcome = parse_source_outcome_uncached(path, lang, source, options);
-        self.parse_count += 1;
-        self.insert(path.to_string(), hash, outcome.clone());
-        outcome
-    }
 }
 
 pub fn parse_outcome_uncached(

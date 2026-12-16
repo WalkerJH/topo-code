@@ -13,7 +13,7 @@ mod search;
 mod shell;
 mod web;
 
-pub use schema::{tool_definitions, tool_definitions_with_options};
+pub use schema::tool_definitions_with_options;
 
 /// Tools that can modify the repository or run arbitrary commands. The agent loop
 /// serializes these and treats each as an ordering barrier between concurrent
@@ -47,25 +47,6 @@ pub struct ToolContext<'a> {
     pub index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     pub http_client: Option<&'a reqwest::Client>,
     pub search_provider: Option<&'a ResolvedSearchProvider>,
-}
-
-pub async fn execute_tool(
-    repo: &Path,
-    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
-    name: &str,
-    args_json: &str,
-) -> ToolExecResult {
-    execute_tool_with_context(
-        &ToolContext {
-            repo,
-            index_cache,
-            http_client: None,
-            search_provider: None,
-        },
-        name,
-        args_json,
-    )
-    .await
 }
 
 pub async fn execute_tool_with_context(

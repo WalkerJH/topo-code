@@ -164,49 +164,10 @@
   color: var(--muted);
 }
 
-.profileHeaderRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.profileSelectRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.profileSelectRow select {
-  flex: 1;
-  min-width: 0;
-}
-
 .authStatusNote {
   font-size: 0.75rem;
   color: var(--muted);
   padding: 4px 0;
-}
-
-.profileForm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg);
-}
-
-.profileErr {
-  font-size: 0.75rem;
-  color: var(--red);
-}
-
-.profileFormActions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .iconBtn {
@@ -227,37 +188,6 @@
 .iconBtnActive {
   color: var(--accent);
   border-color: var(--accent-border-strong);
-}
-
-.settingsPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border);
-  font-size: 0.75rem;
-}
-
-.settingRow {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.settingLabel {
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-
-.settingInput {
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 5px 8px;
-  font-size: 0.75rem;
-  font-family: var(--font-mono);
 }
 
 .checkboxRow {

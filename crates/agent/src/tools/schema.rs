@@ -3,10 +3,6 @@ use serde_json::{Value, json};
 const INCLUDE_IGNORED_NOTE: &str =
     "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden.";
 
-pub fn tool_definitions() -> Value {
-    tool_definitions_with_options(false)
-}
-
 pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
     let mut defs = match json!([
         {

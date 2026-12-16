@@ -21,11 +21,6 @@ impl ContentHash {
         Self(*hash.as_bytes())
     }
 
-    pub fn hash_file(path: &Path) -> std::io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Ok(Self::hash_bytes(&bytes))
-    }
-
     pub fn to_hex(&self) -> String {
         blake3::Hash::from_bytes(self.0).to_hex().to_string()
     }
@@ -126,10 +121,6 @@ impl FileClassifier {
             topoindex,
             topoagent,
         }
-    }
-
-    pub fn repo_root(&self) -> &Path {
-        &self.repo
     }
 
     fn normalize_rel(rel_path: &str) -> Option<String> {

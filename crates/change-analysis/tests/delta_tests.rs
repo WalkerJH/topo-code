@@ -3,7 +3,7 @@ use change_model::{
     AggregateSignal, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind,
     NodeSignal, RecommendedView, RelatedKind, StructuralHunk, Visibility,
 };
-use code_analysis::lang::{LanguageId, parse_file};
+use code_analysis::lang::{LanguageId, ParseOptions, parse_file_with_options};
 use repo_git::{ChangedFile, FileStatus};
 
 fn related_id<'a>(node: &'a change_model::NodeDelta, kind: RelatedKind) -> Option<&'a str> {
@@ -777,7 +777,9 @@ fn treats_rust_struct_field_addition_as_body_edit() {
 #[test]
 fn keeps_rust_declarations_that_have_no_body() {
     let source = "pub struct Unit;\npub mod external;\n";
-    let parsed = parse_file("src/lib.rs", LanguageId::Rust, source).unwrap();
+    let parsed =
+        parse_file_with_options("src/lib.rs", LanguageId::Rust, source, ParseOptions::default())
+            .unwrap();
 
     let unit = parsed
         .symbols
