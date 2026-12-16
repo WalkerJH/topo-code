@@ -313,6 +313,7 @@ export interface ModelProvider {
   api_key_preview: string | null;
   base_url: string | null;
   default_model: string | null;
+  default_reasoning_effort: string | null;
   is_active: boolean;
   created_at: number;
   updated_at: number;

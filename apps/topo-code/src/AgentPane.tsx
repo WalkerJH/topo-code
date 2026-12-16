@@ -250,8 +250,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         setModelProviders(res.model_providers);
         setEnvFallbackAvailable(res.env_fallback_available);
         const active = res.model_providers.find((p) => p.is_active);
-        if (active?.default_model && !sessionHasModel) {
-          setModel(active.default_model);
+        if (!sessionHasModel) {
+          if (active?.default_model) {
+            setModel(active.default_model);
+          }
+          if (active?.default_reasoning_effort) {
+            setReasoningEffort(active.default_reasoning_effort);
+          }
         }
         await loadModels(active?.id, false);
       } catch {
@@ -661,7 +666,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     try {
       await onReset();
       setStatus("idle");
-      setReasoningEffort("");
       setSessionSummary(null);
       setCanRevert(false);
       setUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0 });

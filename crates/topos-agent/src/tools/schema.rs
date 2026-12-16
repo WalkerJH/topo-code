@@ -146,7 +146,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "repo_outline",
-                "description": "Show a compact structural outline of the repository grouped by package, listing files and key symbols with line ranges. Filter by `package`, or limit output with `max_symbols_per_file` and `max_lines`.",
+                "description": "Show a compact structural outline of the repository's own source code files, grouped by package, listing files and key symbols with line ranges. Filter by `package`, or limit output with `max_symbols_per_file` and `max_lines`.",
                 "parameters": {
                     "type": "object",
                     "properties": {

@@ -375,7 +375,12 @@ fn store_persists_model_providers_masks_keys_and_switches_active() {
         Some("https://proxy.work.example/v1")
     );
 
-    // Update Work name without passing api_key -> preserves existing key
+    // Persist the provider's last-used model and reasoning effort together.
+    store
+        .update_model_provider_selection(&p2.id, "openai/gpt-4.1", Some(" high "))
+        .unwrap();
+
+    // Update Work name without passing api_key -> preserves existing key and selection
     let p2_updated = store
         .upsert_model_provider(UpsertModelProviderInput {
             id: Some(p2.id.clone()),
@@ -390,6 +395,16 @@ fn store_persists_model_providers_masks_keys_and_switches_active() {
         .unwrap();
     assert!(p2_updated.has_api_key);
     assert_eq!(p2_updated.api_key_preview.as_deref(), Some("sk-or-...4321"));
+    assert_eq!(p2_updated.default_model.as_deref(), Some("openai/gpt-4.1"));
+    assert_eq!(p2_updated.default_reasoning_effort.as_deref(), Some("high"));
+
+    // Selecting "default" effort writes NULL.
+    store
+        .update_model_provider_selection(&p2.id, "openai/gpt-4.1", Some(" "))
+        .unwrap();
+    let cleared = store.list_model_providers().unwrap();
+    let cleared_p2 = cleared.iter().find(|p| p.id == p2.id).unwrap();
+    assert_eq!(cleared_p2.default_reasoning_effort, None);
 
     // Resolve auth picks active Work model provider
     let resolved = store.resolve_auth(None, None, None).unwrap();

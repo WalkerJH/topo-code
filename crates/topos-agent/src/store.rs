@@ -75,6 +75,7 @@ pub struct ModelProviderView {
     pub api_key_preview: Option<String>,
     pub base_url: Option<String>,
     pub default_model: Option<String>,
+    pub default_reasoning_effort: Option<String>,
     pub is_active: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -207,6 +208,7 @@ struct ModelProviderRow {
     api_key: Option<String>,
     base_url: Option<String>,
     default_model: Option<String>,
+    default_reasoning_effort: Option<String>,
     is_active: bool,
     created_at: i64,
     updated_at: i64,
@@ -230,6 +232,7 @@ impl ModelProviderRow {
             api_key_preview,
             base_url: self.base_url,
             default_model: self.default_model,
+            default_reasoning_effort: self.default_reasoning_effort,
             is_active: self.is_active,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -328,6 +331,7 @@ impl ToposStore {
                 api_key TEXT,
                 base_url TEXT,
                 default_model TEXT,
+                default_reasoning_effort TEXT,
                 is_active INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
@@ -390,6 +394,12 @@ impl ToposStore {
             [],
         );
 
+        // Migration for databases created before the provider reasoning effort default was persisted.
+        let _ = conn.execute(
+            "ALTER TABLE model_providers ADD COLUMN default_reasoning_effort TEXT",
+            [],
+        );
+
         // Drop the legacy FTS5 output index tables. Large tool outputs are now
         // stored as plain session-scoped files inspected with `read`/`grep`.
         conn.execute_batch(
@@ -421,7 +431,7 @@ impl ToposStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
+            "SELECT id, name, provider, api_key, base_url, default_model, default_reasoning_effort, is_active, created_at, updated_at
              FROM model_providers
              ORDER BY is_active DESC, updated_at DESC, name ASC",
         )?;
@@ -481,7 +491,7 @@ impl ToposStore {
         {
             let existing: Option<ModelProviderRow> = tx
                 .query_row(
-                    "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
+                    "SELECT id, name, provider, api_key, base_url, default_model, default_reasoning_effort, is_active, created_at, updated_at
                      FROM model_providers WHERE id = ?1",
                     params![existing_id],
                     map_model_provider_row,
@@ -568,7 +578,7 @@ impl ToposStore {
         };
 
         let saved = tx.query_row(
-            "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
+            "SELECT id, name, provider, api_key, base_url, default_model, default_reasoning_effort, is_active, created_at, updated_at
              FROM model_providers WHERE id = ?1",
             params![target_id],
             map_model_provider_row,
@@ -602,7 +612,7 @@ impl ToposStore {
         )?;
 
         let row = tx.query_row(
-            "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
+            "SELECT id, name, provider, api_key, base_url, default_model, default_reasoning_effort, is_active, created_at, updated_at
              FROM model_providers WHERE id = ?1",
             params![id],
             map_model_provider_row,
@@ -660,18 +670,29 @@ impl ToposStore {
         Ok(true)
     }
 
-    pub fn update_model_provider_model(&self, id: &str, model: &str) -> Result<()> {
+    pub fn update_model_provider_selection(
+        &self,
+        id: &str,
+        model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> Result<()> {
         let model = model.trim();
         if model.is_empty() {
             return Ok(());
         }
+        let reasoning_effort = reasoning_effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         conn.execute(
-            "UPDATE model_providers SET default_model = ?1, updated_at = ?2 WHERE id = ?3",
-            params![model, unix_now(), id],
+            "UPDATE model_providers
+             SET default_model = ?1, default_reasoning_effort = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![model, reasoning_effort, unix_now(), id],
         )?;
         Ok(())
     }
@@ -825,7 +846,7 @@ impl ToposStore {
         if let Some(pid) = model_provider_id.map(str::trim).filter(|s| !s.is_empty()) {
             let row = conn
                 .query_row(
-                    "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
+                    "SELECT id, name, provider, api_key, base_url, default_model, default_reasoning_effort, is_active, created_at, updated_at
                      FROM model_providers WHERE id = ?1",
                     params![pid],
                     map_model_provider_row,
@@ -839,7 +860,7 @@ impl ToposStore {
 
         let row = conn
             .query_row(
-                "SELECT id, name, provider, api_key, base_url, default_model, is_active, created_at, updated_at
+                "SELECT id, name, provider, api_key, base_url, default_model, default_reasoning_effort, is_active, created_at, updated_at
                  FROM model_providers WHERE is_active = 1 LIMIT 1",
                 [],
                 map_model_provider_row,
@@ -1387,7 +1408,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
 }
 
 fn map_model_provider_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelProviderRow> {
-    let is_active_int: i64 = row.get(6)?;
+    let is_active_int: i64 = row.get(7)?;
     Ok(ModelProviderRow {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -1395,9 +1416,10 @@ fn map_model_provider_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelProv
         api_key: row.get(3)?,
         base_url: row.get(4)?,
         default_model: row.get(5)?,
+        default_reasoning_effort: row.get(6)?,
         is_active: is_active_int != 0,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 

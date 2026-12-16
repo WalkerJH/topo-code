@@ -4,16 +4,19 @@ use crate::checkpoint::{
 use crate::output_artifacts::OutputArtifacts;
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{
-    PersistedSessionMeta, PersistedSessionRecord, SETTING_SUMMARY_MODEL, ToposStore,
+    PersistedSessionMeta, PersistedSessionRecord, ResolvedSearchProvider, SETTING_SUMMARY_MODEL,
+    ToposStore,
 };
 use crate::tools::{
     ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
+    tool_is_mutating,
 };
 use crate::types::{
     AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionListItem,
     SessionSnapshot, TokenUsage, ToolCall, TurnTimings,
 };
 use anyhow::Result;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +24,8 @@ use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
+/// Maximum number of read-only tool calls from one phase executed concurrently.
+const MAX_CONCURRENT_READ_TOOL_CALLS: usize = 8;
 
 fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
     if tool_calls.len() > MAX_PARALLEL_TOOL_CALLS_PER_TURN {
@@ -38,16 +43,18 @@ You are a coding agent.
 
 You have access to standard agent tools (`grep`, `glob`, `read`, `edit`, `write`), as well as several specialized tools:
 - `repo_outline` get a compact structural outline of the repository by package, with files and key symbols.
-- `find_references` get the references to a symbol. It's less prone to false positives/noise than `grep`.
+- `find_references` uses an AST to get the references to a symbol.
 - `review_changes` inspect uncommitted changes as a compact structural summary of code changes and their impact.
 - `web_search` search the web for up-to-date documentation, APIs, error messages, or external references.
 - `web_fetch` fetch a known public URL and extract its content as clean Markdown.
+
+Use `grep` to find a UI label, a code comment, or cast a wide net across multiple types of symbols. Use `find_references` when you want to find a specific entity in the codebase, without noisy distractions.
 
 `shell` runs a bash command. Prefer your other tools over `shell`.
 
 Your tools don't have persistent state. The arguments you pass to one tool call don't affect subsequent tool calls, and each `shell` call gets a fresh session.
 
-Batch independent `read`, `grep`, and `edit` calls in parallel in a single turn where appropriate (up to 16 calls).
+Batch independent read-only calls (`read`, `grep`, `glob`, `find_references`, `review_changes`) in a single turn where appropriate (up to 16 calls); they may run concurrently. Any `edit`, `write`, or `shell` calls in a batch are applied in the order given.
 
 Switch from exploration to editing (for code change tasks) or responding (for research tasks) once you have enough information. Once you have enough information, don't continue checking every possible edge case, mechanism, or adjacent subsystem -- instead, move on to the next stage of the task. 
 
@@ -515,7 +522,11 @@ impl AgentRuntime {
             };
 
         if let (Some(store), Some(pid)) = (&self.store, resolved_model_provider_id.as_deref()) {
-            let _ = store.update_model_provider_model(pid, &config.model);
+            let _ = store.update_model_provider_selection(
+                pid,
+                &config.model,
+                config.reasoning_effort.as_deref(),
+            );
         }
         let auth_resolved_ms = Some(prompt_started.elapsed().as_millis() as u64);
 
@@ -726,6 +737,214 @@ impl AgentRuntime {
     }
 }
 
+struct ToolExecEnv<'a> {
+    repo: &'a Path,
+    index_cache: &'a Mutex<topos_core::RepoIndexCache>,
+    output_artifacts: &'a OutputArtifacts,
+    http_client: &'a reqwest::Client,
+    search_provider: Option<&'a ResolvedSearchProvider>,
+}
+
+/// Split a model batch into execution phases. Consecutive read-only calls form one
+/// phase that may run concurrently; each mutating call is its own phase and acts as
+/// an ordering barrier. Phases stay in the order the model emitted the calls.
+fn tool_execution_phases(tool_calls: &[ToolCall]) -> Vec<Range<usize>> {
+    let mut phases = Vec::new();
+    let mut i = 0;
+    while i < tool_calls.len() {
+        if tool_is_mutating(&tool_calls[i].function.name) {
+            phases.push(i..i + 1);
+            i += 1;
+        } else {
+            let start = i;
+            while i < tool_calls.len() && !tool_is_mutating(&tool_calls[i].function.name) {
+                i += 1;
+            }
+            phases.push(start..i);
+        }
+    }
+    phases
+}
+
+async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancel_rx.borrow() {
+            return;
+        }
+        if cancel_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Execute one phase of a tool-call batch. The transcript effect is identical to
+/// executing the calls sequentially in emitted order: results are appended in that
+/// order regardless of which concurrent future finished first.
+async fn execute_tool_phase(
+    calls: &[ToolCall],
+    env: &ToolExecEnv<'_>,
+    read_dedup: &mut ReadDedupCache,
+    events_tx: &broadcast::Sender<AgentEvent>,
+    session_arc: &Arc<Mutex<Option<AgentSession>>>,
+    turn_usage: &mut TokenUsage,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<bool> {
+    if calls.is_empty() {
+        return Ok(false);
+    }
+    if *cancel_rx.borrow() {
+        return Ok(true);
+    }
+
+    for tc in calls {
+        let _ = events_tx.send(AgentEvent::ToolCallStarted {
+            id: tc.id.clone(),
+            name: tc.function.name.clone(),
+            arguments: tc.function.arguments.clone(),
+        });
+    }
+
+    let read_keys: Vec<Option<ReadDedupKey>> = calls
+        .iter()
+        .map(|tc| {
+            if tc.function.name == "read" {
+                ReadDedupCache::parse_read_key(&tc.function.arguments)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let pre_resolved: Vec<Option<String>> = read_keys
+        .iter()
+        .map(|key| key.as_ref().and_then(|k| read_dedup.check(k)))
+        .collect();
+
+    let mut slots: Vec<Option<(ToolExecResult, u64)>> = calls.iter().map(|_| None).collect();
+    for (idx, nudge) in pre_resolved.iter().enumerate() {
+        if let Some(nudge) = nudge {
+            slots[idx] = Some((
+                ToolExecResult {
+                    output: nudge.clone(),
+                    is_error: false,
+                    may_have_mutated: false,
+                    touched_files: Vec::new(),
+                    cost_usd: 0.0,
+                },
+                0,
+            ));
+        }
+    }
+
+    let pending: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| slots[*idx].is_none())
+        .map(|(idx, _)| idx)
+        .collect();
+
+    let phase_future = async {
+        let mut results = Vec::with_capacity(pending.len());
+        for chunk in pending.chunks(MAX_CONCURRENT_READ_TOOL_CALLS) {
+            let mut futures = Vec::with_capacity(chunk.len());
+            for &idx in chunk {
+                let tc = &calls[idx];
+                futures.push(async move {
+                    let started = Instant::now();
+                    let result = execute_tool_with_context(
+                        &ToolContext {
+                            repo: env.repo,
+                            index_cache: env.index_cache,
+                            output_artifacts: Some(env.output_artifacts),
+                            http_client: Some(env.http_client),
+                            search_provider: env.search_provider,
+                        },
+                        &tc.function.name,
+                        &tc.function.arguments,
+                    )
+                    .await;
+                    (idx, result, started.elapsed().as_millis() as u64)
+                });
+            }
+            results.extend(futures_util::future::join_all(futures).await);
+        }
+        results
+    };
+
+    let executed = tokio::select! {
+        executed = phase_future => executed,
+        _ = wait_for_cancel(cancel_rx) => return Ok(true),
+    };
+    for (idx, result, tool_ms) in executed {
+        slots[idx] = Some((result, tool_ms));
+    }
+
+    for (idx, tc) in calls.iter().enumerate() {
+        let (mut result, tool_ms) = slots[idx]
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("tool result missing for call {}", tc.id))?;
+
+        if let Some(key) = read_keys[idx].as_ref()
+            && pre_resolved[idx].is_none()
+        {
+            if let Some(nudge) = read_dedup.check(key) {
+                // An earlier call in this same phase already returned this read.
+                result = ToolExecResult {
+                    output: nudge,
+                    is_error: false,
+                    may_have_mutated: false,
+                    touched_files: Vec::new(),
+                    cost_usd: 0.0,
+                };
+            } else if !result.is_error {
+                read_dedup.record(key.clone(), &result.output);
+            }
+        }
+
+        if result.may_have_mutated && !result.is_error {
+            read_dedup.clear();
+        }
+
+        let tool_cost_usd = result.cost_usd;
+        let _ = events_tx.send(AgentEvent::ToolCallCompleted {
+            id: tc.id.clone(),
+            name: tc.function.name.clone(),
+            output: result.output.clone(),
+            is_error: result.is_error,
+            duration_ms: tool_ms,
+        });
+
+        if tool_cost_usd > 0.0 && tool_cost_usd.is_finite() {
+            turn_usage.cost_usd += tool_cost_usd;
+            let session_usage = {
+                let mut guard = session_arc
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+                let sess = guard
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("session missing"))?;
+                sess.usage.cost_usd += tool_cost_usd;
+                sess.usage.clone()
+            };
+            let _ = events_tx.send(AgentEvent::UsageUpdated {
+                turn_usage: turn_usage.clone(),
+                session_usage,
+            });
+        }
+
+        if let Ok(mut guard) = session_arc.lock()
+            && let Some(sess) = guard.as_mut()
+        {
+            sess.messages.push(ChatMessage::tool_result(
+                &tc.id,
+                &tc.function.name,
+                result.output,
+            ));
+        }
+    }
+
+    Ok(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop(
     session_arc: Arc<Mutex<Option<AgentSession>>>,
@@ -913,103 +1132,34 @@ async fn run_agent_loop(
             return Ok(AgentStatus::Completed);
         }
 
-        let mut tools_ms_total: u64 = 0;
-
-        for tc in &completion.tool_calls {
-            if *cancel_rx.borrow() {
+        let search_provider = store
+            .as_ref()
+            .and_then(|s| s.resolve_active_search_provider().ok())
+            .flatten();
+        let env = ToolExecEnv {
+            repo: repo.as_path(),
+            index_cache: index_cache.as_ref(),
+            output_artifacts: output_artifacts.as_ref(),
+            http_client: &http_client,
+            search_provider: search_provider.as_ref(),
+        };
+        let tools_started = Instant::now();
+        for phase in tool_execution_phases(&completion.tool_calls) {
+            if execute_tool_phase(
+                &completion.tool_calls[phase],
+                &env,
+                &mut read_dedup,
+                &events_tx,
+                &session_arc,
+                &mut turn_usage,
+                cancel_rx,
+            )
+            .await?
+            {
                 return Ok(AgentStatus::Cancelled);
             }
-
-            let _ = events_tx.send(AgentEvent::ToolCallStarted {
-                id: tc.id.clone(),
-                name: tc.function.name.clone(),
-                arguments: tc.function.arguments.clone(),
-            });
-
-            let tool_started = Instant::now();
-            let read_key = if tc.function.name == "read" {
-                ReadDedupCache::parse_read_key(&tc.function.arguments)
-            } else {
-                None
-            };
-            let result = if let Some(ref key) = read_key
-                && let Some(nudge) = read_dedup.check(key)
-            {
-                ToolExecResult {
-                    output: nudge,
-                    is_error: false,
-                    may_have_mutated: false,
-                    touched_files: Vec::new(),
-                    cost_usd: 0.0,
-                }
-            } else {
-                let search_provider = store
-                    .as_ref()
-                    .and_then(|s| s.resolve_active_search_provider().ok())
-                    .flatten();
-                execute_tool_with_context(
-                    &ToolContext {
-                        repo: &repo,
-                        index_cache: &index_cache,
-                        output_artifacts: Some(&output_artifacts),
-                        http_client: Some(&http_client),
-                        search_provider: search_provider.as_ref(),
-                    },
-                    &tc.function.name,
-                    &tc.function.arguments,
-                )
-                .await
-            };
-            let tool_ms = tool_started.elapsed().as_millis() as u64;
-            tools_ms_total += tool_ms;
-
-            if !result.is_error
-                && let Some(key) = read_key
-            {
-                read_dedup.record(key, &result.output);
-            }
-
-            if result.may_have_mutated && !result.is_error {
-                read_dedup.clear();
-            }
-
-            let tool_cost_usd = result.cost_usd;
-            let _ = events_tx.send(AgentEvent::ToolCallCompleted {
-                id: tc.id.clone(),
-                name: tc.function.name.clone(),
-                output: result.output.clone(),
-                is_error: result.is_error,
-                duration_ms: tool_ms,
-            });
-
-            if tool_cost_usd > 0.0 && tool_cost_usd.is_finite() {
-                turn_usage.cost_usd += tool_cost_usd;
-                let session_usage = {
-                    let mut guard = session_arc
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-                    let sess = guard
-                        .as_mut()
-                        .ok_or_else(|| anyhow::anyhow!("session missing"))?;
-                    sess.usage.cost_usd += tool_cost_usd;
-                    sess.usage.clone()
-                };
-                let _ = events_tx.send(AgentEvent::UsageUpdated {
-                    turn_usage: turn_usage.clone(),
-                    session_usage,
-                });
-            }
-
-            if let Ok(mut guard) = session_arc.lock()
-                && let Some(sess) = guard.as_mut()
-            {
-                sess.messages.push(ChatMessage::tool_result(
-                    &tc.id,
-                    &tc.function.name,
-                    result.output,
-                ));
-            }
         }
+        let tools_ms_total = tools_started.elapsed().as_millis() as u64;
 
         let turn_timings = TurnTimings {
             turn,
@@ -1178,9 +1328,13 @@ impl ReadDedupCache {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_PARALLEL_TOOL_CALLS_PER_TURN, ReadDedupCache, validate_parallel_tool_call_batch,
+        AgentSession, MAX_PARALLEL_TOOL_CALLS_PER_TURN, ReadDedupCache, ToolExecEnv,
+        execute_tool_phase, tool_execution_phases, validate_parallel_tool_call_batch,
     };
-    use crate::types::{ToolCall, ToolCallFunction};
+    use crate::output_artifacts::OutputArtifacts;
+    use crate::types::{AgentConfig, TokenUsage, ToolCall, ToolCallFunction};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{broadcast, watch};
 
     fn tool_call(idx: usize) -> ToolCall {
         ToolCall {
@@ -1191,6 +1345,126 @@ mod tests {
                 arguments: "{}".to_string(),
             },
         }
+    }
+
+    fn tool_call_with(id: &str, name: &str, arguments: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn tool_execution_phases_group_concurrent_reads_and_barrier_mutations() {
+        let calls = vec![
+            tool_call_with("0", "read", "{}"),
+            tool_call_with("1", "grep", "{}"),
+            tool_call_with("2", "edit", "{}"),
+            tool_call_with("3", "read", "{}"),
+            tool_call_with("4", "shell", "{}"),
+            tool_call_with("5", "glob", "{}"),
+            tool_call_with("6", "find_references", "{}"),
+        ];
+        assert_eq!(
+            tool_execution_phases(&calls),
+            vec![0..2, 2..3, 3..4, 4..5, 5..7]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_phase_preserves_order_dedups_and_observes_mutation_barrier() {
+        let dir = std::env::temp_dir().join(format!(
+            "topos_agent_tool_phase_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "alpha\nbeta\n").unwrap();
+
+        let cache = Mutex::new(topos_core::RepoIndexCache::new());
+        let artifacts = OutputArtifacts::new(dir.join("artifacts"));
+        let http = reqwest::Client::new();
+        let env = ToolExecEnv {
+            repo: &dir,
+            index_cache: &cache,
+            output_artifacts: &artifacts,
+            http_client: &http,
+            search_provider: None,
+        };
+        let config = AgentConfig {
+            repo: dir.clone(),
+            model: "test/model".to_string(),
+            model_provider_id: None,
+            api_key: None,
+            base_url: None,
+            max_turns: None,
+            reasoning_effort: None,
+            client_send_at_ms: None,
+        };
+        let session_arc = Arc::new(Mutex::new(Some(AgentSession::new(config))));
+        let (events_tx, _events_rx) = broadcast::channel(64);
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        let mut read_dedup = ReadDedupCache::default();
+        let mut usage = TokenUsage::default();
+
+        let calls = vec![
+            tool_call_with("call_0", "read", r#"{"path":"note.txt"}"#),
+            tool_call_with("call_1", "read", r#"{"path":"note.txt"}"#),
+            tool_call_with(
+                "call_2",
+                "edit",
+                r#"{"path":"note.txt","old_string":"alpha","new_string":"ALPHA"}"#,
+            ),
+            tool_call_with("call_3", "read", r#"{"path":"note.txt"}"#),
+        ];
+        assert_eq!(tool_execution_phases(&calls), vec![0..2, 2..3, 3..4]);
+
+        for phase in tool_execution_phases(&calls) {
+            let cancelled = execute_tool_phase(
+                &calls[phase],
+                &env,
+                &mut read_dedup,
+                &events_tx,
+                &session_arc,
+                &mut usage,
+                &mut cancel_rx,
+            )
+            .await
+            .unwrap();
+            assert!(!cancelled);
+        }
+
+        let guard = session_arc.lock().unwrap();
+        let messages = &guard.as_ref().unwrap().messages;
+        let ids: Vec<&str> = messages
+            .iter()
+            .map(|m| m.tool_call_id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["call_0", "call_1", "call_2", "call_3"]);
+
+        let first = messages[0].content.as_deref().unwrap();
+        assert!(first.contains("alpha"), "got: {first}");
+        assert!(!first.contains("Already read"), "got: {first}");
+
+        let duplicate = messages[1].content.as_deref().unwrap();
+        assert!(duplicate.contains("Already read"), "got: {duplicate}");
+
+        let edit = messages[2].content.as_deref().unwrap();
+        assert!(edit.contains("Edited"), "got: {edit}");
+
+        let after_edit = messages[3].content.as_deref().unwrap();
+        assert!(after_edit.contains("ALPHA"), "got: {after_edit}");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
