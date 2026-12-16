@@ -78,7 +78,7 @@
   --neutral-bg-strong: rgba(139, 148, 158, 0.20);
   --neutral-border: rgba(139, 148, 158, 0.22);
   --neutral-line: rgba(42, 49, 60, 0.8);
-  --inline-code-bg: rgba(110, 118, 129, 0.2);
+  --inline-code-bg: rgba(110, 118, 129, 0.28);
 
   /* Typography */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

@@ -105,11 +105,12 @@
 .inlineCode {
   font-family: var(--font-mono);
   font-size: 0.9em;
-  padding: 0.12em 0.36em;
+  padding: 0 0.36em;
   border-radius: var(--radius-sm);
   background: var(--inline-code-bg);
-  border: 1px solid var(--border-subtle);
   color: var(--text);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .codeBlock {
