@@ -8,7 +8,7 @@ This plan covers three related changes:
 
 1. Generate the TypeScript change-model contract from Rust and trim the change-model wire surface; keep agent/server API shapes app-local and hand-maintained.
 2. Consolidate shared change information so agents and the UI present the same facts.
-3. Replace the `topos-protocol`/`topos-core` split with role-based `change-model`, `code-analysis`, `change-analysis`, and `analysis-cache` boundaries.
+3. Replace the `topos-protocol`/`topos-core` split with role-based `change-model`, `repo-git`, `code-analysis`, `change-analysis`, and `analysis-cache` boundaries.
 
 ## Goals and constraints
 
@@ -26,20 +26,21 @@ This plan covers three related changes:
 ## Target architecture
 
 ```
-                         change-model
-                    (pure data + schema)
-                       ↑              ↑
-              code-analysis ← change-analysis
-                       ↑              ↑
-                       +── analysis-cache
-                                  ↑
-                  (agent harness / app server / UI)
+                 change-model                  repo-git
+            (pure data + schema)        (git layout, refs, I/O)
+               ↑              ↑            ↑               ↑
+      code-analysis ← change-analysis ─────+               │
+               ↑              ↑                            │
+               +── analysis-cache ─────────────────────────+
+                          ↑
+          (agent harness / app server / UI)
 ```
 
 - **`change-model`** (renamed from `topos-protocol`): pure change data model and schema. No rendering, labels, analysis, or I/O.
-- **`code-analysis`** (split from `topos-core`): static codebase parsing, indexing, snapshots, and code queries.
-- **`change-analysis`** (split from `topos-core`): differential analysis and shared review facts. Depends on `code-analysis` and `change-model`, never the reverse.
-- **`analysis-cache`** (new thin facade): owns the per-repo state that composes `code-analysis` snapshot state with `change-analysis` projection/delta state, plus orchestration of disk hydration/persistence, warmup/reconcile, and the existing `RepoIndexCache` surface. Depends on both analysis crates; contains no parsing, diffing, or change semantics itself.
+- **`repo-git`** (new leaf crate split from `topos-core`): shared git repository layout, ref/HEAD identity (`HeadIdentity`, `is_reftable_repo`, `resolve_sha`, `resolve_delta_key`), `canonical_git_repo`, `resolve_git_layout`/`resolve_git_dirs`, `read_file_lines`, and git diff reading (`ChangedFile`, `read_changed_files`). No AST/parsing or delta semantics.
+- **`code-analysis`** (split from `topos-core`): pure, in-memory static codebase parsing, indexing, snapshots, and code queries. No `rusqlite`/disk persistence.
+- **`change-analysis`** (split from `topos-core`): differential analysis and shared review facts. Depends on `code-analysis`, `change-model`, and `repo-git`, never the reverse.
+- **`analysis-cache`** (new thin facade): owns the per-repo state that composes `code-analysis` snapshot state with `change-analysis` projection/delta state, plus all stateful caching, disk hydration/persistence (`IndexDiskStore`, `HeadIdentity`), warmup/reconcile orchestration, and the existing `RepoIndexCache` surface. Depends on both analysis crates; contains no parsing, diffing, or change semantics itself.
 - **Agent/server/UI**: render the shared model differently. Manifest/tool text rendering and agent-facing display labels live on the agent side; UI display labels live in the TypeScript UI. The shared model carries structured values, not preformatted labels.
 
 `topos-agent` and `topos-server` can retain their current names for this refactor; only the model/engine boundaries change.
@@ -65,11 +66,14 @@ Rust is the source of truth for the change model (`change-model`). Agent/server 
    - Do **not** derive `JsonSchema` on agent/server API types, and do not create a cross-crate contract crate for them. Keep session snapshots, agent events, prompt requests, settings, model/search provider DTOs, health/status payloads, and SSE payloads app-local.
    - Introduce named Rust DTOs where it improves server clarity, but not as a schema-generation exercise.
 
-2. **Generate TypeScript for the change model**
-   - Use the existing `schemars` dependency to emit JSON Schema for `change-model`, then convert to TypeScript (e.g. `json-schema-to-typescript`). Alternatively use `ts-rs` for direct Rust → TypeScript generation. Pick one pipeline and use it consistently.
-   - Put schema generation in a small, fast generator binary owned by `change-model` so it does not compile the full engine when regenerating.
+2. **Generate TypeScript for the change model without adding dependencies**
+   - Keep the existing `schemars` dependency and convert its in-memory `RootSchema` directly to TypeScript in a generator binary owned by `change-model`. Do not add `json-schema-to-typescript`, `ts-rs`, or another generator dependency.
+   - Implement the conversion as a narrow, type-driven printer over schemars' `RootSchema` model, not a general JSON Schema parser. It only handles the constructs the change model actually emits: `$ref`, objects (`properties`/`required`), string enums, arrays/fixed-size tuples, `additionalProperties` maps, nullable unions (`anyOf` / `["T", "null"]`), and serde internally tagged enums (`oneOf` objects with a const tag). Unknown constructs must fail generation with the schema path instead of emitting approximate types.
+   - Put schema generation in a small, fast generator binary owned by `change-model` (e.g. `crates/topos-protocol/src/bin/emit-ts.rs`, later `change-model`) so it does not compile the full engine when regenerating. Support writing the committed output and a `--check` mode that regenerates and compares without modifying source.
    - Generate a change-model TypeScript module (or per-domain modules within the change model). Do not generate agent/server API modules.
-   - Verify serde-tagged enums (`EditOp`, `StructuralHunk`, etc.) generate usable discriminated unions; cover tagged enums and optional/omitted-field behavior with golden generation tests.
+   - Treat optional fields as omitted on the wire: schemars reports `Option<T>` as both nullable and non-required, but change-model optional fields use `skip_serializing_if` and are omitted when `None`. Emit `field?: T` for those fields, document that convention for change-model types, and verify it with a serialization test.
+   - Verify string enums and serde-tagged enums (`StructuralHunk`, etc.) generate usable discriminated unions; cover tagged enums, tuple arrays, maps, and optional/omitted-field behavior with golden generation tests.
+   - If the printer ever needs to grow beyond this narrow schema subset or requires general JSON Schema semantics, stop and reconsider a dedicated generator dependency (e.g. `ts-rs`, which could replace `schemars` since it is only used by the change model) rather than expanding the custom converter.
 
 3. **Commit generated TypeScript**
    - Generated change-model modules are checked into the repo so typechecking and editor support work on a fresh clone without compiling Rust.
@@ -80,6 +84,7 @@ Rust is the source of truth for the change model (`change-model`). Agent/server 
 4. **Local workflow without CI**
    - `npm run contract:gen` regenerates the committed change-model TypeScript.
    - `npm run contract:check` regenerates to a temporary location and fails if the committed output differs.
+   - Keep npm glue dependency-free by using Node built-ins or the generator binary's `--check` mode.
    - `npm run dev` / `predev` runs generation so local development self-heals.
    - `npm run build:ui` / `prebuild` runs the check so a production build cannot ship a stale contract.
    - Optionally invoke `contract:check` from a local git pre-commit hook.
@@ -96,7 +101,7 @@ Rust is the source of truth for the change model (`change-model`). Agent/server 
    - The change model carries structured values (`Cluster.archetype`, `Cluster.scope`, etc.), not preformatted labels or titles.
 
 7. **Trim the change-model wire surface**
-   - Remove internal projection cache keys (`NodeDelta.before_content_hash` / `after_content_hash`) from the serialized wire model; keep them internal to projection/materialization.
+   - Remove internal projection cache keys (`NodeDelta.before_content_hash` / `after_content_hash`) from the serialized wire model; keep them internal to `change-analysis` / `analysis-cache` (e.g. as an internal projection-key side-table or metadata returned alongside `SystemDelta`) so `ProjectionCache` keeps its content-hash keys without leaking them into `change-model`.
    - Remove the derived `Cluster.title` field; renderers format titles from `archetype` + `scope`.
    - Drop informational `SystemDelta.version` / `PROTOCOL_VERSION` if nothing consumes them.
    - Consider separating lazily materialized `structural_hunks` / `text_diff` from the delta summary rather than continuing to add optional fields to `NodeDelta`.
@@ -105,6 +110,7 @@ Rust is the source of truth for the change model (`change-model`). Agent/server 
 ### Acceptance criteria
 
 - No hand-maintained duplication of change-model types in `packages/topos-ui`; `types.ts` re-exports generated types.
+- The change-model contract generator adds no new Cargo or npm dependencies and uses a narrow printer over schemars' `RootSchema`, not a general JSON Schema parser.
 - Agent/server API types remain app-local in `apps/topo-code` and Rust; no contract crate or `JsonSchema` derivation is required for them.
 - `contract:check` fails when Rust change-model types change without regenerated TypeScript.
 - `npm run dev` and `npm run build:ui` work with the generated change-model contract.
@@ -196,7 +202,15 @@ UI display labels live in `packages/topos-ui`. The two renderers own their label
 
 If an external agent/CLI contract is ever needed, a real versioned protocol facade can be introduced then. It is not part of this plan.
 
-### 3.2 Split `topos-core` into `code-analysis`, `change-analysis`, and `analysis-cache`
+### 3.2 Split `topos-core` into `repo-git`, `code-analysis`, `change-analysis`, and `analysis-cache`
+
+**`repo-git` owns shared git repository & ref helpers (new leaf crate):**
+- `canonical_git_repo`, `resolve_git_layout`, `resolve_git_dirs`,
+- `HeadIdentity`, `read_head_identity`, `is_reftable_repo`, `resolve_sha`, `resolve_delta_key`,
+- `read_file_lines` (working tree and git-ref line reading),
+- `FileStatus`, `ChangedFile`, `read_changed_files` (raw git diff/status reading).
+
+No AST parsing, symbol indexing, or delta semantics in `repo-git`.
 
 **`code-analysis` owns static codebase understanding:**
 - language adapters, tree-sitter queries, parsing and AST helpers,
@@ -206,8 +220,9 @@ If an external agent/CLI contract is ever needed, a real versioned protocol faca
 - file classification, ignore rules, supported-language checks, content hashing, working manifest,
 - static index: `IndexedFile`, `RepoIndex`, inverted lookup,
 - static code queries: `repo_outline`, `find_symbol`, `read_symbol`, `symbol_neighborhood`,
-- static snapshot store and lifecycle operations: manifest verification, batched refresh, `sync_paths`, disk hydration/persistence,
-- repo/git metadata helpers needed to read the working snapshot.
+- static snapshot state and in-memory lifecycle primitives: manifest verification, batched refresh, `sync_paths`.
+
+No `rusqlite` or `dirs` disk persistence in `code-analysis`; keep it purely in-memory.
 
 **`change-analysis` owns differential understanding:**
 - working-tree change detection (changed files/status/sides),
@@ -218,27 +233,30 @@ If an external agent/CLI contract is ever needed, a real versioned protocol faca
 - delta queries (`find_node`, `get_neighborhood` over `SystemDelta`),
 - enrichment of deltas with unchanged-caller/context information.
 
-**`analysis-cache` owns stateful composition (new, thin crate):**
-- the per-repository state object combining the `code-analysis` snapshot store and the `change-analysis` projection cache,
+**`analysis-cache` owns stateful composition & persistence (new, thin crate):**
+- the per-repository state object combining the `code-analysis` snapshot state and the `change-analysis` projection cache,
+- disk hydration and persistence (`IndexDiskStore`, SQLite/`rusqlite`, `HeadIdentity` persistence),
 - the mutex/facade exposing the existing `RepoIndexCache` operations (warmup, refresh/sync, `record_touched_paths`, `compute_snapshot_delta`, `materialize_delta_projections`, `materialize_node_projection`),
 - orchestration that borrows both sides under one lock, delegating parsing/indexing to `code-analysis` and delta/projection logic to `change-analysis`.
 
 **Boundary moves required:**
 - Move `RepoIndex::enrich_delta*` out of `code-analysis`; implement enrichment in `change-analysis` over a small read-only `RepoIndex` query API.
+- Move `IndexDiskStore` (`index_store.rs`) and disk hydration/persistence out of `code-analysis` into `analysis-cache`.
 - Move `RepoIndexCache::compute_snapshot_delta`, `materialize_delta_projections`, and `materialize_node_projection` out of the static snapshot logic; orchestrate them in `analysis-cache`.
-- Move `RepoIndexCache`/`CachedRepo` state composition, locking, and warmup/reconcile orchestration into `analysis-cache`; keep snapshot operations in `code-analysis` and delta/projection logic in `change-analysis`.
+- Move `RepoIndexCache`/`CachedRepo` state composition, locking, and warmup/reconcile orchestration into `analysis-cache`; keep in-memory snapshot/refresh primitives in `code-analysis` and delta/projection logic in `change-analysis`.
 - Move `manifest.rs` and presentation labels out of `change-model`.
 - Keep `query.rs` (delta neighborhood) in `change-analysis` and `explore.rs` (code queries) in `code-analysis`.
-- Keep git repo helpers in `code-analysis`; put changed-file detection/orchestration in `change-analysis`. Do not create a separate git crate yet.
+- Move `git.rs` and git-layout helpers (`canonical_git_repo`, `resolve_git_layout`, `resolve_git_dirs`) into `repo-git` so `code-analysis`, `change-analysis`, `analysis-cache`, and `topos-server` share one git layer.
 
 ### 3.3 Dependency rule
 
 ```
 analysis-cache → change-analysis → code-analysis → change-model
 analysis-cache → code-analysis
+code-analysis, change-analysis, analysis-cache, topos-server → repo-git
 ```
 
-No edge from `code-analysis` to `change-analysis` or `analysis-cache`, and no edge from `change-analysis` to `analysis-cache`. Both analysis crates may depend on `change-model`. `analysis-cache` may depend on both analysis crates; `topos-agent` and `topos-server` depend on `analysis-cache` (and directly on the analysis crates as needed).
+No edge from `code-analysis` to `change-analysis` or `analysis-cache`, no edge from `change-analysis` to `analysis-cache`, and no edges out of `change-model` or `repo-git` into the analysis/cache crates. Both analysis crates may depend on `change-model` and `repo-git`. `analysis-cache` may depend on both analysis crates; `topos-agent` and `topos-server` depend on `analysis-cache` (and directly on `repo-git` or the analysis crates as needed).
 
 Expose a focused public API from `code-analysis` for parsing/AST helpers, `ParsedStateCache`, and read-only `RepoIndex` queries. Do not leak private index internals.
 
@@ -302,10 +320,10 @@ Returning a delta and cloning it at the server cache boundary already exists and
    - Update the manifest renderer and UI to consume them; remove duplicate derivations.
    - Keep only presentation logic and display labels in the UI.
 
-4. **Split `topos-core` into `code-analysis`, `change-analysis`, and `analysis-cache`**
+4. **Split `topos-core` into `repo-git`, `code-analysis`, `change-analysis`, and `analysis-cache`**
    - Create crates and move module ownership.
-   - Move the stateful facade (`RepoIndexCache` successor, per-repo state, locking, warmup/reconcile orchestration) into `analysis-cache`.
-   - Move enrichment/delta/projection logic to `change-analysis`; keep parsed cache and snapshot operations in `code-analysis` and composed in `analysis-cache`.
+   - Move the stateful facade (`RepoIndexCache` successor, `IndexDiskStore` disk persistence, per-repo state, locking, warmup/reconcile orchestration) into `analysis-cache`.
+   - Move enrichment/delta/projection logic to `change-analysis`; keep `ParsedStateCache` and in-memory snapshot primitives in `code-analysis` and composed in `analysis-cache`.
    - Update agent/server/Tauri imports and move tests with their modules.
 
 Because the project is early, do not build migration shims for old caches or serialized deltas. Bump/clear caches as needed.

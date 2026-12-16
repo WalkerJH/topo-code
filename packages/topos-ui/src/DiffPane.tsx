@@ -6,9 +6,14 @@ import { Pill } from "./primitives/Pill";
 import { CodeBlock } from "./primitives/CodeBlock";
 import { EmptyState } from "./primitives/EmptyState";
 import { Chevron } from "./primitives/Chevron";
-import { resolveExtractedFrom } from "./flowLayout";
 import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
-import { nodeFile, type NodeDelta, type RawFileDiff, type StructuralHunk } from "./types";
+import {
+  nodeExtractedFrom,
+  nodeFile,
+  type NodeDelta,
+  type RawFileDiff,
+  type StructuralHunk,
+} from "./types";
 
 export type LoadContextFn = (
   file: string,
@@ -75,7 +80,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
       (node.structural_hunks?.length ?? 0) > 0);
 
   const file = nodeFile(node);
-  const extractedFrom = resolveExtractedFrom(node, nodeById);
+  const extractedFrom = nodeExtractedFrom(node);
   const visibleOps = extractedFrom
     ? node.ops.filter((op) => op !== "extracted_from")
     : node.ops;
@@ -97,11 +102,11 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
               </Pill>
             ))}
             {extractedFrom &&
-              (extractedFrom.inDelta && onJumpToNode ? (
+              (extractedFrom.in_delta && onJumpToNode ? (
                 <button
                   type="button"
                   className={`${styles.extractedFromBadge} ${styles.extractedFromClickable}`}
-                  onClick={() => onJumpToNode(extractedFrom.targetId)}
+                  onClick={() => onJumpToNode(extractedFrom.id)}
                   title={`Jump to ${extractedFrom.name}`}
                 >
                   <span>
@@ -113,7 +118,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                 <span
                   className={styles.extractedFromBadge}
                   title={
-                    extractedFrom.inDelta
+                    extractedFrom.in_delta
                       ? `Extracted from ${extractedFrom.name}`
                       : `Extracted from ${extractedFrom.name} (not in delta)`
                   }

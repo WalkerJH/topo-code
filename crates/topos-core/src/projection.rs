@@ -5,7 +5,9 @@ use crate::parsed::{ParsedOutcome, ParsedStateCache};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
-use topos_protocol::{EditOp, NodeDelta, NodeRole, SourceSpan, StructuralHunk, SystemDelta};
+use topos_protocol::{
+    EditOp, NodeDelta, NodeRole, RelatedKind, SourceSpan, StructuralHunk, SystemDelta,
+};
 
 pub type ProjectionKey = (Option<String>, Option<String>, String);
 
@@ -138,10 +140,10 @@ pub fn materialize_node_projection(
     };
 
     let before_ids: Vec<String> = node
-        .related_ids
-        .get("before_id")
-        .cloned()
-        .into_iter()
+        .related_symbols
+        .iter()
+        .filter(|rel| rel.kind == RelatedKind::BeforeId)
+        .map(|rel| rel.id.clone())
         .chain(std::iter::once(node.id.clone()))
         .collect();
     let after_ids = vec![node.id.clone()];

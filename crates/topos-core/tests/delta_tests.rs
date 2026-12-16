@@ -1,9 +1,16 @@
 use topos_core::lang::{LanguageId, parse_file};
 use topos_core::{ChangedFile, FileStatus, compute_delta_from_files};
 use topos_protocol::{
-    ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind, RecommendedView,
-    StructuralHunk, Visibility,
+    AggregateSignal, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind,
+    NodeSignal, RecommendedView, RelatedKind, StructuralHunk, Visibility,
 };
+
+fn related_id<'a>(node: &'a topos_protocol::NodeDelta, kind: RelatedKind) -> Option<&'a str> {
+    node.related_symbols
+        .iter()
+        .find(|rel| rel.kind == kind)
+        .map(|rel| rel.id.as_str())
+}
 
 #[test]
 fn detects_ts_try_catch_wrapper_as_structural() {
@@ -230,7 +237,7 @@ fn detects_cross_file_move_and_rename() {
     assert!(node.ops.contains(&EditOp::Moved));
     assert!(node.ops.contains(&EditOp::Renamed));
     assert_eq!(
-        node.related_ids.get("before_id").map(|s| s.as_str()),
+        related_id(node, RelatedKind::BeforeId),
         Some("sym:src/old_tax.ts:calcTax")
     );
 }
@@ -406,6 +413,24 @@ fn enriches_delta_with_unchanged_repo_callers() {
     }));
 
     assert_eq!(delta.clusters[0].stats.impacted_unchanged_callers, 1);
+    let target = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "withRetry" && n.role == topos_protocol::NodeRole::Changed)
+        .expect("changed withRetry node");
+    assert!(
+        target
+            .signals
+            .contains(&NodeSignal::UnchangedCallerImpact { count: 1 }),
+        "signals: {:?}",
+        target.signals
+    );
+    assert!(delta.clusters[0].signals.contains(&AggregateSignal::UnchangedCallerImpact { count: 1 }));
+    assert!(delta.files.iter().any(|f| {
+        f.file == "src/retry.ts"
+            && f.signals
+                .contains(&AggregateSignal::UnchangedCallerImpact { count: 1 })
+    }));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -450,6 +475,22 @@ function loadUser(id: string) {
             && e.change == EdgeChange::UnchangedImpacted
             && e.from.contains("handleRequest")
             && e.to.contains("loadUser")
+    }));
+    let caller = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "handleRequest")
+        .expect("handleRequest node");
+    let target = delta
+        .nodes
+        .iter()
+        .find(|n| n.name == "loadUser")
+        .expect("loadUser node");
+    assert!(caller.cross_refs.iter().any(|r| {
+        r.target_id == target.id
+            && r.target_name == target.qualified_name
+            && r.edge_kind == EdgeKind::Calls
+            && r.change == EdgeChange::UnchangedImpacted
     }));
 }
 
@@ -801,9 +842,17 @@ export function processOrders(orders: Order[]) {
         helper.ops
     );
     assert_eq!(
-        helper.related_ids.get("extracted_from").map(|s| s.as_str()),
+        related_id(helper, RelatedKind::ExtractedFrom),
         Some("sym:src/orders.ts:processOrders")
     );
+    let extracted = helper
+        .related_symbols
+        .iter()
+        .find(|rel| rel.kind == RelatedKind::ExtractedFrom)
+        .unwrap();
+    assert_eq!(extracted.name, "processOrders");
+    assert!(extracted.in_delta);
+    assert!(extracted.handle.is_some());
 
     assert_eq!(delta.clusters.len(), 1);
     assert_eq!(delta.clusters[0].archetype, ClusterArchetype::Refactor);
@@ -817,7 +866,7 @@ export function processOrders(orders: Order[]) {
     let manifest = delta.to_manifest();
     assert!(manifest.contains("extracted_from"), "manifest:\n{manifest}");
     assert!(
-        manifest.contains("related: extracted_from: src/orders.ts:processOrders"),
+        manifest.contains("related: extracted_from: processOrders"),
         "manifest:\n{manifest}"
     );
 }
@@ -888,7 +937,7 @@ export function checkout(order: Order) {
         validate.ops
     );
     assert_eq!(
-        validate.related_ids.get("extracted_from").map(|s| s.as_str()),
+        related_id(validate, RelatedKind::ExtractedFrom),
         Some("sym:src/checkout.ts:checkout")
     );
     assert_eq!(delta.clusters.len(), 1);
@@ -960,7 +1009,7 @@ impl Order {
         subtotal.ops
     );
     assert_eq!(
-        subtotal.related_ids.get("extracted_from").map(|s| s.as_str()),
+        related_id(subtotal, RelatedKind::ExtractedFrom),
         Some("sym:src/order.rs:Order.checkout")
     );
     assert_eq!(delta.clusters.len(), 1);
@@ -1038,7 +1087,7 @@ export function cleanText(input: string) {
             !node.ops.contains(&EditOp::ExtractedFrom),
             "{name} should NOT have ExtractedFrom: ops={:?}, related={:?}",
             node.ops,
-            node.related_ids
+            node.related_symbols
         );
     }
 }

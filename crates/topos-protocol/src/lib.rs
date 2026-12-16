@@ -16,8 +16,10 @@ pub struct SystemDelta {
     pub nodes: Vec<NodeDelta>,
     /// Added, removed, and impacted relationships between nodes.
     pub edges: Vec<EdgeDelta>,
-    /// Connected components of changed nodes, ordered by impact.
+    /// Connected components of changed nodes, ordered canonically by shared impact facts.
     pub clusters: Vec<Cluster>,
+    /// Per-file change signals aggregated from changed nodes and added imports.
+    pub files: Vec<FileSummary>,
     /// Conservation of diff: non-code files, parse-error files, and top-level hunks outside symbols.
     pub unmapped_hunks: Vec<RawFileDiff>,
 }
@@ -107,6 +109,75 @@ pub struct SourceSpan {
     pub end_byte: usize,
 }
 
+/// Structured change signal facts for a changed node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NodeSignal {
+    VisibilityWidened,
+    PublicSignatureChanged,
+    FunctionGrowth {
+        before_lines: usize,
+        after_lines: usize,
+        net_growth: usize,
+    },
+    UnchangedCallerImpact {
+        count: usize,
+    },
+}
+
+/// Structured aggregate change signal facts for a cluster or file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AggregateSignal {
+    AddedImports { count: usize },
+    VisibilityWidened { count: usize },
+    PublicSignatureChanged { count: usize },
+    FunctionGrowth { count: usize },
+    UnchangedCallerImpact { count: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelatedKind {
+    BeforeId,
+    ExtractedFrom,
+    ConsolidatedInto,
+}
+
+/// Canonical reference to another symbol related to a changed node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelatedSymbol {
+    pub kind: RelatedKind,
+    pub id: String,
+    /// Resolved symbol name when present in the delta, otherwise canonical fallback from `id`.
+    pub name: String,
+    pub in_delta: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+}
+
+/// Reference from a changed node to another changed node, independent of cluster layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CrossRef {
+    pub target_id: String,
+    pub target_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_handle: Option<String>,
+    pub edge_kind: EdgeKind,
+    pub change: EdgeChange,
+    pub resolution: Resolution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_cluster_id: Option<String>,
+}
+
+/// Per-file shared facts consumed by both UI and agent renderers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FileSummary {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<AggregateSignal>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDelta {
     /// Short session-scoped handle (e.g. `n1`, `n2`) for compact manifests and pull queries.
@@ -122,8 +193,15 @@ pub struct NodeDelta {
     pub visibility: Visibility,
     pub role: NodeRole,
     pub ops: Vec<EditOp>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub related_ids: BTreeMap<String, String>,
+    /// Structured change signals computed once by analysis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<NodeSignal>,
+    /// Canonicalized related-symbol relationships (including extracted-from resolution).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_symbols: Vec<RelatedSymbol>,
+    /// Outgoing references to other changed nodes, independent of cluster membership.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cross_refs: Vec<CrossRef>,
     /// Dice similarity (0.0..=1.0) of non-trivial AST subtrees between before and after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preservation_ratio: Option<f32>,
@@ -312,6 +390,9 @@ pub struct Cluster {
     pub category: ClusterCategory,
     pub node_ids: Vec<String>,
     pub stats: ClusterStats,
+    /// Aggregate change signals computed once by analysis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<AggregateSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

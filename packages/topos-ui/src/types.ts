@@ -4,25 +4,32 @@ import type {
   EdgeChange,
   EdgeKind,
   NodeDelta,
+  RelatedSymbol,
   Resolution,
   SourceSpan,
 } from "./generated/change-model";
 
 export type {
+  AggregateSignal,
   Cluster,
   ClusterArchetype,
   ClusterCategory,
   ClusterStats,
+  CrossRef,
   EdgeChange,
   EdgeDelta,
   EdgeKind,
   EditOp,
   Fidelity,
+  FileSummary,
   NodeDelta,
   NodeKind,
   NodeRole,
+  NodeSignal,
   RawFileDiff,
   RecommendedView,
+  RelatedKind,
+  RelatedSymbol,
   Resolution,
   SourceSpan,
   StructuralHunk,
@@ -85,4 +92,15 @@ export interface NeighborhoodResponse {
 
 export function nodeFile(node: NodeDelta): string {
   return node.after_span?.file ?? node.before_span?.file ?? "";
+}
+
+export function nodeExtractedFrom(node: NodeDelta): RelatedSymbol | undefined {
+  return node.related_symbols?.find((rel) => rel.kind === "extracted_from");
+}
+
+export function nodeUnchangedCallerCount(node: NodeDelta): number {
+  const signal = node.signals?.find(
+    (sig) => sig.kind === "unchanged_caller_impact",
+  );
+  return signal && "count" in signal ? signal.count : 0;
 }

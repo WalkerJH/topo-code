@@ -1,9 +1,16 @@
 import {
+  nodeExtractedFrom,
   nodeFile,
+  nodeUnchangedCallerCount,
+  type AggregateSignal,
   type Cluster,
+  type EdgeChange,
   type EdgeDelta,
+  type EdgeKind,
   type NodeDelta,
+  type NodeSignal,
   type RawFileDiff,
+  type RelatedSymbol,
   type SystemDelta,
 } from "./types";
 
@@ -13,7 +20,7 @@ export interface ChangeSignal {
   title?: string;
 }
 
-export interface CrossRef {
+export interface FlowCrossRef {
   targetId: string;
   name: string;
   relation: string;
@@ -80,11 +87,6 @@ export function crossRefTooltip(
   }
 }
 
-export interface ExtractedFromRef {
-  targetId: string;
-  name: string;
-  inDelta: boolean;
-}
 
 export interface FlowStep {
   node: NodeDelta;
@@ -93,8 +95,8 @@ export interface FlowStep {
   edgeChange?: EdgeDelta["change"];
   isSharedHub?: boolean;
   hubCallerCount?: number;
-  extractedFrom?: ExtractedFromRef;
-  crossRefs: CrossRef[];
+  extractedFrom?: RelatedSymbol;
+  crossRefs: FlowCrossRef[];
   signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
 }
@@ -166,6 +168,18 @@ const moduleNarrativeCache = new WeakMap<
   }
 >();
 const edgesByFromCache = new WeakMap<SystemDelta, Map<string, EdgeDelta[]>>();
+const fileSignalsCache = new WeakMap<SystemDelta, Map<string, ChangeSignal[]>>();
+
+function getFileSignals(delta: SystemDelta): Map<string, ChangeSignal[]> {
+  const cached = fileSignalsCache.get(delta);
+  if (cached) return cached;
+  const map = new Map<string, ChangeSignal[]>();
+  for (const summary of delta.files ?? []) {
+    map.set(summary.file, displayAggregateSignals(summary.signals));
+  }
+  fileSignalsCache.set(delta, map);
+  return map;
+}
 
 function getEdgesByFrom(delta: SystemDelta): Map<string, EdgeDelta[]> {
   const cached = edgesByFromCache.get(delta);
@@ -233,14 +247,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
   if (cached) return cached;
 
   const doc = buildFlowDocument(delta);
-  const edgesByFrom = getEdgesByFrom(delta);
-  const importAddedByFile = new Map<string, number>();
-  for (const e of doc.importEdges) {
-    if (e.change === "added") {
-      const f = stripPrefix(e.from);
-      importAddedByFile.set(f, (importAddedByFile.get(f) ?? 0) + 1);
-    }
-  }
+  const fileSignals = getFileSignals(delta);
 
   const pkgMap = new Map<string, Map<string, NodeDelta[]>>();
   for (const n of delta.nodes) {
@@ -275,18 +282,9 @@ export function buildModuleNarrative(delta: SystemDelta): {
           const steps: FlowStep[] = sortedNodes.map((node) => ({
             node,
             depth: 0,
-            extractedFrom: resolveExtractedFrom(node, doc.nodeById),
-            crossRefs: findExternalRefs(
-              node.id,
-              fileMemberSet,
-              new Set(),
-              edgesByFrom,
-              doc.nodeById,
-            ),
-            signals: computeNodeSignals(
-              node,
-              doc.contextCallerCountByNode.get(node.id) ?? 0,
-            ),
+            extractedFrom: nodeExtractedFrom(node),
+            crossRefs: visibleCrossRefs(node, fileMemberSet, new Set()),
+            signals: displayNodeSignals(node.signals),
             lineDelta: computeLineDelta(node),
           }));
           const allCreated =
@@ -301,15 +299,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
             }),
             { added: 0, removed: 0 },
           );
-          const unchangedCallers = steps.reduce(
-            (sum, s) => sum + (doc.contextCallerCountByNode.get(s.node.id) ?? 0),
-            0,
-          );
-          const signals = aggregateSignals(
-            steps,
-            importAddedByFile.get(file) ?? 0,
-            unchangedCallers,
-          );
+          const signals = fileSignals.get(file) ?? [];
           return {
             file,
             shortFile: file.startsWith(`${name}/`)
@@ -342,41 +332,17 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
   const edgesByFrom = getEdgesByFrom(delta);
   const nodeById = new Map<string, NodeDelta>(delta.nodes.map((n) => [n.id, n]));
 
-  // Count only unchanged repo (`role === "context"`) callers/consumers per node
+  // Unchanged-caller counts are shared node facts computed once in Rust.
   const contextCallerCountByNode = new Map<string, number>();
-  for (const e of delta.edges) {
-    if (
-      (e.kind === "calls" || e.kind === "references_type") &&
-      e.change === "unchanged_impacted"
-    ) {
-      const fromNode = nodeById.get(e.from);
-      if (fromNode?.role === "context") {
-        contextCallerCountByNode.set(
-          e.to,
-          (contextCallerCountByNode.get(e.to) ?? 0) + 1,
-        );
-      }
-    }
+  for (const node of delta.nodes) {
+    const count = nodeUnchangedCallerCount(node);
+    if (count > 0) contextCallerCountByNode.set(node.id, count);
   }
 
   const importEdges = delta.edges.filter(
     (e) => e.kind === "imports" && e.change !== "unchanged_impacted",
   );
-  const addedImportsByFile = new Map<string, number>();
-  for (const e of importEdges) {
-    if (e.change === "added") {
-      const file = stripPrefix(e.from);
-      addedImportsByFile.set(file, (addedImportsByFile.get(file) ?? 0) + 1);
-    }
-  }
-
-  // Map each changed node to its cluster id for cross-flow jump chips
-  const clusterByNodeId = new Map<string, string>();
-  for (const c of delta.clusters) {
-    for (const nid of c.node_ids) {
-      clusterByNodeId.set(nid, c.id);
-    }
-  }
+  const fileSignals = getFileSignals(delta);
 
   const substantiveClusters = delta.clusters.filter(
     (c) => c.category === "boundary" || c.category === "logic",
@@ -388,32 +354,10 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     (c) => c.node_ids.length === 1,
   );
 
-  // Build connected flows
+  // Build connected flows in the canonical cluster order from the shared delta.
   const flows: FlowSection[] = connectedClusters.map((cluster) =>
-    buildFlowSection(
-      cluster,
-      nodeById,
-      edgesByFrom,
-      clusterByNodeId,
-      contextCallerCountByNode,
-      addedImportsByFile,
-    ),
+    buildFlowSection(cluster, nodeById, edgesByFrom),
   );
-
-  // Sort flows by significance: maintainability/contract signals + size
-  flows.sort((a, b) => {
-    const scoreA =
-      a.signals.length * 4 +
-      a.cluster.stats.boundary_changes * 3 +
-      a.cluster.stats.added_cross_module_edges * 2 +
-      a.cluster.node_ids.length;
-    const scoreB =
-      b.signals.length * 4 +
-      b.cluster.stats.boundary_changes * 3 +
-      b.cluster.stats.added_cross_module_edges * 2 +
-      b.cluster.node_ids.length;
-    return scoreB - scoreA;
-  });
 
   // Split single-node substantive clusters into:
   // 1) Cross-flow shared hubs (referenced by 2+ changed nodes in other flows)
@@ -446,18 +390,9 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
         depth: 0,
         isSharedHub: true,
         hubCallerCount: callers,
-        extractedFrom: resolveExtractedFrom(node, nodeById),
-        crossRefs: findExternalRefs(
-          node.id,
-          new Set([node.id]),
-          new Set(),
-          edgesByFrom,
-          nodeById,
-        ),
-        signals: computeNodeSignals(
-          node,
-          contextCallerCountByNode.get(node.id) ?? 0,
-        ),
+        extractedFrom: nodeExtractedFrom(node),
+        crossRefs: visibleCrossRefs(node, new Set([node.id]), new Set()),
+        signals: displayNodeSignals(node.signals),
         lineDelta: computeLineDelta(node),
       });
       continue;
@@ -481,30 +416,16 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
       const steps: FlowStep[] = nodes.map((node) => ({
         node,
         depth: 0,
-        extractedFrom: resolveExtractedFrom(node, nodeById),
-        crossRefs: findExternalRefs(
-          node.id,
-          new Set([node.id]),
-          new Set(),
-          edgesByFrom,
-          nodeById,
-        ),
-        signals: computeNodeSignals(node, contextCallerCountByNode.get(node.id) ?? 0),
+        extractedFrom: nodeExtractedFrom(node),
+        crossRefs: visibleCrossRefs(node, new Set([node.id]), new Set()),
+        signals: displayNodeSignals(node.signals),
         lineDelta: computeLineDelta(node),
       }));
-      const signals = aggregateSignals(
-        steps,
-        addedImportsByFile.get(file) ?? 0,
-        steps.reduce(
-          (sum, s) => sum + (contextCallerCountByNode.get(s.node.id) ?? 0),
-          0,
-        ),
-      );
       return {
         file,
         shortFile: compactFileLabel(file),
         steps,
-        signals,
+        signals: fileSignals.get(file) ?? [],
       };
     });
 
@@ -558,9 +479,6 @@ function buildFlowSection(
   cluster: Cluster,
   nodeById: Map<string, NodeDelta>,
   edgesByFrom: Map<string, EdgeDelta[]>,
-  _clusterByNodeId: Map<string, string>,
-  contextCallerCountByNode: Map<string, number>,
-  addedImportsByFile: Map<string, number>,
 ): FlowSection {
   const memberSet = new Set(cluster.node_ids);
 
@@ -600,9 +518,9 @@ function buildFlowSection(
       depth: 0,
       isSharedHub: true,
       hubCallerCount: callInDegree.get(node.id) ?? 0,
-      extractedFrom: resolveExtractedFrom(node, nodeById),
-      crossRefs: findExternalRefs(node.id, memberSet, sharedHubIds, edgesByFrom, nodeById),
-      signals: computeNodeSignals(node, contextCallerCountByNode.get(node.id) ?? 0),
+      extractedFrom: nodeExtractedFrom(node),
+      crossRefs: visibleCrossRefs(node, memberSet, sharedHubIds),
+      signals: displayNodeSignals(node.signals),
       lineDelta: computeLineDelta(node),
     }));
 
@@ -653,7 +571,7 @@ function buildFlowSection(
   // Also link extracted_from relationships inside the cluster
   for (const id of treeMemberIds) {
     const node = nodeById.get(id);
-    const srcId = node?.related_ids?.extracted_from;
+    const srcId = node ? nodeExtractedFrom(node)?.id : undefined;
     if (srcId && treeMemberSet.has(srcId) && srcId !== id) {
       const existing = children.get(srcId)!.find((c) => c.id === id);
       if (existing) {
@@ -717,9 +635,9 @@ function buildFlowSection(
       depth: Math.min(depth, MAX_VISUAL_DEPTH),
       relation,
       edgeChange,
-      extractedFrom: resolveExtractedFrom(node, nodeById),
-      crossRefs: findExternalRefs(id, memberSet, sharedHubIds, edgesByFrom, nodeById),
-      signals: computeNodeSignals(node, contextCallerCountByNode.get(id) ?? 0),
+      extractedFrom: nodeExtractedFrom(node),
+      crossRefs: visibleCrossRefs(node, memberSet, sharedHubIds),
+      signals: displayNodeSignals(node.signals),
       lineDelta: computeLineDelta(node),
     });
     for (const child of children.get(id) ?? []) {
@@ -748,16 +666,8 @@ function buildFlowSection(
 
   const fileSummary = formatFileSummary(files);
 
-  const addedImports = files.reduce(
-    (sum, f) => sum + (addedImportsByFile.get(f) ?? 0),
-    0,
-  );
   const allSteps = [...sharedFoundations, ...steps];
-  const signals = aggregateSignals(
-    allSteps,
-    addedImports,
-    cluster.stats.impacted_unchanged_callers,
-  );
+  const signals = displayAggregateSignals(cluster.signals);
   const lineDelta = sumLineDeltas(allSteps.map((s) => s.lineDelta));
 
   return {
@@ -771,86 +681,47 @@ function buildFlowSection(
   };
 }
 
-function findExternalRefs(
-  nodeId: string,
-  memberSet: Set<string>,
-  sharedHubIds: Set<string>,
-  edgesByFrom: Map<string, EdgeDelta[]>,
-  nodeById: Map<string, NodeDelta>,
-): CrossRef[] {
-  const outEdges = edgesByFrom.get(nodeId);
-  if (!outEdges) return [];
-
-  const refs: CrossRef[] = [];
-  const seen = new Set<string>();
-
-  for (const e of outEdges) {
-    if (e.kind !== "calls" && e.kind !== "references_type") {
-      continue;
-    }
-    const target = nodeById.get(e.to);
-    if (!target || target.role !== "changed") continue;
-
-    const rel =
-      e.kind === "references_type"
-        ? e.change === "added"
-          ? "new type ref"
-          : e.change === "removed"
-            ? "type ref removed"
-            : "type ref"
-        : e.change === "added"
-          ? "new call"
-          : e.change === "removed"
-            ? "call removed"
-            : "calls";
-
-    if (sharedHubIds.has(e.to) && !seen.has(e.to)) {
-      seen.add(e.to);
-      refs.push({
-        targetId: e.to,
-        name: target.qualified_name,
-        relation: rel,
-        scope: "shared",
-        change: e.change,
-      });
-    } else if (!memberSet.has(e.to) && !seen.has(e.to)) {
-      seen.add(e.to);
-      refs.push({
-        targetId: e.to,
-        name: target.qualified_name,
-        relation: rel,
-        scope: "other_flow",
-        change: e.change,
-      });
-    }
+function crossRefRelation(edgeKind: EdgeKind, change: EdgeChange): string {
+  if (edgeKind === "references_type") {
+    return change === "added"
+      ? "new type ref"
+      : change === "removed"
+        ? "type ref removed"
+        : "type ref";
   }
-
-  return refs;
+  return change === "added"
+    ? "new call"
+    : change === "removed"
+      ? "call removed"
+      : "calls";
 }
 
-export function resolveExtractedFrom(
+function visibleCrossRefs(
   node: NodeDelta,
-  nodeById?: Map<string, NodeDelta>,
-): ExtractedFromRef | undefined {
-  const targetId = node.related_ids?.extracted_from;
-  if (!targetId || targetId === node.id) return undefined;
-  const target = nodeById?.get(targetId);
-  if (target) {
-    return {
-      targetId: target.id,
-      name: target.qualified_name,
-      inDelta: true,
-    };
+  memberSet: Set<string>,
+  sharedHubIds: Set<string>,
+): FlowCrossRef[] {
+  const refs: FlowCrossRef[] = [];
+  const seen = new Set<string>();
+  for (const ref of node.cross_refs ?? []) {
+    if (ref.target_id === node.id || seen.has(ref.target_id)) continue;
+    let scope: "shared" | "other_flow" | null = null;
+    if (sharedHubIds.has(ref.target_id)) {
+      scope = "shared";
+    } else if (!memberSet.has(ref.target_id)) {
+      scope = "other_flow";
+    }
+    if (!scope) continue;
+    seen.add(ref.target_id);
+    refs.push({
+      targetId: ref.target_id,
+      name: ref.target_name,
+      relation: crossRefRelation(ref.edge_kind, ref.change),
+      scope,
+      change: ref.change,
+    });
   }
-  const stripped = stripPrefix(targetId);
-  const sepIdx = stripped.indexOf(":");
-  const fallbackName =
-    sepIdx !== -1 ? stripped.slice(sepIdx + 1) || stripped : stripped;
-  return {
-    targetId,
-    name: fallbackName,
-    inDelta: false,
-  };
+  return refs;
 }
 
 export type LineDelta = { added: number; removed: number };
@@ -887,124 +758,85 @@ export function computeLineDelta(node: NodeDelta): LineDelta {
   return { added, removed };
 }
 
-export function computeNodeSignals(
-  node: NodeDelta,
-  unchangedCallerCount: number,
-): ChangeSignal[] {
-  const signals: ChangeSignal[] = [];
-
-  if (
-    node.ops.includes("visibility_changed") &&
-    node.visibility === "public"
-  ) {
-    signals.push({
-      kind: "visibility",
-      label: "visibility widened",
-      title: "Symbol visibility was widened to public",
-    });
+function formatNodeSignal(signal: NodeSignal): ChangeSignal {
+  switch (signal.kind) {
+    case "visibility_widened":
+      return {
+        kind: "visibility",
+        label: "visibility widened",
+        title: "Symbol visibility was widened to public",
+      };
+    case "public_signature_changed":
+      return {
+        kind: "contract",
+        label: "public signature",
+        title: "Public signature changed",
+      };
+    case "function_growth":
+      return {
+        kind: "bloat",
+        label: `+${signal.net_growth} lines`,
+        title: `Function grew from ${signal.before_lines} to ${signal.after_lines} lines`,
+      };
+    case "unchanged_caller_impact":
+      return {
+        kind: "impact",
+        label: `${signal.count} ${signal.count === 1 ? "caller" : "callers"}`,
+        title: `${signal.count} unchanged callers in the repository`,
+      };
   }
-
-  if (
-    node.ops.includes("signature_changed") &&
-    node.visibility === "public"
-  ) {
-    signals.push({
-      kind: "contract",
-      label: "public signature",
-      title: "Public signature changed",
-    });
-  }
-
-  const beforeLen = node.before_span
-    ? node.before_span.end_line - node.before_span.start_line + 1
-    : 0;
-  const afterLen = node.after_span
-    ? node.after_span.end_line - node.after_span.start_line + 1
-    : 0;
-  const netGrowth = afterLen - beforeLen;
-  if (
-    (node.kind === "function" || node.kind === "method") &&
-    beforeLen > 0 &&
-    netGrowth >= 40
-  ) {
-    signals.push({
-      kind: "bloat",
-      label: `+${netGrowth} lines`,
-      title: `Function grew from ${beforeLen} to ${afterLen} lines`,
-    });
-  }
-
-  if (unchangedCallerCount > 0) {
-    signals.push({
-      kind: "impact",
-      label: `${unchangedCallerCount} ${unchangedCallerCount === 1 ? "caller" : "callers"}`,
-      title: `${unchangedCallerCount} unchanged callers in the repository`,
-    });
-  }
-
-  return signals;
 }
 
-function aggregateSignals(
-  steps: FlowStep[],
-  addedImports: number,
-  unchangedCallers: number,
-): ChangeSignal[] {
-  const out: ChangeSignal[] = [];
-  if (addedImports > 0) {
-    out.push({
-      kind: "coupling",
-      label: `+${addedImports} ${addedImports === 1 ? "import" : "imports"}`,
-      title: `${addedImports} new module import edge(s) in files touched by this cluster`,
-    });
+function displayNodeSignals(signals?: NodeSignal[]): ChangeSignal[] {
+  return (signals ?? []).map(formatNodeSignal);
+}
+
+function formatAggregateSignal(signal: AggregateSignal): ChangeSignal {
+  switch (signal.kind) {
+    case "added_imports":
+      return {
+        kind: "coupling",
+        label: `+${signal.count} ${signal.count === 1 ? "import" : "imports"}`,
+        title: `${signal.count} new module import edge(s) in files touched by this cluster`,
+      };
+    case "visibility_widened":
+      return {
+        kind: "visibility",
+        label:
+          signal.count === 1
+            ? "visibility widened"
+            : `${signal.count} visibility widened`,
+        title: "Symbol visibility widened to public",
+      };
+    case "public_signature_changed":
+      return {
+        kind: "contract",
+        label:
+          signal.count === 1
+            ? "public signature"
+            : `${signal.count} public signatures`,
+        title: "Public signature changed",
+      };
+    case "function_growth":
+      return {
+        kind: "bloat",
+        label:
+          signal.count === 1
+            ? "function growth"
+            : `${signal.count} large functions`,
+        title: "One or more functions grew by 40+ lines",
+      };
+    case "unchanged_caller_impact":
+      return {
+        kind: "impact",
+        label: `${signal.count} ${signal.count === 1 ? "caller" : "callers"}`,
+        title: `${signal.count} unchanged repo callers impacted`,
+      };
   }
-  const visCount = steps.filter((s) =>
-    s.signals.some((sig) => sig.kind === "visibility"),
-  ).length;
-  if (visCount > 0) {
-    out.push({
-      kind: "visibility",
-      label:
-        visCount === 1
-          ? "visibility widened"
-          : `${visCount} visibility widened`,
-      title: "Symbol visibility widened to public",
-    });
-  }
-  const sigCount = steps.filter((s) =>
-    s.signals.some((sig) => sig.kind === "contract"),
-  ).length;
-  if (sigCount > 0) {
-    out.push({
-      kind: "contract",
-      label:
-        sigCount === 1
-          ? "public signature"
-          : `${sigCount} public signatures`,
-      title: "Public signature changed",
-    });
-  }
-  const bloatCount = steps.filter((s) =>
-    s.signals.some((sig) => sig.kind === "bloat"),
-  ).length;
-  if (bloatCount > 0) {
-    out.push({
-      kind: "bloat",
-      label:
-        bloatCount === 1
-          ? "function growth"
-          : `${bloatCount} large functions`,
-      title: "One or more functions grew by 40+ lines",
-    });
-  }
-  if (unchangedCallers > 0) {
-    out.push({
-      kind: "impact",
-      label: `${unchangedCallers} ${unchangedCallers === 1 ? "caller" : "callers"}`,
-      title: `${unchangedCallers} unchanged repo callers impacted`,
-    });
-  }
-  return out;
+}
+
+function displayAggregateSignals(signals?: AggregateSignal[]): ChangeSignal[] {
+  return (signals ?? []).map(formatAggregateSignal);
 }
 
 export function formatFileSummary(files: string[]): string {

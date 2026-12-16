@@ -11,10 +11,33 @@ export interface SystemDelta {
   clusters: Cluster[];
   edges: EdgeDelta[];
   fidelity: Record<string, Fidelity>;
+  files: FileSummary[];
   head_ref: string;
   nodes: NodeDelta[];
   unmapped_hunks: RawFileDiff[];
 }
+
+export type AggregateSignal =
+  | {
+      count: number;
+      kind: "added_imports";
+    }
+  | {
+      count: number;
+      kind: "visibility_widened";
+    }
+  | {
+      count: number;
+      kind: "public_signature_changed";
+    }
+  | {
+      count: number;
+      kind: "function_growth";
+    }
+  | {
+      count: number;
+      kind: "unchanged_caller_impact";
+    };
 
 export interface Cluster {
   archetype: ClusterArchetype;
@@ -22,6 +45,7 @@ export interface Cluster {
   id: string;
   node_ids: string[];
   scope: string;
+  signals?: AggregateSignal[];
   stats: ClusterStats;
   summary?: string;
 }
@@ -35,6 +59,16 @@ export interface ClusterStats {
   boundary_changes: number;
   changed_nodes: number;
   impacted_unchanged_callers: number;
+}
+
+export interface CrossRef {
+  change: EdgeChange;
+  edge_kind: EdgeKind;
+  resolution: Resolution;
+  target_cluster_id?: string;
+  target_handle?: string;
+  target_id: string;
+  target_name: string;
 }
 
 export type EdgeChange = "added" | "removed" | "unchanged_impacted";
@@ -53,9 +87,15 @@ export type EditOp = "created" | "deleted" | "moved" | "renamed" | "extracted_fr
 
 export type Fidelity = "syntax" | "semantic";
 
+export interface FileSummary {
+  file: string;
+  signals?: AggregateSignal[];
+}
+
 export interface NodeDelta {
   after_span?: SourceSpan;
   before_span?: SourceSpan;
+  cross_refs?: CrossRef[];
   fragmentation?: number;
   handle: string;
   id: string;
@@ -65,8 +105,9 @@ export interface NodeDelta {
   preservation_ratio?: number;
   qualified_name: string;
   recommended_view: RecommendedView;
-  related_ids?: Record<string, string>;
+  related_symbols?: RelatedSymbol[];
   role: NodeRole;
+  signals?: NodeSignal[];
   structural_hunks?: StructuralHunk[];
   subkind?: string;
   text_diff?: string;
@@ -77,6 +118,24 @@ export type NodeKind = "module" | "type" | "class" | "function" | "method" | "va
 
 export type NodeRole = "changed" | "context";
 
+export type NodeSignal =
+  | {
+      kind: "visibility_widened";
+    }
+  | {
+      kind: "public_signature_changed";
+    }
+  | {
+      after_lines: number;
+      before_lines: number;
+      kind: "function_growth";
+      net_growth: number;
+    }
+  | {
+      count: number;
+      kind: "unchanged_caller_impact";
+    };
+
 export interface RawFileDiff {
   added_lines: number;
   file: string;
@@ -86,6 +145,16 @@ export interface RawFileDiff {
 }
 
 export type RecommendedView = "structural" | "text_diff" | "replacement" | "collapsed";
+
+export type RelatedKind = "before_id" | "extracted_from" | "consolidated_into";
+
+export interface RelatedSymbol {
+  handle?: string;
+  id: string;
+  in_delta: boolean;
+  kind: RelatedKind;
+  name: string;
+}
 
 export type Resolution = "exact" | "approximate" | "dynamic_possible";
 

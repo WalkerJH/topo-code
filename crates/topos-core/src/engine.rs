@@ -19,9 +19,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use topos_protocol::{
-    Cluster, ClusterArchetype, ClusterCategory, ClusterStats, EdgeChange, EdgeDelta, EdgeKind,
-    EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, RawFileDiff,
-    RecommendedView, Resolution, SystemDelta, Visibility,
+    AggregateSignal, Cluster, ClusterArchetype, ClusterCategory, ClusterStats, CrossRef,
+    EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity, FileSummary, NodeDelta, NodeKind,
+    NodeRole, NodeSignal, RawFileDiff, RecommendedView, RelatedKind, RelatedSymbol, Resolution,
+    SourceSpan, SystemDelta, Visibility,
 };
 
 pub fn compute_delta(
@@ -424,9 +425,12 @@ fn compute_delta_from_files_with_roots_cached(
                     }
                 }
 
-                let mut related_ids = BTreeMap::new();
+                let mut related_symbols = Vec::new();
                 if moved || renamed {
-                    related_ids.insert("before_id".to_string(), b.canonical_id());
+                    related_symbols.push(make_related_symbol(
+                        RelatedKind::BeforeId,
+                        b.canonical_id(),
+                    ));
                 }
 
                 let recommended_view = if ops.iter().all(|op| {
@@ -461,7 +465,9 @@ fn compute_delta_from_files_with_roots_cached(
                     visibility: a.visibility,
                     role: NodeRole::Changed,
                     ops,
-                    related_ids,
+                    signals: Vec::new(),
+                    related_symbols,
+                    cross_refs: Vec::new(),
                     preservation_ratio: Some(diff_res.preservation_ratio),
                     fragmentation: Some(diff_res.fragmentation),
                     recommended_view,
@@ -485,13 +491,13 @@ fn compute_delta_from_files_with_roots_cached(
             } => {
                 let a = &after_symbols[after_idx];
                 let mut ops = vec![EditOp::Created];
-                let mut related_ids = BTreeMap::new();
+                let mut related_symbols = Vec::new();
                 if let Some(src_idx) = extracted_from {
                     ops.push(EditOp::ExtractedFrom);
-                    related_ids.insert(
-                        "extracted_from".to_string(),
+                    related_symbols.push(make_related_symbol(
+                        RelatedKind::ExtractedFrom,
                         after_symbols[src_idx].canonical_id(),
-                    );
+                    ));
                 }
 
                 covered_after_lines
@@ -514,7 +520,9 @@ fn compute_delta_from_files_with_roots_cached(
                     visibility: a.visibility,
                     role: NodeRole::Changed,
                     ops,
-                    related_ids,
+                    signals: Vec::new(),
+                    related_symbols,
+                    cross_refs: Vec::new(),
                     preservation_ratio: None,
                     fragmentation: None,
                     recommended_view: RecommendedView::TextDiff,
@@ -550,12 +558,12 @@ fn compute_delta_from_files_with_roots_cached(
                     .or_default()
                     .push((b.span.start_line, b.span.end_line));
 
-                let mut related_ids = BTreeMap::new();
+                let mut related_symbols = Vec::new();
                 if let Some(target_idx) = consolidated_into {
-                    related_ids.insert(
-                        "consolidated_into".to_string(),
+                    related_symbols.push(make_related_symbol(
+                        RelatedKind::ConsolidatedInto,
                         after_symbols[target_idx].canonical_id(),
-                    );
+                    ));
                 }
 
                 projection_keys.insert(
@@ -573,7 +581,9 @@ fn compute_delta_from_files_with_roots_cached(
                     visibility: b.visibility,
                     role: NodeRole::Changed,
                     ops: vec![EditOp::Deleted],
-                    related_ids,
+                    signals: Vec::new(),
+                    related_symbols,
+                    cross_refs: Vec::new(),
                     preservation_ratio: None,
                     fragmentation: None,
                     recommended_view: RecommendedView::TextDiff,
@@ -644,19 +654,340 @@ fn compute_delta_from_files_with_roots_cached(
 
     // Cluster changed nodes into connected components
     let clusters = build_clusters(&nodes, &edges, package_roots);
+    let mut delta = SystemDelta {
+        base_ref: base_ref.to_string(),
+        head_ref: head_ref.to_string(),
+        fidelity,
+        nodes,
+        edges,
+        clusters,
+        files: Vec::new(),
+        unmapped_hunks,
+    };
+    finalize_delta_facts(&mut delta);
 
-    Ok((
-        SystemDelta {
-            base_ref: base_ref.to_string(),
-            head_ref: head_ref.to_string(),
-            fidelity,
-            nodes,
-            edges,
-            clusters,
-            unmapped_hunks,
-        },
-        projection_keys,
-    ))
+    Ok((delta, projection_keys))
+}
+
+fn make_related_symbol(kind: RelatedKind, id: String) -> RelatedSymbol {
+    let name = fallback_related_name(&id);
+    RelatedSymbol {
+        kind,
+        id,
+        name,
+        in_delta: false,
+        handle: None,
+    }
+}
+
+fn fallback_related_name(id: &str) -> String {
+    let stripped = id
+        .strip_prefix("sym:")
+        .or_else(|| id.strip_prefix("mod:"))
+        .or_else(|| id.strip_prefix("file:"))
+        .unwrap_or(id);
+    let name = match stripped.find(':') {
+        Some(idx) => &stripped[idx + 1..],
+        None => stripped,
+    };
+    if name.is_empty() {
+        stripped.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn span_line_count(span: Option<&SourceSpan>) -> usize {
+    span.map(|s| s.end_line.saturating_sub(s.start_line) + 1)
+        .unwrap_or(0)
+}
+
+fn compute_node_signals(node: &NodeDelta, unchanged_caller_count: usize) -> Vec<NodeSignal> {
+    let mut signals = Vec::new();
+    if node.role != NodeRole::Changed {
+        return signals;
+    }
+
+    if node.ops.contains(&EditOp::VisibilityChanged) && node.visibility == Visibility::Public {
+        signals.push(NodeSignal::VisibilityWidened);
+    }
+    if node.ops.contains(&EditOp::SignatureChanged) && node.visibility == Visibility::Public {
+        signals.push(NodeSignal::PublicSignatureChanged);
+    }
+
+    let before_lines = span_line_count(node.before_span.as_ref());
+    let after_lines = span_line_count(node.after_span.as_ref());
+    let net_growth = after_lines as isize - before_lines as isize;
+    if matches!(node.kind, NodeKind::Function | NodeKind::Method)
+        && before_lines > 0
+        && net_growth >= 40
+    {
+        signals.push(NodeSignal::FunctionGrowth {
+            before_lines,
+            after_lines,
+            net_growth: net_growth as usize,
+        });
+    }
+
+    if unchanged_caller_count > 0 {
+        signals.push(NodeSignal::UnchangedCallerImpact {
+            count: unchanged_caller_count,
+        });
+    }
+
+    signals
+}
+
+fn aggregate_signals(
+    visibility_count: usize,
+    contract_count: usize,
+    bloat_count: usize,
+    added_imports: usize,
+    unchanged_callers: usize,
+) -> Vec<AggregateSignal> {
+    let mut signals = Vec::new();
+    if added_imports > 0 {
+        signals.push(AggregateSignal::AddedImports {
+            count: added_imports,
+        });
+    }
+    if visibility_count > 0 {
+        signals.push(AggregateSignal::VisibilityWidened {
+            count: visibility_count,
+        });
+    }
+    if contract_count > 0 {
+        signals.push(AggregateSignal::PublicSignatureChanged {
+            count: contract_count,
+        });
+    }
+    if bloat_count > 0 {
+        signals.push(AggregateSignal::FunctionGrowth {
+            count: bloat_count,
+        });
+    }
+    if unchanged_callers > 0 {
+        signals.push(AggregateSignal::UnchangedCallerImpact {
+            count: unchanged_callers,
+        });
+    }
+    signals
+}
+
+/// Recomputes all shared semantic facts on a delta. Idempotent; called after delta construction
+/// and again after unchanged-caller enrichment so both surfaces read one canonical model.
+pub(crate) fn finalize_delta_facts(delta: &mut SystemDelta) {
+    let context_node_ids: HashSet<String> = delta
+        .nodes
+        .iter()
+        .filter(|n| n.role == NodeRole::Context)
+        .map(|n| n.id.clone())
+        .collect();
+    let mut context_callers_by_target: HashMap<String, HashSet<String>> = HashMap::new();
+    for edge in &delta.edges {
+        if edge.change == EdgeChange::UnchangedImpacted
+            && matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
+            && context_node_ids.contains(&edge.from)
+        {
+            context_callers_by_target
+                .entry(edge.to.clone())
+                .or_default()
+                .insert(edge.from.clone());
+        }
+    }
+    let node_caller_counts: HashMap<String, usize> = context_callers_by_target
+        .iter()
+        .map(|(target, callers)| (target.clone(), callers.len()))
+        .collect();
+
+    let node_info: HashMap<String, (String, String)> = delta
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), (n.qualified_name.clone(), n.handle.clone())))
+        .collect();
+
+    for node in &mut delta.nodes {
+        for rel in &mut node.related_symbols {
+            if let Some((name, handle)) = node_info.get(&rel.id) {
+                rel.name = name.clone();
+                rel.in_delta = true;
+                rel.handle = Some(handle.clone());
+            } else {
+                rel.name = fallback_related_name(&rel.id);
+                rel.in_delta = false;
+                rel.handle = None;
+            }
+        }
+        node.signals.clear();
+        if node.role == NodeRole::Changed {
+            let caller_count = node_caller_counts.get(&node.id).copied().unwrap_or(0);
+            let signals = compute_node_signals(node, caller_count);
+            node.signals = signals;
+        }
+    }
+
+    {
+        let nodes_by_id: HashMap<&str, &NodeDelta> =
+            delta.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        for cluster in &mut delta.clusters {
+            let mut visibility_count = 0usize;
+            let mut contract_count = 0usize;
+            let mut bloat_count = 0usize;
+            for nid in &cluster.node_ids {
+                if let Some(node) = nodes_by_id.get(nid.as_str()) {
+                    for signal in &node.signals {
+                        match signal {
+                            NodeSignal::VisibilityWidened => visibility_count += 1,
+                            NodeSignal::PublicSignatureChanged => contract_count += 1,
+                            NodeSignal::FunctionGrowth { .. } => bloat_count += 1,
+                            NodeSignal::UnchangedCallerImpact { .. } => {}
+                        }
+                    }
+                }
+            }
+            cluster.signals = aggregate_signals(
+                visibility_count,
+                contract_count,
+                bloat_count,
+                cluster.stats.added_cross_module_edges,
+                cluster.stats.impacted_unchanged_callers,
+            );
+        }
+    }
+
+    fn category_rank(category: ClusterCategory) -> u8 {
+        match category {
+            ClusterCategory::Boundary | ClusterCategory::Logic => 0,
+            ClusterCategory::Mechanical => 1,
+            ClusterCategory::Unmapped => 2,
+        }
+    }
+    fn cluster_score(cluster: &Cluster) -> usize {
+        cluster.signals.len() * 4
+            + cluster.stats.boundary_changes * 3
+            + cluster.stats.added_cross_module_edges * 2
+            + cluster.stats.changed_nodes
+    }
+    delta.clusters.sort_by(|a, b| {
+        let rank_a = category_rank(a.category);
+        let rank_b = category_rank(b.category);
+        rank_a
+            .cmp(&rank_b)
+            .then_with(|| {
+                if rank_a == 0 {
+                    cluster_score(b).cmp(&cluster_score(a))
+                } else {
+                    b.stats.changed_nodes.cmp(&a.stats.changed_nodes)
+                }
+            })
+            .then_with(|| a.category.cmp(&b.category))
+            .then_with(|| a.node_ids.cmp(&b.node_ids))
+    });
+    for (idx, cluster) in delta.clusters.iter_mut().enumerate() {
+        cluster.id = format!("c{}", idx + 1);
+    }
+
+    let node_roles: HashMap<String, NodeRole> = delta
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), n.role))
+        .collect();
+    let cluster_by_node: HashMap<String, String> = delta
+        .clusters
+        .iter()
+        .flat_map(|cluster| {
+            cluster
+                .node_ids
+                .iter()
+                .map(move |nid| (nid.clone(), cluster.id.clone()))
+        })
+        .collect();
+    let mut refs_by_source: HashMap<String, Vec<CrossRef>> = HashMap::new();
+    for edge in &delta.edges {
+        if !matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
+            || edge.from == edge.to
+        {
+            continue;
+        }
+        if node_roles.get(&edge.from) != Some(&NodeRole::Changed)
+            || node_roles.get(&edge.to) != Some(&NodeRole::Changed)
+        {
+            continue;
+        }
+        let Some((target_name, target_handle)) = node_info.get(&edge.to) else {
+            continue;
+        };
+        let refs = refs_by_source.entry(edge.from.clone()).or_default();
+        if refs.iter().any(|existing| existing.target_id == edge.to) {
+            continue;
+        }
+        refs.push(CrossRef {
+            target_id: edge.to.clone(),
+            target_name: target_name.clone(),
+            target_handle: Some(target_handle.clone()),
+            edge_kind: edge.kind,
+            change: edge.change,
+            resolution: edge.resolution,
+            target_cluster_id: cluster_by_node.get(&edge.to).cloned(),
+        });
+    }
+    for node in &mut delta.nodes {
+        node.cross_refs = refs_by_source.remove(&node.id).unwrap_or_default();
+    }
+
+    let mut added_imports_by_file: HashMap<String, usize> = HashMap::new();
+    for edge in &delta.edges {
+        if edge.kind == EdgeKind::Imports && edge.change == EdgeChange::Added {
+            let file = edge.from.strip_prefix("mod:").unwrap_or(&edge.from);
+            *added_imports_by_file.entry(file.to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut files = Vec::new();
+    {
+        let mut nodes_by_file: BTreeMap<String, Vec<&NodeDelta>> = BTreeMap::new();
+        for node in &delta.nodes {
+            if node.role != NodeRole::Changed {
+                continue;
+            }
+            if let Some(file) = node_file_path(node) {
+                nodes_by_file
+                    .entry(file.to_string())
+                    .or_default()
+                    .push(node);
+            }
+        }
+        for (file, nodes) in nodes_by_file {
+            let mut visibility_count = 0usize;
+            let mut contract_count = 0usize;
+            let mut bloat_count = 0usize;
+            let mut caller_ids: HashSet<String> = HashSet::new();
+            for node in nodes {
+                for signal in &node.signals {
+                    match signal {
+                        NodeSignal::VisibilityWidened => visibility_count += 1,
+                        NodeSignal::PublicSignatureChanged => contract_count += 1,
+                        NodeSignal::FunctionGrowth { .. } => bloat_count += 1,
+                        NodeSignal::UnchangedCallerImpact { count } => {
+                            if let Some(callers) = context_callers_by_target.get(&node.id) {
+                                caller_ids.extend(callers.iter().cloned());
+                            } else if *count > 0 {
+                                caller_ids.insert(node.id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            let signals = aggregate_signals(
+                visibility_count,
+                contract_count,
+                bloat_count,
+                added_imports_by_file.get(&file).copied().unwrap_or(0),
+                caller_ids.len(),
+            );
+            files.push(FileSummary { file, signals });
+        }
+    }
+    delta.files = files;
 }
 
 /// Detects newly created functions or methods whose body matches a substantial
@@ -1273,7 +1604,7 @@ fn build_clusters(
         }
     }
 
-    // Build undirected adjacency among substantive changed nodes (from edges AND related_ids).
+    // Build undirected adjacency among substantive changed nodes (from edges AND related symbols).
     // Guardrail: high fan-in hubs (called by >= 4 substantive changed nodes) don't bridge
     // unrelated flows into one mega-cluster; they remain focused core clusters while callers
     // still retain directed edges to them.
@@ -1310,10 +1641,10 @@ fn build_clusters(
         if !subst_set.contains(n.id.as_str()) {
             continue;
         }
-        for rel_id in n.related_ids.values() {
-            if subst_set.contains(rel_id.as_str()) {
-                adj.entry(n.id.as_str()).or_default().push(rel_id.as_str());
-                adj.entry(rel_id.as_str()).or_default().push(n.id.as_str());
+        for rel in &n.related_symbols {
+            if subst_set.contains(rel.id.as_str()) {
+                adj.entry(n.id.as_str()).or_default().push(rel.id.as_str());
+                adj.entry(rel.id.as_str()).or_default().push(n.id.as_str());
             }
         }
     }
@@ -1461,6 +1792,7 @@ fn build_clusters(
                 added_cross_module_edges,
             },
             node_ids: comp,
+            signals: Vec::new(),
         });
     }
 
@@ -1493,6 +1825,7 @@ fn build_clusters(
                 ..Default::default()
             },
             node_ids: mechanical_ids,
+            signals: Vec::new(),
         });
     }
 
@@ -2236,6 +2569,9 @@ mod tests {
             visibility,
             role: NodeRole::Changed,
             ops,
+            signals: Vec::new(),
+            related_symbols: Vec::new(),
+            cross_refs: Vec::new(),
             before_span: None,
             after_span: Some(SourceSpan {
                 file: file.to_string(),
@@ -2244,7 +2580,6 @@ mod tests {
                 start_byte: 0,
                 end_byte: 100,
             }),
-            related_ids: BTreeMap::new(),
             preservation_ratio: Some(1.0),
             fragmentation: Some(0),
             recommended_view: RecommendedView::TextDiff,
@@ -2495,6 +2830,55 @@ mod tests {
         let (_, scope) =
             classify_cluster(&ids, &fmap, &[], ClusterCategory::Logic, 0);
         assert_eq!(scope, "topos-core (4 files)");
+    }
+
+    #[test]
+    fn computes_shared_node_and_aggregate_signals() {
+        let mut node = make_node(
+            "n1",
+            "sym:src/api.ts:syncOrders",
+            "api.syncOrders",
+            NodeKind::Function,
+            Visibility::Public,
+            vec![EditOp::SignatureChanged, EditOp::VisibilityChanged],
+            "src/api.ts",
+        );
+        node.before_span = Some(SourceSpan {
+            file: "src/api.ts".to_string(),
+            start_line: 1,
+            end_line: 10,
+            start_byte: 0,
+            end_byte: 100,
+        });
+        node.after_span = Some(SourceSpan {
+            file: "src/api.ts".to_string(),
+            start_line: 1,
+            end_line: 60,
+            start_byte: 0,
+            end_byte: 500,
+        });
+
+        let signals = compute_node_signals(&node, 3);
+        assert!(signals.contains(&NodeSignal::VisibilityWidened));
+        assert!(signals.contains(&NodeSignal::PublicSignatureChanged));
+        assert!(signals.contains(&NodeSignal::FunctionGrowth {
+            before_lines: 10,
+            after_lines: 60,
+            net_growth: 50,
+        }));
+        assert!(signals.contains(&NodeSignal::UnchangedCallerImpact { count: 3 }));
+
+        let aggregate = aggregate_signals(1, 1, 1, 2, 4);
+        assert_eq!(
+            aggregate,
+            vec![
+                AggregateSignal::AddedImports { count: 2 },
+                AggregateSignal::VisibilityWidened { count: 1 },
+                AggregateSignal::PublicSignatureChanged { count: 1 },
+                AggregateSignal::FunctionGrowth { count: 1 },
+                AggregateSignal::UnchangedCallerImpact { count: 4 },
+            ]
+        );
     }
 
     #[test]

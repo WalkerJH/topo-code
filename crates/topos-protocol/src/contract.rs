@@ -778,7 +778,11 @@ mod tests {
         assert!(generated.contains("export interface SystemDelta {"));
         assert!(generated.contains("  fidelity: Record<string, Fidelity>;"));
         assert!(generated.contains("  subkind?: string;"));
-        assert!(generated.contains("  related_ids?: Record<string, string>;"));
+        assert!(generated.contains("  related_symbols?: RelatedSymbol[];"));
+        assert!(generated.contains("export type NodeSignal ="));
+        assert!(generated.contains("export type AggregateSignal ="));
+        assert!(generated.contains("export interface FileSummary {"));
+        assert!(generated.contains("export interface CrossRef {"));
         assert!(!generated.contains("subkind?: string | null"));
         assert!(generated.contains("export type StructuralHunk ="));
         assert!(generated.contains("op: \"unchanged_block\";"));
@@ -803,7 +807,9 @@ mod tests {
                 visibility: Visibility::Public,
                 role: NodeRole::Changed,
                 ops: vec![EditOp::BodyEdited],
-                related_ids: BTreeMap::new(),
+                signals: Vec::new(),
+                related_symbols: Vec::new(),
+                cross_refs: Vec::new(),
                 preservation_ratio: Some(0.5),
                 fragmentation: Some(0),
                 recommended_view: RecommendedView::TextDiff,
@@ -839,7 +845,9 @@ mod tests {
                 category: ClusterCategory::Logic,
                 node_ids: vec!["sym:src/a.ts:sync".to_string()],
                 stats: ClusterStats::default(),
+                signals: Vec::new(),
             }],
+            files: Vec::new(),
             unmapped_hunks: vec![RawFileDiff {
                 file: "README.md".to_string(),
                 reason: "unsupported".to_string(),
@@ -856,7 +864,9 @@ mod tests {
         assert!(!text.contains("title"));
         let node = value["nodes"].as_array().unwrap()[0].as_object().unwrap();
         assert!(!node.contains_key("subkind"));
-        assert!(!node.contains_key("related_ids"));
+        assert!(!node.contains_key("related_symbols"));
+        assert!(!node.contains_key("signals"));
+        assert!(!node.contains_key("cross_refs"));
         assert!(!node.contains_key("structural_hunks"));
         assert!(!node.contains_key("text_diff"));
         let cluster = value["clusters"].as_array().unwrap()[0]

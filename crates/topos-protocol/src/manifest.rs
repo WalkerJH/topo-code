@@ -1,8 +1,9 @@
 use crate::{
-    Cluster, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, Fidelity, NodeDelta,
-    NodeKind, NodeRole, RecommendedView, Resolution, SystemDelta, Visibility,
+    AggregateSignal, Cluster, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp,
+    Fidelity, NodeDelta, NodeKind, NodeRole, NodeSignal, RecommendedView, RelatedKind, Resolution,
+    SystemDelta, Visibility,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// Renders a compact text manifest of a `SystemDelta`.
@@ -91,32 +92,14 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         }
     }
 
-    // Section 1b: Warnings (Boundary nodes with unchanged Context callers)
-    let context_caller_ids: HashSet<&str> = delta
-        .nodes
-        .iter()
-        .filter(|n| n.role == NodeRole::Context)
-        .map(|n| n.id.as_str())
-        .collect();
+    // Section 1b: Warnings (Boundary nodes with shared unchanged-caller impact signal)
     let boundary_warnings: Vec<(&NodeDelta, usize)> = boundary_nodes
         .iter()
         .filter_map(|&node| {
-            let callers: HashSet<&str> = delta
-                .edges
-                .iter()
-                .filter(|e| {
-                    e.to == node.id
-                        && e.change == EdgeChange::UnchangedImpacted
-                        && matches!(e.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
-                        && context_caller_ids.contains(e.from.as_str())
-                })
-                .map(|e| e.from.as_str())
-                .collect();
-            if callers.is_empty() {
-                None
-            } else {
-                Some((node, callers.len()))
-            }
+            node.signals.iter().find_map(|signal| match signal {
+                NodeSignal::UnchangedCallerImpact { count } if *count > 0 => Some((node, *count)),
+                _ => None,
+            })
         })
         .collect();
 
@@ -194,6 +177,9 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                 if let Some(summary) = cluster.summary.as_deref().filter(|s| !s.trim().is_empty()) {
                     let _ = writeln!(out, "> {summary}");
                 }
+                if !cluster.signals.is_empty() {
+                    let _ = writeln!(out, "> signals: {}", format_aggregate_signals(&cluster.signals));
+                }
 
                 for nid in &cluster.node_ids {
                     if let Some(node) = node_by_id.get(nid.as_str()) {
@@ -212,40 +198,42 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                             meta.push(format!("preservation: {:.0}%", p * 100.0));
                         }
                         meta.push(format!("view: {}", view_label(node.recommended_view)));
+                        if !node.signals.is_empty() {
+                            meta.push(format!("signals: {}", format_node_signals(&node.signals)));
+                        }
                         let _ = writeln!(out, "  {}", meta.join(" | "));
 
-                        if !node.related_ids.is_empty() {
+                        if !node.related_symbols.is_empty() {
                             let rels: Vec<String> = node
-                                .related_ids
+                                .related_symbols
                                 .iter()
-                                .map(|(k, v)| format!("{k}: {}", short_id(v)))
+                                .map(|rel| format!("{}: {}", related_kind_label(rel.kind), rel.name))
                                 .collect();
                             let _ = writeln!(out, "  related: {}", rels.join(", "));
                         }
 
-                        // Inline added/removed call edges originating from this node
-                        let node_edges: Vec<_> = delta
-                            .edges
+                        // Inline added/removed call references originating from this node
+                        let node_refs: Vec<_> = node
+                            .cross_refs
                             .iter()
-                            .filter(|e| {
-                                e.from == node.id
-                                    && e.kind == EdgeKind::Calls
-                                    && e.change != EdgeChange::UnchangedImpacted
+                            .filter(|r| {
+                                r.edge_kind == EdgeKind::Calls
+                                    && r.change != EdgeChange::UnchangedImpacted
                             })
                             .collect();
-                        if !node_edges.is_empty() {
-                            let edge_strs: Vec<String> = node_edges
+                        if !node_refs.is_empty() {
+                            let edge_strs: Vec<String> = node_refs
                                 .iter()
-                                .map(|e| {
-                                    let sign = if e.change == EdgeChange::Added {
+                                .map(|r| {
+                                    let sign = if r.change == EdgeChange::Added {
                                         "+"
                                     } else {
                                         "-"
                                     };
-                                    let target = node_by_id
-                                        .get(e.to.as_str())
-                                        .map(|n| n.handle.as_str())
-                                        .unwrap_or_else(|| short_id(&e.to));
+                                    let target = r
+                                        .target_handle
+                                        .clone()
+                                        .unwrap_or_else(|| short_id(&r.target_id).to_string());
                                     format!("{sign} calls {target}")
                                 })
                                 .collect();
@@ -282,11 +270,14 @@ pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>
     let _ = writeln!(out, "Node: {} ({})", node.qualified_name, node.handle);
     let _ = writeln!(out, "  id: {}", node.id);
     let _ = writeln!(out, "  ops: {:?}", node.ops);
-    if !node.related_ids.is_empty() {
+    if !node.signals.is_empty() {
+        let _ = writeln!(out, "  signals: {}", format_node_signals(&node.signals));
+    }
+    if !node.related_symbols.is_empty() {
         let rels: Vec<String> = node
-            .related_ids
+            .related_symbols
             .iter()
-            .map(|(k, v)| format!("{k}: {}", short_id(v)))
+            .map(|rel| format!("{}: {}", related_kind_label(rel.kind), rel.name))
             .collect();
         let _ = writeln!(out, "  related: {}", rels.join(", "));
     }
@@ -339,6 +330,59 @@ fn archetype_label(archetype: ClusterArchetype) -> &'static str {
         ClusterArchetype::LogicUpdate => "Logic Update",
         ClusterArchetype::Mechanical => "Mechanical",
     }
+}
+
+fn related_kind_label(kind: RelatedKind) -> &'static str {
+    match kind {
+        RelatedKind::BeforeId => "before_id",
+        RelatedKind::ExtractedFrom => "extracted_from",
+        RelatedKind::ConsolidatedInto => "consolidated_into",
+    }
+}
+
+fn format_node_signals(signals: &[NodeSignal]) -> String {
+    signals
+        .iter()
+        .map(|signal| match signal {
+            NodeSignal::VisibilityWidened => "visibility widened".to_string(),
+            NodeSignal::PublicSignatureChanged => "public signature changed".to_string(),
+            NodeSignal::FunctionGrowth {
+                before_lines,
+                after_lines,
+                net_growth,
+            } => format!(
+                "function grew from {before_lines} to {after_lines} lines (+{net_growth})"
+            ),
+            NodeSignal::UnchangedCallerImpact { count } => {
+                format!("{count} unchanged caller{}", if *count == 1 { "" } else { "s" })
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_aggregate_signals(signals: &[AggregateSignal]) -> String {
+    signals
+        .iter()
+        .map(|signal| match signal {
+            AggregateSignal::AddedImports { count } => {
+                format!("+{count} added import{}", if *count == 1 { "" } else { "s" })
+            }
+            AggregateSignal::VisibilityWidened { count } => {
+                format!("{count} visibility widened")
+            }
+            AggregateSignal::PublicSignatureChanged { count } => {
+                format!("{count} public signature{}", if *count == 1 { "" } else { "s" })
+            }
+            AggregateSignal::FunctionGrowth { count } => {
+                format!("{count} large function{}", if *count == 1 { "" } else { "s" })
+            }
+            AggregateSignal::UnchangedCallerImpact { count } => {
+                format!("{count} unchanged caller{}", if *count == 1 { "" } else { "s" })
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn short_id(id: &str) -> &str {
@@ -428,9 +472,7 @@ fn resolution_label(r: Resolution) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Cluster, ClusterArchetype, ClusterStats, EdgeDelta,
-    };
+    use crate::{Cluster, ClusterArchetype, ClusterStats, EdgeDelta, RelatedSymbol};
     use std::collections::BTreeMap;
 
     fn make_node(
@@ -451,7 +493,9 @@ mod tests {
             visibility,
             role,
             ops,
-            related_ids: BTreeMap::new(),
+            signals: Vec::new(),
+            related_symbols: Vec::new(),
+            cross_refs: Vec::new(),
             preservation_ratio: None,
             fragmentation: None,
             recommended_view: RecommendedView::TextDiff,
@@ -470,6 +514,7 @@ mod tests {
             nodes,
             edges,
             clusters,
+            files: Vec::new(),
             unmapped_hunks: Vec::new(),
         }
     }
@@ -497,9 +542,13 @@ mod tests {
             NodeRole::Changed,
             vec![EditOp::Created, EditOp::ExtractedFrom],
         );
-        extracted
-            .related_ids
-            .insert("extracted_from".to_string(), "sym:src/orders.ts:processOrders".to_string());
+        extracted.related_symbols.push(RelatedSymbol {
+            kind: RelatedKind::ExtractedFrom,
+            id: "sym:src/orders.ts:processOrders".to_string(),
+            name: "processOrders".to_string(),
+            in_delta: true,
+            handle: Some("n2".to_string()),
+        });
 
         let cluster = Cluster {
             id: "c1".to_string(),
@@ -514,6 +563,7 @@ mod tests {
                 impacted_unchanged_callers: 0,
                 added_cross_module_edges: 0,
             },
+            signals: Vec::new(),
         };
 
         let delta = make_delta(vec![extracted], Vec::new(), vec![cluster]);
@@ -527,12 +577,16 @@ mod tests {
             manifest.contains("- EXTRACTED public function: orders.computeSubtotal [id: n1]"),
             "manifest:\n{manifest}"
         );
+        assert!(
+            manifest.contains("related: extracted_from: processOrders"),
+            "manifest:\n{manifest}"
+        );
         assert!(!manifest.contains("## Warnings"), "manifest:\n{manifest}");
     }
 
     #[test]
     fn render_manifest_includes_warnings_for_boundary_with_unchanged_context_callers() {
-        let boundary = make_node(
+        let mut boundary = make_node(
             "n1",
             "sym:src/api.ts:syncOrders",
             "api.syncOrders",
@@ -540,6 +594,7 @@ mod tests {
             NodeRole::Changed,
             vec![EditOp::SignatureChanged],
         );
+        boundary.signals.push(NodeSignal::UnchangedCallerImpact { count: 2 });
         let changed_caller = make_node(
             "n2",
             "sym:src/api.ts:helperCaller",
@@ -564,7 +619,7 @@ mod tests {
             NodeRole::Context,
             Vec::new(),
         );
-        let boundary_single = make_node(
+        let mut boundary_single = make_node(
             "n3",
             "sym:src/api.ts:OrderConfig",
             "api.OrderConfig",
@@ -572,6 +627,9 @@ mod tests {
             NodeRole::Changed,
             vec![EditOp::VisibilityChanged],
         );
+        boundary_single
+            .signals
+            .push(NodeSignal::UnchangedCallerImpact { count: 1 });
 
         let edges = vec![
             EdgeDelta {
@@ -634,7 +692,7 @@ mod tests {
 
     #[test]
     fn render_manifest_omits_warnings_for_non_boundary_nodes_with_context_callers() {
-        let non_boundary_private = make_node(
+        let mut non_boundary_private = make_node(
             "n1",
             "sym:src/internal.ts:parseLine",
             "internal.parseLine",
@@ -642,7 +700,10 @@ mod tests {
             NodeRole::Changed,
             vec![EditOp::SignatureChanged],
         );
-        let non_boundary_body_only = make_node(
+        non_boundary_private
+            .signals
+            .push(NodeSignal::UnchangedCallerImpact { count: 1 });
+        let mut non_boundary_body_only = make_node(
             "n2",
             "sym:src/api.ts:formatPrice",
             "api.formatPrice",
@@ -650,6 +711,9 @@ mod tests {
             NodeRole::Changed,
             vec![EditOp::BodyEdited],
         );
+        non_boundary_body_only
+            .signals
+            .push(NodeSignal::UnchangedCallerImpact { count: 1 });
         let ctx = make_node(
             "ctx1",
             "sym:src/jobs.ts:nightlySync",

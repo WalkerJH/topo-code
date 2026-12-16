@@ -262,7 +262,9 @@ impl RepoIndex {
                             visibility: caller_sym.visibility,
                             role: NodeRole::Context,
                             ops: Vec::new(),
-                            related_ids: BTreeMap::new(),
+                            signals: Vec::new(),
+                            related_symbols: Vec::new(),
+                            cross_refs: Vec::new(),
                             preservation_ratio: None,
                             fragmentation: None,
                             recommended_view: RecommendedView::Collapsed,
@@ -333,7 +335,9 @@ impl RepoIndex {
                             visibility: consumer_sym.visibility,
                             role: NodeRole::Context,
                             ops: Vec::new(),
-                            related_ids: BTreeMap::new(),
+                            signals: Vec::new(),
+                            related_symbols: Vec::new(),
+                            cross_refs: Vec::new(),
                             preservation_ratio: None,
                             fragmentation: None,
                             recommended_view: RecommendedView::Collapsed,
@@ -387,6 +391,7 @@ impl RepoIndex {
             }
             cluster.stats.impacted_unchanged_callers = unique_callers.len();
         }
+        crate::engine::finalize_delta_facts(delta);
     }
 }
 

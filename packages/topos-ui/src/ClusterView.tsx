@@ -15,7 +15,6 @@ import {
   flowAnchorId,
   groupConsecutiveStepsByFile,
   nodeAnchorId,
-  resolveExtractedFrom,
   shortOp,
   splitFlowTitle,
   sumLineDeltas,
@@ -29,6 +28,7 @@ import {
 } from "./flowLayout";
 import {
   archetypeLabel,
+  nodeExtractedFrom,
   nodeFile,
   type ClusterArchetype,
   type ClusterSummaryState,
@@ -332,7 +332,7 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
               const step: FlowStep = {
                 node,
                 depth: 0,
-                extractedFrom: resolveExtractedFrom(node, doc.nodeById),
+                extractedFrom: nodeExtractedFrom(node),
                 crossRefs: [],
                 signals: [],
                 lineDelta: computeLineDelta(node),
@@ -842,7 +842,7 @@ const FlowStepCard: React.FC<{
       (node.structural_hunks?.length ?? 0) > 0);
 
   const file = nodeFile(node);
-  const extractedFrom = step.extractedFrom ?? resolveExtractedFrom(node);
+  const extractedFrom = step.extractedFrom ?? nodeExtractedFrom(node);
   const visibleOps = node.ops.filter((op) => {
     if (hideRedundantNew && node.ops.length === 1 && op === "created") {
       return false;
@@ -908,13 +908,13 @@ const FlowStepCard: React.FC<{
               </Pill>
             ))}
             {extractedFrom &&
-              (extractedFrom.inDelta ? (
+              (extractedFrom.in_delta ? (
                 <button
                   type="button"
                   className={`${styles.extractedFromBadge} ${styles.extractedFromClickable}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onJumpToNode(extractedFrom.targetId);
+                    onJumpToNode(extractedFrom.id);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
