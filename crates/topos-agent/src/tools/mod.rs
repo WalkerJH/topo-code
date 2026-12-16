@@ -45,7 +45,7 @@ pub struct ToolExecResult {
 
 pub struct ToolContext<'a> {
     pub repo: &'a Path,
-    pub index_cache: &'a Mutex<topos_core::RepoIndexCache>,
+    pub index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     pub output_artifacts: Option<&'a OutputArtifacts>,
     pub http_client: Option<&'a reqwest::Client>,
     pub search_provider: Option<&'a ResolvedSearchProvider>,
@@ -53,7 +53,7 @@ pub struct ToolContext<'a> {
 
 pub async fn execute_tool(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     name: &str,
     args_json: &str,
 ) -> ToolExecResult {
@@ -62,7 +62,7 @@ pub async fn execute_tool(
 
 pub async fn execute_tool_with_artifacts(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     output_artifacts: Option<&OutputArtifacts>,
     name: &str,
     args_json: &str,

@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use std::path::PathBuf;
 
 fn main() -> Result<()> {
-    topos_core::init_thread_pool(None);
+    code_analysis::init_thread_pool(None);
 
     let mut repo: Option<PathBuf> = None;
     let mut port: u16 = 4780;

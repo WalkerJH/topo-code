@@ -46,10 +46,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "analysis-cache"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
+ "dirs 6.0.0",
+ "postcard",
+ "repo-git",
+ "rusqlite",
+ "serde",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "async-channel"
@@ -205,6 +226,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures",
 ]
 
 [[package]]
@@ -405,12 +439,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "change-analysis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "change-model",
+ "code-analysis",
+ "rayon",
+ "repo-git",
+ "serde",
+ "similar",
+ "tree-sitter",
+]
+
+[[package]]
+name = "change-model"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "code-analysis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "change-model",
+ "ignore",
+ "rayon",
+ "repo-git",
+ "serde",
+ "streaming-iterator",
+ "tree-sitter",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -437,6 +511,15 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "cookie"
@@ -2813,6 +2896,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "repo-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "serde",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4034,11 +4126,11 @@ name = "topo-code"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "code-analysis",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
- "topos-core",
  "topos-server",
 ]
 
@@ -4046,7 +4138,11 @@ dependencies = [
 name = "topos-agent"
 version = "0.1.0"
 dependencies = [
+ "analysis-cache",
  "anyhow",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
  "dirs 6.0.0",
  "futures-util",
  "globset",
@@ -4057,54 +4153,26 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "topos-core",
- "topos-protocol",
  "uuid",
-]
-
-[[package]]
-name = "topos-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs 6.0.0",
- "ignore",
- "postcard",
- "rayon",
- "rusqlite",
- "serde",
- "serde_json",
- "similar",
- "streaming-iterator",
- "topos-protocol",
- "tree-sitter",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "topos-protocol"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "topos-server"
 version = "0.1.0"
 dependencies = [
+ "analysis-cache",
  "anyhow",
  "axum",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
  "notify-debouncer-mini",
+ "repo-git",
  "serde",
  "serde_json",
  "tokio",
  "tokio-stream",
  "topos-agent",
- "topos-core",
- "topos-protocol",
  "tower-http",
 ]
 

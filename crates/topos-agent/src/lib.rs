@@ -1,4 +1,5 @@
 pub mod checkpoint;
+pub mod manifest;
 pub mod openrouter;
 pub mod output_artifacts;
 pub mod provider;

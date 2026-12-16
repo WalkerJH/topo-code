@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::Mutex;
-use topos_core::FileClassifier;
+use code_analysis::FileClassifier;
 
 mod suggest;
 
@@ -20,7 +20,7 @@ const READ_MAX_LINE_CHARS: usize = 2000;
 /// `offset`, and `limit`.
 pub(super) async fn tool_read(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     args: &Value,
 ) -> Result<(String, Vec<String>)> {
     let raw_path = args
@@ -135,7 +135,7 @@ fn read_file_lines(
 /// read is truncated).
 fn file_symbol_outline(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     rel_path: &str,
 ) -> Option<String> {
     let mut cache = index_cache.lock().ok()?;
@@ -151,10 +151,10 @@ fn file_symbol_outline(
     let max_items = 40;
     for sym in file.symbols.iter().take(max_items) {
         let kind = sym.subkind.as_deref().unwrap_or_else(|| match sym.kind {
-            topos_protocol::NodeKind::Function => "fn",
-            topos_protocol::NodeKind::Type => "type",
-            topos_protocol::NodeKind::Module => "mod",
-            topos_protocol::NodeKind::Variable => "var",
+            change_model::NodeKind::Function => "fn",
+            change_model::NodeKind::Type => "type",
+            change_model::NodeKind::Module => "mod",
+            change_model::NodeKind::Variable => "var",
             _ => "sym",
         });
         let _ = writeln!(
@@ -177,7 +177,7 @@ fn file_symbol_outline(
 /// appending a file-symbol outline when truncated and a continuation `offset` hint last.
 async fn read_path_target(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     path: &Path,
     raw_display: &str,
     args: &Value,
@@ -255,13 +255,13 @@ async fn read_path_target(
         actual_end_idx = start_idx + idx + 1;
     }
 
-    let huge_file = file_bytes > topos_core::MAX_INDEX_FILE_BYTES;
+    let huge_file = file_bytes > code_analysis::MAX_INDEX_FILE_BYTES;
     let mut out = body_out;
     if huge_file && !explicit_offset && !explicit_limit {
         let _ = writeln!(
             out,
             "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
-            topos_core::MAX_INDEX_FILE_BYTES,
+            code_analysis::MAX_INDEX_FILE_BYTES,
             start_idx + 1,
             actual_end_idx
         );

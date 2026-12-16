@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
-use topos_protocol::SystemDelta;
+use change_model::SystemDelta;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -68,7 +68,7 @@ struct ActiveRepo {
 }
 
 struct AppState {
-    index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
+    index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
@@ -115,12 +115,12 @@ async fn prepare_server(
     dist_dir: Option<PathBuf>,
 ) -> Result<(tokio::net::TcpListener, u16, Router)> {
     let canonical_repo = match repo {
-        Some(repo) => Some(topos_core::canonical_git_repo(&repo)?),
+        Some(repo) => Some(repo_git::canonical_git_repo(&repo)?),
         None => None,
     };
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
-    let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::open_default()));
+    let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
     let agent = Arc::new(topos_agent::AgentRuntime::new(index_cache.clone()));
 
@@ -237,7 +237,7 @@ async fn prepare_server(
 }
 
 async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf> {
-    let canonical = topos_core::canonical_git_repo(requested)?;
+    let canonical = repo_git::canonical_git_repo(requested)?;
     let persisted_head = state
         .index_cache
         .lock()
@@ -364,7 +364,7 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
 
         let state_c = state.clone();
         let repo_c = repo.clone();
-        let verify = tokio::task::spawn_blocking(move || -> Result<topos_core::IndexBatchStatus> {
+        let verify = tokio::task::spawn_blocking(move || -> Result<code_analysis::IndexBatchStatus> {
             let mut cache = state_c
                 .index_cache
                 .lock()
@@ -419,7 +419,7 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 let state_c = state.clone();
                 let repo_c = repo.clone();
                 let step = tokio::task::spawn_blocking(
-                    move || -> Result<topos_core::IndexBatchStatus> {
+                    move || -> Result<code_analysis::IndexBatchStatus> {
                         let mut cache = state_c
                             .index_cache
                             .lock()
@@ -488,7 +488,7 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
         // Resolve current HEAD identity (unborn HEAD is an explicit empty base state).
         let repo_c = repo.clone();
         let head_resolved = tokio::task::spawn_blocking(move || {
-            topos_core::git::read_head_identity(&repo_c)
+            repo_git::read_head_identity(&repo_c)
         })
         .await;
         if !is_current_active(&state, &repo, token) {
@@ -561,7 +561,7 @@ async fn handle_repo_load(
 /// Cheap request-boundary HEAD check (no git subprocess for normal repos). Updates active
 /// HEAD identity, persists it, invalidates the worktree delta cache, and emits refresh on change.
 fn refresh_head_identity(state: &AppState, repo: &Path) -> Result<bool> {
-    let identity = topos_core::git::read_head_identity(repo)?;
+    let identity = repo_git::read_head_identity(repo)?;
     let (changed, was_ready) = {
         let Ok(mut active) = state.active.lock() else {
             return Err(anyhow::anyhow!("active repo mutex poisoned"));
@@ -626,8 +626,8 @@ fn spawn_git_metadata_watcher(
     repo: &Path,
     token: u64,
 ) -> Option<RecommendedWatcher> {
-    let reftable = topos_core::git::is_reftable_repo(repo);
-    let (Some(git_dir), Some(common_dir)) = topos_core::boundary::resolve_git_layout(repo) else {
+    let reftable = repo_git::is_reftable_repo(repo);
+    let (Some(git_dir), Some(common_dir)) = repo_git::resolve_git_layout(repo) else {
         return None;
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -707,7 +707,7 @@ fn spawn_safety_net(state: Arc<AppState>, repo: PathBuf, token: u64) {
             let state_c = state.clone();
             let repo_c = repo.clone();
             let step = tokio::task::spawn_blocking(
-                move || -> Result<topos_core::IndexRefreshStats> {
+                move || -> Result<code_analysis::IndexRefreshStats> {
                     let mut cache = state_c
                         .index_cache
                         .lock()
@@ -746,7 +746,7 @@ fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta>
         if active.repo.as_deref() != Some(repo) {
             anyhow::bail!("repo not loaded/active: {}", repo.display());
         }
-        topos_core::git::HeadIdentity {
+        repo_git::HeadIdentity {
             head_oid: active.head_oid.clone(),
             symbolic_ref: active.head_symbolic_ref.clone(),
             fingerprint: active.head_fingerprint.clone().unwrap_or_default(),
@@ -793,7 +793,7 @@ fn spawn_repo_watcher(
     repo: &Path,
     token: u64,
 ) -> Option<RecommendedWatcher> {
-    let repo = topos_core::canonical_git_repo(repo).ok()?;
+    let repo = repo_git::canonical_git_repo(repo).ok()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PathBuf>>();
     let mut watcher = recommended_watcher(
         move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
@@ -847,7 +847,7 @@ fn spawn_repo_watcher(
             if !is_current_active(&state, &repo, token) {
                 return;
             }
-            let classifier = topos_core::FileClassifier::new(&repo);
+            let classifier = code_analysis::FileClassifier::new(&repo);
             let mut relevant: BTreeSet<String> = BTreeSet::new();
             for path in raw_paths {
                 let rel = path
@@ -863,7 +863,7 @@ fn spawn_repo_watcher(
                 if rel.is_empty() {
                     continue;
                 }
-                if topos_core::is_structural_path(&rel) {
+                if code_analysis::is_structural_path(&rel) {
                     relevant.insert(rel);
                 } else if rel.starts_with(".git/") {
                     continue;
@@ -909,7 +909,7 @@ fn watch_relevant_dirs(
     watcher: &mut dyn Watcher,
     root: &Path,
 ) -> notify_debouncer_mini::notify::Result<()> {
-    let classifier = topos_core::FileClassifier::new(root);
+    let classifier = code_analysis::FileClassifier::new(root);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;
@@ -1177,7 +1177,7 @@ async fn handle_neighborhood(
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let delta = get_worktree_delta(&state, &repo)?;
-        let mut r = topos_core::get_neighborhood(&delta, &repo, &node_id, &direction)?;
+        let mut r = change_analysis::get_neighborhood(&delta, &repo, &node_id, &direction)?;
         if let Some(target) = r.target.as_mut() {
             state
                 .index_cache
@@ -1219,7 +1219,7 @@ async fn handle_node_detail(
     };
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let delta = get_worktree_delta(&state, &repo)?;
-        let mut node = topos_core::find_node(&delta, &node_id)
+        let mut node = change_analysis::find_node(&delta, &node_id)
             .ok_or_else(|| anyhow::anyhow!("node '{node_id}' not found in delta"))?
             .clone();
         state
@@ -1265,7 +1265,11 @@ async fn handle_file_lines(
     let _ = refresh_head_identity(&state, &repo);
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let lines = topos_core::read_file_lines(&repo, &file, start, end, git_ref.as_deref())?;
+        let classifier = code_analysis::FileClassifier::new(&repo);
+        if classifier.is_agent_hidden(&file) {
+            anyhow::bail!("path is hidden by .topoagentignore: {file}");
+        }
+        let lines = repo_git::read_file_lines(&repo, &file, start, end, git_ref.as_deref())?;
         Ok(serde_json::to_string(&json!({
             "file": file,
             "start": start.max(1),
@@ -1852,7 +1856,7 @@ mod tests {
         ready: bool,
         phase: &str,
     ) -> Arc<AppState> {
-        let index_cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
+        let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
         let (events_tx, _) = broadcast::channel(16);
         let (progress_tx, _) = broadcast::channel(16);
         let agent = Arc::new(topos_agent::AgentRuntime::with_store(
@@ -1888,7 +1892,7 @@ mod tests {
             let mut cache = state.index_cache.lock().unwrap();
             cache.get_or_refresh(repo).unwrap();
         }
-        let identity = topos_core::git::read_head_identity(repo).unwrap();
+        let identity = repo_git::read_head_identity(repo).unwrap();
         {
             let mut active = state.active.lock().unwrap();
             active.head_oid = identity.head_oid;
@@ -1923,6 +1927,29 @@ mod tests {
         assert!(body["error"]
             .as_str()
             .is_some_and(|m| m.contains("no repository loaded/active")));
+    }
+
+    #[tokio::test]
+    async fn file_lines_rejects_agent_hidden_paths() {
+        let repo = init_temp_repo("hidden_lines");
+        std::fs::write(repo.join("secret.ts"), "export const secret = 1;\n").unwrap();
+        std::fs::write(repo.join(".topoagentignore"), "secret.ts\n").unwrap();
+        let state = warm_ready_state(&repo);
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo.to_string_lossy().to_string());
+        params.insert("file".to_string(), "secret.ts".to_string());
+        params.insert("start".to_string(), "1".to_string());
+        params.insert("end".to_string(), "1".to_string());
+        let resp = handle_file_lines(State(state), Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = response_json(resp).await;
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains(".topoagentignore")),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[tokio::test]
@@ -2237,7 +2264,7 @@ mod tests {
             // when the reftable metadata directory exists.
             std::fs::create_dir_all(repo.join(".git/reftable")).unwrap();
         }
-        assert!(topos_core::git::is_reftable_repo(&repo));
+        assert!(repo_git::is_reftable_repo(&repo));
         let repo = std::fs::canonicalize(&repo).unwrap();
         let state = test_state(repo.clone(), false, "manifest_verification");
         let _ = activate_repo(state.clone(), &repo).await.unwrap();

@@ -50,7 +50,7 @@ fn is_git_repo(path: &Path) -> bool {
 }
 
 fn main() {
-    topos_core::init_thread_pool(None);
+    code_analysis::init_thread_pool(None);
 
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

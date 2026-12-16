@@ -244,7 +244,7 @@ fn truncate_summary(prompt: &str, max_chars: usize) -> String {
 
 pub struct AgentRuntime {
     session: Arc<Mutex<Option<AgentSession>>>,
-    index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
+    index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
     cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     http_client: reqwest::Client,
@@ -252,13 +252,13 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
-    pub fn new(index_cache: Arc<Mutex<topos_core::RepoIndexCache>>) -> Self {
+    pub fn new(index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>) -> Self {
         let store = ToposStore::open_default().ok().map(Arc::new);
         Self::with_store(index_cache, store)
     }
 
     pub fn with_store(
-        index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
+        index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
         store: Option<Arc<ToposStore>>,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(256);
@@ -735,7 +735,7 @@ impl AgentRuntime {
 
 struct ToolExecEnv<'a> {
     repo: &'a Path,
-    index_cache: &'a Mutex<topos_core::RepoIndexCache>,
+    index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     output_artifacts: &'a OutputArtifacts,
     http_client: &'a reqwest::Client,
     search_provider: Option<&'a ResolvedSearchProvider>,
@@ -944,7 +944,7 @@ async fn execute_tool_phase(
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop(
     session_arc: Arc<Mutex<Option<AgentSession>>>,
-    index_cache: Arc<Mutex<topos_core::RepoIndexCache>>,
+    index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
     http_client: reqwest::Client,
     store: Option<Arc<ToposStore>>,
@@ -1393,7 +1393,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("note.txt"), "alpha\nbeta\n").unwrap();
 
-        let cache = Mutex::new(topos_core::RepoIndexCache::new());
+        let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
         let artifacts = OutputArtifacts::new(dir.join("artifacts"));
         let http = reqwest::Client::new();
         let env = ToolExecEnv {

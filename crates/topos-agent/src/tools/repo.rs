@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 pub(super) fn tool_find_references(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     args: &Value,
 ) -> Result<String> {
     let symbol = args
@@ -33,7 +33,7 @@ pub(super) fn tool_find_references(
 
 pub(super) fn tool_review_changes(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     args: &Value,
 ) -> Result<String> {
     if args.get("base").is_some_and(|v| !v.is_null())
@@ -56,19 +56,19 @@ pub(super) fn tool_review_changes(
     let delta = cache.compute_snapshot_delta(repo, "HEAD", None)?;
 
     if let Some(target) = node_target {
-        let mut node = topos_core::find_node(&delta, target)
+        let mut node = change_analysis::find_node(&delta, target)
             .ok_or_else(|| anyhow::anyhow!("node '{target}' not found in delta"))?
             .clone();
         cache.materialize_node_projection(repo, &mut node)?;
-        return Ok(topos_protocol::manifest::format_node_diff(&node, None));
+        return Ok(crate::manifest::format_node_diff(&node, None));
     }
 
-    Ok(delta.to_manifest())
+    Ok(crate::manifest::render_manifest(&delta))
 }
 
 pub(super) fn tool_repo_outline(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     args: &Value,
 ) -> Result<String> {
     let max_syms = args

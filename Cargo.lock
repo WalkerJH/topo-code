@@ -25,6 +25,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "analysis-cache"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
+ "dirs",
+ "postcard",
+ "repo-git",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -202,12 +218,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "change-analysis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "change-model",
+ "code-analysis",
+ "rayon",
+ "repo-git",
+ "serde",
+ "serde_json",
+ "similar",
+ "tree-sitter",
+]
+
+[[package]]
+name = "change-model"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "code-analysis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "change-model",
+ "ignore",
+ "rayon",
+ "repo-git",
+ "serde",
+ "streaming-iterator",
+ "tree-sitter",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -1207,6 +1264,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "repo-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "serde",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1702,7 +1768,11 @@ dependencies = [
 name = "topos-agent"
 version = "0.1.0"
 dependencies = [
+ "analysis-cache",
  "anyhow",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
  "dirs",
  "futures-util",
  "globset",
@@ -1713,55 +1783,26 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "topos-core",
- "topos-protocol",
  "uuid",
-]
-
-[[package]]
-name = "topos-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "dirs",
- "ignore",
- "postcard",
- "rayon",
- "rusqlite",
- "serde",
- "serde_json",
- "similar",
- "streaming-iterator",
- "topos-protocol",
- "tree-sitter",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "topos-protocol"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "topos-server"
 version = "0.1.0"
 dependencies = [
+ "analysis-cache",
  "anyhow",
  "axum",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
  "notify-debouncer-mini",
+ "repo-git",
  "serde",
  "serde_json",
  "tokio",
  "tokio-stream",
  "topos-agent",
- "topos-core",
- "topos-protocol",
  "tower-http",
 ]
 

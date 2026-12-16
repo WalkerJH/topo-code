@@ -5,7 +5,7 @@ use ignore::WalkBuilder;
 use regex::RegexBuilder;
 use serde_json::Value;
 use std::path::Path;
-use topos_core::FileClassifier;
+use code_analysis::FileClassifier;
 
 fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
     let root_owned = root.to_path_buf();

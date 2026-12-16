@@ -1,0 +1,18 @@
+[package]
+name = "change-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+change-model = { path = "../change-model" }
+code-analysis = { path = "../code-analysis" }
+rayon.workspace = true
+repo-git = { path = "../repo-git" }
+serde.workspace = true
+similar.workspace = true
+tree-sitter.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

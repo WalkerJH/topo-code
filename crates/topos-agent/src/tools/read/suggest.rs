@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 pub(super) fn path_miss_message(
     repo: &Path,
-    index_cache: &Mutex<topos_core::RepoIndexCache>,
+    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     raw_path: &str,
 ) -> String {
     let mut candidates: Vec<(f32, String)> = Vec::new();

@@ -1,0 +1,19 @@
+[package]
+name = "analysis-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+change-analysis = { path = "../change-analysis" }
+change-model = { path = "../change-model" }
+code-analysis = { path = "../code-analysis" }
+dirs.workspace = true
+postcard.workspace = true
+repo-git = { path = "../repo-git" }
+rusqlite.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

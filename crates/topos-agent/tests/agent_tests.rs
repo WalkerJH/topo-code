@@ -90,7 +90,7 @@ async fn edit_and_write_results_contain_only_standard_output() {
     .unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     let edit_res = execute_tool(
         &dir,
@@ -164,7 +164,7 @@ async fn tools_read_edit_write_grep_glob_and_topos_work() {
     .unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     let read_res = execute_tool(&dir, &cache, "read", r#"{"path":"src/math.ts"}"#).await;
     assert!(!read_res.is_error);
@@ -287,7 +287,7 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
 
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // 1. Truncated `read` without `offset` appends `File definitions` outline with continuation hint last
     let big_read = execute_tool(&dir, &cache, "read", r#"{"path":"src/big.ts"}"#).await;
@@ -430,7 +430,7 @@ fn store_persists_model_providers_masks_keys_and_switches_active() {
 #[tokio::test]
 async fn shell_externalizes_large_output_to_a_readable_artifact() {
     let dir = init_temp_repo("shell_artifact");
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
     let artifacts = OutputArtifacts::new(dir.join("test_outputs"));
 
     // 1. Small shell output stays inline without creating an artifact
@@ -643,7 +643,7 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
         )
         .unwrap();
 
-    let cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::default()));
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::default()));
     let runtime = AgentRuntime::with_store(cache, Some(store.clone()));
 
     let list = runtime.list_sessions(&repo).unwrap();
@@ -704,7 +704,7 @@ fn session_persistence_output_artifacts_and_can_revert_work() {
 #[test]
 fn batch_read_and_filtered_glob_grep_work() {
     let repo = init_temp_repo("batch_and_filter");
-    let cache = Mutex::new(topos_core::RepoIndexCache::default());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::default());
 
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join("sub/target/debug")).unwrap();
@@ -873,7 +873,7 @@ fn incremental_session_persistence_works() {
 #[test]
 fn ts_module_const_let_are_indexed() {
     let repo = init_temp_repo("ts_module_const_and_let");
-    let cache = Mutex::new(topos_core::RepoIndexCache::default());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::default());
 
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(
@@ -965,7 +965,7 @@ async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
     std::fs::write(dir.join("src/byte_heavy.ts"), byte_heavy).unwrap();
 
     commit_all(&dir, "init");
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // Default read of 2050-line file includes all 2050 lines without truncation.
     let res_tail = execute_tool(&dir, &cache, "read", r#"{"path":"src/tiny_tail.ts"}"#).await;
@@ -1020,7 +1020,7 @@ async fn read_path_targets_cover_files_dirs_ranges_and_misses() {
     std::fs::write(dir.join("src/styles.css"), ".widget { color: red; }\n").unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // 1. Whole-file read returns line-numbered source.
     let file_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs"}"#).await;
@@ -1087,7 +1087,7 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
     std::fs::write(dir.join("src/huge.json"), huge).unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // Tool surface exposes one simple path-based `read` tool.
     let defs = topos_agent::tools::tool_definitions();
@@ -1279,7 +1279,7 @@ async fn edit_followed_immediately_by_review_changes_and_find_references_sees_ed
     .unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
     // Warm the snapshot, but there is no watcher in this test: only the freshness barrier can
     // make the edits visible to the very next snapshot-backed tool call.
     execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
@@ -1330,7 +1330,7 @@ fn runtime_revert_refreshes_snapshot_index() {
     let checkpoint = create_checkpoint(&repo).unwrap();
     std::fs::write(repo.join("src/lib.rs"), "pub fn new_fn() {}\n").unwrap();
 
-    let cache = Arc::new(Mutex::new(topos_core::RepoIndexCache::new()));
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
     {
         let mut guard = cache.lock().unwrap();
         guard.get_or_refresh(&repo).unwrap();
@@ -1427,7 +1427,7 @@ async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
     )
     .unwrap();
 
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
     let res = execute_tool(&dir, &cache, "review_changes", r#"{}"#).await;
     assert!(!res.is_error, "unexpected error: {}", res.output);
     assert!(res.output.contains("# System Delta (HEAD..working-tree)"));
@@ -1553,7 +1553,7 @@ fn edit_tool_schema_preserves_declared_property_order() {
 #[tokio::test]
 async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
     let dir = init_temp_repo("trunc_footers");
-    let cache = Mutex::new(topos_core::RepoIndexCache::new());
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     for i in 0..6 {
         std::fs::write(

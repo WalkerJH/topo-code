@@ -13,6 +13,9 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tower-http.workspace = true
+analysis-cache = { path = "../analysis-cache" }
+change-analysis = { path = "../change-analysis" }
+change-model = { path = "../change-model" }
+code-analysis = { path = "../code-analysis" }
+repo-git = { path = "../repo-git" }
 topos-agent = { path = "../topos-agent" }
-topos-core = { path = "../topos-core" }
-topos-protocol = { path = "../topos-protocol" }
