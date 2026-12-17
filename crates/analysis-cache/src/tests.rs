@@ -1426,8 +1426,8 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .unwrap()
             .annotate_search_hits(&hits);
         assert!(matches!(
-            report.hits[0].kind,
-            code_analysis::search::SearchHitKind::Def { .. }
+            report.hits[0].enrichment,
+            Some(code_analysis::search::SearchEnrichment::Def { .. })
         ));
 
         let _ = std::fs::remove_dir_all(&repo);
@@ -1458,8 +1458,8 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .get_cached_index(&repo)
             .unwrap()
             .annotate_search_hits(&hits);
-        match &report.hits[0].kind {
-            code_analysis::search::SearchHitKind::Def { symbol } => {
+        match &report.hits[0].enrichment {
+            Some(code_analysis::search::SearchEnrichment::Def { symbol }) => {
                 assert_eq!(symbol.qualified_name, "beta");
             }
             other => panic!("expected fresh def annotation, got {other:?}"),
@@ -1511,7 +1511,7 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
     }
 
     #[test]
-    fn sync_stale_hit_paths_over_cap_marks_only_stale_files_for_raw_fallback() {
+    fn sync_stale_hit_paths_over_cap_leaves_only_stale_files_unenriched() {
         let repo = init_temp_repo("hit_sync_over_cap");
         for (name, body) in [
             ("a.ts", "export function alpha() { return 1; }\n"),
@@ -1567,14 +1567,11 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         for annotated in &report.hits {
             if annotated.hit.path == "src/d.ts" {
                 assert!(matches!(
-                    annotated.kind,
-                    code_analysis::search::SearchHitKind::Def { .. }
+                    annotated.enrichment,
+                    Some(code_analysis::search::SearchEnrichment::Def { .. })
                 ));
             } else {
-                assert!(matches!(
-                    annotated.kind,
-                    code_analysis::search::SearchHitKind::Unindexed
-                ));
+                assert!(annotated.enrichment.is_none());
             }
         }
 

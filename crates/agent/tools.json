@@ -66,14 +66,14 @@
     "type": "function",
     "function": {
       "name": "grep",
-      "description": "Search file contents by regex or literal text. Respects `.gitignore` and `.topoagentignore` by default. In indexed code files, hits are annotated as definitions, import-scoped references grouped by enclosing symbol, or plain text lines.",
+      "description": "Search file contents by regex or literal text. Respects `.gitignore` and `.topoagentignore` by default. Results use the standard `path:line: text` format; matches that are definitions or resolved references include inline symbol annotations when available.",
       "parameters": {
         "type": "object",
         "required": ["pattern"],
         "properties": {
           "pattern": { "type": "string", "description": "Regular expression, or literal text when `literal` is true." },
-          "path": { "type": "string", "description": "Directory or file to search, relative to the repository root or absolute; defaults to the repository root." },
-          "include": { "type": "string", "description": "Glob filter matched against file names or paths (e.g. `*.md`)." },
+          "path": { "type": "string", "description": "Directory or file to search, relative to the repository root or absolute; must resolve inside the repository. Defaults to the repository root." },
+          "include": { "type": "string", "description": "Glob filter matched against repo-relative paths or file names (e.g. `*.md`, `crates/**/*.rs`)." },
           "case_sensitive": { "type": "boolean", "default": true, "description": "Whether matching is case-sensitive." },
           "literal": { "type": "boolean", "default": false, "description": "Treat `pattern` as literal text instead of a regular expression." },
           "include_ignored": { "type": "boolean", "default": false, "description": "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden." },
@@ -92,7 +92,7 @@
         "required": ["pattern"],
         "properties": {
           "pattern": { "type": "string", "description": "Glob pattern (e.g. `src/**/*`)." },
-          "path": { "type": "string", "description": "Directory to search under, relative to the repository root or absolute; defaults to the repository root." },
+          "path": { "type": "string", "description": "Directory to search under, relative to the repository root or absolute; must resolve inside the repository. Defaults to the repository root." },
           "include_ignored": { "type": "boolean", "default": false, "description": "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100, "description": "Maximum number of file paths to return." }
         }

@@ -21,6 +21,21 @@ pub(super) fn is_outside_repo(repo: &Path, path: &Path) -> bool {
     !path.starts_with(&repo_canon)
 }
 
+/// Reject paths that resolve outside the repository. Search tools root a recursive
+/// walk at `path`, so allowing an outside absolute path would scan host files and
+/// bypass `.gitignore`/`.topoagentignore` classification.
+pub(super) fn reject_outside_repo(repo: &Path, path: &Path) -> Result<()> {
+    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let path_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !path_canon.starts_with(&repo_canon) {
+        anyhow::bail!(
+            "path is outside the repository and cannot be searched: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {

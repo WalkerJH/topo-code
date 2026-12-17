@@ -1,4 +1,4 @@
-use super::path::resolve_path;
+use super::path::{reject_outside_repo, resolve_path};
 use anyhow::{Context, Result};
 use globset::Glob;
 use ignore::WalkBuilder;
@@ -13,8 +13,8 @@ use code_analysis::search::{SearchHit, SearchReport};
 use code_analysis::{ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES};
 
 /// Maximum number of stale hit files refreshed inline by `grep`. Above this cap (bulk external
-/// change or branch switch) stale files fall back to raw/unindexed lines instead of parsing a
-/// large batch under the cache lock.
+/// change or branch switch) stale files are left unenriched instead of parsing a large batch
+/// under the cache lock.
 const MAX_STALE_HIT_PATHS: usize = 8;
 const MAX_SEARCH_LIMIT: usize = 2000;
 
@@ -70,16 +70,6 @@ fn search_visible(
     true
 }
 
-fn format_raw_hits(hits: &[SearchHit]) -> String {
-    hits.iter()
-        .map(|hit| {
-            let preview: String = hit.line_text.chars().take(200).collect();
-            format!("{}:{}: {preview}", hit.path, hit.line)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 pub(super) fn tool_grep(
     repo: &Path,
     index_cache: &Mutex<RepoIndexCache>,
@@ -124,7 +114,11 @@ pub(super) fn tool_grep(
         .context("invalid regex pattern")?;
 
     let root = match args.get("path").and_then(|v| v.as_str()) {
-        Some(p) => resolve_path(repo, p)?,
+        Some(p) => {
+            let resolved = resolve_path(repo, p)?;
+            reject_outside_repo(repo, &resolved)?;
+            resolved
+        }
         None => repo.to_path_buf(),
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
@@ -145,9 +139,16 @@ pub(super) fn tool_grep(
         if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
+        let rel_in_repo = path
+            .strip_prefix(&repo_canon)
+            .or_else(|_| path.strip_prefix(repo))
+            .ok();
+        let rel = rel_in_repo
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().to_string());
         if let Some(ref matcher) = include {
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !matcher.is_match(file_name) && !matcher.is_match(path) {
+            if !matcher.is_match(file_name) && !matcher.is_match(rel.as_str()) {
                 continue;
             }
         }
@@ -157,13 +158,6 @@ pub(super) fn tool_grep(
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        let rel_in_repo = path
-            .strip_prefix(&repo_canon)
-            .or_else(|_| path.strip_prefix(repo))
-            .ok();
-        let rel = rel_in_repo
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| path.to_string_lossy().to_string());
         let indexable_rel = if cache_warm {
             rel_in_repo
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -224,10 +218,8 @@ pub(super) fn tool_grep(
         None
     };
 
-    let mut out = match report {
-        Some(report) if report.has_indexed_hits() => report.render(pattern),
-        _ => format_raw_hits(&hits),
-    };
+    let report = report.unwrap_or_else(|| SearchReport::unannotated(&hits));
+    let mut out = report.render(pattern);
     if truncated {
         out.push_str(&format!(
             "\n\n[truncated: showing first {limit} matches (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`, or increase `{{\"limit\":200}}`]"
@@ -255,7 +247,11 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         .compile_matcher();
 
     let root = match args.get("path").and_then(|v| v.as_str()) {
-        Some(p) => resolve_path(repo, p)?,
+        Some(p) => {
+            let resolved = resolve_path(repo, p)?;
+            reject_outside_repo(repo, &resolved)?;
+            resolved
+        }
         None => repo.to_path_buf(),
     };
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());

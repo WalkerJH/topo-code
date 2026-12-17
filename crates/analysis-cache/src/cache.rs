@@ -32,7 +32,7 @@ pub enum HitSyncOutcome {
     /// The repository cache is not warm; callers should use their raw fallback.
     NotReady,
     /// The cache is warm. Any `stale_paths` were not refreshed (over the per-call cap) and
-    /// should be rendered as raw/unindexed lines.
+    /// should be returned without symbol enrichment.
     Ready { stale_paths: Vec<String> },
 }
 
@@ -288,8 +288,8 @@ impl RepoIndexCache {
     ///
     /// Never warms a cold cache. When warm, pending agent-touched paths are reconciled first,
     /// then only indexed hit paths with mismatched content hashes are refreshed (up to
-    /// `max_stale` files). Stale files above the cap are returned to the caller for per-file
-    /// raw fallback instead of parsing a large batch under the lock.
+    /// `max_stale` files). Stale files above the cap are returned to the caller to be left
+    /// unenriched instead of parsing a large batch under the lock.
     pub fn sync_stale_hit_paths(
         &mut self,
         repo: &Path,
@@ -312,8 +312,8 @@ impl RepoIndexCache {
         let mut stale: BTreeSet<String> = BTreeSet::new();
         for (path, hash) in hits {
             let Some(cached) = manifest.get(path) else {
-                // Not indexed (docs, config, ignored, structural, oversized): leave it to the
-                // annotator, which will classify it as unindexed.
+                // Not indexed (docs, config, ignored, structural, oversized): leave it
+                // unenriched.
                 continue;
             };
             if *cached != *hash {

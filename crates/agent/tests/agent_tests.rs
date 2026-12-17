@@ -309,17 +309,23 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         "continuation hint must be the last line with a JSON argument snippet, got: {last_line}"
     );
 
-    // 2. Enriched `grep` annotates definitions and import-scoped references
+    // 2. Enriched `grep` annotates definitions and import-scoped references inline
     let grep_add = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\badd\\b"}"#).await;
     assert!(!grep_add.is_error, "{}", grep_add.output);
     assert!(grep_add.output.contains("1 def"), "{}", grep_add.output);
     assert!(
-        grep_add.output.contains("refs (1 site → 1 symbol)"),
+        grep_add.output.contains("1 ref → 1 symbol"),
         "{}",
         grep_add.output
     );
     assert!(
-        grep_add.output.contains("src/app.ts:3"),
+        grep_add.output.contains("[def fn add · 2-4 · pub · id=sym:src/math.ts:add]"),
+        "{}",
+        grep_add.output
+    );
+    assert!(
+        grep_add.output
+            .contains("src/app.ts:3:   return add(1, 2);  [ref → fn add (src/math.ts) · in fn total]"),
         "{}",
         grep_add.output
     );
@@ -717,6 +723,145 @@ fn batch_read_and_filtered_glob_grep_work() {
         assert!(secret_write.output.contains(".topoagentignore"));
     });
 
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn grep_include_uses_repo_relative_globs_and_search_paths_stay_in_repo() {
+    let repo = init_temp_repo("grep_include_scope");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    std::fs::create_dir_all(repo.join("crates/pkg/src")).unwrap();
+    std::fs::write(repo.join("src/app.ts"), "export const needle = 1;\n").unwrap();
+    std::fs::write(repo.join("tests/app.test.ts"), "const needle = 2;\n").unwrap();
+    std::fs::write(
+        repo.join("crates/pkg/src/lib.rs"),
+        "pub const NEEDLE: u8 = 3;\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("README.md"), "needle docs\n").unwrap();
+    commit_all(&repo, "init");
+
+    // Repo-relative include globs (the natural `dir/**/*.ext` form) must match.
+    let rel_glob = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle","include":"src/*.ts"}"#,
+    )
+    .await;
+    assert!(!rel_glob.is_error, "{}", rel_glob.output);
+    assert!(
+        rel_glob.output.contains("src/app.ts"),
+        "{}",
+        rel_glob.output
+    );
+    assert!(
+        !rel_glob.output.contains("tests/app.test.ts"),
+        "{}",
+        rel_glob.output
+    );
+
+    let deep_glob = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle","include":"crates/pkg/**/*.rs","case_sensitive":false}"#,
+    )
+    .await;
+    assert!(!deep_glob.is_error, "{}", deep_glob.output);
+    assert!(
+        deep_glob.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        deep_glob.output
+    );
+
+    let exact_glob = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle","include":"tests/app.test.ts"}"#,
+    )
+    .await;
+    assert!(!exact_glob.is_error, "{}", exact_glob.output);
+    assert!(
+        exact_glob.output.contains("tests/app.test.ts"),
+        "{}",
+        exact_glob.output
+    );
+    assert!(
+        !exact_glob.output.contains("src/app.ts"),
+        "{}",
+        exact_glob.output
+    );
+
+    // Bare file-name globs still work at any depth.
+    let name_glob = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle","include":"*.ts"}"#,
+    )
+    .await;
+    assert!(!name_glob.is_error, "{}", name_glob.output);
+    assert!(
+        name_glob.output.contains("src/app.ts"),
+        "{}",
+        name_glob.output
+    );
+    assert!(
+        name_glob.output.contains("tests/app.test.ts"),
+        "{}",
+        name_glob.output
+    );
+
+    // Absolute paths inside the repository remain supported.
+    let abs_file = repo.join("src/app.ts");
+    let abs_args = format!(
+        r#"{{"pattern":"needle","path":{}}}"#,
+        serde_json::to_string(&abs_file.to_string_lossy()).unwrap()
+    );
+    let abs_res = execute_tool(&repo, &cache, "grep", &abs_args).await;
+    assert!(!abs_res.is_error, "{}", abs_res.output);
+    assert!(abs_res.output.contains("src/app.ts"), "{}", abs_res.output);
+
+    // Search roots outside the repository are rejected for both grep and glob.
+    let outside =
+        std::env::temp_dir().join(format!("agent_grep_outside_{}.txt", std::process::id()));
+    std::fs::write(&outside, "needle outside\n").unwrap();
+    let outside_json = serde_json::to_string(&outside.to_string_lossy()).unwrap();
+
+    let grep_outside = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        &format!(r#"{{"pattern":"needle","path":{outside_json}}}"#),
+    )
+    .await;
+    assert!(grep_outside.is_error, "{}", grep_outside.output);
+    assert!(
+        grep_outside.output.contains("outside the repository"),
+        "{}",
+        grep_outside.output
+    );
+    assert!(!grep_outside.output.contains("needle outside"));
+
+    let glob_outside = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        &format!(r#"{{"pattern":"*","path":{outside_json}}}"#),
+    )
+    .await;
+    assert!(glob_outside.is_error, "{}", glob_outside.output);
+    assert!(
+        glob_outside.output.contains("outside the repository"),
+        "{}",
+        glob_outside.output
+    );
+
+    let _ = std::fs::remove_file(&outside);
     let _ = std::fs::remove_dir_all(&repo);
 }
 
@@ -1814,7 +1959,8 @@ async fn grep_cold_cache_returns_raw_output_and_stays_cold() {
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
     assert!(!res.is_error, "{}", res.output);
-    assert!(!res.output.contains("refs ("), "{}", res.output);
+    assert!(!res.output.contains("[def"), "{}", res.output);
+    assert!(!res.output.contains("[ref"), "{}", res.output);
     assert!(
         res.output.contains("src/api.ts:1: export function greet"),
         "{}",
@@ -1875,22 +2021,27 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
     assert!(!res.is_error, "{}", res.output);
     assert!(res.output.contains("1 def"), "{}", res.output);
     assert!(
-        res.output.contains("refs (1 site → 1 symbol)"),
+        res.output.contains("1 ref → 1 symbol"),
         "{}",
         res.output
     );
     assert!(
-        res.output.contains("fn run   src/caller.ts:3"),
+        res.output
+            .contains("src/caller.ts:3:   return salute('world');  [ref → fn salute (src/api.ts) · in fn run]"),
         "{}",
         res.output
     );
-    assert!(res.output.contains("src/api.ts:1-3"), "{}", res.output);
+    assert!(
+        res.output.contains("[def fn salute · 1-3 · pub · id=sym:src/api.ts:salute]"),
+        "{}",
+        res.output
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
-async fn grep_keeps_docs_and_ignored_files_as_raw_unindexed_lines() {
+async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     let dir = init_temp_repo("grep_docs_ignored");
     std::fs::create_dir_all(dir.join("docs")).unwrap();
     std::fs::write(dir.join(".gitignore"), "ignored.ts\n").unwrap();
@@ -1920,14 +2071,25 @@ async fn grep_keeps_docs_and_ignored_files_as_raw_unindexed_lines() {
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
     assert!(!res.is_error, "{}", res.output);
-    assert!(res.output.contains("unindexed ("), "{}", res.output);
+    assert!(!res.output.contains("unindexed"), "{}", res.output);
+    assert!(
+        res.output
+            .contains("[def fn greet · 1-3 · pub · id=sym:src/api.ts:greet]"),
+        "{}",
+        res.output
+    );
+    assert!(
+        res.output
+            .contains("src/caller.ts:3:   return greet('world');  [ref → fn greet (src/api.ts) · in fn run]"),
+        "{}",
+        res.output
+    );
     assert!(
         res.output
             .contains("docs/design.md:2: greet is a no-op when idle"),
         "{}",
         res.output
     );
-    assert!(res.output.contains("refs ("), "{}", res.output);
     assert!(!res.output.contains("ignored.ts"), "{}", res.output);
 
     let res_all = execute_tool(
@@ -1956,12 +2118,12 @@ async fn grep_keeps_docs_and_ignored_files_as_raw_unindexed_lines() {
         res_all.output
     );
 
-    // A query whose hits are all outside the index keeps today's raw output.
+    // A query whose hits are all outside the index keeps the uniform grep lines and header.
     let docs_only = execute_tool(&dir, &cache, "grep", r#"{"pattern":"no-op"}"#).await;
     assert!(!docs_only.is_error, "{}", docs_only.output);
     assert_eq!(
         docs_only.output,
-        "docs/design.md:2: greet is a no-op when idle"
+        "grep \"no-op\" — 1 match in 1 file\n\ndocs/design.md:2: greet is a no-op when idle"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

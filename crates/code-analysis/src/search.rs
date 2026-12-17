@@ -5,7 +5,7 @@ use crate::lang::{
     type_ref_matches_symbol,
 };
 use code_model::{NodeKind, Visibility};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 /// One line-level search hit as read from disk by the caller. Byte offsets are relative to the
@@ -60,9 +60,10 @@ impl SearchSymbol {
     }
 }
 
-/// Classification of one search hit.
+/// Optional symbol information attached to one search hit when the index can resolve it.
+/// Hits without enrichment are rendered as plain `path:line: text` grep lines.
 #[derive(Debug, Clone)]
-pub enum SearchHitKind {
+pub enum SearchEnrichment {
     Def {
         symbol: SearchSymbol,
     },
@@ -70,37 +71,29 @@ pub enum SearchHitKind {
         target: SearchSymbol,
         enclosing: Option<SearchSymbol>,
     },
-    Text,
-    Unindexed,
 }
 
 #[derive(Debug, Clone)]
 pub struct AnnotatedSearchHit {
     pub hit: SearchHit,
-    pub kind: SearchHitKind,
+    pub enrichment: Option<SearchEnrichment>,
 }
 
-/// Annotated result of a search. Implements [`SearchReport::render`].
+/// Search hits with optional symbol enrichment. Implements [`SearchReport::render`].
 #[derive(Debug, Clone, Default)]
 pub struct SearchReport {
     pub hits: Vec<AnnotatedSearchHit>,
 }
 
-struct RefGroup {
-    enclosing: Option<SearchSymbol>,
-    path: String,
-    sites: Vec<usize>,
-}
-
 impl RepoIndex {
-    /// Annotates search hits against this index. Hits in files absent from the index are marked
-    /// `Unindexed`; indexed lines are classified as definition, resolved reference, or text.
+    /// Enriches search hits against this index when a hit line starts a definition or contains a
+    /// resolved reference. Other hits are left unenriched.
     pub fn annotate_search_hits(&self, hits: &[SearchHit]) -> SearchReport {
         self.annotate_with_stale(hits, &HashSet::new())
     }
 
-    /// Same as [`Self::annotate_search_hits`], but treats the given repo-relative paths as
-    /// unindexed. Used when a hit file is known stale but refreshing it would exceed the
+    /// Same as [`Self::annotate_search_hits`], but leaves the given repo-relative paths
+    /// unenriched. Used when a hit file is known stale but refreshing it would exceed the
     /// per-search parse budget.
     pub fn annotate_search_hits_with_stale(
         &self,
@@ -114,14 +107,14 @@ impl RepoIndex {
     fn annotate_with_stale(&self, hits: &[SearchHit], stale: &HashSet<&str>) -> SearchReport {
         let mut annotations = Vec::with_capacity(hits.len());
         for hit in hits {
-            let kind = if stale.contains(hit.path.as_str()) {
-                SearchHitKind::Unindexed
+            let enrichment = if stale.contains(hit.path.as_str()) {
+                None
             } else {
-                self.classify_search_hit(hit)
+                self.enrich_search_hit(hit)
             };
             annotations.push(AnnotatedSearchHit {
                 hit: hit.clone(),
-                kind,
+                enrichment,
             });
         }
         SearchReport { hits: annotations }
@@ -134,18 +127,16 @@ impl RepoIndex {
             .and_then(|idx| self.files.get(idx))
     }
 
-    fn classify_search_hit(&self, hit: &SearchHit) -> SearchHitKind {
-        let Some(file) = self.indexed_file_by_path(&hit.path) else {
-            return SearchHitKind::Unindexed;
-        };
+    fn enrich_search_hit(&self, hit: &SearchHit) -> Option<SearchEnrichment> {
+        let file = self.indexed_file_by_path(&hit.path)?;
 
         if let Some(sym) = file.symbols.iter().find(|sym| {
             sym.span.start_byte >= hit.line_byte_start
                 && sym.span.start_byte < hit.line_byte_end
         }) {
-            return SearchHitKind::Def {
+            return Some(SearchEnrichment::Def {
                 symbol: SearchSymbol::from_extracted(sym),
-            };
+            });
         }
 
         let mut best: Option<(usize, SearchSymbol, Option<SearchSymbol>)> = None;
@@ -179,10 +170,7 @@ impl RepoIndex {
             }
         }
 
-        match best {
-            Some((_, target, enclosing)) => SearchHitKind::Ref { target, enclosing },
-            None => SearchHitKind::Text,
-        }
+        best.map(|(_, target, enclosing)| SearchEnrichment::Ref { target, enclosing })
     }
 
     fn resolve_call(&self, file: &IndexedFile, call: &ExtractedCall) -> Option<SearchSymbol> {
@@ -272,207 +260,107 @@ fn local_enclosing_symbol<'a>(
 }
 
 impl SearchReport {
-    /// True when at least one hit came from a file present in the index. When all hits are
-    /// unindexed, callers should keep their raw output instead of rendering an enriched header.
-    pub fn has_indexed_hits(&self) -> bool {
-        self.hits
-            .iter()
-            .any(|hit| !matches!(hit.kind, SearchHitKind::Unindexed))
+    /// Builds a report with no symbol enrichment, used when the index cannot be consulted.
+    pub fn unannotated(hits: &[SearchHit]) -> Self {
+        SearchReport {
+            hits: hits
+                .iter()
+                .cloned()
+                .map(|hit| AnnotatedSearchHit {
+                    hit,
+                    enrichment: None,
+                })
+                .collect(),
+        }
     }
 
-    /// Renders the report using the compact grouped contract:
-    /// header, definitions with signatures, references grouped by enclosing symbol with site
-    /// lines, then raw text/unindexed lines.
+    /// Renders one uniform `path:line: text` line per hit. Enriched hits carry a compact inline
+    /// annotation; unenriched hits are left as plain grep lines.
     pub fn render(&self, pattern: &str) -> String {
         if self.hits.is_empty() {
             return String::new();
         }
 
-        let mut defs: Vec<&SearchSymbol> = Vec::new();
-        let mut ref_groups: Vec<RefGroup> = Vec::new();
-        let mut ref_index: HashMap<String, usize> = HashMap::new();
-        let mut texts: Vec<&SearchHit> = Vec::new();
-        let mut unindexed: Vec<&SearchHit> = Vec::new();
-        let mut ref_sites = 0usize;
-
+        let total = self.hits.len();
+        let files: HashSet<&str> = self.hits.iter().map(|h| h.hit.path.as_str()).collect();
+        let mut defs = 0usize;
+        let mut refs = 0usize;
+        let mut ref_targets: HashSet<&str> = HashSet::new();
         for annotated in &self.hits {
-            match &annotated.kind {
-                SearchHitKind::Def { symbol } => defs.push(symbol),
-                SearchHitKind::Ref { enclosing, .. } => {
-                    ref_sites += 1;
-                    let (key, path) = match enclosing {
-                        Some(sym) => (sym.id.clone(), sym.file.clone()),
-                        None => (
-                            format!("top:{}", annotated.hit.path),
-                            annotated.hit.path.clone(),
-                        ),
-                    };
-                    let group_idx = *ref_index.entry(key).or_insert_with(|| {
-                        let idx = ref_groups.len();
-                        ref_groups.push(RefGroup {
-                            enclosing: enclosing.clone(),
-                            path,
-                            sites: Vec::new(),
-                        });
-                        idx
-                    });
-                    ref_groups[group_idx].sites.push(annotated.hit.line);
+            match &annotated.enrichment {
+                Some(SearchEnrichment::Def { .. }) => defs += 1,
+                Some(SearchEnrichment::Ref { target, .. }) => {
+                    refs += 1;
+                    ref_targets.insert(target.id.as_str());
                 }
-                SearchHitKind::Text => texts.push(&annotated.hit),
-                SearchHitKind::Unindexed => unindexed.push(&annotated.hit),
+                None => {}
             }
         }
 
-        defs.sort_by(|a, b| {
-            a.file
-                .cmp(&b.file)
-                .then_with(|| a.start_line.cmp(&b.start_line))
-                .then_with(|| a.qualified_name.cmp(&b.qualified_name))
-        });
-        for group in &mut ref_groups {
-            group.sites.sort_unstable();
-            group.sites.dedup();
-        }
-        ref_groups.sort_by(|a, b| {
-            a.path
-                .cmp(&b.path)
-                .then_with(|| {
-                    a.enclosing
-                        .as_ref()
-                        .map(|s| s.start_line)
-                        .unwrap_or(usize::MAX)
-                        .cmp(
-                            &b.enclosing
-                                .as_ref()
-                                .map(|s| s.start_line)
-                                .unwrap_or(usize::MAX),
-                        )
-                })
-                .then_with(|| {
-                    a.enclosing
-                        .as_ref()
-                        .map(|s| s.qualified_name.as_str())
-                        .cmp(&b.enclosing.as_ref().map(|s| s.qualified_name.as_str()))
-                })
-        });
-
-        let total = self.hits.len();
-        let files: HashSet<&str> = self.hits.iter().map(|h| h.hit.path.as_str()).collect();
         let mut parts = Vec::new();
-        if !defs.is_empty() {
+        if defs > 0 {
+            parts.push(format!("{defs} {}", if defs == 1 { "def" } else { "defs" }));
+        }
+        if refs > 0 {
             parts.push(format!(
-                "{} {}",
-                defs.len(),
-                if defs.len() == 1 { "def" } else { "defs" }
+                "{refs} {} → {} {}",
+                if refs == 1 { "ref" } else { "refs" },
+                ref_targets.len(),
+                if ref_targets.len() == 1 { "symbol" } else { "symbols" }
             ));
-        }
-        if ref_sites > 0 {
-            parts.push(format!(
-                "{ref_sites} {} → {} {}",
-                if ref_sites == 1 { "ref" } else { "refs" },
-                ref_groups.len(),
-                if ref_groups.len() == 1 { "symbol" } else { "symbols" }
-            ));
-        }
-        if !texts.is_empty() {
-            parts.push(format!("{} text", texts.len()));
-        }
-        if !unindexed.is_empty() {
-            parts.push(format!("{} unindexed", unindexed.len()));
         }
 
-        let mut out = format!(
-            "grep \"{pattern}\" — {total} {} in {} {} ({})",
+        let mut header = format!(
+            "grep \"{pattern}\" — {total} {} in {} {}",
             if total == 1 { "match" } else { "matches" },
             files.len(),
             if files.len() == 1 { "file" } else { "files" },
-            parts.join(", ")
         );
+        if !parts.is_empty() {
+            let _ = write!(header, " ({})", parts.join(", "));
+        }
 
-        if !defs.is_empty() {
-            let mut section = String::from("def");
-            for sym in defs {
-                let _ = write!(
-                    section,
-                    "\n  {} {}  {}:{}-{}  [{}]  id={}",
-                    kind_label(sym.kind, sym.subkind.as_deref()),
-                    sym.qualified_name,
-                    sym.file,
-                    sym.start_line,
-                    sym.end_line,
-                    vis_label(sym.visibility),
-                    sym.id
-                );
-                if !sym.signature.is_empty() {
-                    let _ = write!(section, "\n    {}", sym.signature);
+        let mut lines: Vec<String> = Vec::with_capacity(self.hits.len());
+        for annotated in &self.hits {
+            let hit = &annotated.hit;
+            let mut line = format!("{}:{}: {}", hit.path, hit.line, preview(hit));
+            match &annotated.enrichment {
+                Some(SearchEnrichment::Def { symbol }) => {
+                    let _ = write!(
+                        line,
+                        "  [def {} {} · {}-{} · {} · id={}]",
+                        kind_label(symbol.kind, symbol.subkind.as_deref()),
+                        symbol.qualified_name,
+                        symbol.start_line,
+                        symbol.end_line,
+                        vis_label(symbol.visibility),
+                        symbol.id
+                    );
                 }
+                Some(SearchEnrichment::Ref { target, enclosing }) => {
+                    let _ = write!(
+                        line,
+                        "  [ref → {} {} ({})",
+                        kind_label(target.kind, target.subkind.as_deref()),
+                        target.qualified_name,
+                        target.file
+                    );
+                    if let Some(enclosing) = enclosing {
+                        let _ = write!(
+                            line,
+                            " · in {} {}",
+                            kind_label(enclosing.kind, enclosing.subkind.as_deref()),
+                            enclosing.qualified_name
+                        );
+                    }
+                    line.push(']');
+                }
+                None => {}
             }
-            out.push_str("\n\n");
-            out.push_str(&section);
+            lines.push(line);
         }
 
-        if !ref_groups.is_empty() {
-            let mut section = format!(
-                "refs ({ref_sites} {} → {} {})",
-                if ref_sites == 1 { "site" } else { "sites" },
-                ref_groups.len(),
-                if ref_groups.len() == 1 { "symbol" } else { "symbols" }
-            );
-            for group in &ref_groups {
-                let label = match &group.enclosing {
-                    Some(sym) => format!(
-                        "{} {}",
-                        kind_label(sym.kind, sym.subkind.as_deref()),
-                        sym.qualified_name
-                    ),
-                    None => "(top-level)".to_string(),
-                };
-                let lines = group
-                    .sites
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = write!(section, "\n  {label}   {}:{lines}", group.path);
-            }
-            out.push_str("\n\n");
-            out.push_str(&section);
-        }
-
-        if !texts.is_empty() {
-            let mut section = format!(
-                "text ({}, indexed files — no resolved code ref)",
-                texts.len()
-            );
-            for hit in texts {
-                let _ = write!(
-                    section,
-                    "\n  {}:{}: {}",
-                    hit.path,
-                    hit.line,
-                    preview(hit)
-                );
-            }
-            out.push_str("\n\n");
-            out.push_str(&section);
-        }
-
-        if !unindexed.is_empty() {
-            let mut section = format!("unindexed ({})", unindexed.len());
-            for hit in unindexed {
-                let _ = write!(
-                    section,
-                    "\n  {}:{}: {}",
-                    hit.path,
-                    hit.line,
-                    preview(hit)
-                );
-            }
-            out.push_str("\n\n");
-            out.push_str(&section);
-        }
-
-        out
+        format!("{header}\n\n{}", lines.join("\n"))
     }
 }
 
@@ -535,15 +423,15 @@ mod tests {
         hits
     }
 
-    fn target_of(kind: &SearchHitKind) -> &SearchSymbol {
-        match kind {
-            SearchHitKind::Ref { target, .. } => target,
+    fn target_of(enrichment: &Option<SearchEnrichment>) -> &SearchSymbol {
+        match enrichment {
+            Some(SearchEnrichment::Ref { target, .. }) => target,
             other => panic!("expected ref, got {other:?}"),
         }
     }
 
     #[test]
-    fn annotates_def_ref_text_and_unindexed_and_renders_sections() {
+    fn annotates_def_ref_and_leaves_other_hits_plain() {
         let api = "export function compute(limit: number): number {\n  return limit + 1;\n}\n";
         let caller = "import { compute } from './api';\nexport function run() {\n  // compute needs sorted input\n  return compute(1);\n}\n";
         let docs = "# docs\ncompute is a no-op when idle\n";
@@ -557,26 +445,36 @@ mod tests {
         hits.extend(lines_matching("docs/design.md", docs, "compute"));
         let report = index.annotate_search_hits(&hits);
         assert_eq!(report.hits.len(), 5);
-        assert!(matches!(report.hits[0].kind, SearchHitKind::Def { .. }));
-        assert!(matches!(report.hits[1].kind, SearchHitKind::Text));
-        assert!(matches!(report.hits[2].kind, SearchHitKind::Text));
-        assert!(matches!(report.hits[3].kind, SearchHitKind::Ref { .. }));
-        assert!(matches!(report.hits[4].kind, SearchHitKind::Unindexed));
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::Def { .. })
+        ));
+        assert!(report.hits[1].enrichment.is_none());
+        assert!(report.hits[2].enrichment.is_none());
+        assert!(matches!(
+            report.hits[3].enrichment,
+            Some(SearchEnrichment::Ref { .. })
+        ));
+        assert!(report.hits[4].enrichment.is_none());
 
-        let ref_target = target_of(&report.hits[3].kind);
+        let ref_target = target_of(&report.hits[3].enrichment);
         assert_eq!(ref_target.file, "src/api.ts");
         assert_eq!(ref_target.qualified_name, "compute");
         let rendered = report.render("compute");
         assert!(rendered.starts_with(
-            "grep \"compute\" — 5 matches in 3 files (1 def, 1 ref → 1 symbol, 2 text, 1 unindexed)"
+            "grep \"compute\" — 5 matches in 3 files (1 def, 1 ref → 1 symbol)\n\n"
         ));
-        assert!(rendered.contains("def\n  fn compute  src/api.ts:1-3  [pub]  id=sym:src/api.ts:compute"));
-        assert!(rendered.contains("export function compute(limit: number): number"));
-        assert!(rendered.contains("refs (1 site → 1 symbol)\n  fn run   src/caller.ts:4"));
-        assert!(rendered.contains("text (2, indexed files — no resolved code ref)"));
-        assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';"));
-        assert!(rendered.contains("src/caller.ts:3:   // compute needs sorted input"));
-        assert!(rendered.contains("unindexed (1)\n  docs/design.md:2: compute is a no-op when idle"));
+        assert!(rendered.contains(
+            "src/api.ts:1: export function compute(limit: number): number {  [def fn compute · 1-3 · pub · id=sym:src/api.ts:compute]"
+        ));
+        assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';\n"));
+        assert!(rendered.contains("src/caller.ts:3:   // compute needs sorted input\n"));
+        assert!(rendered.contains(
+            "src/caller.ts:4:   return compute(1);  [ref → fn compute (src/api.ts) · in fn run]"
+        ));
+        assert!(rendered.contains("docs/design.md:2: compute is a no-op when idle"));
+        assert!(!rendered.contains("unindexed"));
+        assert!(!rendered.contains("text ("));
     }
 
     #[test]
@@ -594,12 +492,12 @@ mod tests {
 
         let hits = lines_matching("src/imported.ts", imported, "helper();");
         let report = index.annotate_search_hits(&hits);
-        let target = target_of(&report.hits[0].kind);
+        let target = target_of(&report.hits[0].enrichment);
         assert_eq!(target.file, "src/a.ts");
 
         let hits = lines_matching("src/unrelated.ts", unrelated, "helper();");
         let report = index.annotate_search_hits(&hits);
-        assert!(matches!(report.hits[0].kind, SearchHitKind::Text));
+        assert!(report.hits[0].enrichment.is_none());
     }
 
     #[test]
@@ -616,10 +514,18 @@ mod tests {
         let hits = lines_matching("src/caller.rs", caller, "::new()");
         let report = index.annotate_search_hits(&hits);
         assert_eq!(report.hits.len(), 2);
-        assert_eq!(target_of(&report.hits[0].kind).file, "src/session.rs");
-        assert_eq!(target_of(&report.hits[1].kind).file, "src/cache.rs");
+        assert_eq!(target_of(&report.hits[0].enrichment).file, "src/session.rs");
+        assert_eq!(target_of(&report.hits[1].enrichment).file, "src/cache.rs");
         let rendered = report.render("::new");
-        assert!(rendered.contains("refs (2 sites → 1 symbol)\n  fn make   src/caller.rs:4, 5"));
+        assert!(rendered.starts_with(
+            "grep \"::new\" — 2 matches in 1 file (2 refs → 2 symbols)\n\n"
+        ));
+        assert!(rendered.contains(
+            "src/caller.rs:4:     let _a = AgentSession::new();  [ref → method AgentSession.new (src/session.rs) · in fn make]"
+        ));
+        assert!(rendered.contains(
+            "src/caller.rs:5:     let _b = Cache::new();  [ref → method Cache.new (src/cache.rs) · in fn make]"
+        ));
     }
 
     #[test]
@@ -633,18 +539,22 @@ mod tests {
 
         let hits = lines_matching("src/caller.ts", caller, "café");
         let report = index.annotate_search_hits(&hits);
-        assert!(matches!(report.hits[0].kind, SearchHitKind::Text));
+        assert!(report.hits[0].enrichment.is_none());
 
         let hits = lines_matching("src/caller.ts", caller, "greet('x')");
         let report = index.annotate_search_hits(&hits);
-        let target = target_of(&report.hits[0].kind);
+        let target = target_of(&report.hits[0].enrichment);
         assert_eq!(target.file, "src/api.ts");
-        let enclosing = match &report.hits[0].kind {
-            SearchHitKind::Ref { enclosing, .. } => enclosing.as_ref().expect("enclosing"),
+        let enclosing = match &report.hits[0].enrichment {
+            Some(SearchEnrichment::Ref { enclosing, .. }) => {
+                enclosing.as_ref().expect("enclosing")
+            }
             _ => unreachable!(),
         };
         assert_eq!(enclosing.qualified_name, "run");
-        assert!(report.render("greet").contains("src/caller.ts:4"));
+        assert!(report.render("greet").contains(
+            "src/caller.ts:4:   return greet('x');  [ref → fn greet (src/api.ts) · in fn run]"
+        ));
     }
 
     #[test]
@@ -658,11 +568,14 @@ mod tests {
 
         let hits = lines_matching("src/caller.ts", caller, "compute(");
         let report = index.annotate_search_hits(&hits);
-        assert!(matches!(report.hits[0].kind, SearchHitKind::Ref { .. }));
-        assert_eq!(target_of(&report.hits[0].kind).file, "src/api.ts");
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::Ref { .. })
+        ));
+        assert_eq!(target_of(&report.hits[0].enrichment).file, "src/api.ts");
 
         let hits = lines_matching("src/caller.ts", caller, "1,");
         let report = index.annotate_search_hits(&hits);
-        assert!(matches!(report.hits[0].kind, SearchHitKind::Text));
+        assert!(report.hits[0].enrichment.is_none());
     }
 }
