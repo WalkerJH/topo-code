@@ -309,26 +309,32 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         "continuation hint must be the last line with a JSON argument snippet, got: {last_line}"
     );
 
-    // 2. Enriched `grep` annotates definitions and import-scoped references inline
+    // 2. Enriched `grep` summarizes definitions, imports, and enclosing scopes cleanly
     let grep_add = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\badd\\b"}"#).await;
     assert!(!grep_add.is_error, "{}", grep_add.output);
-    assert!(grep_add.output.contains("1 def"), "{}", grep_add.output);
     assert!(
-        grep_add.output.contains("1 ref → 1 symbol"),
+        grep_add.output.contains("def: fn add (src/math.ts:2-4)"),
         "{}",
         grep_add.output
     );
     assert!(
-        grep_add.output.contains("[def fn add · 2-4 · pub · id=sym:src/math.ts:add]"),
+        grep_add.output.contains("src/app.ts:1: import { add } from './math';  [import]"),
         "{}",
         grep_add.output
     );
     assert!(
-        grep_add.output
-            .contains("src/app.ts:3:   return add(1, 2);  [ref → fn add (src/math.ts) · in fn total]"),
+        grep_add.output.contains("[def fn add · 2-4]"),
         "{}",
         grep_add.output
     );
+    assert!(
+        grep_add
+            .output
+            .contains("src/app.ts:3:   return add(1, 2);  [in fn total]"),
+        "{}",
+        grep_add.output
+    );
+    assert!(!grep_add.output.contains("id=sym:"), "{}", grep_add.output);
 
     // 3. Noisy `grep` (>=50 hits) does not point at the removed `find_references` tool
     let noisy_grep = execute_tool(&dir, &cache, "grep", r#"{"pattern":"noisyTag"}"#).await;
@@ -2019,20 +2025,19 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bsalute\\b"}"#).await;
     assert!(!res.is_error, "{}", res.output);
-    assert!(res.output.contains("1 def"), "{}", res.output);
     assert!(
-        res.output.contains("1 ref → 1 symbol"),
+        res.output.contains("def: fn salute (src/api.ts:1-3)"),
         "{}",
         res.output
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3:   return salute('world');  [ref → fn salute (src/api.ts) · in fn run]"),
+            .contains("src/caller.ts:3:   return salute('world');  [in fn run]"),
         "{}",
         res.output
     );
     assert!(
-        res.output.contains("[def fn salute · 1-3 · pub · id=sym:src/api.ts:salute]"),
+        res.output.contains("[def fn salute · 1-3]"),
         "{}",
         res.output
     );
@@ -2073,14 +2078,18 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     assert!(!res.is_error, "{}", res.output);
     assert!(!res.output.contains("unindexed"), "{}", res.output);
     assert!(
+        res.output.contains("def: fn greet (src/api.ts:1-3)"),
+        "{}",
         res.output
-            .contains("[def fn greet · 1-3 · pub · id=sym:src/api.ts:greet]"),
+    );
+    assert!(
+        res.output.contains("[def fn greet · 1-3]"),
         "{}",
         res.output
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3:   return greet('world');  [ref → fn greet (src/api.ts) · in fn run]"),
+            .contains("src/caller.ts:3:   return greet('world');  [in fn run]"),
         "{}",
         res.output
     );
@@ -2103,17 +2112,12 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     assert!(
         res_all
             .output
-            .contains("ignored.ts:1: export function greet() { return 0; }"),
+            .contains("ignored.ts:1: export function greet() { return 0; }\n"),
         "{}",
         res_all.output
     );
     assert!(
-        !res_all.output.contains("id=sym:ignored.ts"),
-        "{}",
-        res_all.output
-    );
-    assert!(
-        res_all.output.contains("id=sym:src/api.ts:greet"),
+        res_all.output.contains("src/api.ts:1: export function greet(name: string): string {  [def fn greet · 1-3]"),
         "{}",
         res_all.output
     );
@@ -2145,7 +2149,7 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     assert!(!res.is_error, "{}", res.output);
     assert!(
         res.output
-            .contains("grep \"needle\" — 4 matches in 1 file (4 defs)"),
+            .contains("grep \"needle\" — first 4 matches in 1 file (truncated)"),
         "{}",
         res.output
     );

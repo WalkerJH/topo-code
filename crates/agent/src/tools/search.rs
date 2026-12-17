@@ -506,7 +506,7 @@ pub(super) fn tool_grep(
     };
 
     let report = report.unwrap_or_else(|| SearchReport::unannotated(&hits));
-    let mut out = report.render(pattern);
+    let mut out = report.render_with_truncation(pattern, truncated);
     if truncated {
         let limit_hint = truncation_limit_hint(limit);
         let noun = if limit == 1 { "match" } else { "matches" };

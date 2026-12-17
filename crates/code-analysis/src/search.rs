@@ -1,4 +1,4 @@
-use crate::explore::{kind_label, vis_label};
+use crate::explore::kind_label;
 use crate::index::{IndexedFile, RepoIndex};
 use crate::lang::{
     ExtractedCall, ExtractedSymbol, ExtractedTypeRef, call_matches_symbol,
@@ -73,6 +73,10 @@ pub enum SearchEnrichment {
     Ref {
         target: SearchSymbol,
         enclosing: Option<SearchSymbol>,
+    },
+    Import,
+    InScope {
+        enclosing: SearchSymbol,
     },
 }
 
@@ -157,6 +161,7 @@ impl RepoIndex {
             };
             if best.as_ref().is_none_or(|(offset, _, _)| call.byte_offset < *offset) {
                 let enclosing = local_enclosing_symbol(&file.symbols, call.byte_offset)
+                    .filter(|sym| is_scope_kind(sym.kind))
                     .map(SearchSymbol::from_extracted);
                 best = Some((call.byte_offset, target, enclosing));
             }
@@ -169,7 +174,7 @@ impl RepoIndex {
             if !matches_any_range(hit, tref_span) {
                 continue;
             }
-            let Some(target) = self.resolve_type_ref(file, tref) else {
+            let Some(target) = self.resolve_type_ref(file, hit, tref) else {
                 continue;
             };
             if best
@@ -177,12 +182,43 @@ impl RepoIndex {
                 .is_none_or(|(offset, _, _)| tref.byte_offset < *offset)
             {
                 let enclosing = local_enclosing_symbol(&file.symbols, tref.byte_offset)
+                    .filter(|sym| is_scope_kind(sym.kind))
                     .map(SearchSymbol::from_extracted);
                 best = Some((tref.byte_offset, target, enclosing));
             }
         }
 
-        best.map(|(_, target, enclosing)| SearchEnrichment::Ref { target, enclosing })
+        if let Some((_, target, enclosing)) = best {
+            return Some(SearchEnrichment::Ref { target, enclosing });
+        }
+
+        if file.imports.iter().any(|imp| {
+            imp.span.start_byte < hit.line_byte_end
+                && imp.span.end_byte > hit.line_byte_start
+                && matches_any_range(hit, (imp.span.start_byte, imp.span.end_byte))
+        }) {
+            return Some(SearchEnrichment::Import);
+        }
+
+        let probe_byte = hit
+            .match_ranges
+            .first()
+            .map(|&(start, _)| start)
+            .unwrap_or(hit.line_byte_start);
+        if let Some(sym) = local_enclosing_symbol(&file.symbols, probe_byte)
+            && is_scope_kind(sym.kind)
+            && (hit.line > sym.span.start_line
+                || sym
+                    .body_span
+                    .as_ref()
+                    .is_some_and(|b| probe_byte >= b.start_byte && probe_byte < b.end_byte))
+        {
+            return Some(SearchEnrichment::InScope {
+                enclosing: SearchSymbol::from_extracted(sym),
+            });
+        }
+
+        None
     }
 
     fn resolve_call(&self, file: &IndexedFile, call: &ExtractedCall) -> Option<SearchSymbol> {
@@ -226,6 +262,7 @@ impl RepoIndex {
     fn resolve_type_ref(
         &self,
         file: &IndexedFile,
+        hit: &SearchHit,
         tref: &ExtractedTypeRef,
     ) -> Option<SearchSymbol> {
         let candidates = self.lookup().symbols_named(&tref.type_name);
@@ -233,6 +270,8 @@ impl RepoIndex {
             return None;
         }
         let imports: Vec<&str> = file.imports.iter().map(|imp| imp.source.as_str()).collect();
+        let qualified_path = extract_preceding_qualifier(hit, tref.byte_offset)
+            .map(|q| format!("{q}::{}", tref.type_name));
 
         for &(file_idx, sym_idx) in candidates {
             let Some(target_file) = self.files.get(file_idx) else {
@@ -254,8 +293,50 @@ impl RepoIndex {
             ) {
                 return Some(SearchSymbol::from_extracted(sym));
             }
+            if let Some(qpath) = qualified_path.as_deref()
+                && file.lang.adapter().import_matches_file(
+                    &file.path,
+                    &target_file.path,
+                    &sym.name,
+                    &[qpath],
+                    &self.package_roots,
+                )
+            {
+                return Some(SearchSymbol::from_extracted(sym));
+            }
         }
         None
+    }
+}
+
+fn is_scope_kind(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Function | NodeKind::Method | NodeKind::Class | NodeKind::Type
+    )
+}
+
+fn extract_preceding_qualifier(hit: &SearchHit, byte_offset: usize) -> Option<&str> {
+    let rel = byte_offset.checked_sub(hit.line_byte_start)?;
+    if rel > hit.line_text.len() || !hit.line_text.is_char_boundary(rel) {
+        return None;
+    }
+    let prefix = hit.line_text[..rel].strip_suffix("::")?;
+    let bytes = prefix.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 {
+        let b = bytes[start - 1];
+        if is_ident_byte(b) || b == b':' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    let qual = prefix[start..].trim_matches(':');
+    if qual.is_empty() {
+        None
+    } else {
+        Some(qual)
     }
 }
 
@@ -286,88 +367,145 @@ impl SearchReport {
         }
     }
 
-    /// Renders one uniform `path:line: text` line per hit. Enriched hits carry a compact inline
-    /// annotation; unenriched hits are left as plain grep lines.
+    /// Renders one uniform `path:line: text` line per hit. Enriched hits carry compact,
+    /// non-redundant inline annotations; unenriched hits are left as plain grep lines.
     pub fn render(&self, pattern: &str) -> String {
+        self.render_with_truncation(pattern, false)
+    }
+
+    /// Same as [`Self::render`], marking the header when results were capped by `limit`.
+    pub fn render_with_truncation(&self, pattern: &str, truncated: bool) -> String {
         if self.hits.is_empty() {
             return String::new();
         }
 
         let total = self.hits.len();
         let files: HashSet<&str> = self.hits.iter().map(|h| h.hit.path.as_str()).collect();
-        let mut defs = 0usize;
-        let mut refs = 0usize;
-        let mut ref_targets: HashSet<&str> = HashSet::new();
+
+        // Collect unique resolved `Ref` target symbols in encounter order. When every resolved
+        // reference points to a single symbol, summarize it once under the header instead of
+        // repeating it on every reference line.
+        let mut unique_targets: Vec<&SearchSymbol> = Vec::new();
+        let mut seen_target_ids: HashSet<&str> = HashSet::new();
         for annotated in &self.hits {
-            match &annotated.enrichment {
-                Some(SearchEnrichment::Def { .. }) => defs += 1,
-                Some(SearchEnrichment::Ref { target, .. }) => {
-                    refs += 1;
-                    ref_targets.insert(target.id.as_str());
-                }
-                None => {}
+            if let Some(SearchEnrichment::Ref { target, .. }) = &annotated.enrichment
+                && seen_target_ids.insert(target.id.as_str())
+            {
+                unique_targets.push(target);
             }
         }
+        let single_legend_target: Option<&SearchSymbol> = if unique_targets.len() == 1 {
+            Some(unique_targets[0])
+        } else {
+            None
+        };
 
-        let mut parts = Vec::new();
-        if defs > 0 {
-            parts.push(format!("{defs} {}", if defs == 1 { "def" } else { "defs" }));
-        }
-        if refs > 0 {
-            parts.push(format!(
-                "{refs} {} → {} {}",
-                if refs == 1 { "ref" } else { "refs" },
-                ref_targets.len(),
-                if ref_targets.len() == 1 { "symbol" } else { "symbols" }
-            ));
-        }
-
-        let mut header = format!(
-            "grep \"{pattern}\" — {total} {} in {} {}",
-            if total == 1 { "match" } else { "matches" },
-            files.len(),
-            if files.len() == 1 { "file" } else { "files" },
-        );
-        if !parts.is_empty() {
-            let _ = write!(header, " ({})", parts.join(", "));
+        let match_noun = if total == 1 { "match" } else { "matches" };
+        let file_noun = if files.len() == 1 { "file" } else { "files" };
+        let mut header = if truncated {
+            format!(
+                "grep \"{pattern}\" — first {total} {match_noun} in {} {file_noun} (truncated)",
+                files.len()
+            )
+        } else {
+            format!(
+                "grep \"{pattern}\" — {total} {match_noun} in {} {file_noun}",
+                files.len()
+            )
+        };
+        if let Some(target) = single_legend_target {
+            let _ = write!(
+                header,
+                "\n  def: {} {} ({}:{}-{})",
+                kind_label(target.kind, target.subkind.as_deref()),
+                target.qualified_name,
+                target.file,
+                target.start_line,
+                target.end_line
+            );
         }
 
         let mut lines: Vec<String> = Vec::with_capacity(self.hits.len());
+        let mut last_file: Option<&str> = None;
+        let mut last_enclosing_id: Option<&str> = None;
+
         for annotated in &self.hits {
             let hit = &annotated.hit;
+            if last_file != Some(hit.path.as_str()) {
+                last_file = Some(hit.path.as_str());
+                last_enclosing_id = None;
+            }
+
             let mut line = format!("{}:{}: {}", hit.path, hit.line, preview(hit));
             match &annotated.enrichment {
                 Some(SearchEnrichment::Def { symbol }) => {
                     let _ = write!(
                         line,
-                        "  [def {} {} · {}-{} · {} · id={}]",
+                        "  [def {} {} · {}-{}]",
                         kind_label(symbol.kind, symbol.subkind.as_deref()),
                         symbol.qualified_name,
                         symbol.start_line,
-                        symbol.end_line,
-                        vis_label(symbol.visibility),
-                        symbol.id
+                        symbol.end_line
                     );
+                    last_enclosing_id = Some(symbol.id.as_str());
                 }
                 Some(SearchEnrichment::Ref { target, enclosing }) => {
-                    let _ = write!(
-                        line,
-                        "  [ref → {} {} ({})",
-                        kind_label(target.kind, target.subkind.as_deref()),
-                        target.qualified_name,
-                        target.file
-                    );
-                    if let Some(enclosing) = enclosing {
+                    let enc_label = enclosing
+                        .as_ref()
+                        .filter(|enc| last_enclosing_id != Some(enc.id.as_str()))
+                        .map(|enc| {
+                            format!(
+                                "in {} {}",
+                                kind_label(enc.kind, enc.subkind.as_deref()),
+                                enc.qualified_name
+                            )
+                        });
+                    last_enclosing_id = enclosing.as_ref().map(|e| e.id.as_str());
+
+                    if single_legend_target.is_some() {
+                        if let Some(enc) = enc_label {
+                            let _ = write!(line, "  [{enc}]");
+                        } else if enclosing.is_none() {
+                            line.push_str("  [ref]");
+                        }
+                    } else {
+                        let target_loc = if target.file == hit.path {
+                            format!(":{}", target.start_line)
+                        } else {
+                            format!("@ {}:{}", target.file, target.start_line)
+                        };
+                        match enc_label {
+                            Some(enc) => {
+                                let _ = write!(
+                                    line,
+                                    "  [→ {} {target_loc} · {enc}]",
+                                    target.qualified_name
+                                );
+                            }
+                            None => {
+                                let _ = write!(line, "  [→ {} {target_loc}]", target.qualified_name);
+                            }
+                        }
+                    }
+                }
+                Some(SearchEnrichment::Import) => {
+                    line.push_str("  [import]");
+                    last_enclosing_id = None;
+                }
+                Some(SearchEnrichment::InScope { enclosing }) => {
+                    if last_enclosing_id != Some(enclosing.id.as_str()) {
                         let _ = write!(
                             line,
-                            " · in {} {}",
+                            "  [in {} {}]",
                             kind_label(enclosing.kind, enclosing.subkind.as_deref()),
                             enclosing.qualified_name
                         );
+                        last_enclosing_id = Some(enclosing.id.as_str());
                     }
-                    line.push(']');
                 }
-                None => {}
+                None => {
+                    last_enclosing_id = None;
+                }
             }
             lines.push(line);
         }
@@ -600,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn annotates_def_ref_and_leaves_other_hits_plain() {
+    fn annotates_def_ref_import_scope_and_leaves_docs_plain() {
         let api = "export function compute(limit: number): number {\n  return limit + 1;\n}\n";
         let caller = "import { compute } from './api';\nexport function run() {\n  // compute needs sorted input\n  return compute(1);\n}\n";
         let docs = "# docs\ncompute is a no-op when idle\n";
@@ -618,8 +756,14 @@ mod tests {
             report.hits[0].enrichment,
             Some(SearchEnrichment::Def { .. })
         ));
-        assert!(report.hits[1].enrichment.is_none());
-        assert!(report.hits[2].enrichment.is_none());
+        assert!(matches!(
+            report.hits[1].enrichment,
+            Some(SearchEnrichment::Import)
+        ));
+        assert!(matches!(
+            report.hits[2].enrichment,
+            Some(SearchEnrichment::InScope { .. })
+        ));
         assert!(matches!(
             report.hits[3].enrichment,
             Some(SearchEnrichment::Ref { .. })
@@ -631,19 +775,21 @@ mod tests {
         assert_eq!(ref_target.qualified_name, "compute");
         let rendered = report.render("compute");
         assert!(rendered.starts_with(
-            "grep \"compute\" — 5 matches in 3 files (1 def, 1 ref → 1 symbol)\n\n"
+            "grep \"compute\" — 5 matches in 3 files\n  def: fn compute (src/api.ts:1-3)\n\n"
         ));
         assert!(rendered.contains(
-            "src/api.ts:1: export function compute(limit: number): number {  [def fn compute · 1-3 · pub · id=sym:src/api.ts:compute]"
+            "src/api.ts:1: export function compute(limit: number): number {  [def fn compute · 1-3]"
         ));
-        assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';\n"));
-        assert!(rendered.contains("src/caller.ts:3:   // compute needs sorted input\n"));
-        assert!(rendered.contains(
-            "src/caller.ts:4:   return compute(1);  [ref → fn compute (src/api.ts) · in fn run]"
-        ));
+        assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';  [import]\n"));
+        assert!(
+            rendered.contains("src/caller.ts:3:   // compute needs sorted input  [in fn run]\n")
+        );
+        // Line 4 stays compact because `in fn run` was already established on line 3.
+        assert!(rendered.contains("src/caller.ts:4:   return compute(1);\n"));
         assert!(rendered.contains("docs/design.md:2: compute is a no-op when idle"));
+        assert!(!rendered.contains("id=sym:"));
+        assert!(!rendered.contains("unknown"));
         assert!(!rendered.contains("unindexed"));
-        assert!(!rendered.contains("text ("));
     }
 
     #[test]
@@ -666,7 +812,10 @@ mod tests {
 
         let hits = lines_matching("src/unrelated.ts", unrelated, "helper();");
         let report = index.annotate_search_hits(&hits);
-        assert!(report.hits[0].enrichment.is_none());
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "other"
+        ));
     }
 
     #[test]
@@ -686,14 +835,12 @@ mod tests {
         assert_eq!(target_of(&report.hits[0].enrichment).file, "src/session.rs");
         assert_eq!(target_of(&report.hits[1].enrichment).file, "src/cache.rs");
         let rendered = report.render("::new");
-        assert!(rendered.starts_with(
-            "grep \"::new\" — 2 matches in 1 file (2 refs → 2 symbols)\n\n"
+        assert!(rendered.starts_with("grep \"::new\" — 2 matches in 1 file\n\n"));
+        assert!(rendered.contains(
+            "src/caller.rs:4:     let _a = AgentSession::new();  [→ AgentSession.new @ src/session.rs:3 · in fn make]"
         ));
         assert!(rendered.contains(
-            "src/caller.rs:4:     let _a = AgentSession::new();  [ref → method AgentSession.new (src/session.rs) · in fn make]"
-        ));
-        assert!(rendered.contains(
-            "src/caller.rs:5:     let _b = Cache::new();  [ref → method Cache.new (src/cache.rs) · in fn make]"
+            "src/caller.rs:5:     let _b = Cache::new();  [→ Cache.new @ src/cache.rs:3]"
         ));
     }
 
@@ -708,7 +855,10 @@ mod tests {
 
         let hits = lines_matching("src/caller.ts", caller, "café");
         let report = index.annotate_search_hits(&hits);
-        assert!(report.hits[0].enrichment.is_none());
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "run"
+        ));
 
         let hits = lines_matching("src/caller.ts", caller, "greet('x')");
         let report = index.annotate_search_hits(&hits);
@@ -721,9 +871,9 @@ mod tests {
             _ => unreachable!(),
         };
         assert_eq!(enclosing.qualified_name, "run");
-        assert!(report.render("greet").contains(
-            "src/caller.ts:4:   return greet('x');  [ref → fn greet (src/api.ts) · in fn run]"
-        ));
+        let rendered = report.render("greet");
+        assert!(rendered.contains("def: fn greet (src/api.ts:1-3)"));
+        assert!(rendered.contains("src/caller.ts:4:   return greet('x');  [in fn run]"));
     }
 
     #[test]
@@ -745,7 +895,10 @@ mod tests {
 
         let hits = lines_matching("src/caller.ts", caller, "1,");
         let report = index.annotate_search_hits(&hits);
-        assert!(report.hits[0].enrichment.is_none());
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "outer"
+        ));
     }
 
     #[test]
@@ -762,10 +915,13 @@ mod tests {
         let report = index.annotate_search_hits(&hits);
         assert_eq!(target_of(&report.hits[0].enrichment).qualified_name, "inner");
 
-        // Matching `false` on `wrap(inner(), false)` must stay unenriched.
+        // Matching `false` on `wrap(inner(), false)` must not be a Ref, only InScope `run`.
         let hits = lines_matching("src/caller.ts", caller, "false");
         let report = index.annotate_search_hits(&hits);
-        assert!(report.hits[0].enrichment.is_none());
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "run"
+        ));
 
         // Matching return type `OutType` on `export function run(): OutType` must resolve Ref -> OutType, not Def run.
         let hits = lines_matching("src/caller.ts", caller, "OutType {");
@@ -779,6 +935,50 @@ mod tests {
             report.hits[0].enrichment,
             Some(SearchEnrichment::Def { .. })
         ));
+    }
+
+    #[test]
+    fn resolves_crate_qualified_rust_type_refs_without_use_import() {
+        let types = "pub struct RepoIndexCache {\n    count: usize,\n}\n";
+        let caller = "pub struct Holder {\n    cache: crate::types::RepoIndexCache,\n}\n";
+        let index = make_index(&[
+            ("src/types.rs", LanguageId::Rust, types),
+            ("src/caller.rs", LanguageId::Rust, caller),
+        ]);
+
+        let hits = lines_matching("src/caller.rs", caller, "RepoIndexCache");
+        let report = index.annotate_search_hits(&hits);
+        let target = target_of(&report.hits[0].enrichment);
+        assert_eq!(target.file, "src/types.rs");
+        assert_eq!(target.qualified_name, "RepoIndexCache");
+        let rendered = report.render("RepoIndexCache");
+        assert!(rendered.contains("def: struct RepoIndexCache (src/types.rs:1-3)"));
+        assert!(rendered.contains("[in struct Holder]"));
+    }
+
+    #[test]
+    fn header_marks_truncation_and_omits_unknown_noise_on_toplevel_and_modules() {
+        let src = "// top-level needle comment\nmod tests {\n    const TOP: &str = \"needle\";\n    fn test_one() {\n        let a = \"needle\";\n        let b = \"needle\";\n    }\n}\n";
+        let index = make_index(&[("src/lib.rs", LanguageId::Rust, src)]);
+        let hits = lines_matching("src/lib.rs", src, "needle");
+        let report = index.annotate_search_hits(&hits);
+
+        assert!(report.hits[0].enrichment.is_none());
+        assert!(report.hits[1].enrichment.is_none());
+        assert!(matches!(
+            report.hits[2].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "test_one"
+        ));
+        assert!(matches!(
+            report.hits[3].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "test_one"
+        ));
+
+        let rendered = report.render_with_truncation("needle", true);
+        assert!(rendered.starts_with("grep \"needle\" — first 4 matches in 1 file (truncated)\n\n"));
+        assert!(!rendered.contains("unknown"));
+        // `[in fn test_one]` appears once on line 5 and is deduplicated on line 6.
+        assert_eq!(rendered.matches("[in fn test_one]").count(), 1);
     }
 
     #[test]
