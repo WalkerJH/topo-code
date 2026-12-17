@@ -1,9 +1,11 @@
 use super::path::{reject_outside_repo, resolve_path};
+use super::suggest::path_miss_message;
 use anyhow::{Context, Result};
-use globset::Glob;
+use globset::{GlobBuilder, GlobMatcher};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
@@ -17,11 +19,162 @@ use code_analysis::{ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES};
 /// under the cache lock.
 const MAX_STALE_HIT_PATHS: usize = 8;
 const MAX_SEARCH_LIMIT: usize = 2000;
+const MAX_GREP_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+struct GlobRule {
+    matcher: GlobMatcher,
+    match_full_path: bool,
+}
+
+struct GlobFilter {
+    rules: Vec<GlobRule>,
+}
+
+impl GlobFilter {
+    fn compile(raw: &str) -> Result<Self> {
+        let mut parts = split_glob_patterns(raw);
+        if parts.is_empty() {
+            parts.push(raw.trim());
+        }
+        let mut rules = Vec::with_capacity(parts.len());
+        for part in parts {
+            let trimmed_part = part.trim_start_matches("./");
+            if trimmed_part.is_empty() {
+                anyhow::bail!("invalid glob pattern `{part}`: pattern must not be empty");
+            }
+            let normalized: Cow<'_, str> = if trimmed_part.ends_with('/') {
+                let dir = trimmed_part.trim_end_matches('/');
+                if dir.is_empty() {
+                    Cow::Borrowed("**")
+                } else if dir == "**" || dir.ends_with("/**") {
+                    Cow::Borrowed(dir)
+                } else {
+                    Cow::Owned(format!("{dir}/**"))
+                }
+            } else {
+                Cow::Borrowed(trimmed_part)
+            };
+            let match_full_path = normalized.contains('/');
+            let matcher = GlobBuilder::new(&normalized)
+                .literal_separator(true)
+                .build()
+                .with_context(|| format!("invalid glob pattern `{part}`"))?
+                .compile_matcher();
+            rules.push(GlobRule {
+                matcher,
+                match_full_path,
+            });
+        }
+        Ok(Self { rules })
+    }
+
+    fn is_match(&self, file_name: &str, repo_rel: &str, root_rel: Option<&str>) -> bool {
+        self.rules.iter().any(|rule| {
+            if !rule.match_full_path {
+                rule.matcher.is_match(file_name)
+            } else {
+                rule.matcher.is_match(repo_rel)
+                    || root_rel.is_some_and(|rr| rule.matcher.is_match(rr))
+            }
+        })
+    }
+}
+
+fn split_glob_patterns(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let seg = raw[start..idx].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = raw[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_search_limit(args: &Value) -> Result<usize> {
+    let Some(val) = args.get("limit") else {
+        return Ok(100);
+    };
+    if val.is_null() {
+        return Ok(100);
+    }
+    let Some(n) = val.as_u64() else {
+        anyhow::bail!("invalid `limit`: expected an integer between 1 and {MAX_SEARCH_LIMIT}");
+    };
+    if n < 1 || n > MAX_SEARCH_LIMIT as u64 {
+        anyhow::bail!("invalid `limit` {n}: must be between 1 and {MAX_SEARCH_LIMIT}");
+    }
+    Ok(n as usize)
+}
+
+fn is_inside_dot_git(rel: &str) -> bool {
+    rel.split('/').any(|seg| seg == ".git")
+}
+
+fn truncation_limit_hint(limit: usize) -> String {
+    if limit < MAX_SEARCH_LIMIT {
+        let next = (limit * 2).max(200).min(MAX_SEARCH_LIMIT);
+        format!(", or increase `{{\"limit\":{next}}}`")
+    } else {
+        String::new()
+    }
+}
+
+fn pattern_targets_newlines(pattern: &str, literal: bool) -> bool {
+    if literal {
+        return pattern.contains('\n') || pattern.contains('\r');
+    }
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' | b'\r' => return true,
+            b'\\' => {
+                if i + 1 < bytes.len() && matches!(bytes[i + 1], b'n' | b'r') {
+                    return true;
+                }
+                i += 2;
+                continue;
+            }
+            b'(' if i + 1 < bytes.len() && bytes[i + 1] == b'?' => {
+                let mut j = i + 2;
+                let mut negated = false;
+                while j < bytes.len() && !matches!(bytes[j], b')' | b':') {
+                    match bytes[j] {
+                        b'-' => negated = true,
+                        b's' if !negated => return true,
+                        b'a'..=b'z' | b'A'..=b'Z' => {}
+                        _ => break,
+                    }
+                    j += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
 
 fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
     let root_owned = root.to_path_buf();
     let mut builder = WalkBuilder::new(root);
     builder.hidden(false);
+    builder.sort_by_file_name(|a, b| a.cmp(b));
     if include_ignored {
         builder
             .git_ignore(false)
@@ -36,7 +189,11 @@ fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
     builder
         .filter_entry(move |entry| {
             if entry.path() == root_owned {
-                return true;
+                return include_ignored
+                    || entry
+                        .file_name()
+                        .to_str()
+                        .is_none_or(|name| name != ".git");
             }
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
                 && entry.file_name().to_string_lossy() == ".git"
@@ -46,6 +203,13 @@ fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
             true
         })
         .build()
+}
+
+fn repo_rel_str(repo: &Path, repo_canon: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(repo_canon)
+        .or_else(|_| path.strip_prefix(repo))
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
 }
 
 fn search_visible(
@@ -79,6 +243,9 @@ pub(super) fn tool_grep(
         .get("pattern")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: pattern"))?;
+    if pattern.is_empty() {
+        anyhow::bail!("`pattern` must not be empty");
+    }
 
     let literal = args
         .get("literal")
@@ -92,28 +259,35 @@ pub(super) fn tool_grep(
         .get("include_ignored")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).clamp(1, MAX_SEARCH_LIMIT))
-        .unwrap_or(100);
+    let limit = parse_search_limit(args)?;
     let include = args
         .get("include")
         .and_then(|v| v.as_str())
-        .map(|s| Glob::new(s).map(|g| g.compile_matcher()))
+        .map(GlobFilter::compile)
         .transpose()?;
 
+    let multiline = pattern_targets_newlines(pattern, literal);
     let regex_pat = if literal {
-        regex::escape(pattern)
+        let escaped = regex::escape(pattern);
+        if multiline && !pattern.contains('\r') {
+            escaped.replace('\n', r"\r?\n")
+        } else {
+            escaped
+        }
     } else {
         pattern.to_string()
     };
     let re = RegexBuilder::new(&regex_pat)
         .case_insensitive(!case_sensitive)
+        .multi_line(true)
         .build()
         .context("invalid regex pattern")?;
 
-    let root = match args.get("path").and_then(|v| v.as_str()) {
+    let raw_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.is_empty());
+    let root = match raw_path {
         Some(p) => {
             let resolved = resolve_path(repo, p)?;
             reject_outside_repo(repo, &resolved)?;
@@ -128,6 +302,44 @@ pub(super) fn tool_grep(
         .map(|cache| cache.is_warm(repo))
         .unwrap_or(false);
 
+    if !root.exists() {
+        let raw_display = raw_path.unwrap_or(".");
+        if cache_warm {
+            anyhow::bail!("{}", path_miss_message(repo, index_cache, raw_display));
+        }
+        anyhow::bail!(
+            "Path `{raw_display}` not found. Use `list` for directories, or `glob`/`grep` to locate files in the repo."
+        );
+    }
+
+    let root_rel_in_repo = repo_rel_str(repo, &repo_canon, &root);
+    if let Some(ref rel) = root_rel_in_repo
+        && !rel.is_empty()
+    {
+        if !include_ignored && is_inside_dot_git(rel) {
+            anyhow::bail!(
+                "path `{rel}` is inside `.git`; pass `{{\"include_ignored\":true}}` to search it"
+            );
+        }
+        if root.is_file() {
+            if classifier.is_agent_hidden(rel) {
+                anyhow::bail!(
+                    "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
+                );
+            }
+            if !include_ignored && classifier.is_gitignored(rel) {
+                anyhow::bail!(
+                    "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
+                );
+            }
+        } else if root.is_dir() && classifier.is_agent_hidden_dir(rel) {
+            anyhow::bail!(
+                "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
+            );
+        }
+    }
+
+    let root_is_dir = root.is_dir();
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut hit_hashes: Vec<(String, ContentHash)> = Vec::new();
     let mut truncated = false;
@@ -139,43 +351,71 @@ pub(super) fn tool_grep(
         if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
-        let rel_in_repo = path
-            .strip_prefix(&repo_canon)
-            .or_else(|_| path.strip_prefix(repo))
-            .ok();
+        let rel_in_repo = repo_rel_str(repo, &repo_canon, path);
         let rel = rel_in_repo
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .clone()
             .unwrap_or_else(|| path.to_string_lossy().to_string());
-        if let Some(ref matcher) = include {
+        if let Some(ref filter) = include {
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !matcher.is_match(file_name) && !matcher.is_match(rel.as_str()) {
+            let root_rel = if root_is_dir {
+                path.strip_prefix(&root)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+            } else {
+                None
+            };
+            if !filter.is_match(file_name, rel.as_str(), root_rel.as_deref()) {
                 continue;
             }
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.len() > MAX_GREP_FILE_BYTES
+        {
+            continue;
         }
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
+        if bytes.len() as u64 > MAX_GREP_FILE_BYTES || bytes.contains(&0) {
+            continue;
+        }
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
         let indexable_rel = if cache_warm {
-            rel_in_repo
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .filter(|rel| {
-                    bytes.len() as u64 <= MAX_INDEX_FILE_BYTES && classifier.is_supported(rel)
-                })
+            rel_in_repo.filter(|rel| {
+                bytes.len() as u64 <= MAX_INDEX_FILE_BYTES && classifier.is_supported(rel)
+            })
         } else {
             None
         };
         let mut hash_recorded = false;
-        let mut offset = 0usize;
-        for (idx, chunk) in text.split_inclusive('\n').enumerate() {
-            let line_start = offset;
-            offset += chunk.len();
-            let line_end = offset;
-            let line = chunk.strip_suffix('\n').unwrap_or(chunk);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if re.is_match(line) {
+        let file_hits_start = hits.len();
+
+        if multiline {
+            let mut line_starts: Option<Vec<usize>> = None;
+            for m in re.find_iter(text) {
+                let m_start = m.start();
+                if m_start >= text.len() && !text.is_empty() {
+                    continue;
+                }
+                let starts = line_starts.get_or_insert_with(|| {
+                    let mut v = vec![0usize];
+                    for (idx, &b) in text.as_bytes().iter().enumerate() {
+                        if b == b'\n' && idx + 1 < text.len() {
+                            v.push(idx + 1);
+                        }
+                    }
+                    v
+                });
+                let line_idx = starts.partition_point(|&s| s <= m_start).saturating_sub(1);
+                let line_num = line_idx + 1;
+                if let Some(last) = hits[file_hits_start..].last_mut()
+                    && last.line == line_num
+                {
+                    last.match_ranges.push((m_start, m.end()));
+                    continue;
+                }
                 if hits.len() >= limit {
                     truncated = true;
                     break 'walk;
@@ -184,18 +424,65 @@ pub(super) fn tool_grep(
                     hit_hashes.push((indexable_rel.clone(), ContentHash::hash_bytes(&bytes)));
                     hash_recorded = true;
                 }
+                let line_start = starts[line_idx];
+                let line_end = starts.get(line_idx + 1).copied().unwrap_or(text.len());
+                let raw_line = &text[line_start..line_end];
+                let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+                let line = line.strip_suffix('\r').unwrap_or(line);
                 hits.push(SearchHit {
                     path: rel.clone(),
-                    line: idx + 1,
+                    line: line_num,
                     line_byte_start: line_start,
                     line_byte_end: line_end,
                     line_text: line.to_string(),
+                    match_ranges: vec![(m_start, m.end())],
                 });
+            }
+        } else {
+            let mut offset = 0usize;
+            for (idx, chunk) in text.split_inclusive('\n').enumerate() {
+                let line_start = offset;
+                offset += chunk.len();
+                let line_end = offset;
+                let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let mut match_ranges = Vec::new();
+                for m in re.find_iter(line) {
+                    match_ranges.push((line_start + m.start(), line_start + m.end()));
+                }
+                if !match_ranges.is_empty() {
+                    if hits.len() >= limit {
+                        truncated = true;
+                        break 'walk;
+                    }
+                    if !hash_recorded && let Some(indexable_rel) = indexable_rel.as_ref() {
+                        hit_hashes.push((indexable_rel.clone(), ContentHash::hash_bytes(&bytes)));
+                        hash_recorded = true;
+                    }
+                    hits.push(SearchHit {
+                        path: rel.clone(),
+                        line: idx + 1,
+                        line_byte_start: line_start,
+                        line_byte_end: line_end,
+                        line_text: line.to_string(),
+                        match_ranges,
+                    });
+                }
             }
         }
     }
 
     if hits.is_empty() {
+        if !include_ignored
+            && root_is_dir
+            && let Some(ref rel) = root_rel_in_repo
+            && !rel.is_empty()
+            && classifier.is_gitignored_dir(rel)
+        {
+            anyhow::bail!(
+                "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
+            );
+        }
         return Ok("No matches found.".to_string());
     }
 
@@ -221,8 +508,10 @@ pub(super) fn tool_grep(
     let report = report.unwrap_or_else(|| SearchReport::unannotated(&hits));
     let mut out = report.render(pattern);
     if truncated {
+        let limit_hint = truncation_limit_hint(limit);
+        let noun = if limit == 1 { "match" } else { "matches" };
         out.push_str(&format!(
-            "\n\n[truncated: showing first {limit} matches (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`, or increase `{{\"limit\":200}}`]"
+            "\n\n[truncated: showing first {limit} {noun} (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`{limit_hint}]"
         ));
     }
     Ok(out)
@@ -233,20 +522,21 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         .get("pattern")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing required parameter: pattern"))?;
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).clamp(1, MAX_SEARCH_LIMIT))
-        .unwrap_or(100);
+    if pattern.trim().is_empty() {
+        anyhow::bail!("`pattern` must not be empty");
+    }
+    let limit = parse_search_limit(args)?;
     let include_ignored = args
         .get("include_ignored")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let matcher = Glob::new(pattern)
-        .context("invalid glob pattern")?
-        .compile_matcher();
+    let filter = GlobFilter::compile(pattern)?;
 
-    let root = match args.get("path").and_then(|v| v.as_str()) {
+    let raw_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.is_empty());
+    let root = match raw_path {
         Some(p) => {
             let resolved = resolve_path(repo, p)?;
             reject_outside_repo(repo, &resolved)?;
@@ -257,6 +547,30 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let classifier = FileClassifier::new(repo);
 
+    if !root.exists() {
+        let raw_display = raw_path.unwrap_or(".");
+        anyhow::bail!(
+            "Path `{raw_display}` not found. Use `list` for directories, or `glob` from the repo root."
+        );
+    }
+
+    let root_rel_in_repo = repo_rel_str(repo, &repo_canon, &root);
+    if let Some(ref rel) = root_rel_in_repo
+        && !rel.is_empty()
+    {
+        if !include_ignored && is_inside_dot_git(rel) {
+            anyhow::bail!(
+                "path `{rel}` is inside `.git`; pass `{{\"include_ignored\":true}}` to search it"
+            );
+        }
+        if root.is_dir() && classifier.is_agent_hidden_dir(rel) {
+            anyhow::bail!(
+                "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
+            );
+        }
+    }
+
+    let root_is_dir = root.is_dir();
     let collect_cap = limit.max(1000);
     let mut matches: Vec<(usize, String)> = Vec::new();
     let mut hit_collect_cap = false;
@@ -268,17 +582,26 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
-        let rel = path
+        let rel_path = path
             .strip_prefix(&repo_canon)
             .or_else(|_| path.strip_prefix(repo))
             .unwrap_or(path);
-        if matcher.is_match(rel) {
+        let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let root_rel = if root_is_dir {
+            path.strip_prefix(&root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        } else {
+            None
+        };
+        if filter.is_match(file_name, rel_str.as_str(), root_rel.as_deref()) {
             if matches.len() >= collect_cap {
                 hit_collect_cap = true;
                 break;
             }
-            let depth = rel.components().count();
-            matches.push((depth, rel.to_string_lossy().to_string()));
+            let depth = rel_path.components().count();
+            matches.push((depth, rel_str));
         }
     }
 
@@ -287,13 +610,24 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     matches.truncate(limit);
     let out_paths: Vec<String> = matches.into_iter().map(|(_, p)| p).collect();
     if out_paths.is_empty() {
+        if !include_ignored
+            && root_is_dir
+            && let Some(ref rel) = root_rel_in_repo
+            && !rel.is_empty()
+            && classifier.is_gitignored_dir(rel)
+        {
+            anyhow::bail!(
+                "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
+            );
+        }
         Ok("No files matched.".to_string())
     } else {
         let mut out = out_paths.join("\n");
         if total_found > limit || hit_collect_cap {
             let plus = if hit_collect_cap { "+" } else { "" };
+            let limit_hint = truncation_limit_hint(limit);
             out.push_str(&format!(
-                "\n\n[truncated: showing {} of {total_found}{plus} matched files; narrow with `{{\"path\":\"...\"}}` or `{{\"pattern\":\"...\"}}`, or increase `{{\"limit\":200}}`]",
+                "\n\n[truncated: showing {} of {total_found}{plus} matched files; narrow with `{{\"path\":\"...\"}}` or `{{\"pattern\":\"...\"}}`{limit_hint}]",
                 out_paths.len()
             ));
         }

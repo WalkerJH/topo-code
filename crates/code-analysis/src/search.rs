@@ -19,6 +19,9 @@ pub struct SearchHit {
     pub line_byte_start: usize,
     pub line_byte_end: usize,
     pub line_text: String,
+    /// File-relative `[start_byte, end_byte)` byte spans of regex matches on this hit.
+    /// Empty falls back to line-level enrichment and prefix previewing.
+    pub match_ranges: Vec<(usize, usize)>,
 }
 
 /// Owned snapshot of the symbol metadata needed to render a search report after the index lock
@@ -133,6 +136,7 @@ impl RepoIndex {
         if let Some(sym) = file.symbols.iter().find(|sym| {
             sym.span.start_byte >= hit.line_byte_start
                 && sym.span.start_byte < hit.line_byte_end
+                && matches_any_range(hit, declaration_header_span(sym, hit))
         }) {
             return Some(SearchEnrichment::Def {
                 symbol: SearchSymbol::from_extracted(sym),
@@ -142,6 +146,10 @@ impl RepoIndex {
         let mut best: Option<(usize, SearchSymbol, Option<SearchSymbol>)> = None;
         for call in &file.calls {
             if call.byte_offset < hit.line_byte_start || call.byte_offset >= hit.line_byte_end {
+                continue;
+            }
+            let call_span = (call.byte_offset, call.byte_offset + call.callee.len());
+            if !matches_any_range(hit, call_span) {
                 continue;
             }
             let Some(target) = self.resolve_call(file, call) else {
@@ -155,6 +163,10 @@ impl RepoIndex {
         }
         for tref in &file.type_refs {
             if tref.byte_offset < hit.line_byte_start || tref.byte_offset >= hit.line_byte_end {
+                continue;
+            }
+            let tref_span = (tref.byte_offset, tref.byte_offset + tref.type_name.len());
+            if !matches_any_range(hit, tref_span) {
                 continue;
             }
             let Some(target) = self.resolve_type_ref(file, tref) else {
@@ -364,8 +376,164 @@ impl SearchReport {
     }
 }
 
+fn spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+fn matches_any_range(hit: &SearchHit, span: (usize, usize)) -> bool {
+    if hit.match_ranges.is_empty() {
+        return true;
+    }
+    hit.match_ranges.iter().any(|&range| spans_overlap(range, span))
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn skip_rust_pub_restriction(slice: &str) -> usize {
+    let trimmed = slice.trim_start();
+    let ws = slice.len() - trimmed.len();
+    let Some(rest) = trimmed.strip_prefix("pub(") else {
+        return 0;
+    };
+    let mut depth = 1usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return ws + "pub(".len() + idx + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
+fn find_ident_in_slice(haystack: &str, ident: &str) -> Option<usize> {
+    if ident.is_empty() {
+        return None;
+    }
+    let bytes = haystack.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = haystack[from..].find(ident) {
+        let start = from + rel;
+        let end = start + ident.len();
+        let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let after_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if before_ok && after_ok {
+            return Some(start);
+        }
+        from = start + 1;
+        while from < haystack.len() && !haystack.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    None
+}
+
+fn declaration_header_span(sym: &ExtractedSymbol, hit: &SearchHit) -> (usize, usize) {
+    let decl_start = sym.span.start_byte.max(hit.line_byte_start);
+    let fallback_end = sym
+        .body_span
+        .as_ref()
+        .map(|b| b.start_byte)
+        .filter(|&end| end > decl_start)
+        .unwrap_or(hit.line_byte_end)
+        .min(hit.line_byte_end);
+
+    if sym.name.is_empty() {
+        return (decl_start, fallback_end);
+    }
+
+    let rel_start = decl_start
+        .saturating_sub(hit.line_byte_start)
+        .min(hit.line_text.len());
+    let rel_limit = fallback_end
+        .saturating_sub(hit.line_byte_start)
+        .min(hit.line_text.len());
+    if rel_start >= rel_limit {
+        return (decl_start, fallback_end);
+    }
+    let slice = &hit.line_text[rel_start..rel_limit];
+    let search_offset = skip_rust_pub_restriction(slice).min(slice.len());
+    if let Some(pos) = find_ident_in_slice(&slice[search_offset..], &sym.name) {
+        let name_end = hit.line_byte_start + rel_start + search_offset + pos + sym.name.len();
+        return (decl_start, name_end.min(fallback_end));
+    }
+
+    (decl_start, fallback_end)
+}
+
 fn preview(hit: &SearchHit) -> String {
-    hit.line_text.chars().take(200).collect()
+    const MAX_PREVIEW_CHARS: usize = 200;
+    const ELLIPSIS: &str = "...";
+
+    let total_chars = hit.line_text.chars().count();
+    if total_chars <= MAX_PREVIEW_CHARS {
+        return hit.line_text.clone();
+    }
+
+    let chars: Vec<(usize, char)> = hit.line_text.char_indices().collect();
+    let match_char_range = hit.match_ranges.first().map(|&(m_start, m_end)| {
+        let rel_start = m_start
+            .saturating_sub(hit.line_byte_start)
+            .min(hit.line_text.len());
+        let rel_end = m_end
+            .saturating_sub(hit.line_byte_start)
+            .min(hit.line_text.len());
+        let c_start = chars.partition_point(|&(b, _)| b < rel_start);
+        let c_end = chars.partition_point(|&(b, _)| b < rel_end).max(c_start);
+        (c_start, c_end)
+    });
+
+    if let Some((m_start, m_end)) = match_char_range
+        && m_start > 0
+        && (m_end > MAX_PREVIEW_CHARS - ELLIPSIS.len()
+            || m_start >= MAX_PREVIEW_CHARS - 20)
+    {
+        let mut start = m_start.saturating_sub(60);
+        if start <= ELLIPSIS.len() {
+            start = 0;
+        }
+        let max_tail_start = total_chars.saturating_sub(MAX_PREVIEW_CHARS - ELLIPSIS.len());
+        if start > max_tail_start {
+            start = max_tail_start;
+        }
+        let has_prefix = start > 0;
+        let prefix_len = if has_prefix { ELLIPSIS.len() } else { 0 };
+        let end_without_suffix = (start + MAX_PREVIEW_CHARS - prefix_len).min(total_chars);
+        let has_suffix = end_without_suffix < total_chars;
+        let end = if has_suffix {
+            (start + MAX_PREVIEW_CHARS - prefix_len - ELLIPSIS.len()).min(total_chars)
+        } else {
+            end_without_suffix
+        };
+        let end = end.max(start);
+
+        let mut out = String::new();
+        if has_prefix {
+            out.push_str(ELLIPSIS);
+        }
+        for &(_, ch) in &chars[start..end] {
+            out.push(ch);
+        }
+        if has_suffix {
+            out.push_str(ELLIPSIS);
+        }
+        return out;
+    }
+
+    let mut out: String = chars
+        .iter()
+        .take(MAX_PREVIEW_CHARS - ELLIPSIS.len())
+        .map(|&(_, ch)| ch)
+        .collect();
+    out.push_str(ELLIPSIS);
+    out
 }
 
 #[cfg(test)]
@@ -410,13 +578,14 @@ mod tests {
             offset += chunk.len();
             let line = chunk.strip_suffix('\n').unwrap_or(chunk);
             let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.contains(needle) {
+            if let Some(pos) = line.find(needle) {
                 hits.push(SearchHit {
                     path: path.to_string(),
                     line: idx + 1,
                     line_byte_start: start,
                     line_byte_end: offset,
                     line_text: line.to_string(),
+                    match_ranges: vec![(start + pos, start + pos + needle.len())],
                 });
             }
         }
@@ -577,5 +746,72 @@ mod tests {
         let hits = lines_matching("src/caller.ts", caller, "1,");
         let report = index.annotate_search_hits(&hits);
         assert!(report.hits[0].enrichment.is_none());
+    }
+
+    #[test]
+    fn enriches_only_symbol_overlapping_match_range() {
+        let defs = "export interface OutType { x: number }\nexport function wrap(v: number, flag: boolean): number { return flag ? v : 0; }\nexport function inner(): number { return 1; }\n";
+        let caller = "import { OutType, wrap, inner } from './defs';\nexport function run(): OutType {\n  const val = wrap(inner(), false);\n  return { x: val };\n}\n";
+        let index = make_index(&[
+            ("src/defs.ts", LanguageId::TypeScript, defs),
+            ("src/caller.ts", LanguageId::TypeScript, caller),
+        ]);
+
+        // Matching `inner` on `wrap(inner(), false)` must annotate `inner`, not `wrap`.
+        let hits = lines_matching("src/caller.ts", caller, "inner()");
+        let report = index.annotate_search_hits(&hits);
+        assert_eq!(target_of(&report.hits[0].enrichment).qualified_name, "inner");
+
+        // Matching `false` on `wrap(inner(), false)` must stay unenriched.
+        let hits = lines_matching("src/caller.ts", caller, "false");
+        let report = index.annotate_search_hits(&hits);
+        assert!(report.hits[0].enrichment.is_none());
+
+        // Matching return type `OutType` on `export function run(): OutType` must resolve Ref -> OutType, not Def run.
+        let hits = lines_matching("src/caller.ts", caller, "OutType {");
+        let report = index.annotate_search_hits(&hits);
+        assert_eq!(target_of(&report.hits[0].enrichment).qualified_name, "OutType");
+
+        // Matching `export function run` still resolves Def run.
+        let hits = lines_matching("src/caller.ts", caller, "export function run");
+        let report = index.annotate_search_hits(&hits);
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::Def { .. })
+        ));
+    }
+
+    #[test]
+    fn preview_centers_long_lines_around_match_with_ellipsis() {
+        let line = format!("{}NEEDLE_HERE{}", "a".repeat(250), "b".repeat(250));
+        let start = line.find("NEEDLE_HERE").unwrap();
+        let hit = SearchHit {
+            path: "long.txt".to_string(),
+            line: 1,
+            line_byte_start: 0,
+            line_byte_end: line.len(),
+            line_text: line,
+            match_ranges: vec![(start, start + "NEEDLE_HERE".len())],
+        };
+        let rendered = preview(&hit);
+        assert!(rendered.chars().count() <= 200, "len={}", rendered.chars().count());
+        assert!(rendered.starts_with("..."), "{rendered}");
+        assert!(rendered.ends_with("..."), "{rendered}");
+        assert!(rendered.contains("NEEDLE_HERE"), "{rendered}");
+
+        let tail_line = format!("{}END_NEEDLE", "a".repeat(250));
+        let tail_start = tail_line.find("END_NEEDLE").unwrap();
+        let tail_hit = SearchHit {
+            path: "tail.txt".to_string(),
+            line: 1,
+            line_byte_start: 0,
+            line_byte_end: tail_line.len(),
+            line_text: tail_line,
+            match_ranges: vec![(tail_start, tail_start + "END_NEEDLE".len())],
+        };
+        let tail_rendered = preview(&tail_hit);
+        assert!(tail_rendered.chars().count() <= 200);
+        assert!(tail_rendered.starts_with("..."), "{tail_rendered}");
+        assert!(tail_rendered.ends_with("END_NEEDLE"), "{tail_rendered}");
     }
 }

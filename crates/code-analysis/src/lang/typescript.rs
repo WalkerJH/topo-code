@@ -248,7 +248,8 @@ fn collect_tsx_jsx_calls(
     let kind = node.kind();
     if kind == "jsx_opening_element" || kind == "jsx_self_closing_element" {
         if let Some(name_node) = node.child_by_field_name("name") {
-            let raw = node_text(name_node, source).trim();
+            let raw_untrimmed = node_text(name_node, source);
+            let raw = raw_untrimmed.trim();
             // Only treat capitalized JSX tags (components, not intrinsic HTML tags like `div`).
             let callee = raw.rsplit('.').next().unwrap_or(raw);
             if callee
@@ -256,7 +257,8 @@ fn collect_tsx_jsx_calls(
                 .next()
                 .is_some_and(|c| c.is_ascii_uppercase())
             {
-                let byte_offset = name_node.start_byte();
+                let trimmed_end = raw_untrimmed.trim_end().len();
+                let byte_offset = name_node.start_byte() + trimmed_end.saturating_sub(callee.len());
                 let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
                 out.push(ExtractedCall {
                     callee: callee.to_string(),

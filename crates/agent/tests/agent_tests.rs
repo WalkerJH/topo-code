@@ -2177,3 +2177,371 @@ async fn find_references_is_not_dispatched() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn grep_and_glob_handle_path_relative_globs_literal_separator_and_comma_lists() {
+    let repo = init_temp_repo("grep_glob_path_rel");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    std::fs::create_dir_all(repo.join("crates/pkg/src/nested")).unwrap();
+    std::fs::write(repo.join("crates/pkg/src/lib.rs"), "pub fn shallow() {}\n").unwrap();
+    std::fs::write(
+        repo.join("crates/pkg/src/nested/deep.rs"),
+        "pub fn deep_fn() {}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("README.md"), "fn docs\n").unwrap();
+    commit_all(&repo, "init");
+
+    // `path` + `include` works with path-relative globs and respects `*` not crossing `/`.
+    let shallow_grep = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"fn ","path":"crates/pkg","include":"src/*.rs"}"#,
+    )
+    .await;
+    assert!(!shallow_grep.is_error, "{}", shallow_grep.output);
+    assert!(
+        shallow_grep.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        shallow_grep.output
+    );
+    assert!(
+        !shallow_grep
+            .output
+            .contains("crates/pkg/src/nested/deep.rs"),
+        "{}",
+        shallow_grep.output
+    );
+
+    // `**` crosses directories under `path`.
+    let deep_grep = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"fn ","path":"crates/pkg","include":"src/**/*.rs"}"#,
+    )
+    .await;
+    assert!(!deep_grep.is_error, "{}", deep_grep.output);
+    assert!(
+        deep_grep.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        deep_grep.output
+    );
+    assert!(
+        deep_grep.output.contains("crates/pkg/src/nested/deep.rs"),
+        "{}",
+        deep_grep.output
+    );
+
+    // Comma-separated globs work in `include`.
+    let comma_grep = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"fn ","include":"*.rs, *.md"}"#,
+    )
+    .await;
+    assert!(!comma_grep.is_error, "{}", comma_grep.output);
+    assert!(comma_grep.output.contains("README.md"), "{}", comma_grep.output);
+    assert!(
+        comma_grep.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        comma_grep.output
+    );
+
+    // `glob` shares the exact same path-relative + literal-separator semantics.
+    let shallow_glob = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        r#"{"pattern":"src/*.rs","path":"crates/pkg"}"#,
+    )
+    .await;
+    assert!(!shallow_glob.is_error, "{}", shallow_glob.output);
+    assert!(
+        shallow_glob.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        shallow_glob.output
+    );
+    assert!(
+        !shallow_glob
+            .output
+            .contains("crates/pkg/src/nested/deep.rs"),
+        "{}",
+        shallow_glob.output
+    );
+
+    let bare_glob = execute_tool(&repo, &cache, "glob", r#"{"pattern":"*.rs"}"#).await;
+    assert!(!bare_glob.is_error, "{}", bare_glob.output);
+    assert!(
+        bare_glob.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        bare_glob.output
+    );
+    assert!(
+        bare_glob.output.contains("crates/pkg/src/nested/deep.rs"),
+        "{}",
+        bare_glob.output
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_supports_multiline() {
+    let repo = init_temp_repo("grep_multiline_binary_paths");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    std::fs::write(repo.join(".gitignore"), "ignored.ts\n").unwrap();
+    std::fs::write(repo.join("ignored.ts"), "export const secret_ignored = 1;\n").unwrap();
+    std::fs::write(repo.join("binary.dat"), b"needle_in_bin\0\x01\x02").unwrap();
+    std::fs::write(
+        repo.join("a_multiline.rs"),
+        "pub\nfn multi_line_fn() {\n  let s = \"\\n\";\n}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("b_crlf.txt"), "alpha_line\r\nbeta_line\r\n").unwrap();
+    let long_line = format!("{}FIND_ME_AT_TAIL{}", "x".repeat(260), "y".repeat(260));
+    std::fs::write(repo.join("c_long.txt"), format!("{long_line}\n")).unwrap();
+    commit_all(&repo, "init");
+
+    // Missing path returns a clear error without warming a cold cache.
+    let missing = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"multi","path":"does_not_exist"}"#,
+    )
+    .await;
+    assert!(missing.is_error, "{}", missing.output);
+    assert!(missing.output.contains("not found"), "{}", missing.output);
+    assert!(!cache.lock().unwrap().is_warm(&repo));
+
+    // Explicit gitignored file path returns a helpful `.gitignore` hint unless `include_ignored` is true.
+    let ignored_explicit = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"secret_ignored","path":"ignored.ts"}"#,
+    )
+    .await;
+    assert!(ignored_explicit.is_error, "{}", ignored_explicit.output);
+    assert!(
+        ignored_explicit.output.contains(".gitignore"),
+        "{}",
+        ignored_explicit.output
+    );
+    let ignored_allowed = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"secret_ignored","path":"ignored.ts","include_ignored":true}"#,
+    )
+    .await;
+    assert!(!ignored_allowed.is_error, "{}", ignored_allowed.output);
+    assert!(
+        ignored_allowed.output.contains("ignored.ts:1:"),
+        "{}",
+        ignored_allowed.output
+    );
+
+    // Binary file containing `\0` is skipped.
+    let bin = execute_tool(&repo, &cache, "grep", r#"{"pattern":"needle_in_bin"}"#).await;
+    assert!(!bin.is_error, "{}", bin.output);
+    assert_eq!(bin.output, "No matches found.");
+
+    // Multiline regex matches across `\n`.
+    let multi = execute_tool(&repo, &cache, "grep", r#"{"pattern":"pub\\s*\\n\\s*fn"}"#).await;
+    assert!(!multi.is_error, "{}", multi.output);
+    assert!(
+        multi.output.contains("a_multiline.rs:1: pub"),
+        "{}",
+        multi.output
+    );
+
+    // Literal multiline matches CRLF too.
+    let crlf_multi = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"alpha_line\nbeta_line","literal":true}"#,
+    )
+    .await;
+    assert!(!crlf_multi.is_error, "{}", crlf_multi.output);
+    assert!(
+        crlf_multi.output.contains("b_crlf.txt:1: alpha_line"),
+        "{}",
+        crlf_multi.output
+    );
+
+    // Escaped `\\n` matches literal `\n` characters on a single line.
+    let escaped_slash_n =
+        execute_tool(&repo, &cache, "grep", r#"{"pattern":"\\\\n"}"#).await;
+    assert!(!escaped_slash_n.is_error, "{}", escaped_slash_n.output);
+    assert!(
+        escaped_slash_n.output.contains("a_multiline.rs:3:"),
+        "{}",
+        escaped_slash_n.output
+    );
+
+    // Long line preview centers around the match and shows `...`.
+    let long_hit = execute_tool(&repo, &cache, "grep", r#"{"pattern":"FIND_ME_AT_TAIL"}"#).await;
+    assert!(!long_hit.is_error, "{}", long_hit.output);
+    assert!(
+        long_hit.output.contains("FIND_ME_AT_TAIL"),
+        "{}",
+        long_hit.output
+    );
+    assert!(long_hit.output.contains("..."), "{}", long_hit.output);
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
+    let repo = init_temp_repo("grep_dynamic_limit_sorted");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    let mut lines = String::new();
+    for i in 1..=250 {
+        lines.push_str(&format!("row_{i:03} needle\n"));
+    }
+    std::fs::write(repo.join("b_file.txt"), &lines).unwrap();
+    std::fs::write(repo.join("a_file.txt"), "row_000 needle\n").unwrap();
+    commit_all(&repo, "init");
+
+    // Sorted traversal puts `a_file.txt` before `b_file.txt`, and `limit=200` suggests `400`.
+    let res_200 = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle","limit":200}"#,
+    )
+    .await;
+    assert!(!res_200.is_error, "{}", res_200.output);
+    let first_hit = res_200
+        .output
+        .lines()
+        .skip(2)
+        .find(|l| l.contains("needle"))
+        .unwrap();
+    assert!(first_hit.starts_with("a_file.txt:1:"), "{first_hit}");
+    assert!(
+        res_200.output.contains(r#"or increase `{"limit":400}`"#),
+        "{}",
+        res_200.output
+    );
+
+    // At MAX_SEARCH_LIMIT (2000), footer must not suggest increasing limit.
+    let mut big = String::new();
+    for i in 1..=2005 {
+        big.push_str(&format!("many_{i:04}\n"));
+    }
+    std::fs::write(repo.join("many.txt"), big).unwrap();
+    let res_2000 = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"many_","limit":2000}"#,
+    )
+    .await;
+    assert!(!res_2000.is_error, "{}", res_2000.output);
+    assert!(
+        res_2000
+            .output
+            .contains("[truncated: showing first 2000 matches (limit reached);"),
+        "{}",
+        res_2000.output
+    );
+    assert!(
+        !res_2000.output.contains("or increase"),
+        "{}",
+        res_2000.output
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git() {
+    let repo = init_temp_repo("grep_dot_git_trailing_slash_validation");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    std::fs::create_dir_all(repo.join("crates/pkg/src")).unwrap();
+    std::fs::write(repo.join("crates/pkg/src/lib.rs"), "pub fn pkg_fn() {}\n").unwrap();
+    std::fs::write(repo.join("root.rs"), "pub fn root_fn() {}\n").unwrap();
+    commit_all(&repo, "init");
+
+    // `.git` path is rejected unless `include_ignored` is true.
+    let git_denied = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"HEAD","path":".git"}"#,
+    )
+    .await;
+    assert!(git_denied.is_error, "{}", git_denied.output);
+    assert!(
+        git_denied.output.contains("include_ignored"),
+        "{}",
+        git_denied.output
+    );
+
+    let git_allowed = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"refs/heads","path":".git","include_ignored":true}"#,
+    )
+    .await;
+    assert!(!git_allowed.is_error, "{}", git_allowed.output);
+    assert!(
+        git_allowed.output.contains(".git/HEAD:"),
+        "{}",
+        git_allowed.output
+    );
+
+    // Trailing `/` in `include` matches files under that directory.
+    let trailing_slash = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pub fn","include":"crates/pkg/"}"#,
+    )
+    .await;
+    assert!(!trailing_slash.is_error, "{}", trailing_slash.output);
+    assert!(
+        trailing_slash.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        trailing_slash.output
+    );
+    assert!(
+        !trailing_slash.output.contains("root.rs"),
+        "{}",
+        trailing_slash.output
+    );
+
+    // Out-of-range `limit` and empty `pattern` return errors rather than clamping or matching all lines.
+    for bad_args in [
+        r#"{"pattern":"pub fn","limit":0}"#,
+        r#"{"pattern":"pub fn","limit":2001}"#,
+        r#"{"pattern":"pub fn","limit":-1}"#,
+        r#"{"pattern":""}"#,
+    ] {
+        let bad = execute_tool(&repo, &cache, "grep", bad_args).await;
+        assert!(bad.is_error, "expected error for {bad_args}: {}", bad.output);
+    }
+
+    // `limit: 1` uses singular "1 match" in truncation footer.
+    let one = execute_tool(&repo, &cache, "grep", r#"{"pattern":"pub fn","limit":1}"#).await;
+    assert!(!one.is_error, "{}", one.output);
+    assert!(
+        one.output.contains("[truncated: showing first 1 match (limit reached);"),
+        "{}",
+        one.output
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}

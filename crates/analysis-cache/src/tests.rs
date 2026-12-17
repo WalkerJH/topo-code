@@ -1362,13 +1362,14 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             offset += chunk.len();
             let line = chunk.strip_suffix('\n').unwrap_or(chunk);
             let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.contains(needle) {
+            if let Some(pos) = line.find(needle) {
                 hits.push(code_analysis::search::SearchHit {
                     path: path.to_string(),
                     line: idx + 1,
                     line_byte_start: start,
                     line_byte_end: offset,
                     line_text: line.to_string(),
+                    match_ranges: vec![(start + pos, start + pos + needle.len())],
                 });
             }
         }
