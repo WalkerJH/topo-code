@@ -11,7 +11,6 @@ const PACKAGE_MARKERS: &[&str] = &[
     "pom.xml",
     "build.gradle",
     "build.gradle.kts",
-    "Package.swift",
     "composer.json",
     "Gemfile",
     "CMakeLists.txt",

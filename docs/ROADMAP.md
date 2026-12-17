@@ -16,9 +16,9 @@ Establish the semantic-resolution layer before expanding language coverage, so p
 - Keep semantic indexes fresh in the background after agent edits; use SCIP results only when the indexed document hash/ranges match and degrade back to Tree-sitter `syntax` fidelity on WIP/uncompilable branches, stale snapshots, or missing/unavailable indexers so agent feedback and UI review are never blocked by compile errors. Keep the syntax resolver as the permanent fallback.
 - Add SCIP golden tests covering moniker-to-node mapping, exact-edge resolution, base/head snapshot changes, stale-snapshot degradation, and position queries while preserving conservation of diff.
 
-## 2. 12-Language Coverage & Core Accuracy
+## 2. 11-Language Coverage & Core Accuracy
 
-Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `.mjs` and barrel re-exports) to the remaining 9 v1 target languages:
+Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `.mjs` and barrel re-exports) to the remaining 8 v1 target languages:
 
 1. **Python** (`.py`)
 2. **Go** (`.go`)
@@ -27,8 +27,7 @@ Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `
 5. **C** (`.c`, `.h`)
 6. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
 7. **C#** (`.cs`)
-8. **Swift** (`.swift`)
-9. **Ruby** (`.rb`)
+8. **Ruby** (`.rb`)
 
 Language coverage is **not blocked on SCIP indexer availability**. Each language first gets the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by SCIP.
 
@@ -39,10 +38,10 @@ Language coverage is **not blocked on SCIP indexer availability**. Each language
   - `calls.scm` — function calls, method calls, and scoped/static calls (preserving qualifiers).
 - **Language-specific adapter hooks (`crates/code-analysis/src/lang/`):**
   Keep diffing, matching, and clustering language-agnostic while isolating language rules:
-  - **Visibility mapping:** Go exported vs. package-private; Python/Ruby `_`/`__` conventions and Ruby `private`/`protected` sections; Java/Kotlin/Swift/C#/C++ access modifiers; C `static` vs. header declarations.
-  - **Owner linking (`member_of`):** Go receiver methods, Swift `extension`, Kotlin extension functions, C++ out-of-line definitions (`Foo::bar()`).
+  - **Visibility mapping:** Go exported vs. package-private; Python/Ruby `_`/`__` conventions and Ruby `private`/`protected` sections; Java/Kotlin/C#/C++ access modifiers; C `static` vs. header declarations.
+  - **Owner linking (`member_of`):** Go receiver methods, Kotlin extension functions, C++ out-of-line definitions (`Foo::bar()`).
   - **Import extraction & conservative fallback resolution:** Extract imports sufficiently for file signals and syntax scoping. Do not build deep per-language grouped-import, barrel/re-export, path-alias, or dispatch-resolution heuristics ahead of SCIP; keep syntax resolution minimal and shared, marked `Approximate`, and let SCIP upgrade it to `Exact` where available.
-  - **Cosmetic normalization & wrapper node kinds:** Language-aware ignorable punctuation and wrapper blocks (`with_statement` in Python, `defer`/`select` in Go, `do_statement` in Swift, `begin`/`rescue` in Ruby, `try_with_resources_statement` in Java).
+  - **Cosmetic normalization & wrapper node kinds:** Language-aware ignorable punctuation and wrapper blocks (`with_statement` in Python, `defer`/`select` in Go, `begin`/`rescue` in Ruby, `try_with_resources_statement` in Java).
 - **Golden test suite (`crates/code-analysis/tests/`):** Verify symbol/visibility extraction, wrapper detection (`EditOp::Wrapped`), full rewrite fallback (`EditOp::BodyRewritten`), cosmetic-only collapsing (`EditOp::CosmeticOnly`), and fallback caller enrichment with strict conservation of diff. Exact semantic resolution is tested through the SCIP adapters in section 1.
 
 ## 3. Code Editing & Navigation View
