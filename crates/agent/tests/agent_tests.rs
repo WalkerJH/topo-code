@@ -1,10 +1,10 @@
+use agent::checkpoint::{create_checkpoint, revert_checkpoint};
+use agent::store::{Store, UpsertModelProviderInput};
+use agent::tools::{ToolContext, ToolExecResult, execute_tool_with_context};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use agent::checkpoint::{create_checkpoint, revert_checkpoint};
-use agent::store::{Store, UpsertModelProviderInput};
-use agent::tools::{ToolContext, ToolExecResult, execute_tool_with_context};
 
 async fn execute_tool(
     repo: &std::path::Path,
@@ -29,8 +29,7 @@ static TEST_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
 fn init_temp_repo(prefix: &str) -> PathBuf {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("agent_{prefix}_{}_{id}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("agent_{prefix}_{}_{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
 
@@ -305,12 +304,9 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         .find(|l| !l.trim().is_empty())
         .unwrap();
     assert!(
-        last_line.contains("pass offset=2001 to continue"),
-        "continuation hint must be the last line, got: {last_line}"
-    );
-    assert!(
-        last_line.contains("read(path=\"src/big.ts\", offset=2001)"),
-        "continuation hint must restate the path, got: {last_line}"
+        last_line
+            .contains("continue with `read` using `{\"path\":\"src/big.ts\",\"offset\":2001}`"),
+        "continuation hint must be the last line with a JSON argument snippet, got: {last_line}"
     );
 
     // 2. Enriched `grep` annotates definitions and import-scoped references
@@ -322,13 +318,21 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         "{}",
         grep_add.output
     );
-    assert!(grep_add.output.contains("src/app.ts:3"), "{}", grep_add.output);
+    assert!(
+        grep_add.output.contains("src/app.ts:3"),
+        "{}",
+        grep_add.output
+    );
 
     // 3. Noisy `grep` (>=50 hits) does not point at the removed `find_references` tool
     let noisy_grep = execute_tool(&dir, &cache, "grep", r#"{"pattern":"noisyTag"}"#).await;
     assert!(!noisy_grep.is_error, "{}", noisy_grep.output);
     assert!(!noisy_grep.output.contains("find_references"));
-    assert!(noisy_grep.output.contains("55 matches"), "{}", noisy_grep.output);
+    assert!(
+        noisy_grep.output.contains("55 matches"),
+        "{}",
+        noisy_grep.output
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -443,13 +447,7 @@ async fn shell_truncates_large_output_inline() {
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
     // 1. Small shell output stays inline
-    let small = execute_tool(
-        &dir,
-        &cache,
-        "shell",
-        r#"{"command":"echo hello_inline"}"#,
-    )
-    .await;
+    let small = execute_tool(&dir, &cache, "shell", r#"{"command":"echo hello_inline"}"#).await;
     assert!(!small.is_error, "{}", small.output);
     assert!(small.output.contains("hello_inline"));
     assert!(!small.output.contains("truncated"));
@@ -467,11 +465,11 @@ async fn shell_truncates_large_output_inline() {
 
 #[test]
 fn session_persistence_and_can_revert_work() {
-    use std::sync::Arc;
     use agent::checkpoint::create_checkpoint;
     use agent::session::AgentRuntime;
     use agent::store::{PersistedSessionMeta, SETTING_SUMMARY_MODEL, Store};
     use agent::types::{AgentStatus, ChatMessage, TokenUsage};
+    use std::sync::Arc;
 
     let repo = init_temp_repo("session_persist");
     std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
@@ -620,7 +618,11 @@ fn batch_read_and_filtered_glob_grep_work() {
         "export function alpha() { return 1; }\nexport function beta() { return 2; }\n",
     )
     .unwrap();
-    std::fs::write(repo.join("src/secret.ts"), "export const M3M4 = 'secret';\n").unwrap();
+    std::fs::write(
+        repo.join("src/secret.ts"),
+        "export const M3M4 = 'secret';\n",
+    )
+    .unwrap();
     std::fs::write(repo.join("indexed-ignored.ts"), "export const IND = 1;\n").unwrap();
     std::fs::write(repo.join("README.md"), "# Project\n").unwrap();
     std::fs::write(repo.join("legacy-visible.json"), "{\"legacy\": \"M3M4\"}\n").unwrap();
@@ -638,7 +640,7 @@ fn batch_read_and_filtered_glob_grep_work() {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        // 1. File reads via `read(path=...)`
+        // 1. File reads via JSON arguments
         let res = execute_tool(&repo, &cache, "read", r#"{"path": "src/lib.ts"}"#).await;
         assert!(!res.is_error, "read failed: {}", res.output);
         assert!(res.output.contains("function alpha()"));
@@ -720,8 +722,8 @@ fn batch_read_and_filtered_glob_grep_work() {
 
 #[test]
 fn incremental_session_persistence_works() {
-    use std::sync::Arc;
     use agent::{AgentConfig, AgentSession, ChatMessage};
+    use std::sync::Arc;
 
     let dir = std::env::temp_dir().join(format!(
         "agent_inc_persist_{}_{}",
@@ -872,7 +874,7 @@ async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
     let res_tail = execute_tool(&dir, &cache, "read", r#"{"path":"src/tiny_tail.ts"}"#).await;
     assert!(!res_tail.is_error, "{}", res_tail.output);
     assert!(res_tail.output.contains("2050: // l2050"));
-    assert!(!res_tail.output.contains("pass offset="));
+    assert!(!res_tail.output.contains("\"offset\":"));
 
     // Explicit `limit` is still respected even when remaining lines <= 100.
     let res_explicit = execute_tool(
@@ -884,7 +886,9 @@ async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
     .await;
     assert!(!res_explicit.is_error, "{}", res_explicit.output);
     assert!(res_explicit.output.contains("2019: // l2019"));
-    assert!(res_explicit.output.contains("pass offset=2020 to continue"));
+    assert!(res_explicit.output.contains(
+        "continue with `read` using `{\"path\":\"src/tiny_tail.ts\",\"offset\":2020,\"limit\":20}`"
+    ));
 
     // Long line is truncated per-line.
     let res_long = execute_tool(&dir, &cache, "read", r#"{"path":"src/long_line.ts"}"#).await;
@@ -902,7 +906,7 @@ async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
         .find(|l| !l.trim().is_empty())
         .unwrap();
     assert!(
-        last_line.contains("pass offset=") && last_line.contains("to continue"),
+        last_line.contains("continue with `read` using") && last_line.contains("\"offset\":"),
         "expected continuation hint on last line, got: {last_line}"
     );
 
@@ -919,6 +923,9 @@ async fn read_path_targets_cover_files_dirs_ranges_and_misses() {
     )
     .unwrap();
     std::fs::write(dir.join("src/styles.css"), ".widget { color: red; }\n").unwrap();
+    std::fs::write(dir.join("src/empty.txt"), "").unwrap();
+    std::fs::write(dir.join("src/blob.bin"), [0xffu8, 0xfe, 0x00, 0x41]).unwrap();
+    std::fs::create_dir_all(dir.join("src/empty_dir")).unwrap();
     commit_all(&dir, "init");
 
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
@@ -948,23 +955,72 @@ async fn read_path_targets_cover_files_dirs_ranges_and_misses() {
     assert!(!css_res.is_error, "{}", css_res.output);
     assert!(css_res.output.contains(".widget { color: red; }"));
 
-    // 4. Directory read lists entries.
+    // 4. Directory reads are refused with a pointer to `list`.
     let dir_res = execute_tool(&dir, &cache, "read", r#"{"path": "src"}"#).await;
-    assert!(!dir_res.is_error, "{}", dir_res.output);
-    assert!(dir_res.output.contains("lib.rs"));
-    assert!(dir_res.output.contains("styles.css"));
+    assert!(dir_res.is_error, "{}", dir_res.output);
+    assert!(
+        dir_res.output.contains("`read` only reads files"),
+        "got: {}",
+        dir_res.output
+    );
+    assert!(dir_res.output.contains("`list`"), "got: {}", dir_res.output);
 
-    // 5. Missing path returns evidence instead of a hard failure.
+    // 5. Empty files, past-EOF offsets, and binary files get explicit feedback.
+    let empty_file = execute_tool(&dir, &cache, "read", r#"{"path": "src/empty.txt"}"#).await;
+    assert!(!empty_file.is_error, "{}", empty_file.output);
+    assert!(
+        empty_file.output.contains("File `src/empty.txt` is empty"),
+        "got: {}",
+        empty_file.output
+    );
+
+    let past_eof = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path": "src/lib.rs", "offset": 999}"#,
+    )
+    .await;
+    assert!(!past_eof.is_error, "{}", past_eof.output);
+    assert!(
+        past_eof
+            .output
+            .contains("Offset 999 is past end of file `src/lib.rs`"),
+        "got: {}",
+        past_eof.output
+    );
+    assert!(
+        past_eof.output.contains("7 lines"),
+        "got: {}",
+        past_eof.output
+    );
+
+    let binary = execute_tool(&dir, &cache, "read", r#"{"path": "src/blob.bin"}"#).await;
+    assert!(!binary.is_error, "{}", binary.output);
+    assert!(
+        binary
+            .output
+            .contains("File `src/blob.bin` is binary or not valid UTF-8"),
+        "got: {}",
+        binary.output
+    );
+    assert!(
+        binary.output.contains("Use `shell`"),
+        "got: {}",
+        binary.output
+    );
+
+    // 6. Missing path returns evidence instead of a hard failure.
     let missing_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/nope.rs"}"#).await;
     assert!(!missing_res.is_error, "{}", missing_res.output);
     assert!(missing_res.output.contains("not found"));
 
-    // 6. Empty args still error cleanly.
+    // 7. Empty args still error cleanly.
     let empty_args = execute_tool(&dir, &cache, "read", r#"{}"#).await;
     assert!(empty_args.is_error);
     assert!(empty_args.output.contains("missing required parameter"));
 
-    // 7. Options without a path fail with a repair hint that preserves them.
+    // 8. Options without a path fail with a repair hint that preserves them.
     let options_only = execute_tool(&dir, &cache, "read", r#"{"offset":5,"limit":7}"#).await;
     assert!(options_only.is_error);
     assert!(options_only.output.contains("missing required parameter"));
@@ -983,6 +1039,8 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
         "export function makeWidget() {\n  return 1;\n}\n",
     )
     .unwrap();
+    std::fs::create_dir_all(dir.join("src/widgets")).unwrap();
+    std::fs::write(dir.join("src/widgets/card.ts"), "export const Card = 1;\n").unwrap();
     let mut huge = String::from("{\n");
     for i in 0..12000 {
         huge.push_str(&format!("  \"key{i:05}\": \"{}\",\n", "x".repeat(85)));
@@ -1012,13 +1070,173 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
     assert!(path_typo.output.contains("Did you mean:"));
     assert!(path_typo.output.contains("src/api.ts"));
 
+    // Directory typos suggest the directory rather than every file beneath it.
+    let dir_typo = execute_tool(&dir, &cache, "read", r#"{"path":"src/widgts"}"#).await;
+    assert!(!dir_typo.is_error, "{}", dir_typo.output);
+    assert!(
+        dir_typo.output.contains("Did you mean:"),
+        "{}",
+        dir_typo.output
+    );
+    assert!(
+        dir_typo
+            .output
+            .contains("call `list` with `{\"path\":\"src/widgets\"}` (directory)"),
+        "got: {}",
+        dir_typo.output
+    );
+    assert!(
+        !dir_typo.output.contains("src/widgets/card.ts"),
+        "got: {}",
+        dir_typo.output
+    );
+
+    // Unrelated typos do not emit noisy suggestions, and `~` gets a targeted explanation.
+    let unrelated = execute_tool(&dir, &cache, "read", r#"{"path":"zzzz"}"#).await;
+    assert!(!unrelated.is_error, "{}", unrelated.output);
+    assert!(
+        !unrelated.output.contains("Did you mean:"),
+        "{}",
+        unrelated.output
+    );
+    assert!(unrelated.output.contains("Use `list`"));
+    assert!(unrelated.output.contains("`glob`/`grep`"));
+
+    let tilde = execute_tool(&dir, &cache, "read", r#"{"path":"~"}"#).await;
+    assert!(!tilde.is_error, "{}", tilde.output);
+    assert!(
+        tilde.output.contains("`~` is not expanded"),
+        "got: {}",
+        tilde.output
+    );
+
     // Files above the 1 MiB index limit are truncated with a grep/range nudge.
     let huge_res = execute_tool(&dir, &cache, "read", r#"{"path":"src/huge.json"}"#).await;
     assert!(!huge_res.is_error, "{}", huge_res.output);
     assert!(huge_res.output.contains("byte index limit"));
     assert!(huge_res.output.contains("Use `grep`"));
-    assert!(huge_res.output.contains("pass offset="));
+    assert!(huge_res.output.contains("continue with `read` using"));
+    assert!(huge_res.output.contains("\"offset\":"));
     assert!(huge_res.output.len() < 200_000);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn list_tool_lists_dirs_respects_ignores_and_handles_errors() {
+    let dir = init_temp_repo("list_tool");
+    std::fs::create_dir_all(dir.join("src/widgets")).unwrap();
+    std::fs::create_dir_all(dir.join("src/empty_dir")).unwrap();
+    std::fs::create_dir_all(dir.join("src/ignored_dir")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+    std::fs::write(dir.join("src/widgets/card.ts"), "export const Card = 1;\n").unwrap();
+    std::fs::write(dir.join("src/secret.txt"), "hidden\n").unwrap();
+    std::fs::write(dir.join("src/ignored.txt"), "ignored\n").unwrap();
+    std::fs::write(dir.join("src/ignored_dir/nested.txt"), "nested\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "ignored.txt\nignored_dir/\n").unwrap();
+    std::fs::write(dir.join(".topoagentignore"), "secret.txt\n").unwrap();
+    std::fs::create_dir_all(dir.join("many")).unwrap();
+    for i in 1..=5 {
+        std::fs::write(dir.join(format!("many/f{i}.txt")), "x\n").unwrap();
+    }
+    commit_all(&dir, "init");
+
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    // Default path lists the repository root, skipping `.git`.
+    let root_res = execute_tool(&dir, &cache, "list", r#"{}"#).await;
+    assert!(!root_res.is_error, "{}", root_res.output);
+    assert!(root_res.output.contains("src/"), "{}", root_res.output);
+    assert!(!root_res.output.contains(".git/"), "{}", root_res.output);
+
+    // Directories end with `/`, entries are sorted, and ignores are respected.
+    let src_res = execute_tool(&dir, &cache, "list", r#"{"path":"src"}"#).await;
+    assert!(!src_res.is_error, "{}", src_res.output);
+    let entries: Vec<&str> = src_res.output.lines().collect();
+    assert_eq!(
+        entries,
+        vec!["empty_dir/", "lib.rs", "widgets/"],
+        "got: {}",
+        src_res.output
+    );
+    assert!(!src_res.output.contains("secret.txt"));
+    assert!(!src_res.output.contains("ignored.txt"));
+
+    // `include_ignored` surfaces gitignored entries but still hides `.topoagentignore`.
+    let ignored_res = execute_tool(
+        &dir,
+        &cache,
+        "list",
+        r#"{"path":"src","include_ignored":true}"#,
+    )
+    .await;
+    assert!(!ignored_res.is_error, "{}", ignored_res.output);
+    assert!(
+        ignored_res.output.contains("ignored.txt"),
+        "{}",
+        ignored_res.output
+    );
+    assert!(
+        ignored_res.output.contains("ignored_dir/"),
+        "{}",
+        ignored_res.output
+    );
+    assert!(
+        !ignored_res.output.contains("secret.txt"),
+        "{}",
+        ignored_res.output
+    );
+
+    // Empty directories get explicit feedback.
+    let empty_res = execute_tool(&dir, &cache, "list", r#"{"path":"src/empty_dir"}"#).await;
+    assert!(!empty_res.is_error, "{}", empty_res.output);
+    assert_eq!(empty_res.output, "Directory `src/empty_dir` is empty.");
+
+    // Listing a file fails and points to `read`.
+    let file_res = execute_tool(&dir, &cache, "list", r#"{"path":"src/lib.rs"}"#).await;
+    assert!(file_res.is_error, "{}", file_res.output);
+    assert!(
+        file_res.output.contains("`list` only lists directories"),
+        "got: {}",
+        file_res.output
+    );
+    assert!(
+        file_res.output.contains("`read`"),
+        "got: {}",
+        file_res.output
+    );
+
+    // Missing paths get tool-appropriate suggestions.
+    let typo_res = execute_tool(&dir, &cache, "list", r#"{"path":"src/widgts"}"#).await;
+    assert!(!typo_res.is_error, "{}", typo_res.output);
+    assert!(
+        typo_res
+            .output
+            .contains("call `list` with `{\"path\":\"src/widgets\"}` (directory)"),
+        "got: {}",
+        typo_res.output
+    );
+
+    // `limit` bounds output with a truncation footer.
+    let capped_res = execute_tool(&dir, &cache, "list", r#"{"path":"many","limit":2}"#).await;
+    assert!(!capped_res.is_error, "{}", capped_res.output);
+    assert!(
+        capped_res.output.starts_with("f1.txt\nf2.txt"),
+        "{}",
+        capped_res.output
+    );
+    assert!(
+        capped_res
+            .output
+            .contains("[truncated: showing first 2 of 5 entries"),
+        "got: {}",
+        capped_res.output
+    );
+
+    // Agent-hidden paths are rejected outright.
+    let hidden_res = execute_tool(&dir, &cache, "list", r#"{"path":"src/secret.txt"}"#).await;
+    assert!(hidden_res.is_error, "{}", hidden_res.output);
+    assert!(hidden_res.output.contains(".topoagentignore"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1231,11 +1449,11 @@ async fn edit_followed_immediately_by_review_changes_and_grep_sees_edit() {
 
 #[test]
 fn runtime_revert_refreshes_snapshot_index() {
-    use std::sync::Arc;
     use agent::checkpoint::create_checkpoint;
     use agent::session::AgentRuntime;
     use agent::store::PersistedSessionMeta;
     use agent::types::{AgentStatus, ChatMessage, TokenUsage};
+    use std::sync::Arc;
 
     let repo = init_temp_repo("revert_refresh");
     std::fs::write(repo.join("src/lib.rs"), "pub fn old_fn() {}\n").unwrap();
@@ -1310,6 +1528,11 @@ fn tool_definitions_include_review_changes() {
     let description = def["function"]["description"].as_str().unwrap();
     assert!(description.contains("commit message"));
     assert!(description.contains("structural summary"));
+    let node_description = def["function"]["parameters"]["properties"]["node"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(node_description.contains("`n1`"));
+    assert!(!node_description.contains("[id:"));
     let props = def["function"]["parameters"]["properties"]
         .as_object()
         .unwrap();
@@ -1450,6 +1673,20 @@ fn read_tool_schema_requires_path() {
     assert!(props.contains_key("path"));
     assert!(props.contains_key("offset"));
     assert!(props.contains_key("limit"));
+    let read_description = read["function"]["description"].as_str().unwrap();
+    assert!(!read_description.contains("list a directory"));
+
+    let list = arr
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("list"))
+        .unwrap();
+    let list_params = &list["function"]["parameters"];
+    assert!(!list_params.as_object().unwrap().contains_key("required"));
+    let list_props = list_params["properties"].as_object().unwrap();
+    assert!(list_props.contains_key("path"));
+    assert!(list_props.contains_key("include_ignored"));
+    assert!(list_props.contains_key("limit"));
+    assert!(!list_props.contains_key("offset"));
 }
 
 #[test]
@@ -1579,13 +1816,13 @@ async fn grep_cold_cache_returns_raw_output_and_stays_cold() {
     assert!(!res.is_error, "{}", res.output);
     assert!(!res.output.contains("refs ("), "{}", res.output);
     assert!(
-        res.output
-            .contains("src/api.ts:1: export function greet"),
+        res.output.contains("src/api.ts:1: export function greet"),
         "{}",
         res.output
     );
     assert!(
-        res.output.contains("src/caller.ts:3:   return greet('world');"),
+        res.output
+            .contains("src/caller.ts:3:   return greet('world');"),
         "{}",
         res.output
     );
@@ -1647,11 +1884,7 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
         "{}",
         res.output
     );
-    assert!(
-        res.output.contains("src/api.ts:1-3"),
-        "{}",
-        res.output
-    );
+    assert!(res.output.contains("src/api.ts:1-3"), "{}", res.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1689,7 +1922,8 @@ async fn grep_keeps_docs_and_ignored_files_as_raw_unindexed_lines() {
     assert!(!res.is_error, "{}", res.output);
     assert!(res.output.contains("unindexed ("), "{}", res.output);
     assert!(
-        res.output.contains("docs/design.md:2: greet is a no-op when idle"),
+        res.output
+            .contains("docs/design.md:2: greet is a no-op when idle"),
         "{}",
         res.output
     );
@@ -1745,13 +1979,7 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
     execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
 
-    let res = execute_tool(
-        &dir,
-        &cache,
-        "grep",
-        r#"{"pattern":"needle","limit":4}"#,
-    )
-    .await;
+    let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"needle","limit":4}"#).await;
     assert!(!res.is_error, "{}", res.output);
     assert!(
         res.output
@@ -1761,7 +1989,7 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     );
     assert!(
         res.output.contains(
-            "[truncated: showing first 4 matches (limit reached); narrow with `path=` or `include=` or raise `limit`]"
+            "[truncated: showing first 4 matches (limit reached); narrow with `{\"path\":\"...\"}` or `{\"include\":\"...\"}`, or increase `{\"limit\":200}`]"
         ),
         "{}",
         res.output

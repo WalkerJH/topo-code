@@ -1,14 +1,10 @@
 use super::path::{reject_agent_hidden, repo_relative_path, resolve_path};
+use super::suggest::path_miss_message;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::Mutex;
-use code_analysis::FileClassifier;
-
-mod suggest;
-
-use suggest::path_miss_message;
 
 const READ_DEFAULT_LIMIT: usize = 2000;
 const READ_MAX_LIMIT: usize = 2000;
@@ -16,7 +12,7 @@ const READ_TINY_TAIL_LINES: usize = 100;
 const READ_MAX_BYTES: usize = 64 * 1024;
 const READ_MAX_LINE_CHARS: usize = 2000;
 
-/// File/directory reader with `path`, `offset`, and `limit`.
+/// File reader with `path`, `offset`, and `limit`.
 pub(super) async fn tool_read(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
@@ -54,8 +50,10 @@ fn file_symbol_outline(
         return None;
     }
 
+    let rel_path_json =
+        serde_json::to_string(rel_path).unwrap_or_else(|_| format!("\"{rel_path}\""));
     let mut out = format!(
-        "\nFile definitions (use `read(path=\"{rel_path}\", offset=<line>)` to jump to a definition):\n"
+        "\nFile definitions (call `read` with `{{\"path\":{rel_path_json},\"offset\":<line>}}` to jump to a definition):\n"
     );
     let max_items = 40;
     for sym in file.symbols.iter().take(max_items) {
@@ -82,8 +80,8 @@ fn file_symbol_outline(
     Some(out)
 }
 
-/// Read a whole file (with optional 1-based `offset`/`limit`) or a directory listing,
-/// appending a file-symbol outline when truncated and a continuation `offset` hint last.
+/// Read a whole file (with optional 1-based `offset`/`limit`), appending a file-symbol
+/// outline when truncated and a continuation `offset` hint last.
 async fn read_path_target(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
@@ -91,37 +89,34 @@ async fn read_path_target(
     raw_display: &str,
     args: &Value,
 ) -> Result<(String, Vec<String>)> {
+    let rel = repo_relative_path(repo, path);
+    let display = if rel.is_empty() { "." } else { rel.as_str() };
+
     if path.is_dir() {
-        reject_agent_hidden(repo, path)?;
-        let classifier = FileClassifier::new(repo);
-        let mut entries = Vec::new();
-        let mut rd = tokio::fs::read_dir(path)
-            .await
-            .with_context(|| format!("failed to read directory {}", path.display()))?;
-        while let Some(entry) = rd.next_entry().await? {
-            let rel = repo_relative_path(repo, &entry.path());
-            if classifier.is_agent_hidden(&rel) {
-                continue;
-            }
-            let mut name = entry.file_name().to_string_lossy().to_string();
-            if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
-                name.push('/');
-            }
-            entries.push(name);
-        }
-        entries.sort();
-        return Ok((entries.join("\n"), Vec::new()));
+        anyhow::bail!(
+            "`read` only reads files; `{display}` is a directory. Use `list` to list its entries."
+        );
     }
 
-    reject_agent_hidden(repo, path)?;
-    let file_bytes = tokio::fs::metadata(path)
+    let bytes = tokio::fs::read(path)
         .await
-        .map(|m| m.len())
-        .unwrap_or(0);
-    let content = tokio::fs::read_to_string(path)
-        .await
-        .with_context(|| format!("failed to read {}", path.display()))?;
+        .with_context(|| format!("failed to read `{display}`"))?;
+    let file_bytes = bytes.len() as u64;
+    let content = match std::str::from_utf8(&bytes) {
+        Ok(text) if !text.contains('\0') => text,
+        _ => {
+            return Ok((
+                format!(
+                    "File `{display}` is binary or not valid UTF-8 ({file_bytes} bytes); `read` only displays text files. Use `shell` if you need to inspect it."
+                ),
+                Vec::new(),
+            ));
+        }
+    };
     let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return Ok((format!("File `{display}` is empty (0 bytes)."), Vec::new()));
+    }
     let explicit_offset = args.get("offset").is_some();
     let explicit_limit = args.get("limit").is_some();
     let offset = args
@@ -136,6 +131,17 @@ async fn read_path_target(
         .unwrap_or(READ_DEFAULT_LIMIT);
 
     let start_idx = offset.saturating_sub(1).min(lines.len());
+    if start_idx >= lines.len() {
+        return Ok((
+            format!(
+                "Offset {offset} is past end of file `{display}` ({} lines; last line is {}). Use `offset` 1-{} or omit it to start from line 1.",
+                lines.len(),
+                lines.len(),
+                lines.len()
+            ),
+            Vec::new(),
+        ));
+    }
     let mut target_end_idx = (start_idx + limit).min(lines.len());
     if !explicit_limit
         && target_end_idx < lines.len()
@@ -167,9 +173,11 @@ async fn read_path_target(
     let huge_file = file_bytes > code_analysis::MAX_INDEX_FILE_BYTES;
     let mut out = body_out;
     if huge_file && !explicit_offset && !explicit_limit {
+        let raw_display_json =
+            serde_json::to_string(raw_display).unwrap_or_else(|_| format!("\"{raw_display}\""));
         let _ = writeln!(
             out,
-            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}\", offset=<line>, limit=<lines>)` to target a region.",
+            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or call `read` with `{{\"path\":{raw_display_json},\"offset\":<line>,\"limit\":<lines>}}` to target a region.",
             code_analysis::MAX_INDEX_FILE_BYTES,
             start_idx + 1,
             actual_end_idx
@@ -188,6 +196,7 @@ async fn read_path_target(
             raw_display,
             remaining,
             actual_end_idx + 1,
+            explicit_limit.then_some(limit),
             hit_byte_cap,
         ));
     }
@@ -199,6 +208,7 @@ fn read_continuation_footer(
     display_path: &str,
     remaining: usize,
     next_offset: usize,
+    explicit_limit: Option<usize>,
     hit_byte_cap: bool,
 ) -> String {
     let shown_path = serde_json::to_string(display_path)
@@ -208,8 +218,11 @@ fn read_continuation_footer(
     } else {
         ""
     };
+    let limit_part = explicit_limit
+        .map(|limit| format!(",\"limit\":{limit}"))
+        .unwrap_or_default();
     format!(
-        "... ({cap}{remaining} more lines; pass offset={next_offset} to continue with `read(path={shown_path}, offset={next_offset})`)\n"
+        "... ({cap}{remaining} more lines; continue with `read` using `{{\"path\":{shown_path},\"offset\":{next_offset}{limit_part}}}`)\n"
     )
 }
 
@@ -225,7 +238,7 @@ fn missing_path_error(args: &Value) -> String {
     }
 
     let mut msg = String::from(
-        "missing required parameter: `read` requires `path` (e.g. `read(path=\"src/lib.rs\")` or `read(path=\"src/lib.rs\", offset=40, limit=40)`).",
+        "missing required parameter: `read` requires `path` (pass a JSON object such as `{\"path\":\"src/lib.rs\"}` or `{\"path\":\"src/lib.rs\",\"offset\":40,\"limit\":40}`).",
     );
     if !preserved.is_empty() {
         let mut example = serde_json::Map::new();
@@ -238,9 +251,7 @@ fn missing_path_error(args: &Value) -> String {
         }
         let example_json = serde_json::to_string(&Value::Object(example))
             .unwrap_or_else(|_| "{\"path\":\"<file>\"}".to_string());
-        msg.push_str(&format!(
-            " Re-issue with `path`, e.g. `read({example_json})`."
-        ));
+        msg.push_str(&format!(" Re-issue `read` with `{example_json}`."));
     }
     msg
 }

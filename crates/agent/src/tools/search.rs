@@ -157,7 +157,10 @@ pub(super) fn tool_grep(
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        let rel_in_repo = path.strip_prefix(&repo_canon).or_else(|_| path.strip_prefix(repo)).ok();
+        let rel_in_repo = path
+            .strip_prefix(&repo_canon)
+            .or_else(|_| path.strip_prefix(repo))
+            .ok();
         let rel = rel_in_repo
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| path.to_string_lossy().to_string());
@@ -183,9 +186,7 @@ pub(super) fn tool_grep(
                     truncated = true;
                     break 'walk;
                 }
-                if !hash_recorded
-                    && let Some(indexable_rel) = indexable_rel.as_ref()
-                {
+                if !hash_recorded && let Some(indexable_rel) = indexable_rel.as_ref() {
                     hit_hashes.push((indexable_rel.clone(), ContentHash::hash_bytes(&bytes)));
                     hash_recorded = true;
                 }
@@ -206,15 +207,17 @@ pub(super) fn tool_grep(
 
     let report: Option<SearchReport> = if cache_warm {
         match index_cache.lock() {
-            Ok(mut cache) => match cache.sync_stale_hit_paths(repo, &hit_hashes, MAX_STALE_HIT_PATHS) {
-                Ok(HitSyncOutcome::Ready { stale_paths }) => {
-                    cache.get_cached_index(repo).map(|index| {
-                        let stale_set: HashSet<String> = stale_paths.into_iter().collect();
-                        index.annotate_search_hits_with_stale(&hits, &stale_set)
-                    })
+            Ok(mut cache) => {
+                match cache.sync_stale_hit_paths(repo, &hit_hashes, MAX_STALE_HIT_PATHS) {
+                    Ok(HitSyncOutcome::Ready { stale_paths }) => {
+                        cache.get_cached_index(repo).map(|index| {
+                            let stale_set: HashSet<String> = stale_paths.into_iter().collect();
+                            index.annotate_search_hits_with_stale(&hits, &stale_set)
+                        })
+                    }
+                    Ok(HitSyncOutcome::NotReady) | Err(_) => None,
                 }
-                Ok(HitSyncOutcome::NotReady) | Err(_) => None,
-            },
+            }
             Err(_) => None,
         }
     } else {
@@ -227,7 +230,7 @@ pub(super) fn tool_grep(
     };
     if truncated {
         out.push_str(&format!(
-            "\n\n[truncated: showing first {limit} matches (limit reached); narrow with `path=` or `include=` or raise `limit`]"
+            "\n\n[truncated: showing first {limit} matches (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`, or increase `{{\"limit\":200}}`]"
         ));
     }
     Ok(out)
@@ -294,7 +297,7 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         if total_found > limit || hit_collect_cap {
             let plus = if hit_collect_cap { "+" } else { "" };
             out.push_str(&format!(
-                "\n\n[truncated: showing {} of {total_found}{plus} matched files; narrow with `path=` or `pattern=` or raise `limit`]",
+                "\n\n[truncated: showing {} of {total_found}{plus} matched files; narrow with `{{\"path\":\"...\"}}` or `{{\"pattern\":\"...\"}}`, or increase `{{\"limit\":200}}`]",
                 out_paths.len()
             ));
         }

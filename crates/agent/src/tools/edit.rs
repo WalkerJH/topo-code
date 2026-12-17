@@ -37,7 +37,7 @@ pub(super) async fn tool_edit(repo: &Path, args: &Value) -> Result<(String, Vec<
     }
     if matches > 1 && !replace_all {
         anyhow::bail!(
-            "old_string matched {matches} times in {raw}; provide more context or set replace_all=true (no changes written)"
+            "old_string matched {matches} times in {raw}; provide more context or pass `{{\"replace_all\":true}}` (no changes written)"
         );
     }
     let total_replacements = if replace_all {

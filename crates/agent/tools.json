@@ -3,14 +3,29 @@
     "type": "function",
     "function": {
       "name": "read",
-      "description": "Read a file or list a directory. For a repository overview, use `repo_outline`.",
+      "description": "Read a file. For a repository overview, use `repo_outline`.",
       "parameters": {
         "type": "object",
         "required": ["path"],
         "properties": {
-          "path": { "type": "string", "description": "Path to a file or directory, relative to the repository root or absolute." },
+          "path": { "type": "string", "description": "Path to the file to read, relative to the repository root or absolute." },
           "offset": { "type": "integer", "minimum": 1, "default": 1, "description": "1-based line number to start reading from." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 2000, "description": "Maximum number of lines to read (output capped at 64 KB)." }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list",
+      "description": "List the entries in a directory. Respects `.gitignore` and `.topoagentignore` by default; directories end with `/`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "Directory to list, relative to the repository root or absolute; defaults to the repository root." },
+          "include_ignored": { "type": "boolean", "default": false, "description": "Also list entries ignored by `.gitignore`. Paths in `.topoagentignore` remain hidden." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200, "description": "Maximum number of entries to return." }
         }
       }
     }
@@ -94,7 +109,7 @@
         "required": ["command"],
         "properties": {
           "command": { "type": "string", "description": "Bash command to run." },
-          "workdir": { "type": "string", "description": "Working directory for the command, relative to the repository root or absolute; defaults to the repository root." },
+          "workdir": { "type": "string", "description": "Directory to run the command in, relative to the repository root or absolute; defaults to the repository root." },
           "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000, "default": 60000, "description": "Timeout in milliseconds." }
         }
       }
@@ -123,7 +138,7 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "node": { "type": "string", "description": "Node handle (e.g. `[id: n1]`) from a previous summary. Omit on the first call." }
+          "node": { "type": "string", "description": "Node handle from a previous summary, e.g. `n1` (the value after `id:`). Omit on the first call." }
         }
       }
     }

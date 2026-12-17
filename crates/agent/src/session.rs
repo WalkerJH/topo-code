@@ -2,9 +2,7 @@ use crate::checkpoint::{
     GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
 };
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
-use crate::store::{
-    PersistedSessionMeta, ResolvedSearchProvider, SETTING_SUMMARY_MODEL, Store,
-};
+use crate::store::{PersistedSessionMeta, ResolvedSearchProvider, SETTING_SUMMARY_MODEL, Store};
 use crate::tools::{
     ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
     tool_is_mutating,
@@ -67,7 +65,7 @@ fn format_env_block(repo: &Path) -> String {
         .filter(|s| !s.is_empty());
 
     let mut out = format!(
-        "<env>\n  Working directory: {}\n  Platform: {}\n  Date: {}",
+        "<env>\n  Repository root: {}\n  Platform: {}\n  Date: {}",
         repo.display(),
         std::env::consts::OS,
         current_utc_date()
@@ -715,7 +713,6 @@ async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
 async fn execute_tool_phase(
     calls: &[ToolCall],
     env: &ToolExecEnv<'_>,
-    read_dedup: &mut ReadDedupCache,
     events_tx: &broadcast::Sender<AgentEvent>,
     session_arc: &Arc<Mutex<Option<AgentSession>>>,
     turn_usage: &mut TokenUsage,
@@ -736,43 +733,8 @@ async fn execute_tool_phase(
         });
     }
 
-    let read_keys: Vec<Option<ReadDedupKey>> = calls
-        .iter()
-        .map(|tc| {
-            if tc.function.name == "read" {
-                ReadDedupCache::parse_read_key(&tc.function.arguments)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let pre_resolved: Vec<Option<String>> = read_keys
-        .iter()
-        .map(|key| key.as_ref().and_then(|k| read_dedup.check(k)))
-        .collect();
-
     let mut slots: Vec<Option<(ToolExecResult, u64)>> = calls.iter().map(|_| None).collect();
-    for (idx, nudge) in pre_resolved.iter().enumerate() {
-        if let Some(nudge) = nudge {
-            slots[idx] = Some((
-                ToolExecResult {
-                    output: nudge.clone(),
-                    is_error: false,
-                    may_have_mutated: false,
-                    touched_files: Vec::new(),
-                    cost_usd: 0.0,
-                },
-                0,
-            ));
-        }
-    }
-
-    let pending: Vec<usize> = calls
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| slots[*idx].is_none())
-        .map(|(idx, _)| idx)
-        .collect();
+    let pending: Vec<usize> = (0..calls.len()).collect();
 
     let phase_future = async {
         let mut results = Vec::with_capacity(pending.len());
@@ -810,30 +772,9 @@ async fn execute_tool_phase(
     }
 
     for (idx, tc) in calls.iter().enumerate() {
-        let (mut result, tool_ms) = slots[idx]
+        let (result, tool_ms) = slots[idx]
             .take()
             .ok_or_else(|| anyhow::anyhow!("tool result missing for call {}", tc.id))?;
-
-        if let Some(key) = read_keys[idx].as_ref()
-            && pre_resolved[idx].is_none()
-        {
-            if let Some(nudge) = read_dedup.check(key) {
-                // An earlier call in this same phase already returned this read.
-                result = ToolExecResult {
-                    output: nudge,
-                    is_error: false,
-                    may_have_mutated: false,
-                    touched_files: Vec::new(),
-                    cost_usd: 0.0,
-                };
-            } else if !result.is_error {
-                read_dedup.record(key.clone(), &result.output);
-            }
-        }
-
-        if result.may_have_mutated && !result.is_error {
-            read_dedup.clear();
-        }
 
         let tool_cost_usd = result.cost_usd;
         let _ = events_tx.send(AgentEvent::ToolCallCompleted {
@@ -865,11 +806,8 @@ async fn execute_tool_phase(
         if let Ok(mut guard) = session_arc.lock()
             && let Some(sess) = guard.as_mut()
         {
-            sess.messages.push(ChatMessage::tool_result(
-                &tc.id,
-                &tc.function.name,
-                result.output,
-            ));
+            sess.messages
+                .push(ChatMessage::tool_result(&tc.id, result.output));
         }
     }
 
@@ -933,7 +871,6 @@ async fn run_agent_loop(
         .flatten()
         .is_some();
     let tools = tool_definitions_with_options(has_search_provider);
-    let mut read_dedup = ReadDedupCache::default();
 
     let mut turn_count = 0usize;
     loop {
@@ -1085,7 +1022,6 @@ async fn run_agent_loop(
             if execute_tool_phase(
                 &completion.tool_calls[phase],
                 &env,
-                &mut read_dedup,
                 &events_tx,
                 &session_arc,
                 &mut turn_usage,
@@ -1144,129 +1080,11 @@ fn record_turn_timings(
     None
 }
 
-#[derive(Debug, Clone)]
-struct CachedReadInfo {
-    start_line: usize,
-    end_line: usize,
-    next_offset: Option<usize>,
-    remaining_lines: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ReadDedupKey {
-    path: String,
-    offset: usize,
-    limit: Option<usize>,
-}
-
-#[derive(Debug, Default)]
-struct ReadDedupCache {
-    entries: std::collections::HashMap<ReadDedupKey, CachedReadInfo>,
-}
-
-impl ReadDedupCache {
-    fn parse_read_key(args_json: &str) -> Option<ReadDedupKey> {
-        let v: serde_json::Value = serde_json::from_str(args_json).ok()?;
-        let raw_path = v.get("path").and_then(|x| x.as_str())?.trim();
-        if raw_path.is_empty() {
-            return None;
-        }
-        let norm_path = raw_path
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .to_string();
-        let offset = v
-            .get("offset")
-            .and_then(|x| x.as_u64())
-            .map(|x| (x as usize).max(1))
-            .unwrap_or(1);
-        let limit = v.get("limit").and_then(|x| x.as_u64()).map(|x| x as usize);
-        Some(ReadDedupKey {
-            path: norm_path,
-            offset,
-            limit,
-        })
-    }
-
-    fn check(&self, key: &ReadDedupKey) -> Option<String> {
-        let info = self.entries.get(key)?;
-        if let (Some(next), Some(rem)) = (info.next_offset, info.remaining_lines) {
-            Some(format!(
-                "Already read lines {}-{} of `{}` (unchanged since last read). To read the remaining {rem} lines, call `read(path=\"{}\", offset={next})`.",
-                info.start_line, info.end_line, key.path, key.path
-            ))
-        } else {
-            Some(format!(
-                "Already read `{}` (lines {}-{}, unchanged since last read); refer to the earlier tool output.",
-                key.path, info.start_line, info.end_line
-            ))
-        }
-    }
-
-    fn record(&mut self, key: ReadDedupKey, output: &str) {
-        if self.entries.contains_key(&key) {
-            return;
-        }
-        let mut start_line: Option<usize> = None;
-        let mut end_line: Option<usize> = None;
-        for line in output.lines() {
-            if let Some((num_str, _)) = line.split_once(": ")
-                && !num_str.is_empty()
-                && num_str.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(n) = num_str.parse::<usize>()
-            {
-                if start_line.is_none() {
-                    start_line = Some(n);
-                }
-                end_line = Some(n);
-            }
-        }
-        let (Some(start_line), Some(end_line)) = (start_line, end_line) else {
-            return;
-        };
-
-        let mut next_offset = None;
-        let mut remaining_lines = None;
-        if let Some(last_line) = output.lines().rev().find(|l| !l.trim().is_empty())
-            && last_line.starts_with("... (")
-        {
-            if let Some(rest) = last_line.split("pass offset=").nth(1)
-                && let Some(num) = rest.split_whitespace().next()
-                && let Ok(n) = num.parse::<usize>()
-            {
-                next_offset = Some(n);
-            }
-            if let Some(before) = last_line.split(" more lines;").next()
-                && let Some(num) = before
-                    .rsplit(|c: char| !c.is_ascii_digit())
-                    .find(|s| !s.is_empty())
-                && let Ok(n) = num.parse::<usize>()
-            {
-                remaining_lines = Some(n);
-            }
-        }
-
-        self.entries.insert(
-            key,
-            CachedReadInfo {
-                start_line,
-                end_line,
-                next_offset,
-                remaining_lines,
-            },
-        );
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentSession, MAX_PARALLEL_TOOL_CALLS_PER_TURN, ReadDedupCache, ToolExecEnv,
-        execute_tool_phase, tool_execution_phases, validate_parallel_tool_call_batch,
+        AgentSession, MAX_PARALLEL_TOOL_CALLS_PER_TURN, ToolExecEnv, execute_tool_phase,
+        tool_execution_phases, validate_parallel_tool_call_batch,
     };
     use crate::types::{AgentConfig, TokenUsage, ToolCall, ToolCallFunction};
     use std::sync::{Arc, Mutex};
@@ -1304,15 +1122,16 @@ mod tests {
             tool_call_with("4", "shell", "{}"),
             tool_call_with("5", "glob", "{}"),
             tool_call_with("6", "repo_outline", "{}"),
+            tool_call_with("7", "list", "{}"),
         ];
         assert_eq!(
             tool_execution_phases(&calls),
-            vec![0..2, 2..3, 3..4, 4..5, 5..7]
+            vec![0..2, 2..3, 3..4, 4..5, 5..8]
         );
     }
 
     #[tokio::test]
-    async fn tool_phase_preserves_order_dedups_and_observes_mutation_barrier() {
+    async fn tool_phase_preserves_order_and_observes_mutation_barrier() {
         let dir = std::env::temp_dir().join(format!(
             "agent_tool_phase_{}_{}",
             std::process::id(),
@@ -1346,7 +1165,6 @@ mod tests {
         let session_arc = Arc::new(Mutex::new(Some(AgentSession::new(config))));
         let (events_tx, _events_rx) = broadcast::channel(64);
         let (_cancel_tx, mut cancel_rx) = watch::channel(false);
-        let mut read_dedup = ReadDedupCache::default();
         let mut usage = TokenUsage::default();
 
         let calls = vec![
@@ -1365,7 +1183,6 @@ mod tests {
             let cancelled = execute_tool_phase(
                 &calls[phase],
                 &env,
-                &mut read_dedup,
                 &events_tx,
                 &session_arc,
                 &mut usage,
@@ -1386,10 +1203,9 @@ mod tests {
 
         let first = messages[0].content.as_deref().unwrap();
         assert!(first.contains("alpha"), "got: {first}");
-        assert!(!first.contains("Already read"), "got: {first}");
 
         let duplicate = messages[1].content.as_deref().unwrap();
-        assert!(duplicate.contains("Already read"), "got: {duplicate}");
+        assert!(duplicate.contains("alpha"), "got: {duplicate}");
 
         let edit = messages[2].content.as_deref().unwrap();
         assert!(edit.contains("Edited"), "got: {edit}");
@@ -1415,41 +1231,5 @@ mod tests {
             .to_string();
         assert!(err.contains("17 parallel tool calls"), "got: {err}");
         assert!(err.contains("limit of 16"), "got: {err}");
-    }
-
-    #[test]
-    fn read_dedup_cache_nudges_with_next_offset_and_clears_on_mutation() {
-        let mut cache = ReadDedupCache::default();
-        let key = ReadDedupCache::parse_read_key(r#"{"path": "./src/App.tsx"}"#).unwrap();
-        assert_eq!(key.path, "src/App.tsx");
-        assert_eq!(key.offset, 1);
-        assert_eq!(key.limit, None);
-        assert!(cache.check(&key).is_none());
-
-        let truncated_out = "1: import React from 'react';\n2000: export const X = 1;\n\nFile definitions:\n  fn X (L2000-2000)\n... (547 more lines; pass offset=2001 to continue)\n";
-        cache.record(key.clone(), truncated_out);
-
-        let nudge = cache.check(&key).expect("expected duplicate read nudge");
-        assert!(nudge.contains("lines 1-2000"), "got: {nudge}");
-        assert!(nudge.contains("offset=2001"), "got: {nudge}");
-        assert!(nudge.contains("path=\"src/App.tsx\""), "got: {nudge}");
-        assert!(nudge.contains("547 lines"), "got: {nudge}");
-
-        // Different offset is not deduplicated.
-        let key2 =
-            ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "offset": 2001}"#).unwrap();
-        assert!(cache.check(&key2).is_none());
-
-        // Full (non-truncated) read nudge.
-        let full_key = ReadDedupCache::parse_read_key(r#"{"path": "src/small.ts"}"#).unwrap();
-        cache.record(full_key.clone(), "1: const a = 1;\n2: const b = 2;\n");
-        let full_nudge = cache.check(&full_key).expect("expected full read nudge");
-        assert!(full_nudge.contains("lines 1-2"), "got: {full_nudge}");
-        assert!(!full_nudge.contains("offset="), "got: {full_nudge}");
-
-        // Mutation clears cache.
-        cache.clear();
-        assert!(cache.check(&key).is_none());
-        assert!(cache.check(&full_key).is_none());
     }
 }

@@ -210,11 +210,25 @@ impl FileClassifier {
         self.gitignored_full(&self.repo.join(rel), false)
     }
 
+    pub fn is_gitignored_dir(&self, rel_path: &str) -> bool {
+        let Some(rel) = Self::normalize_rel(rel_path) else {
+            return false;
+        };
+        self.gitignored_full(&self.repo.join(rel), true)
+    }
+
     pub fn is_agent_hidden(&self, rel_path: &str) -> bool {
         let Some(rel) = Self::normalize_rel(rel_path) else {
             return false;
         };
         Self::match_topo_root(self.topoagent.as_ref(), &self.repo.join(rel), false)
+    }
+
+    pub fn is_agent_hidden_dir(&self, rel_path: &str) -> bool {
+        let Some(rel) = Self::normalize_rel(rel_path) else {
+            return false;
+        };
+        Self::match_topo_root(self.topoagent.as_ref(), &self.repo.join(rel), true)
     }
 
     pub fn is_indexed_ignored(&self, rel_path: &str) -> bool {

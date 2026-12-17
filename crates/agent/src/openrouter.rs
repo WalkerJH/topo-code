@@ -178,7 +178,10 @@ fn wrap_text_with_cache_control(msg: &mut Value) {
     let Some(obj) = msg.as_object_mut() else {
         return;
     };
-    if let Some(text) = obj.get("content").and_then(|v| v.as_str()).map(str::to_string)
+    if let Some(text) = obj
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
         && !text.is_empty()
     {
         obj.insert(
@@ -192,7 +195,11 @@ fn wrap_text_with_cache_control(msg: &mut Value) {
     }
 }
 
-fn apply_explicit_cache_control(model: &str, messages: &[ChatMessage], tools: &Value) -> (Value, Value) {
+fn apply_explicit_cache_control(
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &Value,
+) -> (Value, Value) {
     let mut msgs_val = serde_json::to_value(messages).unwrap_or_else(|_| json!([]));
     if let Some(arr) = msgs_val.as_array_mut() {
         // 1. Mark system prompt breakpoint
@@ -1016,7 +1023,7 @@ mod tests {
                 Some("Need to inspect the file.".to_string()),
                 Some(reasoning_details),
             ),
-            ChatMessage::tool_result("call_1", "read", "contents"),
+            ChatMessage::tool_result("call_1", "contents"),
         ];
         let client = reqwest::Client::new();
         let tools = json!([]);
@@ -1052,6 +1059,13 @@ mod tests {
             json!("Need to inspect the file.")
         );
         assert_eq!(assistant["tool_calls"][0]["id"], json!("call_1"));
+        let tool_message = &payload["messages"][2];
+        assert_eq!(tool_message["role"], json!("tool"));
+        assert_eq!(tool_message["content"], json!("contents"));
+        assert!(
+            tool_message.get("name").is_none(),
+            "tool messages must not include nonstandard name: {tool_message}"
+        );
     }
 
     #[tokio::test]

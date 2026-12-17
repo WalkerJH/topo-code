@@ -744,7 +744,7 @@ fn format_fetched_content_with_outline(
             matching_excerpts(cleaned, q, MAX_FETCH_MATCH_SECTIONS, MAX_FETCH_MATCH_BYTES)
     {
         return format!(
-            "Fetched {display_url} ({total_bytes} bytes, {total_lines} lines).\nShowing {sections} matching section(s) for \"{q}\":\n\n{excerpts}\n\n[truncated: showing matching sections of a large page; re-fetch with a more specific `query` to inspect other parts.]"
+            "Fetched {display_url} ({total_bytes} bytes, {total_lines} lines).\nShowing {sections} matching section(s) for \"{q}\":\n\n{excerpts}\n\n[truncated: showing matching sections of a large page; re-fetch with a more specific `{{\"query\":\"...\"}}` to inspect other parts.]"
         );
     }
 
@@ -754,7 +754,7 @@ fn format_fetched_content_with_outline(
             extract_markdown_outline(cleaned, 25),
             "page",
             format!(
-                "[truncated: showing outline and preview of a {total_bytes}-byte page; re-fetch with `query` to find specific sections.]"
+                "[truncated: showing outline and preview of a {total_bytes}-byte page; re-fetch with `{{\"query\":\"...\"}}` to find specific sections.]"
             ),
         ),
         OutlineKind::Json {
@@ -765,7 +765,7 @@ fn format_fetched_content_with_outline(
             json_structure_outline(value, base_pointer, MAX_JSON_OUTLINE_LINES),
             "JSON",
             format!(
-                "[truncated: showing structure and preview of a {total_bytes}-byte JSON response; re-fetch with `query` or `json_path` to inspect specific fields.]"
+                "[truncated: showing structure and preview of a {total_bytes}-byte JSON response; re-fetch with `{{\"query\":\"...\"}}` or `{{\"json_path\":\"/...\"}}` to inspect specific fields.]"
             ),
         ),
     };
@@ -898,7 +898,7 @@ impl JsonLineRenderer {
     fn finish(mut self) -> String {
         if self.budget_exceeded {
             self.lines.push(
-                "[truncated: JSON response exceeded the display budget; use `json_path` to select a smaller subtree.]"
+                "[truncated: JSON response exceeded the display budget; use `{\"json_path\":\"/...\"}` to select a smaller subtree.]"
                     .to_string(),
             );
         }
@@ -962,8 +962,10 @@ fn render_json_value(value: &Value, pointer: &str, depth: usize, out: &mut JsonL
             }
             if items.len() > shown {
                 let next_pointer = join_json_pointer(pointer, &shown.to_string());
+                let pointer_json =
+                    serde_json::to_string(&next_pointer).unwrap_or_else(|_| "\"\"".to_string());
                 out.push(format!(
-                    "{label}/*: … ({} more items not shown; use json_path=\"{next_pointer}\")",
+                    "{label}/*: … ({} more items not shown; use `{{\"json_path\":{pointer_json}}}`)",
                     items.len() - shown
                 ));
             }
@@ -1001,7 +1003,9 @@ fn json_structure_outline(value: &Value, base_pointer: &str, max_lines: usize) -
         &mut truncated,
     );
     if truncated {
-        lines.push("… (outline truncated; use `json_path` to select a subtree)".to_string());
+        lines.push(
+            "… (outline truncated; use `{\"json_path\":\"/...\"}` to select a subtree)".to_string(),
+        );
     }
     lines.join("\n")
 }
@@ -1319,8 +1323,9 @@ mod tests {
         assert!(rendered.contains("/items/99: 99"), "{rendered}");
         assert!(!rendered.contains("/items/100: 100"), "{rendered}");
         assert!(
-            rendered
-                .contains("/items/*: … (25 more items not shown; use json_path=\"/items/100\")"),
+            rendered.contains(
+                "/items/*: … (25 more items not shown; use `{\"json_path\":\"/items/100\"}`)"
+            ),
             "{rendered}"
         );
     }

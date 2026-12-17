@@ -5,12 +5,14 @@ use std::path::Path;
 use std::sync::Mutex;
 
 mod edit;
+mod list;
 mod path;
 mod read;
 mod repo;
 mod schema;
 mod search;
 mod shell;
+mod suggest;
 mod web;
 
 pub use schema::tool_definitions_with_options;
@@ -20,7 +22,7 @@ pub use schema::tool_definitions_with_options;
 /// read-only calls. Unknown tools are conservatively treated as mutating.
 pub fn tool_is_mutating(name: &str) -> bool {
     match name {
-        "read" | "grep" | "glob" | "repo_outline" | "review_changes" | "web_search"
+        "list" | "read" | "grep" | "glob" | "repo_outline" | "review_changes" | "web_search"
         | "web_fetch" => false,
         "edit" | "write" | "shell" => true,
         _ => true,
@@ -28,6 +30,7 @@ pub fn tool_is_mutating(name: &str) -> bool {
 }
 
 use edit::{tool_edit, tool_write};
+use list::tool_list;
 use read::tool_read;
 use repo::{tool_repo_outline, tool_review_changes};
 use search::{tool_glob, tool_grep};
@@ -68,6 +71,7 @@ pub async fn execute_tool_with_context(
     };
 
     match name {
+        "list" => wrap(tool_list(ctx.repo, ctx.index_cache, &args).await, false),
         "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
         "edit" => {
             let res = wrap_with_files(tool_edit(ctx.repo, &args).await, true);
@@ -79,10 +83,7 @@ pub async fn execute_tool_with_context(
             record_touched_files(ctx, &res);
             res
         }
-        "grep" => wrap(
-            tool_grep(ctx.repo, ctx.index_cache, &args),
-            false,
-        ),
+        "grep" => wrap(tool_grep(ctx.repo, ctx.index_cache, &args), false),
         "glob" => wrap(tool_glob(ctx.repo, &args), false),
         "shell" => wrap(tool_shell(ctx.repo, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),
