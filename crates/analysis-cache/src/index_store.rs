@@ -286,14 +286,14 @@ impl IndexDiskStore {
     }
 
     /// Atomically persists the working manifest (path -> content hash, completeness, generation),
-    /// indexed-file extraction rows (including content hashes), deletions, and context completeness.
+    /// indexed-file extraction rows (including content hashes), deletions, and index completeness.
     pub fn apply_state(
         &mut self,
         repo_key: &str,
         manifest: &WorkingManifest,
         upsert_items: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
         delete_paths: &[String],
-        context_complete: bool,
+        index_complete: bool,
     ) -> Result<()> {
         let manifest_payload = postcard::to_allocvec(manifest)?;
         let tx = self.conn.transaction()?;
@@ -307,7 +307,7 @@ impl IndexDiskStore {
             params![
                 repo_key,
                 INDEX_SCHEMA_VERSION,
-                i64::from(context_complete),
+                i64::from(index_complete),
                 now_unix_secs()
             ],
         )?;

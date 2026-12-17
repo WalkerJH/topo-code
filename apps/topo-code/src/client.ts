@@ -585,7 +585,7 @@ export interface IndexProgressEvent {
   finished: boolean;
 }
 
-export function subscribeDeltaEvents(
+export function subscribeServerEvents(
   onDeltaUpdated: (repo: string) => void,
   onAgentEvent?: (event: AgentEvent) => void,
   onIndexProgress?: (event: IndexProgressEvent) => void,

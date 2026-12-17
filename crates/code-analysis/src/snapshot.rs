@@ -161,7 +161,7 @@ impl SnapshotState {
         self.complete && self.manifest.complete
     }
 
-    pub fn context_complete(&self) -> bool {
+    pub fn index_complete(&self) -> bool {
         self.complete
     }
 

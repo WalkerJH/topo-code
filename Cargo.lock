@@ -258,6 +258,7 @@ dependencies = [
 name = "change-model"
 version = "0.1.0"
 dependencies = [
+ "code-model",
  "schemars",
  "serde",
  "serde_json",
@@ -278,7 +279,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "change-model",
+ "code-model",
  "ignore",
  "rayon",
  "repo-git",
@@ -287,6 +288,14 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "code-model"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
 ]
 
 [[package]]

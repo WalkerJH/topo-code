@@ -4,7 +4,7 @@ This document tracks the remaining work for **Topo Code**.
 
 ## `1`. Progressive Semantic Fidelity (SCIP Foundation)
 
-Establish the semantic-resolution layer before expanding language coverage, so per-language resolution logic is not built twice. Upgrade `SystemDelta` `fidelity` from `syntax` to `semantic` incrementally without changing the protocol:
+Establish the shared semantic-resolution layer before expanding language coverage, so per-language resolution logic is not built twice. Upgrade the codebase index from `syntax` to `semantic` fidelity incrementally—feeding agent tools, Code view navigation, and `SystemDelta` `fidelity` alike:
 
 - Define a shared `SemanticEnricher` trait in `change-analysis` that upgrades `EdgeDelta.resolution` from `Approximate` → `Exact` and adds compiler-resolved edges:
   - Resolved method dispatch (`account.save()` → exact `BillingAccount.save`).

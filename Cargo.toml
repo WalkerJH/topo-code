@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/code-model",
     "crates/change-model",
     "crates/repo-git",
     "crates/code-analysis",

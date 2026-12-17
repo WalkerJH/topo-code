@@ -4,7 +4,7 @@ use crate::lang::{
     ExtractedCall, ExtractedSymbol, ExtractedTypeRef, call_matches_symbol,
     type_ref_matches_symbol,
 };
-use change_model::{NodeKind, Visibility};
+use code_model::{NodeKind, Visibility};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 

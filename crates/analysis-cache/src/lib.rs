@@ -1,4 +1,5 @@
 mod cache;
+mod delta_cache;
 mod index_store;
 
 pub use cache::{HitSyncOutcome, RepoIndexCache};

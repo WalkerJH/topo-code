@@ -1,0 +1,9 @@
+[package]
+name = "code-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true

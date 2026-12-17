@@ -286,7 +286,7 @@ impl IncrementalDelta {
         self.last_stats
     }
 
-    /// Invalidates cached unchanged-caller enrichment, e.g. after the context index changed
+    /// Invalidates cached unchanged-caller enrichment, e.g. after the repo index changed
     /// for a clean file. For path-scoped index updates use [`Self::invalidate_enrichment_paths`].
     pub fn invalidate_enrichment(&mut self) {
         self.enrichment.invalidate_all();

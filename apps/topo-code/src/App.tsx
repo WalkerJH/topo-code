@@ -36,7 +36,7 @@ import {
   revertAgent,
   sendAgentPrompt,
   stopAgent,
-  subscribeDeltaEvents,
+  subscribeServerEvents,
   type AgentEvent,
   type IndexProgressEvent,
 } from "./client";
@@ -294,7 +294,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!repo) return;
-    return subscribeDeltaEvents(
+    return subscribeServerEvents(
       () => {
         refreshDelta(repo);
       },

@@ -2,7 +2,7 @@ use super::{
     ExtractedCall, ExtractedSymbol, LanguageAdapter, LanguageId, find_enclosing_symbol, node_text,
 };
 use crate::workspace::package_name_for_file;
-use change_model::Visibility;
+use code_model::Visibility;
 use tree_sitter::{Language, Node};
 
 const TS_SYMBOLS_SCM: &str = include_str!("../../queries/typescript/symbols.scm");

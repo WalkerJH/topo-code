@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 use streaming_iterator::StreamingIterator;
-use change_model::{NodeKind, SourceSpan, Visibility};
+use code_model::{NodeKind, SourceSpan, Visibility};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 
 use self::rust::RustAdapter;

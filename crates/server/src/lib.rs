@@ -15,7 +15,7 @@ use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
@@ -59,7 +59,7 @@ struct ActiveRepo {
     ready: bool,
     error: Option<String>,
     warmup_token: u64,
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
     git_watcher: Option<RecommendedWatcher>,
     head_oid: Option<String>,
     head_symbolic_ref: Option<String>,
@@ -77,7 +77,7 @@ struct AppState {
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
 }
 
-/// Runs an async HTTP + SSE server for the Topo Code Inspector & Harness UI (with CORS enabled).
+/// Runs an async HTTP + SSE server for the Topo Code workspace UI (with CORS enabled).
 /// Optionally serves built static UI assets if `dist_dir` is provided.
 pub fn run_http_server(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -284,7 +284,6 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
         active.git_watcher = git_watcher;
     }
     spawn_warmup(state.clone(), canonical.clone(), token);
-    spawn_safety_net(state.clone(), canonical.clone(), token);
     Ok(canonical)
 }
 
@@ -696,44 +695,6 @@ fn spawn_git_metadata_watcher(
     Some(watcher)
 }
 
-fn spawn_safety_net(state: Arc<AppState>, repo: PathBuf, token: u64) {
-    tokio::spawn(async move {
-        const PERIOD: Duration = Duration::from_secs(2);
-        loop {
-            tokio::time::sleep(PERIOD).await;
-            if !is_current_active(&state, &repo, token) {
-                return;
-            }
-            let state_c = state.clone();
-            let repo_c = repo.clone();
-            let step = tokio::task::spawn_blocking(
-                move || -> Result<code_analysis::IndexRefreshStats> {
-                    let mut cache = state_c
-                        .index_cache
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                    cache.safety_net_reconcile(&repo_c)
-                },
-            )
-            .await;
-            if let Ok(Ok(stats)) = step
-                && (stats.parsed_files > 0 || stats.removed_files > 0)
-            {
-                if !is_current_active(&state, &repo, token) {
-                    return;
-                }
-                if let Ok(mut cache) = state.latest_worktree_delta.lock() {
-                    cache.key = None;
-                    cache.delta = None;
-                }
-                let _ = state.events_tx.send(DeltaUpdatedPayload {
-                    repo: repo.to_string_lossy().to_string(),
-                });
-            }
-        }
-    });
-}
-
 /// Returns the cached worktree-vs-HEAD delta for the indexed working snapshot, keyed by
 /// `(repo, head_oid, working_generation)`. Runs the request-boundary HEAD fingerprint check.
 fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta> {
@@ -758,7 +719,7 @@ fn get_worktree_delta(state: &Arc<AppState>, repo: &Path) -> Result<SystemDelta>
         .lock()
         .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
     if !index_cache.is_warm(repo) {
-        anyhow::bail!("working snapshot context index is not ready");
+        anyhow::bail!("working snapshot index is not ready");
     }
     let generation = index_cache
         .working_generation(repo)
@@ -788,18 +749,26 @@ fn is_mutating_event(ev: &NotifyEvent) -> bool {
     )
 }
 
+enum RepoWatcherMsg {
+    Paths(Vec<PathBuf>),
+    Rescan,
+}
+
 fn spawn_repo_watcher(
     state: Arc<AppState>,
     repo: &Path,
     token: u64,
-) -> Option<RecommendedWatcher> {
+) -> Option<Arc<Mutex<RecommendedWatcher>>> {
     let repo = repo_git::canonical_git_repo(repo).ok()?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PathBuf>>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RepoWatcherMsg>();
     let mut watcher = recommended_watcher(
         move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
             let Ok(ev) = res else { return };
+            if ev.need_rescan() {
+                let _ = tx.send(RepoWatcherMsg::Rescan);
+            }
             if is_mutating_event(&ev) && !ev.paths.is_empty() {
-                let _ = tx.send(ev.paths);
+                let _ = tx.send(RepoWatcherMsg::Paths(ev.paths));
             }
         },
     )
@@ -809,6 +778,8 @@ fn spawn_repo_watcher(
         return None;
     }
 
+    let watcher = Arc::new(Mutex::new(watcher));
+    let watcher_weak: Weak<Mutex<RecommendedWatcher>> = Arc::downgrade(&watcher);
     let repo_label = repo.to_string_lossy().to_string();
     tokio::spawn(async move {
         const IDLE_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -817,9 +788,17 @@ fn spawn_repo_watcher(
         while let Some(first) = rx.recv().await {
             let burst_start = Instant::now();
             let mut last_event_at = burst_start;
-            let mut raw_paths: Vec<PathBuf> = first;
+            let mut needs_rescan = false;
+            let mut raw_paths: Vec<PathBuf> = Vec::new();
+            match first {
+                RepoWatcherMsg::Paths(paths) => raw_paths.extend(paths),
+                RepoWatcherMsg::Rescan => needs_rescan = true,
+            }
             while let Ok(more) = rx.try_recv() {
-                raw_paths.extend(more);
+                match more {
+                    RepoWatcherMsg::Paths(paths) => raw_paths.extend(paths),
+                    RepoWatcherMsg::Rescan => needs_rescan = true,
+                }
                 last_event_at = Instant::now();
             }
 
@@ -835,7 +814,10 @@ fn spawn_repo_watcher(
                         let Some(more) = msg else {
                             return;
                         };
-                        raw_paths.extend(more);
+                        match more {
+                            RepoWatcherMsg::Paths(paths) => raw_paths.extend(paths),
+                            RepoWatcherMsg::Rescan => needs_rescan = true,
+                        }
                         last_event_at = Instant::now();
                     }
                     _ = tokio::time::sleep(wait_for) => {
@@ -847,7 +829,42 @@ fn spawn_repo_watcher(
             if !is_current_active(&state, &repo, token) {
                 return;
             }
+
+            if needs_rescan {
+                if let Some(w) = watcher_weak.upgrade()
+                    && let Ok(mut w) = w.lock()
+                {
+                    let _ = watch_relevant_dirs(&mut *w, &repo);
+                }
+                let state_c = state.clone();
+                let repo_c = repo.clone();
+                let step = tokio::task::spawn_blocking(
+                    move || -> Result<code_analysis::IndexRefreshStats> {
+                        let mut cache = state_c
+                            .index_cache
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                        cache.safety_net_reconcile(&repo_c)
+                    },
+                )
+                .await;
+                if let Ok(Ok(stats)) = step
+                    && (stats.parsed_files > 0 || stats.removed_files > 0)
+                {
+                    if !is_current_active(&state, &repo, token) {
+                        return;
+                    }
+                    if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+                        cache.key = None;
+                        cache.delta = None;
+                    }
+                    let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
+                }
+                continue;
+            }
+
             let classifier = code_analysis::FileClassifier::new(&repo);
+            let mut discovered_files: Vec<PathBuf> = Vec::new();
             let mut relevant: BTreeSet<String> = BTreeSet::new();
             for path in raw_paths {
                 let rel = path
@@ -865,11 +882,37 @@ fn spawn_repo_watcher(
                 }
                 if code_analysis::is_structural_path(&rel) {
                     relevant.insert(rel);
-                } else if rel.starts_with(".git/") {
                     continue;
-                } else if classifier.is_supported(&rel)
+                }
+                if rel.starts_with(".git/") || rel == ".git" {
+                    continue;
+                }
+                if path.is_dir() && !classifier.is_indexed_ignored_dir(&rel) {
+                    if let Some(w) = watcher_weak.upgrade()
+                        && let Ok(mut w) = w.lock()
+                    {
+                        let _ = watch_relevant_dirs_from(
+                            &mut *w,
+                            &repo,
+                            &path,
+                            &classifier,
+                            Some(&mut discovered_files),
+                        );
+                    }
+                    continue;
+                }
+                if classifier.is_supported(&rel)
                     || classifier.is_supported_path_ignoring_existence(&rel)
                 {
+                    relevant.insert(rel);
+                }
+            }
+            for path in discovered_files {
+                let Ok(rel) = path.strip_prefix(&repo) else {
+                    continue;
+                };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if code_analysis::is_structural_path(&rel) || classifier.is_supported(&rel) {
                     relevant.insert(rel);
                 }
             }
@@ -910,13 +953,26 @@ fn watch_relevant_dirs(
     root: &Path,
 ) -> notify_debouncer_mini::notify::Result<()> {
     let classifier = code_analysis::FileClassifier::new(root);
-    let mut stack = vec![root.to_path_buf()];
+    watch_relevant_dirs_from(watcher, root, root, &classifier, None)
+}
+
+fn watch_relevant_dirs_from(
+    watcher: &mut dyn Watcher,
+    root: &Path,
+    start: &Path,
+    classifier: &code_analysis::FileClassifier,
+    mut collected_files: Option<&mut Vec<PathBuf>>,
+) -> notify_debouncer_mini::notify::Result<()> {
+    let mut stack = vec![start.to_path_buf()];
     while let Some(dir) = stack.pop() {
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if !path.is_dir() {
+                    if let Some(files) = collected_files.as_deref_mut() {
+                        files.push(path);
+                    }
                     continue;
                 }
                 if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
@@ -2496,4 +2552,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
+    #[tokio::test]
+    async fn working_tree_watcher_watches_newly_created_subdirectories() {
+        let repo = init_temp_repo("watcher_new_subdir");
+        let state = test_state(repo.clone(), false, "manifest_verification");
+        let _ = activate_repo(state.clone(), &repo).await.unwrap();
+        for _ in 0..300 {
+            if state.active.lock().unwrap().ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(state.active.lock().unwrap().ready);
+        let mut events = state.events_tx.subscribe();
+
+        // Create a new directory first, wait for its watch to attach, then create a file inside it.
+        let subdir = repo.join("src/nested/deep");
+        std::fs::create_dir_all(&subdir).unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        std::fs::write(subdir.join("mod.rs"), "pub fn nested_fn() {}\n").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut saw_event = false;
+        while Instant::now() < deadline {
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(150), events.recv()).await
+            {
+                let cache = state.index_cache.lock().unwrap();
+                if let Some(index) = cache.get_cached_index(&repo)
+                    && index
+                        .files
+                        .iter()
+                        .any(|f| f.path == "src/nested/deep/mod.rs" && f.symbols.iter().any(|s| s.name == "nested_fn"))
+                {
+                    saw_event = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_event, "expected newly created subdirectory file to be watched and indexed");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
 }

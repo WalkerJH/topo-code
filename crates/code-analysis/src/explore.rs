@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
-use change_model::{NodeKind, Visibility};
+use code_model::{NodeKind, Visibility};
 
 pub(crate) fn kind_label(kind: NodeKind, subkind: Option<&str>) -> &str {
     if let Some(sk) = subkind {
@@ -812,7 +812,7 @@ fn ambiguous_error(target: &str, matches: &[&ExtractedSymbol]) -> anyhow::Error 
 }
 
 /// Reads the source text covered by `span` from a working-tree file.
-pub fn read_span_snippet(repo: &Path, span: &change_model::SourceSpan) -> Option<String> {
+pub fn read_span_snippet(repo: &Path, span: &code_model::SourceSpan) -> Option<String> {
     let text = std::fs::read_to_string(repo.join(&span.file)).ok()?;
     let start = span.start_byte.min(text.len());
     let end = span.end_byte.min(text.len());
@@ -827,7 +827,7 @@ pub fn read_span_snippet(repo: &Path, span: &change_model::SourceSpan) -> Option
 mod tests {
     use super::*;
     use crate::lang::{ExtractedCall, ExtractedImport, ExtractedSymbol, LanguageId};
-    use change_model::SourceSpan;
+    use code_model::SourceSpan;
 
     fn sample_sym(
         file: &str,

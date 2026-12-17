@@ -30,7 +30,7 @@ impl std::fmt::Debug for ParsedOutcome {
 /// Throwaway in-memory parsed state keyed by `(repo-relative path, content hash)`.
 ///
 /// Holds the raw source plus tree-sitter tree (via `ParsedFile`) for current changed/dirty files.
-/// Shared between the context index refresh and worktree-delta folding so each after-side is
+/// Shared between the repo index refresh and worktree-delta folding so each after-side is
 /// parsed once and before-side parses are reused by content hash.
 #[derive(Debug, Default)]
 pub struct ParsedStateCache {

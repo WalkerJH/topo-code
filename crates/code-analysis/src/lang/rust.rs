@@ -3,7 +3,7 @@ use super::{
     normalize_ws,
 };
 use crate::workspace::{match_package_root, package_name_for_file};
-use change_model::{NodeKind, Visibility};
+use code_model::{NodeKind, Visibility};
 use tree_sitter::{Language, Node};
 
 const RUST_SYMBOLS_SCM: &str = include_str!("../../queries/rust/symbols.scm");
