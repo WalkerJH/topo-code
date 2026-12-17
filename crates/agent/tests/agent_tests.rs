@@ -330,7 +330,7 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
     assert!(
         grep_add
             .output
-            .contains("src/app.ts:3:   return add(1, 2);  [in fn total]"),
+            .contains("src/app.ts:3: return add(1, 2);  [in fn total]"),
         "{}",
         grep_add.output
     );
@@ -1908,7 +1908,7 @@ async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
     assert!(
         grep_capped
             .output
-            .contains("[truncated: showing first 5 matches (limit reached);")
+            .contains("[truncated: showing first 5 of 12 matches (limit reached);")
     );
 
     // Glob with limit=3 out of 6 matched files SHOULD emit truncation footer
@@ -1974,7 +1974,7 @@ async fn grep_cold_cache_returns_raw_output_and_stays_cold() {
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3:   return greet('world');"),
+            .contains("src/caller.ts:3: return greet('world');"),
         "{}",
         res.output
     );
@@ -2032,7 +2032,7 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3:   return salute('world');  [in fn run]"),
+            .contains("src/caller.ts:3: return salute('world');  [in fn run]"),
         "{}",
         res.output
     );
@@ -2089,7 +2089,7 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3:   return greet('world');  [in fn run]"),
+            .contains("src/caller.ts:3: return greet('world');  [in fn run]"),
         "{}",
         res.output
     );
@@ -2149,13 +2149,13 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     assert!(!res.is_error, "{}", res.output);
     assert!(
         res.output
-            .contains("grep \"needle\" — first 4 matches in 1 file (truncated)"),
+            .contains("grep \"needle\" — first 4 of 10 matches in 1 file (truncated)"),
         "{}",
         res.output
     );
     assert!(
         res.output.contains(
-            "[truncated: showing first 4 matches (limit reached); narrow with `{\"path\":\"...\"}` or `{\"include\":\"...\"}`, or increase `{\"limit\":200}`]"
+            "[truncated: showing first 4 of 10 matches (limit reached); narrow with `{\"path\":\"...\"}` or `{\"include\":\"...\"}`, or increase `{\"limit\":8}`]"
         ),
         "{}",
         res.output
@@ -2354,7 +2354,21 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     // Binary file containing `\0` is skipped.
     let bin = execute_tool(&repo, &cache, "grep", r#"{"pattern":"needle_in_bin"}"#).await;
     assert!(!bin.is_error, "{}", bin.output);
-    assert_eq!(bin.output, "No matches found.");
+    assert_eq!(bin.output, "grep \"needle_in_bin\" — 0 matches");
+
+    // Zero-match output includes active filters.
+    let filtered_miss = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle_in_bin","include":"*.rs","literal":true}"#,
+    )
+    .await;
+    assert!(!filtered_miss.is_error, "{}", filtered_miss.output);
+    assert_eq!(
+        filtered_miss.output,
+        "grep \"needle_in_bin\" — 0 matches (include: \"*.rs\", literal: true)"
+    );
 
     // Multiline regex matches across `\n`.
     let multi = execute_tool(&repo, &cache, "grep", r#"{"pattern":"pub\\s*\\n\\s*fn"}"#).await;
@@ -2455,7 +2469,7 @@ async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
     assert!(
         res_2000
             .output
-            .contains("[truncated: showing first 2000 matches (limit reached);"),
+            .contains("[truncated: showing first 2000 of 2005 matches (limit reached);"),
         "{}",
         res_2000.output
     );
@@ -2538,13 +2552,29 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
         assert!(bad.is_error, "expected error for {bad_args}: {}", bad.output);
     }
 
-    // `limit: 1` uses singular "1 match" in truncation footer.
+    // `limit: 1` reports exact total count in truncation header and footer.
     let one = execute_tool(&repo, &cache, "grep", r#"{"pattern":"pub fn","limit":1}"#).await;
     assert!(!one.is_error, "{}", one.output);
     assert!(
-        one.output.contains("[truncated: showing first 1 match (limit reached);"),
+        one.output
+            .contains("grep \"pub fn\" — first 1 of 2 matches in 2 files (truncated)"),
         "{}",
         one.output
+    );
+    assert!(
+        one.output
+            .contains("[truncated: showing first 1 of 2 matches (limit reached);"),
+        "{}",
+        one.output
+    );
+
+    // Unescaped regex metacharacters without `literal: true` hint at `{"literal":true}`.
+    let bad_regex = execute_tool(&repo, &cache, "grep", r#"{"pattern":"pkg_fn("}"#).await;
+    assert!(bad_regex.is_error, "{}", bad_regex.output);
+    assert!(
+        bad_regex.output.contains(r#"{"literal":true}"#),
+        "{}",
+        bad_regex.output
     );
 
     let _ = std::fs::remove_dir_all(&repo);

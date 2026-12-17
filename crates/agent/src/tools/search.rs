@@ -19,6 +19,7 @@ use code_analysis::{ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES};
 /// under the cache lock.
 const MAX_STALE_HIT_PATHS: usize = 8;
 const MAX_SEARCH_LIMIT: usize = 2000;
+const GREP_COUNT_CAP: usize = 5000;
 const MAX_GREP_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 struct GlobRule {
@@ -127,7 +128,7 @@ fn is_inside_dot_git(rel: &str) -> bool {
 
 fn truncation_limit_hint(limit: usize) -> String {
     if limit < MAX_SEARCH_LIMIT {
-        let next = (limit * 2).max(200).min(MAX_SEARCH_LIMIT);
+        let next = (limit * 2).min(MAX_SEARCH_LIMIT);
         format!(", or increase `{{\"limit\":{next}}}`")
     } else {
         String::new()
@@ -281,7 +282,13 @@ pub(super) fn tool_grep(
         .case_insensitive(!case_sensitive)
         .multi_line(true)
         .build()
-        .context("invalid regex pattern")?;
+        .with_context(|| {
+            if literal {
+                "invalid regex pattern"
+            } else {
+                "invalid regex pattern (pass `{\"literal\":true}` to search for literal text)"
+            }
+        })?;
 
     let raw_path = args
         .get("path")
@@ -343,6 +350,10 @@ pub(super) fn tool_grep(
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut hit_hashes: Vec<(String, ContentHash)> = Vec::new();
     let mut truncated = false;
+    let mut total_matches = 0usize;
+    let mut total_files = 0usize;
+    let mut count_capped = false;
+    let count_cap = GREP_COUNT_CAP.max(limit);
     'walk: for entry in build_filtered_walker(&root, include_ignored).flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -382,7 +393,7 @@ pub(super) fn tool_grep(
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        let indexable_rel = if cache_warm {
+        let indexable_rel = if cache_warm && hits.len() < limit {
             rel_in_repo.filter(|rel| {
                 bytes.len() as u64 <= MAX_INDEX_FILE_BYTES && classifier.is_supported(rel)
             })
@@ -390,6 +401,8 @@ pub(super) fn tool_grep(
             None
         };
         let mut hash_recorded = false;
+        let mut file_counted = false;
+        let mut last_counted_line: Option<usize> = None;
         let file_hits_start = hits.len();
 
         if multiline {
@@ -410,15 +423,32 @@ pub(super) fn tool_grep(
                 });
                 let line_idx = starts.partition_point(|&s| s <= m_start).saturating_sub(1);
                 let line_num = line_idx + 1;
-                if let Some(last) = hits[file_hits_start..].last_mut()
-                    && last.line == line_num
-                {
-                    last.match_ranges.push((m_start, m.end()));
+                if last_counted_line == Some(line_num) {
+                    if let Some(last) = hits[file_hits_start..].last_mut()
+                        && last.line == line_num
+                    {
+                        last.match_ranges.push((m_start, m.end()));
+                    }
                     continue;
                 }
+                last_counted_line = Some(line_num);
                 if hits.len() >= limit {
                     truncated = true;
-                    break 'walk;
+                    if total_matches >= count_cap {
+                        count_capped = true;
+                        break 'walk;
+                    }
+                    total_matches += 1;
+                    if !file_counted {
+                        total_files += 1;
+                        file_counted = true;
+                    }
+                    continue;
+                }
+                total_matches += 1;
+                if !file_counted {
+                    total_files += 1;
+                    file_counted = true;
                 }
                 if !hash_recorded && let Some(indexable_rel) = indexable_rel.as_ref() {
                     hit_hashes.push((indexable_rel.clone(), ContentHash::hash_bytes(&bytes)));
@@ -446,14 +476,30 @@ pub(super) fn tool_grep(
                 let line_end = offset;
                 let line = chunk.strip_suffix('\n').unwrap_or(chunk);
                 let line = line.strip_suffix('\r').unwrap_or(line);
+                if hits.len() >= limit {
+                    if re.is_match(line) {
+                        truncated = true;
+                        if total_matches >= count_cap {
+                            count_capped = true;
+                            break 'walk;
+                        }
+                        total_matches += 1;
+                        if !file_counted {
+                            total_files += 1;
+                            file_counted = true;
+                        }
+                    }
+                    continue;
+                }
                 let mut match_ranges = Vec::new();
                 for m in re.find_iter(line) {
                     match_ranges.push((line_start + m.start(), line_start + m.end()));
                 }
                 if !match_ranges.is_empty() {
-                    if hits.len() >= limit {
-                        truncated = true;
-                        break 'walk;
+                    total_matches += 1;
+                    if !file_counted {
+                        total_files += 1;
+                        file_counted = true;
                     }
                     if !hash_recorded && let Some(indexable_rel) = indexable_rel.as_ref() {
                         hit_hashes.push((indexable_rel.clone(), ContentHash::hash_bytes(&bytes)));
@@ -483,7 +529,27 @@ pub(super) fn tool_grep(
                 "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
             );
         }
-        return Ok("No matches found.".to_string());
+        let mut filters = Vec::new();
+        if let Some(p) = raw_path {
+            filters.push(format!("path: \"{p}\""));
+        }
+        if let Some(inc) = args.get("include").and_then(|v| v.as_str()) {
+            filters.push(format!("include: \"{inc}\""));
+        }
+        if literal {
+            filters.push("literal: true".to_string());
+        }
+        if !case_sensitive {
+            filters.push("case_sensitive: false".to_string());
+        }
+        if include_ignored {
+            filters.push("include_ignored: true".to_string());
+        }
+        return Ok(if filters.is_empty() {
+            format!("grep \"{pattern}\" — 0 matches")
+        } else {
+            format!("grep \"{pattern}\" — 0 matches ({})", filters.join(", "))
+        });
     }
 
     let report: Option<SearchReport> = if cache_warm {
@@ -506,12 +572,16 @@ pub(super) fn tool_grep(
     };
 
     let report = report.unwrap_or_else(|| SearchReport::unannotated(&hits));
-    let mut out = report.render_with_truncation(pattern, truncated);
+    let mut out = report.render_with_summary(
+        pattern,
+        truncated,
+        truncated.then_some((total_matches, total_files, count_capped)),
+    );
     if truncated {
         let limit_hint = truncation_limit_hint(limit);
-        let noun = if limit == 1 { "match" } else { "matches" };
+        let count_suffix = if count_capped { "+" } else { "" };
         out.push_str(&format!(
-            "\n\n[truncated: showing first {limit} {noun} (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`{limit_hint}]"
+            "\n\n[truncated: showing first {limit} of {total_matches}{count_suffix} matches (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`{limit_hint}]"
         ));
     }
     Ok(out)
