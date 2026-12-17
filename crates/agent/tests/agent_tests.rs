@@ -314,16 +314,22 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         "continuation hint must restate the path, got: {last_line}"
     );
 
-    // 2. `find_references` returns import-scoped callers
-    let sym_refs = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"add"}"#).await;
-    assert!(!sym_refs.is_error, "{}", sym_refs.output);
-    assert!(sym_refs.output.contains("Callers / Referencers (1)"));
-    assert!(sym_refs.output.contains("total"));
+    // 2. Enriched `grep` annotates definitions and import-scoped references
+    let grep_add = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\badd\\b"}"#).await;
+    assert!(!grep_add.is_error, "{}", grep_add.output);
+    assert!(grep_add.output.contains("1 def"), "{}", grep_add.output);
+    assert!(
+        grep_add.output.contains("refs (1 site → 1 symbol)"),
+        "{}",
+        grep_add.output
+    );
+    assert!(grep_add.output.contains("src/app.ts:3"), "{}", grep_add.output);
 
-    // 3. Noisy `grep` (>=50 hits) appends `find_references` tip
+    // 3. Noisy `grep` (>=50 hits) does not point at the removed `find_references` tool
     let noisy_grep = execute_tool(&dir, &cache, "grep", r#"{"pattern":"noisyTag"}"#).await;
     assert!(!noisy_grep.is_error, "{}", noisy_grep.output);
-    assert!(noisy_grep.output.contains("find_references"));
+    assert!(!noisy_grep.output.contains("find_references"));
+    assert!(noisy_grep.output.contains("55 matches"), "{}", noisy_grep.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1161,7 +1167,7 @@ fn search_providers_crud_and_none_state() {
 }
 
 #[tokio::test]
-async fn edit_followed_immediately_by_review_changes_and_find_references_sees_edit() {
+async fn edit_followed_immediately_by_review_changes_and_grep_sees_edit() {
     let dir = init_temp_repo("freshness_barrier");
     std::fs::write(
         dir.join("src/api.ts"),
@@ -1203,10 +1209,12 @@ async fn edit_followed_immediately_by_review_changes_and_find_references_sees_ed
     .await;
     assert!(!edit_caller.is_error, "{}", edit_caller.output);
 
-    let refs = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"farewell"}"#).await;
-    assert!(!refs.is_error, "{}", refs.output);
-    assert!(refs.output.contains("run"), "{}", refs.output);
-    assert!(refs.output.contains("caller.ts"), "{}", refs.output);
+    let grep = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bfarewell\\b"}"#).await;
+    assert!(!grep.is_error, "{}", grep.output);
+    assert!(grep.output.contains("def"), "{}", grep.output);
+    assert!(grep.output.contains("farewell"), "{}", grep.output);
+    assert!(grep.output.contains("src/api.ts"), "{}", grep.output);
+    assert!(grep.output.contains("src/caller.ts"), "{}", grep.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1500,6 +1508,253 @@ async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
             .output
             .contains("[truncated: showing 3 of 6 matched files;")
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn find_references_is_removed_from_the_agent_toolset() {
+    let tools = agent::tools::tool_definitions_with_options(true);
+    let defs = tools.as_array().unwrap();
+    assert!(
+        defs.iter()
+            .all(|v| v["function"]["name"].as_str() != Some("find_references"))
+    );
+    let grep = defs
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("grep"))
+        .unwrap();
+    let description = grep["function"]["description"].as_str().unwrap();
+    assert!(description.contains("definitions"));
+    assert!(description.contains("references"));
+    assert!(!description.contains("find_references"));
+}
+
+#[tokio::test]
+async fn grep_cold_cache_returns_raw_output_and_stays_cold() {
+    let dir = init_temp_repo("grep_cold");
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/caller.ts"),
+        "import { greet } from './api';\nexport function run() {\n  return greet('world');\n}\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
+    assert!(!res.is_error, "{}", res.output);
+    assert!(!res.output.contains("refs ("), "{}", res.output);
+    assert!(
+        res.output
+            .contains("src/api.ts:1: export function greet"),
+        "{}",
+        res.output
+    );
+    assert!(
+        res.output.contains("src/caller.ts:3:   return greet('world');"),
+        "{}",
+        res.output
+    );
+
+    let guard = cache.lock().unwrap();
+    assert!(!guard.is_warm(&dir));
+    assert!(guard.get_cached_index(&dir).is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce() {
+    let dir = init_temp_repo("grep_fresh_edit");
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/caller.ts"),
+        "import { greet } from './api';\nexport function run() {\n  return greet('world');\n}\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    // Warm the snapshot first; there is no filesystem watcher in this test.
+    let warm = execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
+    assert!(!warm.is_error, "{}", warm.output);
+
+    let edit_api = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/api.ts","old_string":"export function greet","new_string":"export function salute"}"#,
+    )
+    .await;
+    assert!(!edit_api.is_error, "{}", edit_api.output);
+    let edit_caller = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/caller.ts","old_string":"greet","new_string":"salute","replace_all":true}"#,
+    )
+    .await;
+    assert!(!edit_caller.is_error, "{}", edit_caller.output);
+
+    let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bsalute\\b"}"#).await;
+    assert!(!res.is_error, "{}", res.output);
+    assert!(res.output.contains("1 def"), "{}", res.output);
+    assert!(
+        res.output.contains("refs (1 site → 1 symbol)"),
+        "{}",
+        res.output
+    );
+    assert!(
+        res.output.contains("fn run   src/caller.ts:3"),
+        "{}",
+        res.output
+    );
+    assert!(
+        res.output.contains("src/api.ts:1-3"),
+        "{}",
+        res.output
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn grep_keeps_docs_and_ignored_files_as_raw_unindexed_lines() {
+    let dir = init_temp_repo("grep_docs_ignored");
+    std::fs::create_dir_all(dir.join("docs")).unwrap();
+    std::fs::write(dir.join(".gitignore"), "ignored.ts\n").unwrap();
+    std::fs::write(
+        dir.join("docs/design.md"),
+        "# Design\ngreet is a no-op when idle\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/caller.ts"),
+        "import { greet } from './api';\nexport function run() {\n  return greet('world');\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ignored.ts"),
+        "export function greet() { return 0; }\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
+
+    let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
+    assert!(!res.is_error, "{}", res.output);
+    assert!(res.output.contains("unindexed ("), "{}", res.output);
+    assert!(
+        res.output.contains("docs/design.md:2: greet is a no-op when idle"),
+        "{}",
+        res.output
+    );
+    assert!(res.output.contains("refs ("), "{}", res.output);
+    assert!(!res.output.contains("ignored.ts"), "{}", res.output);
+
+    let res_all = execute_tool(
+        &dir,
+        &cache,
+        "grep",
+        r#"{"pattern":"\\bgreet\\b","include_ignored":true}"#,
+    )
+    .await;
+    assert!(!res_all.is_error, "{}", res_all.output);
+    assert!(
+        res_all
+            .output
+            .contains("ignored.ts:1: export function greet() { return 0; }"),
+        "{}",
+        res_all.output
+    );
+    assert!(
+        !res_all.output.contains("id=sym:ignored.ts"),
+        "{}",
+        res_all.output
+    );
+    assert!(
+        res_all.output.contains("id=sym:src/api.ts:greet"),
+        "{}",
+        res_all.output
+    );
+
+    // A query whose hits are all outside the index keeps today's raw output.
+    let docs_only = execute_tool(&dir, &cache, "grep", r#"{"pattern":"no-op"}"#).await;
+    assert!(!docs_only.is_error, "{}", docs_only.output);
+    assert_eq!(
+        docs_only.output,
+        "docs/design.md:2: greet is a no-op when idle"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn grep_limit_footer_is_preserved_with_enriched_output() {
+    let dir = init_temp_repo("grep_enriched_limit");
+    let mut source = String::new();
+    for i in 1..=10 {
+        source.push_str(&format!("export function needle{i}() {{ return {i}; }}\n"));
+    }
+    std::fs::write(dir.join("src/many.ts"), source).unwrap();
+    commit_all(&dir, "init");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
+
+    let res = execute_tool(
+        &dir,
+        &cache,
+        "grep",
+        r#"{"pattern":"needle","limit":4}"#,
+    )
+    .await;
+    assert!(!res.is_error, "{}", res.output);
+    assert!(
+        res.output
+            .contains("grep \"needle\" — 4 matches in 1 file (4 defs)"),
+        "{}",
+        res.output
+    );
+    assert!(
+        res.output.contains(
+            "[truncated: showing first 4 matches (limit reached); narrow with `path=` or `include=` or raise `limit`]"
+        ),
+        "{}",
+        res.output
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn find_references_is_not_dispatched() {
+    let dir = init_temp_repo("find_refs_removed");
+    std::fs::write(
+        dir.join("src/api.ts"),
+        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
+    )
+    .unwrap();
+    commit_all(&dir, "init");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    let res = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"greet"}"#).await;
+    assert!(res.is_error);
+    assert_eq!(res.output, "Unknown tool: find_references");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

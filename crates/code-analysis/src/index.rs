@@ -25,6 +25,8 @@ pub struct IndexedFile {
 pub(crate) struct InvertedLookup {
     callers_by_callee: HashMap<String, Vec<usize>>,
     type_refs_by_name: HashMap<String, Vec<usize>>,
+    /// `name -> [(file_idx, symbol_idx)]` for position-based reference resolution.
+    symbols_by_name: HashMap<String, Vec<(usize, usize)>>,
 }
 
 impl InvertedLookup {
@@ -40,6 +42,12 @@ impl InvertedLookup {
             if !list.contains(&idx) {
                 list.push(idx);
             }
+        }
+        for (sym_idx, sym) in file.symbols.iter().enumerate() {
+            self.symbols_by_name
+                .entry(sym.name.clone())
+                .or_default()
+                .push((idx, sym_idx));
         }
     }
 
@@ -60,6 +68,21 @@ impl InvertedLookup {
                 }
             }
         }
+        for sym in &file.symbols {
+            if let Some(list) = self.symbols_by_name.get_mut(&sym.name) {
+                list.retain(|&(file_idx, _)| file_idx != idx);
+                if list.is_empty() {
+                    self.symbols_by_name.remove(&sym.name);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn symbols_named(&self, name: &str) -> &[(usize, usize)] {
+        self.symbols_by_name
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -130,7 +153,7 @@ impl RepoIndex {
         })
     }
 
-    fn lookup(&self) -> &InvertedLookup {
+    pub(crate) fn lookup(&self) -> &InvertedLookup {
         self.lookup.get_or_init(|| {
             let mut lookup = InvertedLookup::default();
             for (idx, file) in self.files.iter().enumerate() {

@@ -344,17 +344,110 @@ fn read_commit_range(repo: &Path, base_ref: &str, head_ref: &str) -> Result<Vec<
     Ok(files)
 }
 
+fn has_base_ref(repo: &Path, base_ref: &str) -> bool {
+    Command::new("git")
+        .current_dir(repo)
+        .args(["rev-parse", "--verify", base_ref])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Reads working-tree changes relative to `base_ref` for only the requested repo-relative
+/// paths. Returns the same path-level `ChangedFile` shapes as [`read_changed_files`] for
+/// modified, added, deleted, and unchanged (omitted) paths.
+pub fn read_working_tree_paths(
+    repo: &Path,
+    base_ref: &str,
+    paths: &[String],
+) -> Result<Vec<ChangedFile>> {
+    let mut normalized = BTreeSet::new();
+    for raw in paths {
+        let rel = raw.replace('\\', "/");
+        let rel = rel.trim_start_matches("./").trim_start_matches('/');
+        if rel.is_empty()
+            || Path::new(rel)
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            continue;
+        }
+        normalized.insert(rel.to_string());
+    }
+    if normalized.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if !has_base_ref(repo, base_ref) {
+        let wanted: BTreeSet<String> = normalized.into_iter().collect();
+        let all = read_working_tree(repo, base_ref)?;
+        return Ok(all
+            .into_iter()
+            .filter(|file| wanted.contains(&file.path))
+            .collect());
+    }
+
+    let specs: Vec<String> = normalized
+        .iter()
+        .map(|path| format!("{base_ref}:{path}"))
+        .collect();
+    let before_blobs = git_show_bytes_batch(repo, &specs)?;
+
+    let mut files = Vec::new();
+    for (path, before) in normalized.into_iter().zip(before_blobs) {
+        let full = repo.join(&path);
+        let is_file = std::fs::metadata(&full)
+            .map(|meta| meta.is_file())
+            .unwrap_or(false);
+        let disk_bytes = if is_file {
+            std::fs::read(&full).ok()
+        } else {
+            None
+        };
+
+        match (before, is_file) {
+            (Some(before_bytes), true) => {
+                if disk_bytes.as_deref() == Some(before_bytes.as_slice()) {
+                    continue;
+                }
+                files.push(ChangedFile {
+                    path,
+                    before_path: None,
+                    status: FileStatus::Modified,
+                    before_content: String::from_utf8(before_bytes).ok(),
+                    after_content: disk_bytes.and_then(|bytes| String::from_utf8(bytes).ok()),
+                });
+            }
+            (Some(before_bytes), false) => {
+                files.push(ChangedFile {
+                    path,
+                    before_path: None,
+                    status: FileStatus::Deleted,
+                    before_content: String::from_utf8(before_bytes).ok(),
+                    after_content: None,
+                });
+            }
+            (None, true) => {
+                files.push(ChangedFile {
+                    path,
+                    before_path: None,
+                    status: FileStatus::Added,
+                    before_content: None,
+                    after_content: disk_bytes.and_then(|bytes| String::from_utf8(bytes).ok()),
+                });
+            }
+            (None, false) => {}
+        }
+    }
+    Ok(files)
+}
+
 fn read_working_tree(repo: &Path, base_ref: &str) -> Result<Vec<ChangedFile>> {
     let mut seen = BTreeSet::new();
     let mut files = Vec::new();
 
     // 1. Tracked diffs between base_ref and working tree (covers staged + unstaged)
-    let has_base = Command::new("git")
-        .current_dir(repo)
-        .args(["rev-parse", "--verify", base_ref])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let has_base = has_base_ref(repo, base_ref);
 
     if has_base {
         let out = run_git(repo, &["diff", "--name-status", "-z", base_ref])?;
@@ -453,13 +546,6 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn git_show_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<String>> {
-    let Some(bytes) = git_show_bytes_optional(repo, rev, path)? else {
-        return Ok(None);
-    };
-    Ok(String::from_utf8(bytes).ok())
-}
-
 fn git_show_bytes_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>> {
     let spec = format!("{rev}:{path}");
     let output = Command::new("git")
@@ -474,8 +560,8 @@ fn git_show_bytes_optional(repo: &Path, rev: &str, path: &str) -> Result<Option<
 }
 
 /// Reads multiple `<rev>:<path>` blobs in a single `git cat-file --batch` invocation,
-/// avoiding N sequential `git show` subprocess spawns on large diffs.
-fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> {
+/// returning raw bytes (`None` for missing/non-blob entries).
+fn git_show_bytes_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
     if specs.is_empty() {
         return Ok(Vec::new());
     }
@@ -486,7 +572,7 @@ fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> 
         let mut results = Vec::with_capacity(specs.len());
         for spec in specs {
             if let Some((rev, path)) = spec.split_once(':') {
-                results.push(git_show_optional(repo, rev, path)?);
+                results.push(git_show_bytes_optional(repo, rev, path)?);
             } else {
                 results.push(None);
             }
@@ -512,7 +598,7 @@ fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> 
         .take()
         .context("failed to open stdout for git cat-file --batch")?;
 
-    let read_res: Result<Vec<Option<String>>> = std::thread::scope(|s| {
+    let read_res: Result<Vec<Option<Vec<u8>>>> = std::thread::scope(|s| {
         let writer_handle = s.spawn(move || -> std::io::Result<()> {
             let mut writer = BufWriter::new(stdin);
             for spec in specs {
@@ -550,7 +636,7 @@ fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> 
                     let mut trailing_nl = [0u8; 1];
                     let _ = reader.read_exact(&mut trailing_nl);
                     if obj_type == "blob" {
-                        results.push(String::from_utf8(buf).ok());
+                        results.push(Some(buf));
                     } else {
                         results.push(None);
                     }
@@ -568,6 +654,15 @@ fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> 
 
     let _ = child.wait();
     read_res
+}
+
+/// Reads multiple `<rev>:<path>` blobs in a single `git cat-file --batch` invocation,
+/// avoiding N sequential `git show` subprocess spawns on large diffs.
+fn git_show_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> {
+    Ok(git_show_bytes_batch(repo, specs)?
+        .into_iter()
+        .map(|bytes| bytes.and_then(|bytes| String::from_utf8(bytes).ok()))
+        .collect())
 }
 
 fn read_disk_text(path: &Path) -> Option<String> {
@@ -760,6 +855,55 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_working_tree_paths_matches_path_scoped_statuses() {
+        let repo = init_git_repo("paths");
+        std::fs::write(repo.join("a.ts"), "export const a = 1;\n").unwrap();
+        std::fs::write(repo.join("b.ts"), "export const b = 1;\n").unwrap();
+        std::fs::write(repo.join("c.ts"), "export const c = 1;\n").unwrap();
+        std::fs::write(repo.join("bin.dat"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(git_ok(&repo, &["add", "-A"]));
+        assert!(git_ok(&repo, &["commit", "-m", "init"]));
+
+        std::fs::write(repo.join("a.ts"), "export const a = 2;\n").unwrap();
+        std::fs::write(repo.join("new.ts"), "export const fresh = 1;\n").unwrap();
+        std::fs::remove_file(repo.join("c.ts")).unwrap();
+        std::fs::write(repo.join("bin.dat"), [0xff, 0x01]).unwrap();
+
+        let files = read_working_tree_paths(
+            &repo,
+            "HEAD",
+            &[
+                "a.ts".to_string(),
+                "b.ts".to_string(),
+                "c.ts".to_string(),
+                "new.ts".to_string(),
+                "missing.ts".to_string(),
+                "bin.dat".to_string(),
+            ],
+        )
+        .unwrap();
+        let by_path: std::collections::HashMap<&str, &ChangedFile> =
+            files.iter().map(|file| (file.path.as_str(), file)).collect();
+        assert_eq!(by_path.len(), 4);
+        assert_eq!(by_path["a.ts"].status, FileStatus::Modified);
+        assert_eq!(by_path["a.ts"].before_content.as_deref(), Some("export const a = 1;\n"));
+        assert_eq!(by_path["a.ts"].after_content.as_deref(), Some("export const a = 2;\n"));
+        assert_eq!(by_path["new.ts"].status, FileStatus::Added);
+        assert_eq!(by_path["c.ts"].status, FileStatus::Deleted);
+        assert_eq!(by_path["bin.dat"].status, FileStatus::Modified);
+        assert!(by_path["bin.dat"].before_content.is_none());
+        assert!(!by_path.contains_key("b.ts"));
+        assert!(!by_path.contains_key("missing.ts"));
+
+        // Reverting a path to HEAD omits it from the path-scoped result.
+        std::fs::write(repo.join("a.ts"), "export const a = 1;\n").unwrap();
+        let reverted = read_working_tree_paths(&repo, "HEAD", &["a.ts".to_string()]).unwrap();
+        assert!(reverted.is_empty());
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     fn init_git_repo(label: &str) -> PathBuf {

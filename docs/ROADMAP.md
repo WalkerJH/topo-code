@@ -2,7 +2,21 @@
 
 This document tracks the remaining work for **Topo Code**.
 
-## `1`. 12-Language Coverage & Core Accuracy
+## `1`. Progressive Semantic Fidelity (SCIP Foundation)
+
+Establish the semantic-resolution layer before expanding language coverage, so per-language resolution logic is not built twice. Upgrade `SystemDelta` `fidelity` from `syntax` to `semantic` incrementally without changing the protocol:
+
+- Define a shared `SemanticEnricher` trait in `change-analysis` that upgrades `EdgeDelta.resolution` from `Approximate` → `Exact` and adds compiler-resolved edges:
+  - Resolved method dispatch (`account.save()` → exact `BillingAccount.save`).
+  - Re-exports, barrel files, and path aliases (`@/utils`).
+  - Type-propagation blast radius (`EdgeKind::ReferencesType`, `EdgeKind::Implements`).
+  - Consume the resolver from both changed-file edge construction (`engine`) and unchanged-caller enrichment (`enrich`), so both paths agree and do not emit duplicate or conflicting approximate/exact edges.
+- Start with a vertical slice for the existing TypeScript/TSX and Rust support via **SCIP** index ingestion (`scip-typescript`, `rust-analyzer scip`) so compiler-grade resolution works without keeping multiple live IDE servers running. Add SCIP adapters for other languages as their indexers mature (`scip-python`, `scip-go`, `scip-java`, etc.).
+- Persist SCIP document occurrences (definitions and references with source ranges) and symbol metadata in the repo index/store, keyed by snapshot/commit with per-document content hashes for staleness. Map SCIP monikers to canonical Topo Code node IDs via definition file/range/name, and filter external/stdlib/dependency symbols. Expose a position-based query API (`file + line/column` → definitions/references) shared by delta enrichment and Topo Code navigation; resolve deltas against both base and head snapshots.
+- Keep semantic indexes fresh in the background after agent edits; use SCIP results only when the indexed document hash/ranges match and degrade back to Tree-sitter `syntax` fidelity on WIP/uncompilable branches, stale snapshots, or missing/unavailable indexers so agent feedback and UI review are never blocked by compile errors. Keep the syntax resolver as the permanent fallback.
+- Add SCIP golden tests covering moniker-to-node mapping, exact-edge resolution, base/head snapshot changes, stale-snapshot degradation, and position queries while preserving conservation of diff.
+
+## 2. 12-Language Coverage & Core Accuracy
 
 Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `.mjs` and barrel re-exports) to the remaining 9 v1 target languages:
 
@@ -16,6 +30,8 @@ Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `
 8. **Swift** (`.swift`)
 9. **Ruby** (`.rb`)
 
+Language coverage is **not blocked on SCIP indexer availability**. Each language first gets the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by SCIP.
+
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**
   - `symbols.scm` — declarations mapped to `NodeKind` + `subkind` (`struct`, `interface`, `trait`, `protocol`, `enum`, `class`, `method`, `function`, `macro`, `module`, `variable`).
@@ -25,21 +41,9 @@ Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `
   Keep diffing, matching, and clustering language-agnostic while isolating language rules:
   - **Visibility mapping:** Go exported vs. package-private; Python/Ruby `_`/`__` conventions and Ruby `private`/`protected` sections; Java/Kotlin/Swift/C#/C++ access modifiers; C `static` vs. header declarations.
   - **Owner linking (`member_of`):** Go receiver methods, Swift `extension`, Kotlin extension functions, C++ out-of-line definitions (`Foo::bar()`).
-  - **Import & barrel resolution:** Grouped imports (Python, JS/TS, Go, Java/Kotlin/C#), TypeScript `.js` ESM import specifiers, barrel re-exports (`index.ts`), and top-level test blocks.
+  - **Import extraction & conservative fallback resolution:** Extract imports sufficiently for file signals and syntax scoping. Do not build deep per-language grouped-import, barrel/re-export, path-alias, or dispatch-resolution heuristics ahead of SCIP; keep syntax resolution minimal and shared, marked `Approximate`, and let SCIP upgrade it to `Exact` where available.
   - **Cosmetic normalization & wrapper node kinds:** Language-aware ignorable punctuation and wrapper blocks (`with_statement` in Python, `defer`/`select` in Go, `do_statement` in Swift, `begin`/`rescue` in Ruby, `try_with_resources_statement` in Java).
-- **Golden test suite (`crates/code-analysis/tests/`):** Verify symbol/visibility extraction, wrapper detection (`EditOp::Wrapped`), full rewrite fallback (`EditOp::BodyRewritten`), cosmetic-only collapsing (`EditOp::CosmeticOnly`), and import/qualifier-scoped unchanged caller enrichment with strict conservation of diff.
-
-## 2. Progressive Semantic Fidelity (SCIP Adapters)
-
-Upgrade `SystemDelta` `fidelity` from `syntax` to `semantic` incrementally without changing the protocol:
-
-- Define a `SemanticEnricher` trait in `change-analysis` that upgrades `EdgeDelta.resolution` from `Approximate` → `Exact` and adds compiler-resolved edges:
-  - Resolved method dispatch (`account.save()` → exact `BillingAccount.save`).
-  - Re-exports, barrel files, and path aliases (`@/utils`).
-  - Type-propagation blast radius (`EdgeKind::ReferencesType`, `EdgeKind::Implements`).
-- Start with **SCIP** index ingestion (`scip-typescript`, `rust-analyzer scip`, `scip-python`, `scip-go`) so compiler-grade resolution works without keeping multiple live IDE servers running.
-- Persist SCIP document occurrences (definitions and references with source ranges) in the repo index/store and expose a position-based query API (`file + line/column` → definitions/references) shared by delta enrichment and Topo Code navigation.
-- Gracefully degrade back to Tree-sitter `syntax` fidelity on WIP/uncompilable branches so agent feedback and UI review are never blocked by compile errors.
+- **Golden test suite (`crates/code-analysis/tests/`):** Verify symbol/visibility extraction, wrapper detection (`EditOp::Wrapped`), full rewrite fallback (`EditOp::BodyRewritten`), cosmetic-only collapsing (`EditOp::CosmeticOnly`), and fallback caller enrichment with strict conservation of diff. Exact semantic resolution is tested through the SCIP adapters in section 1.
 
 ## 3. Code Editing & Navigation View
 

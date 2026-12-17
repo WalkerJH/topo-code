@@ -1,12 +1,331 @@
 use change_model::{
-    EdgeChange, EdgeDelta, EdgeKind, NodeDelta, NodeKind, NodeRole, RecommendedView, Resolution,
-    SystemDelta,
+    EdgeChange, EdgeDelta, EdgeKind, EditOp, NodeDelta, NodeKind, NodeRole, RecommendedView,
+    Resolution, SystemDelta,
 };
 use code_analysis::index::RepoIndex;
 use code_analysis::lang::{
     ExtractedSymbol, call_matches_symbol, canonical_owner_name, type_ref_matches_symbol,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Cached unchanged-caller enrichment contributions keyed by changed target node.
+#[derive(Default)]
+pub(crate) struct EnrichmentCache {
+    targets: BTreeMap<String, CachedTarget>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TargetSpec {
+    target_id: String,
+    name: String,
+    file: String,
+    is_type: bool,
+}
+
+struct CachedTarget {
+    spec: TargetSpec,
+    contributions: Vec<EnrichmentContribution>,
+}
+
+#[derive(Clone)]
+struct EnrichmentContribution {
+    source_file: String,
+    caller_id: String,
+    caller_node: NodeDelta,
+    target_id: String,
+    kind: EdgeKind,
+}
+
+impl EnrichmentCache {
+    pub(crate) fn invalidate_all(&mut self) {
+        self.targets.clear();
+    }
+
+    pub(crate) fn invalidate_source_paths(&mut self, _paths: &[String]) {
+        // A clean file that was previously silent can gain references to any target, so
+        // source-path invalidation conservatively refreshes all target contributions.
+        self.targets.clear();
+    }
+
+    /// Reconciles cached target contributions with the current changed nodes and applies
+    /// unchanged-caller enrichment to `delta`. Returns the number of targets recomputed.
+    pub(crate) fn apply(
+        &mut self,
+        index: &RepoIndex,
+        delta: &mut SystemDelta,
+        exclude_paths: &HashSet<String>,
+    ) -> usize {
+        let specs = target_specs(delta);
+        if specs.is_empty() {
+            self.targets.clear();
+            return 0;
+        }
+
+        let spec_by_id: HashMap<&str, &TargetSpec> =
+            specs.iter().map(|spec| (spec.target_id.as_str(), spec)).collect();
+        let removed_ids: Vec<String> = self
+            .targets
+            .keys()
+            .filter(|id| !spec_by_id.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+        for id in removed_ids {
+            self.targets.remove(&id);
+        }
+
+        let mut recomputed = 0usize;
+        for spec in specs {
+            let up_to_date = self
+                .targets
+                .get(&spec.target_id)
+                .is_some_and(|cached| cached.spec == spec);
+            if up_to_date {
+                continue;
+            }
+            let contributions = compute_target_contributions(index, &spec);
+            self.targets.insert(
+                spec.target_id.clone(),
+                CachedTarget {
+                    spec,
+                    contributions,
+                },
+            );
+            recomputed += 1;
+        }
+
+        let mut contributions: Vec<&EnrichmentContribution> = Vec::new();
+        for cached in self.targets.values() {
+            for contribution in &cached.contributions {
+                if !exclude_paths.contains(&contribution.source_file) {
+                    contributions.push(contribution);
+                }
+            }
+        }
+        contributions.sort_by(|a, b| {
+            a.source_file
+                .cmp(&b.source_file)
+                .then_with(|| edge_kind_rank(a.kind).cmp(&edge_kind_rank(b.kind)))
+                .then_with(|| a.caller_id.cmp(&b.caller_id))
+                .then_with(|| a.target_id.cmp(&b.target_id))
+        });
+
+        let mut existing_node_ids: HashSet<String> =
+            delta.nodes.iter().map(|n| n.id.clone()).collect();
+        let mut existing_edges: HashSet<(String, String, EdgeKind, EdgeChange)> = delta
+            .edges
+            .iter()
+            .map(|e| (e.from.clone(), e.to.clone(), e.kind, e.change))
+            .collect();
+        let mut context_nodes_by_id: BTreeMap<String, NodeDelta> = BTreeMap::new();
+        let mut new_edges: Vec<EdgeDelta> = Vec::new();
+        let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
+
+        for contribution in contributions {
+            if existing_node_ids.insert(contribution.caller_id.clone()) {
+                context_nodes_by_id
+                    .insert(contribution.caller_id.clone(), contribution.caller_node.clone());
+            }
+            let edge_key = (
+                contribution.caller_id.clone(),
+                contribution.target_id.clone(),
+                contribution.kind,
+                EdgeChange::UnchangedImpacted,
+            );
+            if existing_edges.insert(edge_key) {
+                new_edges.push(EdgeDelta {
+                    from: contribution.caller_id.clone(),
+                    to: contribution.target_id.clone(),
+                    kind: contribution.kind,
+                    change: EdgeChange::UnchangedImpacted,
+                    resolution: Resolution::Approximate,
+                });
+            }
+            callers_per_changed
+                .entry(contribution.target_id.clone())
+                .or_default()
+                .insert(contribution.caller_id.clone());
+        }
+
+        let mut context_nodes: Vec<NodeDelta> =
+            context_nodes_by_id.into_values().collect();
+        for (idx, node) in context_nodes.iter_mut().enumerate() {
+            node.handle = format!("ctx{}", idx + 1);
+        }
+
+        delta.nodes.extend(context_nodes);
+        delta.edges.extend(new_edges);
+
+        for cluster in &mut delta.clusters {
+            let mut unique_callers = HashSet::new();
+            for node_id in &cluster.node_ids {
+                if let Some(callers) = callers_per_changed.get(node_id) {
+                    unique_callers.extend(callers.iter().cloned());
+                }
+            }
+            cluster.stats.impacted_unchanged_callers = unique_callers.len();
+        }
+        crate::engine::finalize_delta_facts(delta);
+        recomputed
+    }
+}
+
+fn edge_kind_rank(kind: EdgeKind) -> u8 {
+    match kind {
+        EdgeKind::Calls => 0,
+        EdgeKind::ReferencesType => 1,
+        _ => 2,
+    }
+}
+
+fn target_specs(delta: &SystemDelta) -> Vec<TargetSpec> {
+    let mut specs = Vec::new();
+    for node in &delta.nodes {
+        if node.role != NodeRole::Changed {
+            continue;
+        }
+        // Newly created symbols didn't exist before the diff and cannot have
+        // pre-existing unchanged callers impacted by a breaking change.
+        if node.before_span.is_none() || node.ops.contains(&EditOp::Created) {
+            continue;
+        }
+        let file = node
+            .after_span
+            .as_ref()
+            .or(node.before_span.as_ref())
+            .map(|span| span.file.clone())
+            .unwrap_or_default();
+        if file.is_empty() {
+            continue;
+        }
+        specs.push(TargetSpec {
+            target_id: node.id.clone(),
+            name: node.name.clone(),
+            file,
+            is_type: matches!(node.kind, NodeKind::Type | NodeKind::Class),
+        });
+    }
+    specs
+}
+
+fn context_node_from_symbol(caller_id: &str, symbol: &ExtractedSymbol) -> NodeDelta {
+    NodeDelta {
+        handle: String::new(),
+        id: caller_id.to_string(),
+        kind: symbol.kind,
+        subkind: symbol.subkind.clone(),
+        name: symbol.name.clone(),
+        qualified_name: symbol.qualified_name.clone(),
+        visibility: symbol.visibility,
+        role: NodeRole::Context,
+        ops: Vec::new(),
+        signals: Vec::new(),
+        related_symbols: Vec::new(),
+        cross_refs: Vec::new(),
+        preservation_ratio: None,
+        fragmentation: None,
+        recommended_view: RecommendedView::Collapsed,
+        before_span: Some(symbol.span.clone()),
+        after_span: Some(symbol.span.clone()),
+        structural_hunks: None,
+        text_diff: None,
+    }
+}
+
+fn compute_target_contributions(
+    index: &RepoIndex,
+    spec: &TargetSpec,
+) -> Vec<EnrichmentContribution> {
+    let mut contributions = Vec::new();
+    let call_candidates = index.candidate_files_for_names([spec.name.as_str()], []);
+    for file in call_candidates {
+        let import_strings: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
+        let sym_by_id: HashMap<String, &ExtractedSymbol> = file
+            .symbols
+            .iter()
+            .map(|s| (s.canonical_id(), s))
+            .collect();
+        for call in &file.calls {
+            if call.callee != spec.name {
+                continue;
+            }
+            let Some(caller_id) = &call.enclosing_symbol else {
+                continue;
+            };
+            let Some(caller_sym) = sym_by_id.get(caller_id) else {
+                continue;
+            };
+            if *caller_id == spec.target_id {
+                continue;
+            }
+            let target_owner = canonical_owner_name(&spec.target_id);
+            if !call_matches_symbol(
+                &file.path,
+                &spec.file,
+                &call.callee,
+                target_owner,
+                caller_sym.owner_name.as_deref(),
+                call,
+                &import_strings,
+                &index.package_roots,
+                file.lang,
+                false,
+            ) {
+                continue;
+            }
+            contributions.push(EnrichmentContribution {
+                source_file: file.path.clone(),
+                caller_id: caller_id.clone(),
+                caller_node: context_node_from_symbol(caller_id, caller_sym),
+                target_id: spec.target_id.clone(),
+                kind: EdgeKind::Calls,
+            });
+        }
+    }
+    if spec.is_type {
+        let type_candidates = index.candidate_files_for_names([], [spec.name.as_str()]);
+        for file in type_candidates {
+            let import_strings: Vec<&str> =
+                file.imports.iter().map(|i| i.source.as_str()).collect();
+            let sym_by_id: HashMap<String, &ExtractedSymbol> = file
+                .symbols
+                .iter()
+                .map(|s| (s.canonical_id(), s))
+                .collect();
+            for tref in &file.type_refs {
+                if tref.type_name != spec.name {
+                    continue;
+                }
+                let Some(consumer_id) = &tref.enclosing_symbol else {
+                    continue;
+                };
+                let Some(consumer_sym) = sym_by_id.get(consumer_id) else {
+                    continue;
+                };
+                if *consumer_id == spec.target_id {
+                    continue;
+                }
+                if !type_ref_matches_symbol(
+                    &file.path,
+                    &spec.file,
+                    &tref.type_name,
+                    &import_strings,
+                    &index.package_roots,
+                    file.lang,
+                ) {
+                    continue;
+                }
+                contributions.push(EnrichmentContribution {
+                    source_file: file.path.clone(),
+                    caller_id: consumer_id.clone(),
+                    caller_node: context_node_from_symbol(consumer_id, consumer_sym),
+                    target_id: spec.target_id.clone(),
+                    kind: EdgeKind::ReferencesType,
+                });
+            }
+        }
+    }
+    contributions
+}
 
 /// Enriches a `SystemDelta` with unchanged `Context` callers and `UnchangedImpacted` edges.
 pub fn enrich_delta(index: &RepoIndex, delta: &mut SystemDelta) {
@@ -42,243 +361,6 @@ pub fn enrich_delta_excluding(
     delta: &mut SystemDelta,
     exclude_paths: &HashSet<String>,
 ) {
-    let changed_by_name = index_changed_nodes_by_name(&delta.nodes, false);
-    let changed_types_by_name = index_changed_nodes_by_name(&delta.nodes, true);
-    if changed_by_name.is_empty() && changed_types_by_name.is_empty() {
-        return;
-    }
-
-    let mut existing_node_ids: HashSet<String> =
-        delta.nodes.iter().map(|n| n.id.clone()).collect();
-    let mut existing_edges: HashSet<(String, String, EdgeKind, EdgeChange)> = delta
-        .edges
-        .iter()
-        .map(|e| (e.from.clone(), e.to.clone(), e.kind, e.change))
-        .collect();
-
-    let candidate_files = index.candidate_files_for_names(
-        changed_by_name.keys().map(String::as_str),
-        changed_types_by_name.keys().map(String::as_str),
-    );
-
-    let mut context_nodes: Vec<NodeDelta> = Vec::new();
-    let mut new_edges: Vec<EdgeDelta> = Vec::new();
-    let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
-
-    for file in candidate_files {
-        if exclude_paths.contains(&file.path) {
-            continue;
-        }
-        let import_strings: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
-        let sym_by_id: HashMap<String, &ExtractedSymbol> = file
-            .symbols
-            .iter()
-            .map(|s| (s.canonical_id(), s))
-            .collect();
-
-        for call in &file.calls {
-            let Some(targets) = changed_by_name.get(&call.callee) else {
-                continue;
-            };
-            let Some(caller_id) = &call.enclosing_symbol else {
-                continue;
-            };
-            let Some(caller_sym) = sym_by_id.get(caller_id) else {
-                continue;
-            };
-
-            for (target_file, target_id) in targets {
-                if *target_id == *caller_id {
-                    continue;
-                }
-                let target_owner = canonical_owner_name(target_id);
-                if !call_matches_symbol(
-                    &file.path,
-                    target_file,
-                    &call.callee,
-                    target_owner,
-                    caller_sym.owner_name.as_deref(),
-                    call,
-                    &import_strings,
-                    &index.package_roots,
-                    file.lang,
-                    false,
-                ) {
-                    continue;
-                }
-
-                // Record unchanged caller as a `Context` node
-                if existing_node_ids.insert(caller_id.clone()) {
-                    context_nodes.push(NodeDelta {
-                        handle: String::new(),
-                        id: caller_id.clone(),
-                        kind: caller_sym.kind,
-                        subkind: caller_sym.subkind.clone(),
-                        name: caller_sym.name.clone(),
-                        qualified_name: caller_sym.qualified_name.clone(),
-                        visibility: caller_sym.visibility,
-                        role: NodeRole::Context,
-                        ops: Vec::new(),
-                        signals: Vec::new(),
-                        related_symbols: Vec::new(),
-                        cross_refs: Vec::new(),
-                        preservation_ratio: None,
-                        fragmentation: None,
-                        recommended_view: RecommendedView::Collapsed,
-                        before_span: Some(caller_sym.span.clone()),
-                        after_span: Some(caller_sym.span.clone()),
-                        structural_hunks: None,
-                        text_diff: None,
-                    });
-                }
-
-                let edge_key = (
-                    caller_id.clone(),
-                    target_id.clone(),
-                    EdgeKind::Calls,
-                    EdgeChange::UnchangedImpacted,
-                );
-                if existing_edges.insert(edge_key) {
-                    new_edges.push(EdgeDelta {
-                        from: caller_id.clone(),
-                        to: target_id.clone(),
-                        kind: EdgeKind::Calls,
-                        change: EdgeChange::UnchangedImpacted,
-                        resolution: Resolution::Approximate,
-                    });
-                }
-
-                callers_per_changed
-                    .entry(target_id.clone())
-                    .or_default()
-                    .insert(caller_id.clone());
-            }
-        }
-
-        for tref in &file.type_refs {
-            let Some(targets) = changed_types_by_name.get(&tref.type_name) else {
-                continue;
-            };
-            let Some(consumer_id) = &tref.enclosing_symbol else {
-                continue;
-            };
-            let Some(consumer_sym) = sym_by_id.get(consumer_id) else {
-                continue;
-            };
-
-            for (target_file, target_id) in targets {
-                if *target_id == *consumer_id {
-                    continue;
-                }
-                if !type_ref_matches_symbol(
-                    &file.path,
-                    target_file,
-                    &tref.type_name,
-                    &import_strings,
-                    &index.package_roots,
-                    file.lang,
-                ) {
-                    continue;
-                }
-
-                if existing_node_ids.insert(consumer_id.clone()) {
-                    context_nodes.push(NodeDelta {
-                        handle: String::new(),
-                        id: consumer_id.clone(),
-                        kind: consumer_sym.kind,
-                        subkind: consumer_sym.subkind.clone(),
-                        name: consumer_sym.name.clone(),
-                        qualified_name: consumer_sym.qualified_name.clone(),
-                        visibility: consumer_sym.visibility,
-                        role: NodeRole::Context,
-                        ops: Vec::new(),
-                        signals: Vec::new(),
-                        related_symbols: Vec::new(),
-                        cross_refs: Vec::new(),
-                        preservation_ratio: None,
-                        fragmentation: None,
-                        recommended_view: RecommendedView::Collapsed,
-                        before_span: Some(consumer_sym.span.clone()),
-                        after_span: Some(consumer_sym.span.clone()),
-                        structural_hunks: None,
-                        text_diff: None,
-                    });
-                }
-
-                let edge_key = (
-                    consumer_id.clone(),
-                    target_id.clone(),
-                    EdgeKind::ReferencesType,
-                    EdgeChange::UnchangedImpacted,
-                );
-                if existing_edges.insert(edge_key) {
-                    new_edges.push(EdgeDelta {
-                        from: consumer_id.clone(),
-                        to: target_id.clone(),
-                        kind: EdgeKind::ReferencesType,
-                        change: EdgeChange::UnchangedImpacted,
-                        resolution: Resolution::Approximate,
-                    });
-                }
-
-                callers_per_changed
-                    .entry(target_id.clone())
-                    .or_default()
-                    .insert(consumer_id.clone());
-            }
-        }
-    }
-
-    // Assign stable handles (`ctx1`, `ctx2`, ...) to context nodes
-    context_nodes.sort_by(|a, b| a.id.cmp(&b.id));
-    for (idx, n) in context_nodes.iter_mut().enumerate() {
-        n.handle = format!("ctx{}", idx + 1);
-    }
-
-    delta.nodes.extend(context_nodes);
-    delta.edges.extend(new_edges);
-
-    // Update cluster stats with impacted unchanged caller counts
-    for cluster in &mut delta.clusters {
-        let mut unique_callers = HashSet::new();
-        for nid in &cluster.node_ids {
-            if let Some(callers) = callers_per_changed.get(nid) {
-                unique_callers.extend(callers.iter().cloned());
-            }
-        }
-        cluster.stats.impacted_unchanged_callers = unique_callers.len();
-    }
-    crate::engine::finalize_delta_facts(delta);
-}
-
-fn index_changed_nodes_by_name(
-    nodes: &[NodeDelta],
-    types_only: bool,
-) -> HashMap<String, Vec<(String, String)>> {
-    let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for n in nodes {
-        if n.role != NodeRole::Changed {
-            continue;
-        }
-        // Newly created symbols didn't exist before the diff and cannot have
-        // pre-existing unchanged callers impacted by a breaking change.
-        if n.before_span.is_none() || n.ops.contains(&change_model::EditOp::Created) {
-            continue;
-        }
-        if types_only && !matches!(n.kind, NodeKind::Type | NodeKind::Class) {
-            continue;
-        }
-        let file = n
-            .after_span
-            .as_ref()
-            .or(n.before_span.as_ref())
-            .map(|s| s.file.clone())
-            .unwrap_or_default();
-        if !file.is_empty() {
-            map.entry(n.name.clone())
-                .or_default()
-                .push((file, n.id.clone()));
-        }
-    }
-    map
+    let mut cache = EnrichmentCache::default();
+    cache.apply(index, delta, exclude_paths);
 }

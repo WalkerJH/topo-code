@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use change_model::{NodeKind, Visibility};
 
-fn kind_label(kind: NodeKind, subkind: Option<&str>) -> &str {
+pub(crate) fn kind_label(kind: NodeKind, subkind: Option<&str>) -> &str {
     if let Some(sk) = subkind {
         return sk;
     }
@@ -23,7 +23,7 @@ fn kind_label(kind: NodeKind, subkind: Option<&str>) -> &str {
     }
 }
 
-fn vis_label(vis: Visibility) -> &'static str {
+pub(crate) fn vis_label(vis: Visibility) -> &'static str {
     match vis {
         Visibility::Public => "pub",
         Visibility::Internal => "pub(crate)",

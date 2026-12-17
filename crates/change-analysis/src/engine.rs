@@ -152,14 +152,33 @@ pub fn compute_delta_from_files_with_roots(
     Ok(delta)
 }
 
-fn compute_delta_from_files_with_roots_cached(
-    base_ref: &str,
-    head_ref: &str,
+/// Parsed inputs and file-level metadata prepared for delta analysis.
+///
+/// This is the first reusable pipeline stage: it parses any cache misses in parallel,
+/// resolves rename mappings, and records file-level decode/parse-error fallbacks.
+pub(crate) struct PreparedInputs {
+    pub(crate) before_parsed: HashMap<String, Arc<ParsedFile>>,
+    pub(crate) after_parsed: HashMap<String, Arc<ParsedFile>>,
+    pub(crate) renamed_files: HashMap<String, String>,
+    pub(crate) fidelity: BTreeMap<String, Fidelity>,
+    pub(crate) unmapped_hunks: Vec<RawFileDiff>,
+}
+
+/// Changed-node analysis output before edge computation, diff conservation, and final assembly.
+pub(crate) struct NodeAnalysis {
+    pub(crate) nodes: Vec<NodeDelta>,
+    pub(crate) projection_keys: ProjectionKeys,
+    pub(crate) covered_before_lines: HashMap<String, Vec<(usize, usize)>>,
+    pub(crate) covered_after_lines: HashMap<String, Vec<(usize, usize)>>,
+    pub(crate) precomputed_after_call_edges: Option<BTreeSet<(String, String)>>,
+}
+
+/// Stage 1: parse cache misses, collect before/after parsed files, and record file-level
+/// fallbacks (renames, decode errors, parse errors).
+pub(crate) fn prepare_inputs(
     changed_files: &[ChangedFile],
-    package_roots: &[String],
     parse_cache: &mut ParsedStateCache,
-    include_projection: bool,
-) -> Result<(SystemDelta, ProjectionKeys)> {
+) -> PreparedInputs {
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
     let mut before_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
     let mut after_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
@@ -314,6 +333,258 @@ fn compute_delta_from_files_with_roots_cached(
         fidelity.insert(lang.key().to_string(), Fidelity::Syntax);
     }
 
+    PreparedInputs {
+        before_parsed,
+        after_parsed,
+        renamed_files,
+        fidelity,
+        unmapped_hunks,
+    }
+}
+
+/// Builds a changed node for a matched before/after symbol pair. Returns `None` when the
+/// symbols are textually identical and neither moved nor renamed.
+pub(crate) fn build_matched_node(
+    b_pf: &ParsedFile,
+    a_pf: &ParsedFile,
+    before_symbol: &mut ExtractedSymbol,
+    after_symbol: &mut ExtractedSymbol,
+    moved: bool,
+    renamed: bool,
+    include_projection: bool,
+) -> Option<NodeDelta> {
+    let b_text = slice_span(&b_pf.source, &before_symbol.span);
+    let a_text = slice_span(&a_pf.source, &after_symbol.span);
+    if !moved && !renamed && b_text == a_text {
+        return None;
+    }
+
+    ensure_symbol_fingerprints(b_pf, before_symbol);
+    ensure_symbol_fingerprints(a_pf, after_symbol);
+    let b = &*before_symbol;
+    let a = &*after_symbol;
+
+    let diff_res = diff_symbol_nodes(
+        a_pf.lang.adapter(),
+        &b_pf.tree,
+        &b_pf.source,
+        &b.span,
+        b.body_span.as_ref(),
+        &b.signature_text,
+        b.normalized_ast_hash,
+        b.body_ast_hash,
+        &a_pf.tree,
+        &a_pf.source,
+        &a.span,
+        a.body_span.as_ref(),
+        &a.signature_text,
+        a.normalized_ast_hash,
+        a.body_ast_hash,
+        include_projection,
+    );
+
+    let mut ops = Vec::new();
+    if moved {
+        ops.push(EditOp::Moved);
+    }
+    if renamed {
+        ops.push(EditOp::Renamed);
+    }
+    if b.visibility != a.visibility {
+        ops.push(EditOp::VisibilityChanged);
+    }
+    for op in diff_res.ops {
+        // Don't attach CosmeticOnly if the symbol was moved/renamed/visibility-changed
+        if op == EditOp::CosmeticOnly && !ops.is_empty() {
+            continue;
+        }
+        if !ops.contains(&op) {
+            ops.push(op);
+        }
+    }
+
+    let mut related_symbols = Vec::new();
+    if moved || renamed {
+        related_symbols.push(make_related_symbol(
+            RelatedKind::BeforeId,
+            b.canonical_id(),
+        ));
+    }
+
+    let recommended_view = if ops
+        .iter()
+        .all(|op| matches!(op, EditOp::Moved | EditOp::Renamed | EditOp::CosmeticOnly))
+    {
+        RecommendedView::Collapsed
+    } else {
+        diff_res.recommended_view
+    };
+
+    Some(NodeDelta {
+        handle: String::new(),
+        id: a.canonical_id(),
+        kind: a.kind,
+        subkind: a.subkind.clone(),
+        name: a.name.clone(),
+        qualified_name: a.qualified_name.clone(),
+        visibility: a.visibility,
+        role: NodeRole::Changed,
+        ops,
+        signals: Vec::new(),
+        related_symbols,
+        cross_refs: Vec::new(),
+        preservation_ratio: Some(diff_res.preservation_ratio),
+        fragmentation: Some(diff_res.fragmentation),
+        recommended_view,
+        before_span: Some(b.span.clone()),
+        after_span: Some(a.span.clone()),
+        structural_hunks: if include_projection {
+            Some(diff_res.structural_hunks)
+        } else {
+            None
+        },
+        text_diff: if include_projection {
+            Some(diff_res.text_diff)
+        } else {
+            None
+        },
+    })
+}
+
+/// Builds a changed node for a newly created symbol.
+pub(crate) fn build_created_node(
+    after_symbol: &ExtractedSymbol,
+    after_pf: &ParsedFile,
+    extracted_from: Option<&ExtractedSymbol>,
+    include_projection: bool,
+) -> NodeDelta {
+    let mut ops = vec![EditOp::Created];
+    let mut related_symbols = Vec::new();
+    if let Some(source_symbol) = extracted_from {
+        ops.push(EditOp::ExtractedFrom);
+        related_symbols.push(make_related_symbol(
+            RelatedKind::ExtractedFrom,
+            source_symbol.canonical_id(),
+        ));
+    }
+
+    NodeDelta {
+        handle: String::new(),
+        id: after_symbol.canonical_id(),
+        kind: after_symbol.kind,
+        subkind: after_symbol.subkind.clone(),
+        name: after_symbol.name.clone(),
+        qualified_name: after_symbol.qualified_name.clone(),
+        visibility: after_symbol.visibility,
+        role: NodeRole::Changed,
+        ops,
+        signals: Vec::new(),
+        related_symbols,
+        cross_refs: Vec::new(),
+        preservation_ratio: None,
+        fragmentation: None,
+        recommended_view: RecommendedView::TextDiff,
+        before_span: None,
+        after_span: Some(after_symbol.span.clone()),
+        structural_hunks: if include_projection {
+            Some(Vec::new())
+        } else {
+            None
+        },
+        text_diff: if include_projection {
+            Some(unified_diff(
+                &after_symbol.file,
+                &after_symbol.file,
+                "",
+                slice_span(&after_pf.source, &after_symbol.span),
+                1,
+                after_symbol.span.start_line,
+            ))
+        } else {
+            None
+        },
+    }
+}
+
+/// Builds a changed node for a deleted symbol, optionally linked to a consolidation target.
+pub(crate) fn build_deleted_node(
+    before_symbol: &ExtractedSymbol,
+    before_pf: &ParsedFile,
+    consolidated_into: Option<&ExtractedSymbol>,
+    include_projection: bool,
+) -> NodeDelta {
+    build_deleted_node_with_target_id(
+        before_symbol,
+        before_pf,
+        consolidated_into.map(|target_symbol| target_symbol.canonical_id()),
+        include_projection,
+    )
+}
+
+/// Builds a changed node for a deleted symbol linked to a consolidation target canonical id.
+pub(crate) fn build_deleted_node_with_target_id(
+    before_symbol: &ExtractedSymbol,
+    before_pf: &ParsedFile,
+    consolidated_target_id: Option<String>,
+    include_projection: bool,
+) -> NodeDelta {
+    let mut related_symbols = Vec::new();
+    if let Some(target_id) = consolidated_target_id {
+        related_symbols.push(make_related_symbol(
+            RelatedKind::ConsolidatedInto,
+            target_id,
+        ));
+    }
+
+    NodeDelta {
+        handle: String::new(),
+        id: before_symbol.canonical_id(),
+        kind: before_symbol.kind,
+        subkind: before_symbol.subkind.clone(),
+        name: before_symbol.name.clone(),
+        qualified_name: before_symbol.qualified_name.clone(),
+        visibility: before_symbol.visibility,
+        role: NodeRole::Changed,
+        ops: vec![EditOp::Deleted],
+        signals: Vec::new(),
+        related_symbols,
+        cross_refs: Vec::new(),
+        preservation_ratio: None,
+        fragmentation: None,
+        recommended_view: RecommendedView::TextDiff,
+        before_span: Some(before_symbol.span.clone()),
+        after_span: None,
+        structural_hunks: if include_projection {
+            Some(Vec::new())
+        } else {
+            None
+        },
+        text_diff: if include_projection {
+            Some(unified_diff(
+                &before_symbol.file,
+                &before_symbol.file,
+                slice_span(&before_pf.source, &before_symbol.span),
+                "",
+                before_symbol.span.start_line,
+                1,
+            ))
+        } else {
+            None
+        },
+    }
+}
+
+/// Stage 2: match before/after symbols, detect extracted functions, and produce changed nodes
+/// plus line-coverage and projection-key metadata.
+pub(crate) fn analyze_changed_nodes(
+    inputs: &PreparedInputs,
+    package_roots: &[String],
+    include_projection: bool,
+) -> NodeAnalysis {
+    let before_parsed = &inputs.before_parsed;
+    let after_parsed = &inputs.after_parsed;
+    let renamed_files = &inputs.renamed_files;
+
     // Collect all symbols across parsed files
     let mut before_symbols: Vec<ExtractedSymbol> = Vec::new();
     for pf in before_parsed.values() {
@@ -346,16 +617,16 @@ fn compute_delta_from_files_with_roots_cached(
     let mut matched = match_entities_lazy(
         &mut before_symbols,
         &mut after_symbols,
-        &renamed_files,
-        &before_parsed,
-        &after_parsed,
+        renamed_files,
+        before_parsed,
+        after_parsed,
     );
     let precomputed_after_call_edges = detect_extracted_functions(
         &mut matched,
         &mut before_symbols,
         &mut after_symbols,
-        &before_parsed,
-        &after_parsed,
+        before_parsed,
+        after_parsed,
         package_roots,
     );
 
@@ -375,74 +646,19 @@ fn compute_delta_from_files_with_roots_cached(
             } => {
                 let b_pf = &before_parsed[&before_symbols[before_idx].file];
                 let a_pf = &after_parsed[&after_symbols[after_idx].file];
-
-                let b_text = slice_span(&b_pf.source, &before_symbols[before_idx].span);
-                let a_text = slice_span(&a_pf.source, &after_symbols[after_idx].span);
-
-                // Skip completely identical, unmoved, unrenamed symbols
-                if !moved && !renamed && b_text == a_text {
+                let Some(node) = build_matched_node(
+                    b_pf,
+                    a_pf,
+                    &mut before_symbols[before_idx],
+                    &mut after_symbols[after_idx],
+                    moved,
+                    renamed,
+                    include_projection,
+                ) else {
                     continue;
-                }
-
-                ensure_symbol_fingerprints(b_pf, &mut before_symbols[before_idx]);
-                ensure_symbol_fingerprints(a_pf, &mut after_symbols[after_idx]);
+                };
                 let b = &before_symbols[before_idx];
                 let a = &after_symbols[after_idx];
-
-                let diff_res = diff_symbol_nodes(
-                    a_pf.lang.adapter(),
-                    &b_pf.tree,
-                    &b_pf.source,
-                    &b.span,
-                    b.body_span.as_ref(),
-                    &b.signature_text,
-                    b.normalized_ast_hash,
-                    b.body_ast_hash,
-                    &a_pf.tree,
-                    &a_pf.source,
-                    &a.span,
-                    a.body_span.as_ref(),
-                    &a.signature_text,
-                    a.normalized_ast_hash,
-                    a.body_ast_hash,
-                    include_projection,
-                );
-
-                let mut ops = Vec::new();
-                if moved {
-                    ops.push(EditOp::Moved);
-                }
-                if renamed {
-                    ops.push(EditOp::Renamed);
-                }
-                if b.visibility != a.visibility {
-                    ops.push(EditOp::VisibilityChanged);
-                }
-                for op in diff_res.ops {
-                    // Don't attach CosmeticOnly if the symbol was moved/renamed/visibility-changed
-                    if op == EditOp::CosmeticOnly && !ops.is_empty() {
-                        continue;
-                    }
-                    if !ops.contains(&op) {
-                        ops.push(op);
-                    }
-                }
-
-                let mut related_symbols = Vec::new();
-                if moved || renamed {
-                    related_symbols.push(make_related_symbol(
-                        RelatedKind::BeforeId,
-                        b.canonical_id(),
-                    ));
-                }
-
-                let recommended_view = if ops.iter().all(|op| {
-                    matches!(op, EditOp::Moved | EditOp::Renamed | EditOp::CosmeticOnly)
-                }) {
-                    RecommendedView::Collapsed
-                } else {
-                    diff_res.recommended_view
-                };
 
                 covered_before_lines
                     .entry(b.file.clone())
@@ -458,50 +674,16 @@ fn compute_delta_from_files_with_roots_cached(
                     before_file_hashes.get(&b.file).cloned(),
                     after_file_hashes.get(&a.file).cloned(),
                 );
-                nodes.push(NodeDelta {
-                    handle: String::new(),
-                    id: a.canonical_id(),
-                    kind: a.kind,
-                    subkind: a.subkind.clone(),
-                    name: a.name.clone(),
-                    qualified_name: a.qualified_name.clone(),
-                    visibility: a.visibility,
-                    role: NodeRole::Changed,
-                    ops,
-                    signals: Vec::new(),
-                    related_symbols,
-                    cross_refs: Vec::new(),
-                    preservation_ratio: Some(diff_res.preservation_ratio),
-                    fragmentation: Some(diff_res.fragmentation),
-                    recommended_view,
-                    before_span: Some(b.span.clone()),
-                    after_span: Some(a.span.clone()),
-                    structural_hunks: if include_projection {
-                        Some(diff_res.structural_hunks)
-                    } else {
-                        None
-                    },
-                    text_diff: if include_projection {
-                        Some(diff_res.text_diff)
-                    } else {
-                        None
-                    },
-                });
+                nodes.push(node);
             }
             MatchedEntity::Created {
                 after_idx,
                 extracted_from,
             } => {
                 let a = &after_symbols[after_idx];
-                let mut ops = vec![EditOp::Created];
-                let mut related_symbols = Vec::new();
-                if let Some(src_idx) = extracted_from {
-                    ops.push(EditOp::ExtractedFrom);
-                    related_symbols.push(make_related_symbol(
-                        RelatedKind::ExtractedFrom,
-                        after_symbols[src_idx].canonical_id(),
-                    ));
-                }
+                let a_pf = &after_parsed[&a.file];
+                let extracted_from_sym = extracted_from.map(|src_idx| &after_symbols[src_idx]);
+                let node = build_created_node(a, a_pf, extracted_from_sym, include_projection);
 
                 covered_after_lines
                     .entry(a.file.clone())
@@ -513,142 +695,109 @@ fn compute_delta_from_files_with_roots_cached(
                     None,
                     after_file_hashes.get(&a.file).cloned(),
                 );
-                nodes.push(NodeDelta {
-                    handle: String::new(),
-                    id: a.canonical_id(),
-                    kind: a.kind,
-                    subkind: a.subkind.clone(),
-                    name: a.name.clone(),
-                    qualified_name: a.qualified_name.clone(),
-                    visibility: a.visibility,
-                    role: NodeRole::Changed,
-                    ops,
-                    signals: Vec::new(),
-                    related_symbols,
-                    cross_refs: Vec::new(),
-                    preservation_ratio: None,
-                    fragmentation: None,
-                    recommended_view: RecommendedView::TextDiff,
-                    before_span: None,
-                    after_span: Some(a.span.clone()),
-                    structural_hunks: if include_projection {
-                        Some(Vec::new())
-                    } else {
-                        None
-                    },
-                    text_diff: if include_projection {
-                        Some(unified_diff(
-                            &a.file,
-                            &a.file,
-                            "",
-                            slice_span(&after_parsed[&a.file].source, &a.span),
-                            1,
-                            a.span.start_line,
-                        ))
-                    } else {
-                        None
-                    },
-                });
+                nodes.push(node);
             }
             MatchedEntity::Deleted {
                 before_idx,
                 consolidated_into,
             } => {
                 let b = &before_symbols[before_idx];
+                let b_pf = &before_parsed[&b.file];
+                let consolidated = consolidated_into.map(|target_idx| &after_symbols[target_idx]);
+                let node = build_deleted_node(b, b_pf, consolidated, include_projection);
 
                 covered_before_lines
                     .entry(b.file.clone())
                     .or_default()
                     .push((b.span.start_line, b.span.end_line));
 
-                let mut related_symbols = Vec::new();
-                if let Some(target_idx) = consolidated_into {
-                    related_symbols.push(make_related_symbol(
-                        RelatedKind::ConsolidatedInto,
-                        after_symbols[target_idx].canonical_id(),
-                    ));
-                }
-
                 projection_keys.insert(
                     b.canonical_id(),
                     before_file_hashes.get(&b.file).cloned(),
                     None,
                 );
-                nodes.push(NodeDelta {
-                    handle: String::new(),
-                    id: b.canonical_id(),
-                    kind: b.kind,
-                    subkind: b.subkind.clone(),
-                    name: b.name.clone(),
-                    qualified_name: b.qualified_name.clone(),
-                    visibility: b.visibility,
-                    role: NodeRole::Changed,
-                    ops: vec![EditOp::Deleted],
-                    signals: Vec::new(),
-                    related_symbols,
-                    cross_refs: Vec::new(),
-                    preservation_ratio: None,
-                    fragmentation: None,
-                    recommended_view: RecommendedView::TextDiff,
-                    before_span: Some(b.span.clone()),
-                    after_span: None,
-                    structural_hunks: if include_projection {
-                        Some(Vec::new())
-                    } else {
-                        None
-                    },
-                    text_diff: if include_projection {
-                        Some(unified_diff(
-                            &b.file,
-                            &b.file,
-                            slice_span(&before_parsed[&b.file].source, &b.span),
-                            "",
-                            b.span.start_line,
-                            1,
-                        ))
-                    } else {
-                        None
-                    },
-                });
+                nodes.push(node);
             }
         }
     }
 
-    // Compute edges (imports + import-scoped / intra-file calls + member_of)
-    let edges = compute_edges(
-        &before_parsed,
-        &after_parsed,
-        &renamed_files,
-        &nodes,
-        package_roots,
+    NodeAnalysis {
+        nodes,
+        projection_keys,
+        covered_before_lines,
+        covered_after_lines,
         precomputed_after_call_edges,
-    );
+    }
+}
 
-    // Conservation of diff: check if any parsed file has changed lines outside all symbols & imports
+/// Stage 3: compute import, call, type-reference, and member edges for the analyzed changes.
+pub(crate) fn compute_edges_for_analysis(
+    inputs: &PreparedInputs,
+    analysis: &NodeAnalysis,
+    package_roots: &[String],
+) -> Vec<EdgeDelta> {
+    compute_edges(
+        &inputs.before_parsed,
+        &inputs.after_parsed,
+        &inputs.renamed_files,
+        &analysis.nodes,
+        package_roots,
+        analysis.precomputed_after_call_edges.as_ref(),
+    )
+}
+
+/// Stage 4: conservation of diff. Return file-level hunks outside changed symbols and imports.
+pub(crate) fn compute_uncovered_hunks(
+    changed_files: &[ChangedFile],
+    inputs: &PreparedInputs,
+    analysis: &NodeAnalysis,
+) -> Vec<RawFileDiff> {
+    let mut uncovered = Vec::new();
     for cf in changed_files {
         let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
-        let has_parsed = before_parsed.contains_key(b_path) || after_parsed.contains_key(&cf.path);
+        let has_parsed = inputs.before_parsed.contains_key(b_path)
+            || inputs.after_parsed.contains_key(&cf.path);
         if !has_parsed {
             continue;
         }
-        let mut cov_a = covered_after_lines.get(&cf.path).cloned().unwrap_or_default();
-        if let Some(apf) = after_parsed.get(&cf.path) {
+        let mut cov_a = analysis
+            .covered_after_lines
+            .get(&cf.path)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(apf) = inputs.after_parsed.get(&cf.path) {
             for imp in &apf.imports {
                 cov_a.push((imp.span.start_line, imp.span.end_line));
             }
         }
-        let mut cov_b = covered_before_lines.get(b_path).cloned().unwrap_or_default();
-        if let Some(bpf) = before_parsed.get(b_path) {
+        let mut cov_b = analysis
+            .covered_before_lines
+            .get(b_path)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(bpf) = inputs.before_parsed.get(b_path) {
             for imp in &bpf.imports {
                 cov_b.push((imp.span.start_line, imp.span.end_line));
             }
         }
 
         if let Some(raw) = find_uncovered_hunk(cf, &cov_b, &cov_a) {
-            unmapped_hunks.push(raw);
+            uncovered.push(raw);
         }
     }
+    uncovered
+}
 
+/// Stage 5: deterministically sort nodes, assign handles, cluster, and finalize shared facts.
+pub(crate) fn assemble_delta(
+    base_ref: &str,
+    head_ref: &str,
+    fidelity: BTreeMap<String, Fidelity>,
+    mut nodes: Vec<NodeDelta>,
+    edges: Vec<EdgeDelta>,
+    unmapped_hunks: Vec<RawFileDiff>,
+    package_roots: &[String],
+) -> SystemDelta {
     // Sort nodes deterministically & assign handles (n1, n2, ...)
     nodes.sort_by(|a, b| a.id.cmp(&b.id));
     for (idx, n) in nodes.iter_mut().enumerate() {
@@ -668,11 +817,50 @@ fn compute_delta_from_files_with_roots_cached(
         unmapped_hunks,
     };
     finalize_delta_facts(&mut delta);
+    delta
+}
 
+fn compute_delta_from_files_with_roots_cached(
+    base_ref: &str,
+    head_ref: &str,
+    changed_files: &[ChangedFile],
+    package_roots: &[String],
+    parse_cache: &mut ParsedStateCache,
+    include_projection: bool,
+) -> Result<(SystemDelta, ProjectionKeys)> {
+    let prepared = prepare_inputs(changed_files, parse_cache);
+    let analysis = analyze_changed_nodes(&prepared, package_roots, include_projection);
+    let edges = compute_edges_for_analysis(&prepared, &analysis, package_roots);
+    let uncovered = compute_uncovered_hunks(changed_files, &prepared, &analysis);
+
+    let PreparedInputs {
+        before_parsed: _,
+        after_parsed: _,
+        renamed_files: _,
+        fidelity,
+        unmapped_hunks: initial_unmapped,
+    } = prepared;
+    let mut unmapped_hunks = initial_unmapped;
+    unmapped_hunks.extend(uncovered);
+
+    let NodeAnalysis {
+        nodes,
+        projection_keys,
+        ..
+    } = analysis;
+    let delta = assemble_delta(
+        base_ref,
+        head_ref,
+        fidelity,
+        nodes,
+        edges,
+        unmapped_hunks,
+        package_roots,
+    );
     Ok((delta, projection_keys))
 }
 
-fn make_related_symbol(kind: RelatedKind, id: String) -> RelatedSymbol {
+pub(crate) fn make_related_symbol(kind: RelatedKind, id: String) -> RelatedSymbol {
     let name = fallback_related_name(&id);
     RelatedSymbol {
         kind,
@@ -1193,19 +1381,12 @@ fn detect_extracted_functions(
     Some(after_call_edges)
 }
 
-fn compute_edges(
+pub(crate) fn compute_import_edges(
     before_parsed: &HashMap<String, Arc<ParsedFile>>,
     after_parsed: &HashMap<String, Arc<ParsedFile>>,
     renamed_files: &HashMap<String, String>,
-    changed_nodes: &[NodeDelta],
-    package_roots: &[String],
-    precomputed_after_call_edges: Option<BTreeSet<(String, String)>>,
 ) -> Vec<EdgeDelta> {
     let mut edges = Vec::new();
-    let mut seen_edges = HashSet::new();
-
-    // 1. Module import deltas
-    let all_after_files: BTreeSet<&str> = after_parsed.keys().map(|s| s.as_str()).collect();
     let mut before_imports_by_file: HashMap<String, BTreeSet<String>> = HashMap::new();
     for (path, pf) in before_parsed {
         let mapped = renamed_files.get(path).cloned().unwrap_or_else(|| path.clone());
@@ -1234,51 +1415,122 @@ fn compute_edges(
         let a_set = a_set.unwrap_or(&empty);
 
         for imp in a_set.difference(b_set) {
-            let key = (
-                format!("mod:{file}"),
-                format!("mod:{imp}"),
-                EdgeKind::Imports,
-                EdgeChange::Added,
-            );
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::Imports,
-                    change: EdgeChange::Added,
-                    resolution: Resolution::Exact,
-                });
-            }
+            edges.push(EdgeDelta {
+                from: format!("mod:{file}"),
+                to: format!("mod:{imp}"),
+                kind: EdgeKind::Imports,
+                change: EdgeChange::Added,
+                resolution: Resolution::Exact,
+            });
         }
         for imp in b_set.difference(a_set) {
-            let key = (
-                format!("mod:{file}"),
-                format!("mod:{imp}"),
-                EdgeKind::Imports,
-                EdgeChange::Removed,
-            );
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::Imports,
-                    change: EdgeChange::Removed,
-                    resolution: Resolution::Exact,
-                });
+            edges.push(EdgeDelta {
+                from: format!("mod:{file}"),
+                to: format!("mod:{imp}"),
+                kind: EdgeKind::Imports,
+                change: EdgeChange::Removed,
+                resolution: Resolution::Exact,
+            });
+        }
+    }
+    edges
+}
+
+/// Converts before/after scoped call or type-reference edge sets into delta edges, keeping
+/// only edges incident to changed nodes.
+pub(crate) fn edge_deltas_from_sets(
+    before_edges: &BTreeSet<(String, String)>,
+    after_edges: &BTreeSet<(String, String)>,
+    changed_ids: &HashSet<&str>,
+    kind: EdgeKind,
+) -> Vec<EdgeDelta> {
+    let mut edges = Vec::new();
+    for (from, to) in after_edges.difference(before_edges) {
+        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
+            edges.push(EdgeDelta {
+                from: from.clone(),
+                to: to.clone(),
+                kind,
+                change: EdgeChange::Added,
+                resolution: Resolution::Approximate,
+            });
+        }
+    }
+    for (from, to) in before_edges.difference(after_edges) {
+        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
+            edges.push(EdgeDelta {
+                from: from.clone(),
+                to: to.clone(),
+                kind,
+                change: EdgeChange::Removed,
+                resolution: Resolution::Approximate,
+            });
+        }
+    }
+    // Preserved edges between two changed nodes keep existing call chains intact in flows.
+    for (from, to) in after_edges.intersection(before_edges) {
+        if changed_ids.contains(from.as_str()) && changed_ids.contains(to.as_str()) {
+            edges.push(EdgeDelta {
+                from: from.clone(),
+                to: to.clone(),
+                kind,
+                change: EdgeChange::UnchangedImpacted,
+                resolution: Resolution::Approximate,
+            });
+        }
+    }
+    edges
+}
+
+pub(crate) fn compute_member_of_edges(
+    after_parsed: &HashMap<String, Arc<ParsedFile>>,
+    changed_ids: &HashSet<&str>,
+) -> Vec<EdgeDelta> {
+    let mut edges = Vec::new();
+    let mut all_after_files: Vec<&str> = after_parsed.keys().map(String::as_str).collect();
+    all_after_files.sort_unstable();
+    for file in all_after_files {
+        if let Some(pf) = after_parsed.get(file) {
+            for sym in &pf.symbols {
+                if let Some(owner) = &sym.owner_name {
+                    let sym_id = sym.canonical_id();
+                    if changed_ids.contains(sym_id.as_str()) {
+                        let owner_id = format!("sym:{file}:{owner}");
+                        edges.push(EdgeDelta {
+                            from: sym_id,
+                            to: owner_id,
+                            kind: EdgeKind::MemberOf,
+                            change: EdgeChange::UnchangedImpacted,
+                            resolution: Resolution::Exact,
+                        });
+                    }
+                }
             }
         }
     }
+    edges
+}
 
-    // 2. Intra-file & import-scoped cross-file call edges
+fn compute_edges(
+    before_parsed: &HashMap<String, Arc<ParsedFile>>,
+    after_parsed: &HashMap<String, Arc<ParsedFile>>,
+    renamed_files: &HashMap<String, String>,
+    changed_nodes: &[NodeDelta],
+    package_roots: &[String],
+    precomputed_after_call_edges: Option<&BTreeSet<(String, String)>>,
+) -> Vec<EdgeDelta> {
+    let mut edges = compute_import_edges(before_parsed, after_parsed, renamed_files);
+    let changed_ids: HashSet<&str> = changed_nodes.iter().map(|n| n.id.as_str()).collect();
+
+    // Intra-file & import-scoped cross-file call edges
     let before_sym_by_name = index_symbols_by_name(before_parsed);
-
     let before_call_edges = collect_scoped_call_edges(
         before_parsed,
         &before_sym_by_name,
         renamed_files,
         package_roots,
     );
-    let after_call_edges = precomputed_after_call_edges.unwrap_or_else(|| {
+    let after_call_edges = precomputed_after_call_edges.cloned().unwrap_or_else(|| {
         let after_sym_by_name = index_symbols_by_name(after_parsed);
         collect_scoped_call_edges(
             after_parsed,
@@ -1287,62 +1539,16 @@ fn compute_edges(
             package_roots,
         )
     });
+    edges.extend(edge_deltas_from_sets(
+        &before_call_edges,
+        &after_call_edges,
+        &changed_ids,
+        EdgeKind::Calls,
+    ));
 
-    let changed_ids: HashSet<&str> = changed_nodes.iter().map(|n| n.id.as_str()).collect();
-
-    for (from, to) in after_call_edges.difference(&before_call_edges) {
-        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
-            let key = (from.clone(), to.clone(), EdgeKind::Calls, EdgeChange::Added);
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::Calls,
-                    change: EdgeChange::Added,
-                    resolution: Resolution::Approximate,
-                });
-            }
-        }
-    }
-    for (from, to) in before_call_edges.difference(&after_call_edges) {
-        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
-            let key = (from.clone(), to.clone(), EdgeKind::Calls, EdgeChange::Removed);
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::Calls,
-                    change: EdgeChange::Removed,
-                    resolution: Resolution::Approximate,
-                });
-            }
-        }
-    }
-    // Preserved call edges between two changed nodes keep existing call chains intact in flows.
-    for (from, to) in after_call_edges.intersection(&before_call_edges) {
-        if changed_ids.contains(from.as_str()) && changed_ids.contains(to.as_str()) {
-            let key = (
-                from.clone(),
-                to.clone(),
-                EdgeKind::Calls,
-                EdgeChange::UnchangedImpacted,
-            );
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::Calls,
-                    change: EdgeChange::UnchangedImpacted,
-                    resolution: Resolution::Approximate,
-                });
-            }
-        }
-    }
-
-    // 3. Intra-file & import-scoped cross-file type-reference edges
+    // Intra-file & import-scoped cross-file type-reference edges
     let after_types_by_name = index_type_symbols_by_name(after_parsed);
     let before_types_by_name = index_type_symbols_by_name(before_parsed);
-
     let before_type_edges = collect_scoped_type_ref_edges(
         before_parsed,
         &before_types_by_name,
@@ -1355,93 +1561,24 @@ fn compute_edges(
         &HashMap::new(),
         package_roots,
     );
+    edges.extend(edge_deltas_from_sets(
+        &before_type_edges,
+        &after_type_edges,
+        &changed_ids,
+        EdgeKind::ReferencesType,
+    ));
 
-    for (from, to) in after_type_edges.difference(&before_type_edges) {
-        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
-            let key = (
-                from.clone(),
-                to.clone(),
-                EdgeKind::ReferencesType,
-                EdgeChange::Added,
-            );
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::ReferencesType,
-                    change: EdgeChange::Added,
-                    resolution: Resolution::Approximate,
-                });
-            }
-        }
-    }
-    for (from, to) in before_type_edges.difference(&after_type_edges) {
-        if changed_ids.contains(from.as_str()) || changed_ids.contains(to.as_str()) {
-            let key = (
-                from.clone(),
-                to.clone(),
-                EdgeKind::ReferencesType,
-                EdgeChange::Removed,
-            );
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::ReferencesType,
-                    change: EdgeChange::Removed,
-                    resolution: Resolution::Approximate,
-                });
-            }
-        }
-    }
-    for (from, to) in after_type_edges.intersection(&before_type_edges) {
-        if changed_ids.contains(from.as_str()) && changed_ids.contains(to.as_str()) {
-            let key = (
-                from.clone(),
-                to.clone(),
-                EdgeKind::ReferencesType,
-                EdgeChange::UnchangedImpacted,
-            );
-            if seen_edges.insert(key.clone()) {
-                edges.push(EdgeDelta {
-                    from: key.0,
-                    to: key.1,
-                    kind: EdgeKind::ReferencesType,
-                    change: EdgeChange::UnchangedImpacted,
-                    resolution: Resolution::Approximate,
-                });
-            }
-        }
-    }
+    // `member_of` edges for changed methods (e.g. Rust impl methods or TS class methods)
+    edges.extend(compute_member_of_edges(after_parsed, &changed_ids));
 
-    // 4. `member_of` edges for changed methods (e.g. Rust impl methods or TS class methods)
-    for file in all_after_files {
-        if let Some(pf) = after_parsed.get(file) {
-            for sym in &pf.symbols {
-                if let Some(owner) = &sym.owner_name {
-                    let sym_id = sym.canonical_id();
-                    if changed_ids.contains(sym_id.as_str()) {
-                        let owner_id = format!("sym:{file}:{owner}");
-                        let key = (sym_id, owner_id, EdgeKind::MemberOf, EdgeChange::UnchangedImpacted);
-                        if seen_edges.insert(key.clone()) {
-                            edges.push(EdgeDelta {
-                                from: key.0,
-                                to: key.1,
-                                kind: EdgeKind::MemberOf,
-                                change: EdgeChange::UnchangedImpacted,
-                                resolution: Resolution::Exact,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let mut seen = HashSet::new();
+    edges.retain(|e| seen.insert((e.from.clone(), e.to.clone(), e.kind, e.change)));
     edges
 }
 
-fn index_symbols_by_name(parsed: &HashMap<String, Arc<ParsedFile>>) -> HashMap<String, Vec<(String, String)>> {
+pub(crate) fn index_symbols_by_name(
+    parsed: &HashMap<String, Arc<ParsedFile>>,
+) -> HashMap<String, Vec<(String, String)>> {
     let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (file, pf) in parsed {
         for sym in &pf.symbols {
@@ -1453,7 +1590,7 @@ fn index_symbols_by_name(parsed: &HashMap<String, Arc<ParsedFile>>) -> HashMap<S
     map
 }
 
-fn index_type_symbols_by_name(
+pub(crate) fn index_type_symbols_by_name(
     parsed: &HashMap<String, Arc<ParsedFile>>,
 ) -> HashMap<String, Vec<(String, String)>> {
     let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -1470,6 +1607,54 @@ fn index_type_symbols_by_name(
     map
 }
 
+/// Resolves type references for one source file.
+pub(crate) fn collect_scoped_type_ref_edges_for_file(
+    file: &str,
+    pf: &ParsedFile,
+    type_sym_by_name: &HashMap<String, Vec<(String, String)>>,
+    renamed_files: &HashMap<String, String>,
+    package_roots: &[String],
+) -> BTreeSet<(String, String)> {
+    let mut edges = BTreeSet::new();
+    let import_strings: Vec<&str> = pf.imports.iter().map(|i| i.source.as_str()).collect();
+    for tref in &pf.type_refs {
+        let Some(consumer_id) = &tref.enclosing_symbol else {
+            continue;
+        };
+        let Some(targets) = type_sym_by_name.get(&tref.type_name) else {
+            continue;
+        };
+
+        let consumer_id = if let Some(new_file) = renamed_files.get(file) {
+            consumer_id.replacen(file, new_file, 1)
+        } else {
+            consumer_id.clone()
+        };
+
+        for (target_file, target_id) in targets {
+            if *target_id == consumer_id {
+                continue;
+            }
+            if type_ref_matches_symbol(
+                file,
+                target_file,
+                &tref.type_name,
+                &import_strings,
+                package_roots,
+                pf.lang,
+            ) {
+                let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
+                    target_id.replacen(target_file, new_file, 1)
+                } else {
+                    target_id.clone()
+                };
+                edges.insert((consumer_id.clone(), norm_target));
+            }
+        }
+    }
+    edges
+}
+
 /// Resolves type references strictly within the same file OR to files explicitly referenced by imports.
 fn collect_scoped_type_ref_edges(
     parsed: &HashMap<String, Arc<ParsedFile>>,
@@ -1478,46 +1663,70 @@ fn collect_scoped_type_ref_edges(
     package_roots: &[String],
 ) -> BTreeSet<(String, String)> {
     let mut edges = BTreeSet::new();
-
     for (file, pf) in parsed {
-        let import_strings: Vec<&str> = pf.imports.iter().map(|i| i.source.as_str()).collect();
-        for tref in &pf.type_refs {
-            let Some(consumer_id) = &tref.enclosing_symbol else {
-                continue;
-            };
-            let Some(targets) = type_sym_by_name.get(&tref.type_name) else {
-                continue;
-            };
+        edges.extend(collect_scoped_type_ref_edges_for_file(
+            file,
+            pf,
+            type_sym_by_name,
+            renamed_files,
+            package_roots,
+        ));
+    }
+    edges
+}
 
-            let consumer_id = if let Some(new_file) = renamed_files.get(file) {
-                consumer_id.replacen(file, new_file, 1)
-            } else {
-                consumer_id.clone()
-            };
+/// Resolves calls for one source file.
+pub(crate) fn collect_scoped_call_edges_for_file(
+    file: &str,
+    pf: &ParsedFile,
+    sym_by_name: &HashMap<String, Vec<(String, String)>>,
+    renamed_files: &HashMap<String, String>,
+    package_roots: &[String],
+) -> BTreeSet<(String, String)> {
+    let mut edges = BTreeSet::new();
+    let import_strings: Vec<&str> = pf.imports.iter().map(|i| i.source.as_str()).collect();
+    for call in &pf.calls {
+        let Some(caller_id) = &call.enclosing_symbol else {
+            continue;
+        };
+        let Some(targets) = sym_by_name.get(&call.callee) else {
+            continue;
+        };
 
-            for (target_file, target_id) in targets {
-                if *target_id == consumer_id {
-                    continue;
-                }
-                if type_ref_matches_symbol(
-                    file,
-                    target_file,
-                    &tref.type_name,
-                    &import_strings,
-                    package_roots,
-                    pf.lang,
-                ) {
-                    let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
-                        target_id.replacen(target_file, new_file, 1)
-                    } else {
-                        target_id.clone()
-                    };
-                    edges.insert((consumer_id.clone(), norm_target));
-                }
+        // Normalize caller_id if file was renamed
+        let caller_id = if let Some(new_file) = renamed_files.get(file) {
+            caller_id.replacen(file, new_file, 1)
+        } else {
+            caller_id.clone()
+        };
+
+        let caller_owner = canonical_owner_name(&caller_id);
+        for (target_file, target_id) in targets {
+            if *target_id == caller_id {
+                continue;
+            }
+            let target_owner = canonical_owner_name(target_id);
+            if call_matches_symbol(
+                file,
+                target_file,
+                &call.callee,
+                target_owner,
+                caller_owner,
+                call,
+                &import_strings,
+                package_roots,
+                pf.lang,
+                false,
+            ) {
+                let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
+                    target_id.replacen(target_file, new_file, 1)
+                } else {
+                    target_id.clone()
+                };
+                edges.insert((caller_id.clone(), norm_target));
             }
         }
     }
-
     edges
 }
 
@@ -1529,53 +1738,15 @@ fn collect_scoped_call_edges(
     package_roots: &[String],
 ) -> BTreeSet<(String, String)> {
     let mut edges = BTreeSet::new();
-
     for (file, pf) in parsed {
-        let import_strings: Vec<&str> = pf.imports.iter().map(|i| i.source.as_str()).collect();
-        for call in &pf.calls {
-            let Some(caller_id) = &call.enclosing_symbol else {
-                continue;
-            };
-            let Some(targets) = sym_by_name.get(&call.callee) else {
-                continue;
-            };
-
-            // Normalize caller_id if file was renamed
-            let caller_id = if let Some(new_file) = renamed_files.get(file) {
-                caller_id.replacen(file, new_file, 1)
-            } else {
-                caller_id.clone()
-            };
-
-            let caller_owner = canonical_owner_name(&caller_id);
-            for (target_file, target_id) in targets {
-                if *target_id == caller_id {
-                    continue;
-                }
-                let target_owner = canonical_owner_name(target_id);
-                if call_matches_symbol(
-                    file,
-                    target_file,
-                    &call.callee,
-                    target_owner,
-                    caller_owner,
-                    call,
-                    &import_strings,
-                    package_roots,
-                    pf.lang,
-                    false,
-                ) {
-                    let norm_target = if let Some(new_file) = renamed_files.get(target_file) {
-                        target_id.replacen(target_file, new_file, 1)
-                    } else {
-                        target_id.clone()
-                    };
-                    edges.insert((caller_id.clone(), norm_target));
-                }
-            }
-        }
+        edges.extend(collect_scoped_call_edges_for_file(
+            file,
+            pf,
+            sym_by_name,
+            renamed_files,
+            package_roots,
+        ));
     }
-
     edges
 }
 
@@ -2357,7 +2528,7 @@ fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
     }
 }
 
-fn find_uncovered_hunk(
+pub(crate) fn find_uncovered_hunk(
     cf: &ChangedFile,
     covered_before: &[(usize, usize)],
     covered_after: &[(usize, usize)],
@@ -2524,6 +2695,113 @@ mod tests {
         assert!(Arc::ptr_eq(&b_arc, &b_v2));
         let a_v1 = extract_arc(&cache, "src/a.ts", a_after_v1);
         assert!(Arc::ptr_eq(&a_arc, &a_v1));
+    }
+
+    #[test]
+    fn staged_pipeline_assembly_matches_full_delta() {
+        let mk = |path: &str,
+                  before_path: Option<&str>,
+                  status: FileStatus,
+                  before: Option<&str>,
+                  after: Option<&str>| ChangedFile {
+            path: path.to_string(),
+            before_path: before_path.map(str::to_string),
+            status,
+            before_content: before.map(str::to_string),
+            after_content: after.map(str::to_string),
+        };
+        let files = vec![
+            mk(
+                "src/api.ts",
+                None,
+                FileStatus::Modified,
+                Some("export function alpha(x: number) { return x + 1; }\n"),
+                Some(
+                    "export function alpha(x: number) { return x + 2; }\n\
+                     export function gamma() { return 3; }\n",
+                ),
+            ),
+            mk(
+                "src/caller.ts",
+                None,
+                FileStatus::Modified,
+                Some(
+                    "import { alpha } from './api';\n\
+                     export function run() { return alpha(1); }\n",
+                ),
+                Some(
+                    "import { alpha } from './api';\n\
+                     export function run() { return alpha(2); }\n",
+                ),
+            ),
+            mk(
+                "src/new.ts",
+                None,
+                FileStatus::Added,
+                None,
+                Some("export function fresh() { return 1; }\n"),
+            ),
+            mk(
+                "src/broken.ts",
+                None,
+                FileStatus::Modified,
+                Some("export function ok() { return 1; }\n"),
+                Some("export function broken( {\n"),
+            ),
+        ];
+
+        let mut staged_cache = ParsedStateCache::default();
+        let prepared = prepare_inputs(&files, &mut staged_cache);
+        let analysis = analyze_changed_nodes(&prepared, &[], false);
+        let edges = compute_edges_for_analysis(&prepared, &analysis, &[]);
+        let uncovered = compute_uncovered_hunks(&files, &prepared, &analysis);
+
+        let PreparedInputs {
+            before_parsed: _,
+            after_parsed: _,
+            renamed_files: _,
+            fidelity,
+            unmapped_hunks,
+        } = prepared;
+        let mut all_unmapped = unmapped_hunks;
+        all_unmapped.extend(uncovered);
+        let NodeAnalysis {
+            nodes,
+            projection_keys,
+            ..
+        } = analysis;
+
+        let mut staged = assemble_delta(
+            "HEAD",
+            "working-tree",
+            fidelity,
+            nodes,
+            edges,
+            all_unmapped,
+            &[],
+        );
+        let mut projections = ProjectionCache::default();
+        materialize_delta_projections_with_cache(
+            &mut staged,
+            &projection_keys,
+            &staged_cache,
+            &mut projections,
+        )
+        .unwrap();
+
+        let full = compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
+        assert!(staged.nodes.iter().any(|n| n.name == "alpha"));
+        assert!(staged.nodes.iter().any(|n| n.name == "gamma"));
+        assert!(staged.nodes.iter().any(|n| n.name == "fresh"));
+        assert!(staged.unmapped_hunks.iter().any(|h| h.file == "src/broken.ts"));
+        assert!(
+            staged.edges.iter().any(|e| e.from.contains("caller.ts:run")
+                && e.to.contains("api.ts:alpha"))
+        );
+        assert_eq!(
+            serde_json::to_value(&staged).unwrap(),
+            serde_json::to_value(&full).unwrap()
+        );
     }
 
     #[test]

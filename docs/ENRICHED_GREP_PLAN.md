@@ -198,13 +198,11 @@ files.
   debounce; cold-cache grep returns raw output and does not warm the index unexpectedly;
   `include_ignored`/docs stay raw; limit footer preserved.
 
-### 4. Retire `find_references`
+### 4. Remove `find_references`
 
-- Remove from `tool_definitions`, `tool_is_mutating`, and dispatch.
+- Remove from `tool_definitions`, `tool_is_mutating`, dispatch, and implementation.
 - Remove the noisy-grep tip pointing to it and prompt references.
-- Keep `find_references` as an unadvertised dispatcher alias to
-  `symbol_neighborhood_with_file` for one release so persisted sessions replay; delete it
-  later.
+- No dispatcher alias: persisted calls fail as an unknown tool.
 - Update/remove its tests and fixtures.
 
 ### 5. Validation
@@ -228,8 +226,8 @@ files.
 2. Stale cap value and over-cap policy: **Recommended:** small cap (`4`–`8` files) with
    per-file raw/unindexed fallback for stale files over cap (keeps clean hit files enriched
    without stalling under the lock).
-3. Persisted-session compatibility: **Recommended:** keep `find_references` as an
-   unadvertised dispatcher alias for one release so persisted sessions replay cleanly.
+3. Persisted-session compatibility: **Decision:** remove `find_references` entirely without
+   a replay alias; persisted calls fail as an unknown tool.
 4. Header line: **Recommended:** keep the summary header line for immediate signal.
 
 ## Files touched

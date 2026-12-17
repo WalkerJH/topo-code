@@ -10,7 +10,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "read",
-                "description": "Read a file or list a directory. For a repository overview, use `repo_outline`; for symbol usages, use `find_references`.",
+                "description": "Read a file or list a directory. For a repository overview, use `repo_outline`.",
                 "parameters": {
                     "type": "object",
                     "required": ["path"],
@@ -71,7 +71,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "grep",
-                "description": "Search file contents by regex or literal text. Respects `.gitignore` and `.topoagentignore` by default. Use for text patterns, comments, and config; for symbol usages, use `find_references`.",
+                "description": "Search file contents by regex or literal text. Respects `.gitignore` and `.topoagentignore` by default. In indexed code files, hits are annotated as definitions, import-scoped references grouped by enclosing symbol, or plain text lines.",
                 "parameters": {
                     "type": "object",
                     "required": ["pattern"],
@@ -83,22 +83,6 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
                         "literal": { "type": "boolean", "default": false, "description": "Treat `pattern` as literal text instead of a regular expression." },
                         "include_ignored": { "type": "boolean", "default": false, "description": INCLUDE_IGNORED_NOTE },
                         "limit": { "type": "integer", "default": 100, "description": "Maximum number of matching lines to return." }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "find_references",
-                "description": "Find direct callers, callees, and type references of a code symbol using an AST. Unlike `grep`, this filters out code comments and coincidental matches.",
-                "parameters": {
-                    "type": "object",
-                    "required": ["symbol"],
-                    "properties": {
-                        "symbol": { "type": "string", "description": "Symbol name or qualified name (e.g. `Parent.child`)." },
-                        "path": { "type": "string", "description": "File path to narrow ambiguous matches." },
-                        "direction": { "type": "string", "enum": ["callers", "callees", "both"], "default": "callers", "description": "Which references to return." }
                     }
                 }
             }
@@ -155,7 +139,7 @@ pub fn tool_definitions_with_options(include_web_tools: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "review_changes",
-                "description": "Inspect uncommitted changes against HEAD as a compact structural summary of changed symbols, calls and imports, public interface changes, affected callers, and file-level changes. Prefer over `git diff` when you want a broad summary of what changed.",
+                "description": "Inspect uncommitted changes against HEAD as a compact structural summary of changed symbols, calls and imports, public interface changes, affected callers, and file-level changes. Prefer over `git diff` when you want a broad summary of what changed or need material for a commit message.",
                 "parameters": {
                     "type": "object",
                     "properties": {

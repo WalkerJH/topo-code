@@ -3,34 +3,6 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::Mutex;
 
-pub(super) fn tool_find_references(
-    repo: &Path,
-    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
-    args: &Value,
-) -> Result<String> {
-    let symbol = args
-        .get("symbol")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("missing required parameter: symbol"))?;
-    let file_filter = args.get("path").and_then(|v| v.as_str());
-    let direction = args
-        .get("direction")
-        .and_then(|v| v.as_str())
-        .unwrap_or("callers");
-    let mut cache = index_cache
-        .lock()
-        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-    cache.reconcile_for_snapshot_read(repo)?;
-    let index = cache
-        .get_cached_index(repo)
-        .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
-    let mut out = index.symbol_neighborhood_with_file(symbol, direction, file_filter)?;
-    out.push_str("\n(Import-scoped across all indexed source & test files in the repository.)");
-    Ok(out)
-}
-
 pub(super) fn tool_review_changes(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,

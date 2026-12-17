@@ -14,11 +14,17 @@ pub fn read_changed_files(
     head_ref: Option<&str>,
 ) -> Result<Vec<ChangedFile>> {
     let files = repo_git::read_changed_files(repo, base_ref, head_ref)?;
+    Ok(filter_changed_files(repo, files))
+}
+
+/// Applies the same supported-file filtering used by [`read_changed_files`] to
+/// path-scoped `ChangedFile` reads.
+pub fn filter_changed_files(repo: &Path, files: Vec<ChangedFile>) -> Vec<ChangedFile> {
     let classifier = FileClassifier::new(repo);
-    Ok(files
+    files
         .into_iter()
         .filter(|cf| changed_file_is_supported(repo, &classifier, cf))
-        .collect())
+        .collect()
 }
 
 fn changed_file_is_supported(

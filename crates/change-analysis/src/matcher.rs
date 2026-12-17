@@ -270,6 +270,233 @@ fn match_entities_inner(
     results
 }
 
+/// Result of matching symbols within a single changed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LocalMatch {
+    pub before_idx: usize,
+    pub after_idx: usize,
+    pub moved: bool,
+    pub renamed: bool,
+    pub pass1: bool,
+}
+
+/// Matches before/after symbols belonging to one changed file using the same Pass 1
+/// (exact identity) and Pass 2 (same-file rename) rules as [`match_entities_lazy`].
+/// Leftover symbols are left unmatched for the later cross-file pass.
+pub(crate) fn match_local_symbols(
+    before: &mut [ExtractedSymbol],
+    after: &mut [ExtractedSymbol],
+    renamed_file: bool,
+    target_path: &str,
+    before_parsed: Option<&ParsedFile>,
+    after_parsed: Option<&ParsedFile>,
+) -> Vec<LocalMatch> {
+    let mut matched_before = HashSet::new();
+    let mut matched_after = HashSet::new();
+    let mut results = Vec::new();
+
+    // Pass 1: exact identity. For a renamed file, before symbols are matched against the
+    // new path's after symbols.
+    let mut after_exact: HashMap<(String, String, NodeKind), Vec<usize>> = HashMap::new();
+    for (a_idx, a) in after.iter().enumerate() {
+        after_exact
+            .entry((a.file.clone(), a.qualified_name.clone(), a.kind))
+            .or_default()
+            .push(a_idx);
+    }
+    for (b_idx, b) in before.iter().enumerate() {
+        let mapped_file = if renamed_file {
+            target_path
+        } else {
+            b.file.as_str()
+        };
+        if let Some(candidates) =
+            after_exact.get(&(mapped_file.to_string(), b.qualified_name.clone(), b.kind))
+        {
+            if let Some(&a_idx) = candidates.iter().find(|&&i| !matched_after.contains(&i)) {
+                matched_before.insert(b_idx);
+                matched_after.insert(a_idx);
+                let moved = b.file != after[a_idx].file;
+                results.push(LocalMatch {
+                    before_idx: b_idx,
+                    after_idx: a_idx,
+                    moved,
+                    renamed: false,
+                    pass1: true,
+                });
+            }
+        }
+    }
+
+    // Compute fingerprints lazily for symbols surviving Pass 1, matching the full matcher.
+    if let Some(pf) = before_parsed {
+        for b_idx in 0..before.len() {
+            if !matched_before.contains(&b_idx) {
+                ensure_symbol_fingerprints(pf, &mut before[b_idx]);
+            }
+        }
+    }
+    if let Some(pf) = after_parsed {
+        for a_idx in 0..after.len() {
+            if !matched_after.contains(&a_idx) {
+                ensure_symbol_fingerprints(pf, &mut after[a_idx]);
+            }
+        }
+    }
+
+    let mut before_sorted: Vec<Option<Vec<u64>>> = vec![None; before.len()];
+    let mut after_sorted: Vec<Option<Vec<u64>>> = vec![None; after.len()];
+
+    // Pass 2: same-file rename.
+    for (b_idx, b) in before.iter().enumerate() {
+        if matched_before.contains(&b_idx) {
+            continue;
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for a_idx in 0..after.len() {
+            if matched_after.contains(&a_idx) {
+                continue;
+            }
+            let a = &after[a_idx];
+            if !kinds_compatible(b.kind, a.kind) {
+                continue;
+            }
+            let score = symbol_similarity_cached(
+                b,
+                a,
+                0.72,
+                &mut before_sorted[b_idx],
+                &mut after_sorted[a_idx],
+            );
+            if score >= 0.72 && best.is_none_or(|(_, bs)| score > bs) {
+                best = Some((a_idx, score));
+            }
+        }
+
+        if let Some((a_idx, _)) = best {
+            matched_before.insert(b_idx);
+            matched_after.insert(a_idx);
+            results.push(LocalMatch {
+                before_idx: b_idx,
+                after_idx: a_idx,
+                moved: b.file != after[a_idx].file,
+                renamed: b.qualified_name != after[a_idx].qualified_name,
+                pass1: false,
+            });
+        }
+    }
+
+    results
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CrossMatch {
+    pub before_idx: usize,
+    pub after_idx: usize,
+    pub moved: bool,
+    pub renamed: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CrossFileMatches {
+    pub matched: Vec<CrossMatch>,
+    pub deleted: Vec<(usize, Option<String>)>,
+    pub created: Vec<usize>,
+}
+
+/// Matches leftover symbols across files using the full matcher's Pass 3 (cross-file move /
+/// rename) and Pass 4 (duplicate deletion consolidation) rules.
+pub(crate) fn match_cross_file_symbols(
+    before: &[ExtractedSymbol],
+    after_unmatched: &[ExtractedSymbol],
+    consolidation_candidates: &[&ExtractedSymbol],
+) -> CrossFileMatches {
+    let mut matched_before = HashSet::new();
+    let mut matched_after = HashSet::new();
+    let mut results = CrossFileMatches::default();
+    let mut before_sorted: Vec<Option<Vec<u64>>> = vec![None; before.len()];
+    let mut after_sorted: Vec<Option<Vec<u64>>> = vec![None; after_unmatched.len()];
+
+    // Pass 3: cross-file move / move+rename.
+    let mut candidates: Vec<(usize, usize, f32)> = Vec::new();
+    for (b_idx, b) in before.iter().enumerate() {
+        for (a_idx, a) in after_unmatched.iter().enumerate() {
+            if !kinds_compatible(b.kind, a.kind) {
+                continue;
+            }
+            let threshold = if b.name == a.name { 0.60 } else { 0.72 };
+            let score = symbol_similarity_cached(
+                b,
+                a,
+                threshold,
+                &mut before_sorted[b_idx],
+                &mut after_sorted[a_idx],
+            );
+            if score >= threshold {
+                candidates.push((b_idx, a_idx, score));
+            }
+        }
+    }
+    candidates.sort_by(|x, y| y.2.total_cmp(&x.2));
+    for (b_idx, a_idx, _) in candidates {
+        if matched_before.contains(&b_idx) || matched_after.contains(&a_idx) {
+            continue;
+        }
+        matched_before.insert(b_idx);
+        matched_after.insert(a_idx);
+        let b = &before[b_idx];
+        let a = &after_unmatched[a_idx];
+        results.matched.push(CrossMatch {
+            before_idx: b_idx,
+            after_idx: a_idx,
+            moved: b.file != a.file,
+            renamed: b.qualified_name != a.qualified_name,
+        });
+    }
+
+    // Pass 4: deleted symbol consolidation candidates.
+    let pass4_candidates: Vec<&ExtractedSymbol> = consolidation_candidates
+        .iter()
+        .copied()
+        .filter(|a| a.body_tokens.len() >= 4 || a.body_ast_hash.is_some())
+        .collect();
+    let mut pass4_sorted: Vec<Option<Vec<u64>>> = vec![None; pass4_candidates.len()];
+    for (b_idx, b) in before.iter().enumerate() {
+        if matched_before.contains(&b_idx) {
+            continue;
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for (c_idx, a) in pass4_candidates.iter().enumerate() {
+            if !kinds_compatible(b.kind, a.kind) {
+                continue;
+            }
+            let threshold = if b.name == a.name { 0.60 } else { 0.75 };
+            let score = symbol_similarity_cached(
+                b,
+                a,
+                threshold,
+                &mut before_sorted[b_idx],
+                &mut pass4_sorted[c_idx],
+            );
+            if score >= threshold && best.is_none_or(|(_, bs)| score > bs) {
+                best = Some((c_idx, score));
+            }
+        }
+        results.deleted.push((
+            b_idx,
+            best.map(|(c_idx, _)| pass4_candidates[c_idx].canonical_id()),
+        ));
+    }
+
+    for (a_idx, _) in after_unmatched.iter().enumerate() {
+        if !matched_after.contains(&a_idx) {
+            results.created.push(a_idx);
+        }
+    }
+
+    results
+}
+
 fn kinds_compatible(a: NodeKind, b: NodeKind) -> bool {
     a == b
         || matches!(

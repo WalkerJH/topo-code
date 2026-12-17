@@ -1,23 +1,80 @@
 use crate::index_store::{IndexDiskStore, default_index_cache_path};
 use anyhow::Result;
 use change_analysis::{
-    ProjectionCache, ProjectionKeys, enrich_cached_delta,
-    materialize_delta_projections_with_cache,
+    IncrementalDelta, ProjectionCache, ProjectionKeys, enrich_cached_delta,
+    filter_changed_files, materialize_delta_projections_with_cache, read_changed_files,
 };
-use change_model::{NodeDelta, NodeRole, SystemDelta};
+use change_model::{NodeDelta, SystemDelta};
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::snapshot::{FileStamp, SnapshotState};
 use code_analysis::index::IndexedFile;
+use code_analysis::workspace::discover_package_roots;
 use code_analysis::{IndexBatchStatus, IndexRefreshStats, RepoIndex};
 use repo_git::HeadIdentity;
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::path::{Path, PathBuf};
+
+struct DeltaSessionState {
+    session: IncrementalDelta,
+    head_fingerprint: String,
+    pending_paths: BTreeSet<String>,
+    invalidate_full: bool,
+}
+
+impl fmt::Debug for DeltaSessionState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeltaSessionState")
+            .field("head_fingerprint", &self.head_fingerprint)
+            .field("pending_paths", &self.pending_paths)
+            .field("invalidate_full", &self.invalidate_full)
+            .finish()
+    }
+}
 
 #[derive(Debug, Default)]
 struct CachedRepo {
     snapshot: SnapshotState,
     projection_keys: ProjectionKeys,
     projection_cache: ProjectionCache,
+    delta_state: Option<DeltaSessionState>,
+}
+
+impl CachedRepo {
+    fn mark_delta_paths(&mut self, paths: impl IntoIterator<Item = String>) {
+        if let Some(state) = self.delta_state.as_mut() {
+            state.pending_paths.extend(paths);
+        }
+    }
+
+    fn invalidate_delta_full(&mut self) {
+        if let Some(state) = self.delta_state.as_mut() {
+            state.invalidate_full = true;
+        }
+    }
+}
+
+/// Result of [`RepoIndexCache::sync_stale_hit_paths`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HitSyncOutcome {
+    /// The repository cache is not warm; callers should use their raw fallback.
+    NotReady,
+    /// The cache is warm. Any `stale_paths` were not refreshed (over the per-call cap) and
+    /// should be rendered as raw/unindexed lines.
+    Ready { stale_paths: Vec<String> },
+}
+
+impl HitSyncOutcome {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    pub fn stale_paths(&self) -> &[String] {
+        match self {
+            Self::NotReady => &[],
+            Self::Ready { stale_paths } => stale_paths,
+        }
+    }
 }
 
 /// Persistent in-memory [`RepoIndex`] cache with incremental mtime-based refresh per repository,
@@ -89,6 +146,7 @@ impl RepoIndexCache {
                         snapshot,
                         projection_keys: ProjectionKeys::default(),
                         projection_cache: ProjectionCache::new(),
+                        delta_state: None,
                     },
                 );
                 complete
@@ -103,6 +161,7 @@ impl RepoIndexCache {
         let key = cache_key(repo);
         if let Some(entry) = self.repos.get_mut(&key) {
             entry.snapshot.require_hash_verification();
+            entry.invalidate_delta_full();
         }
     }
 
@@ -150,7 +209,11 @@ impl RepoIndexCache {
                 None => Ok(()),
             }
         };
-        entry.snapshot.verify_manifest(repo, &mut persist)
+        let result = entry.snapshot.verify_manifest(repo, &mut persist);
+        if result.as_ref().is_ok_and(|status| status.stats.parsed_files > 0 || status.stats.removed_files > 0 || status.has_more) {
+            entry.invalidate_delta_full();
+        }
+        result
     }
 
     /// Returns an already-loaded complete [`RepoIndex`] for `repo` without scanning disk.
@@ -189,7 +252,11 @@ impl RepoIndexCache {
                     None => Ok(()),
                 }
             };
-            entry.snapshot.refresh(repo, &mut persist)?
+            let stats = entry.snapshot.refresh(repo, &mut persist)?;
+            if stats.parsed_files > 0 || stats.removed_files > 0 {
+                entry.invalidate_delta_full();
+            }
+            stats
         };
         let index = self
             .repos
@@ -226,6 +293,8 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.get_mut(&key).expect("checked warm repo exists");
+        let structural = paths.iter().any(|path| code_analysis::is_structural_path(path));
+        let generation_before = entry.snapshot.manifest().generation;
         let mut persist = |manifest: &WorkingManifest,
                            upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
                            deletes: &[String],
@@ -235,7 +304,65 @@ impl RepoIndexCache {
                 None => Ok(()),
             }
         };
-        entry.snapshot.sync_paths(repo, paths, &mut persist)
+        let stats = entry.snapshot.sync_paths(repo, paths, &mut persist)?;
+        let generation_changed = entry.snapshot.manifest().generation != generation_before;
+        if structural {
+            entry.invalidate_delta_full();
+        } else if generation_changed || stats.parsed_files > 0 || stats.removed_files > 0 {
+            entry.mark_delta_paths(paths.iter().cloned());
+        }
+        Ok(stats)
+    }
+
+    /// Synchronizes only hit files whose bytes differ from the cached manifest.
+    ///
+    /// Never warms a cold cache. When warm, pending agent-touched paths are reconciled first,
+    /// then only indexed hit paths with mismatched content hashes are refreshed (up to
+    /// `max_stale` files). Stale files above the cap are returned to the caller for per-file
+    /// raw fallback instead of parsing a large batch under the lock.
+    pub fn sync_stale_hit_paths(
+        &mut self,
+        repo: &Path,
+        hits: &[(String, ContentHash)],
+        max_stale: usize,
+    ) -> Result<HitSyncOutcome> {
+        if !self.is_warm(repo) {
+            return Ok(HitSyncOutcome::NotReady);
+        }
+        self.reconcile_touched_paths(repo)?;
+
+        let key = cache_key(repo);
+        let Some(entry) = self.repos.get(&key) else {
+            return Ok(HitSyncOutcome::NotReady);
+        };
+        if !entry.snapshot.is_warm() {
+            return Ok(HitSyncOutcome::NotReady);
+        }
+        let manifest = entry.snapshot.manifest();
+        let mut stale: BTreeSet<String> = BTreeSet::new();
+        for (path, hash) in hits {
+            let Some(cached) = manifest.get(path) else {
+                // Not indexed (docs, config, ignored, structural, oversized): leave it to the
+                // annotator, which will classify it as unindexed.
+                continue;
+            };
+            if *cached != *hash {
+                stale.insert(path.clone());
+            }
+        }
+        if stale.is_empty() {
+            return Ok(HitSyncOutcome::Ready {
+                stale_paths: Vec::new(),
+            });
+        }
+        let stale_paths: Vec<String> = stale.into_iter().collect();
+        if stale_paths.len() > max_stale {
+            return Ok(HitSyncOutcome::Ready { stale_paths });
+        }
+        self.sync_paths(repo, &stale_paths)?;
+        Ok(HitSyncOutcome::Ready {
+            stale_paths: Vec::new(),
+        })
     }
 
     /// Computes the authoritative working snapshot delta using the shared parsed-state cache
@@ -256,17 +383,108 @@ impl RepoIndexCache {
                 entry.snapshot.context_complete()
             );
         }
-        let (mut delta, projection_keys) =
-            change_analysis::compute_delta_unified_with_cache_with_keys(
-                repo,
-                base_ref,
-                head_ref,
-                entry.snapshot.parsed_cache_mut(),
-            )?;
-        entry.projection_keys = projection_keys;
-        if delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
-            enrich_cached_delta(entry.snapshot.index(), &mut delta);
+
+        // Incremental sessions currently target working-tree deltas against HEAD only.
+        if head_ref.is_some() || base_ref != "HEAD" {
+            return compute_legacy_snapshot_delta(entry, repo, base_ref, head_ref);
         }
+        let identity = repo_git::read_head_identity(repo)?;
+        if identity.head_oid.is_none() {
+            return compute_legacy_snapshot_delta(entry, repo, base_ref, head_ref);
+        }
+
+        let mut force_full = match entry.delta_state.as_ref() {
+            None => true,
+            Some(state) => state.invalidate_full || state.head_fingerprint != identity.fingerprint,
+        };
+        let pending_paths: Vec<String> = if force_full {
+            Vec::new()
+        } else {
+            entry
+                .delta_state
+                .as_ref()
+                .map(|state| state.pending_paths.iter().cloned().collect())
+                .unwrap_or_default()
+        };
+
+        if !force_full && !pending_paths.is_empty() {
+            let raw = repo_git::read_working_tree_paths(repo, base_ref, &pending_paths)?;
+            let has_added = raw
+                .iter()
+                .any(|file| file.status == repo_git::FileStatus::Added);
+            let has_deleted = raw
+                .iter()
+                .any(|file| file.status == repo_git::FileStatus::Deleted);
+            let touches_renamed = {
+                let state = entry.delta_state.as_ref().expect("delta session exists");
+                pending_paths.iter().any(|path| {
+                    state
+                        .session
+                        .changed_files()
+                        .any(|file| file.path == *path && file.before_path.is_some())
+                })
+            };
+            // Staged/per-path rename detection requires a full git rename scan; fall back
+            // whenever a batch could contain a rename instead of silently splitting it.
+            if touches_renamed || (has_added && has_deleted) {
+                force_full = true;
+            } else {
+                let filtered = filter_changed_files(repo, raw);
+                let by_path: HashMap<String, repo_git::ChangedFile> = filtered
+                    .into_iter()
+                    .map(|file| (file.path.clone(), file))
+                    .collect();
+                let CachedRepo {
+                    snapshot,
+                    delta_state,
+                    ..
+                } = entry;
+                let state = delta_state.as_mut().expect("delta session exists");
+                state.pending_paths.clear();
+                let parsed_cache = snapshot.parsed_cache_mut();
+                let mut clean_paths = Vec::new();
+                for path in &pending_paths {
+                    if let Some(changed) = by_path.get(path) {
+                        state.session.upsert_file(changed.clone(), parsed_cache);
+                    } else if state.session.contains_file(path) {
+                        state.session.remove_file(path);
+                        clean_paths.push(path.clone());
+                    }
+                }
+                if !clean_paths.is_empty() {
+                    state.session.invalidate_enrichment_paths(&clean_paths);
+                }
+                let roots = {
+                    let paths: Vec<&str> = state
+                        .session
+                        .changed_files()
+                        .map(|file| file.path.as_str())
+                        .collect();
+                    discover_package_roots(repo, paths)
+                };
+                state.session.set_package_roots(roots);
+            }
+        }
+
+        if force_full {
+            let session = rebuild_delta_session(repo, base_ref, &mut entry.snapshot)?;
+            entry.delta_state = Some(DeltaSessionState {
+                session,
+                head_fingerprint: identity.fingerprint,
+                pending_paths: BTreeSet::new(),
+                invalidate_full: false,
+            });
+        }
+
+        let CachedRepo {
+            snapshot,
+            projection_keys,
+            delta_state,
+            ..
+        } = entry;
+        let state = delta_state.as_mut().expect("delta session initialized");
+        let (delta, keys) = state.session.compute_delta_with_index(snapshot.index());
+        *projection_keys = keys;
         Ok(delta)
     }
 
@@ -283,6 +501,7 @@ impl RepoIndexCache {
             snapshot,
             projection_keys,
             projection_cache,
+            ..
         } = entry;
         materialize_delta_projections_with_cache(
             delta,
@@ -304,6 +523,7 @@ impl RepoIndexCache {
             snapshot,
             projection_keys,
             projection_cache,
+            ..
         } = entry;
         change_analysis::materialize_node_in_place(
             node,
@@ -311,6 +531,15 @@ impl RepoIndexCache {
             snapshot.parsed_cache(),
             projection_cache,
         )
+    }
+
+    /// Incremental-update instrumentation from the last snapshot delta computation.
+    pub fn last_delta_stats(&self, repo: &Path) -> Option<change_analysis::IncrementalDeltaStats> {
+        let key = cache_key(repo);
+        self.repos
+            .get(&key)
+            .and_then(|entry| entry.delta_state.as_ref())
+            .map(|state| state.session.stats())
     }
 
     /// Number of actual parses performed by the shared parsed-state cache for `repo`.
@@ -370,7 +599,11 @@ impl RepoIndexCache {
                 None => Ok(()),
             }
         };
-        entry.snapshot.safety_net_reconcile(repo, &mut persist)
+        let stats = entry.snapshot.safety_net_reconcile(repo, &mut persist)?;
+        if stats.parsed_files > 0 || stats.removed_files > 0 {
+            entry.invalidate_delta_full();
+        }
+        Ok(stats)
     }
 
     /// Targeted reconcile of agent-touched paths: re-hashes and updates manifest/context/delta
@@ -420,7 +653,11 @@ impl RepoIndexCache {
                 None => Ok(()),
             }
         };
-        entry.snapshot.refresh_batch(repo, batch_size, &mut persist)
+        let status = entry.snapshot.refresh_batch(repo, batch_size, &mut persist);
+        if status.as_ref().is_ok_and(|batch| batch.done_files > 0) {
+            entry.invalidate_delta_full();
+        }
+        status
     }
 
     /// Lists repositories currently persisted in the on-disk index cache.
@@ -458,4 +695,46 @@ impl RepoIndexCache {
 
 fn cache_key(repo: &Path) -> PathBuf {
     std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf())
+}
+
+fn rebuild_delta_session(
+    repo: &Path,
+    base_ref: &str,
+    snapshot: &mut SnapshotState,
+) -> Result<IncrementalDelta> {
+    let changed_files = read_changed_files(repo, base_ref, None)?;
+    let package_roots = discover_package_roots(
+        repo,
+        changed_files.iter().map(|file| file.path.as_str()),
+    );
+    let mut session = IncrementalDelta::new(base_ref, "working-tree", package_roots);
+    let parsed_cache = snapshot.parsed_cache_mut();
+    for changed in changed_files {
+        session.upsert_file(changed, parsed_cache);
+    }
+    Ok(session)
+}
+
+fn compute_legacy_snapshot_delta(
+    entry: &mut CachedRepo,
+    repo: &Path,
+    base_ref: &str,
+    head_ref: Option<&str>,
+) -> Result<SystemDelta> {
+    let (mut delta, projection_keys) =
+        change_analysis::compute_delta_unified_with_cache_with_keys(
+            repo,
+            base_ref,
+            head_ref,
+            entry.snapshot.parsed_cache_mut(),
+        )?;
+    entry.projection_keys = projection_keys;
+    if delta
+        .nodes
+        .iter()
+        .any(|node| node.role == change_model::NodeRole::Changed)
+    {
+        enrich_cached_delta(entry.snapshot.index(), &mut delta);
+    }
+    Ok(delta)
 }

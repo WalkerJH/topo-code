@@ -1112,3 +1112,471 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
 
         let _ = std::fs::remove_dir_all(&repo);
     }
+
+    fn assert_snapshot_delta_matches_full(cache: &mut RepoIndexCache, repo: &Path, label: &str) {
+        let mut delta = cache.compute_snapshot_delta(repo, "HEAD", None).unwrap();
+        cache.materialize_delta_projections(repo, &mut delta).unwrap();
+        let files = change_analysis::read_changed_files(repo, "HEAD", None).unwrap();
+        let mut expected =
+            change_analysis::compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
+        change_analysis::enrich_cached_delta(
+            cache.get_cached_index(repo).unwrap(),
+            &mut expected,
+        );
+        assert_eq!(
+            serde_json::to_value(&delta).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "{label}"
+        );
+    }
+
+    #[test]
+    fn snapshot_delta_recomputes_incrementally_for_single_edited_path() {
+        let repo = init_temp_repo("incremental_single");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        std::fs::write(repo.join("src/b.ts"), "export function beta() { return 2; }\n").unwrap();
+        std::fs::write(repo.join("src/c.ts"), "export function gamma() { return 3; }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        // Two dirty files establish an initialized incremental session.
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 10; }\n").unwrap();
+        std::fs::write(repo.join("src/b.ts"), "export function beta() { return 20; }\n").unwrap();
+        cache
+            .sync_paths(
+                &repo,
+                &["src/a.ts".to_string(), "src/b.ts".to_string()],
+            )
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "initial two-file edit");
+
+        // Edit only a.ts: b.ts must not be re-analyzed and the delta must match a fresh fold.
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 11; }\n").unwrap();
+        let sync_stats = cache
+            .sync_paths(&repo, &["src/a.ts".to_string()])
+            .unwrap();
+        assert_eq!(sync_stats.parsed_files, 1);
+        let parses_before = cache.parsed_parse_count(&repo).unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "single-path incremental edit");
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_before);
+        let stats = cache.last_delta_stats(&repo).unwrap();
+        assert_eq!(stats.files_reanalyzed_local, 1);
+        assert_eq!(stats.edge_files_recomputed, 1);
+        assert!(!stats.cross_plan_recomputed);
+        assert!(!stats.cross_nodes_rebuilt);
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_falls_back_to_full_for_staged_rename() {
+        let repo = init_temp_repo("incremental_rename");
+        std::fs::write(repo.join("src/old.ts"), "export function moved() { return 1; }\n").unwrap();
+        std::fs::write(repo.join("src/keep.ts"), "export function keep() { return 1; }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        // Initialize a session with a normal edit.
+        std::fs::write(repo.join("src/keep.ts"), "export function keep() { return 2; }\n").unwrap();
+        cache.sync_paths(&repo, &["src/keep.ts".to_string()]).unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "pre-rename edit");
+
+        // Stage a rename and edit the new path; path-scoped delta update must detect the
+        // added+deleted signature and rebuild from the authoritative full changed-file list.
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["mv", "src/old.ts", "src/new.ts"])
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(repo.join("src/new.ts"), "export function moved() { return 2; }\n").unwrap();
+        cache
+            .sync_paths(
+                &repo,
+                &["src/old.ts".to_string(), "src/new.ts".to_string()],
+            )
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "staged rename fallback");
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_rebuilds_after_head_change() {
+        let repo = init_temp_repo("incremental_head");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 2; }\n").unwrap();
+        cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "dirty before commit");
+
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "second"]).status().unwrap().success());
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "clean after commit");
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_matches_full_across_common_edit_workflow() {
+        let repo = init_temp_repo("incremental_workflow");
+        let api_base = "export function compute(x: number) { return x + 1; }\n";
+        let caller_a_base = "import { compute } from './api';\nexport function runA() { return compute(1); }\n";
+        let caller_b_base = "import { compute } from './api';\nexport function runB() { return compute(2); }\n";
+        let obsolete = "export function obsolete() { return 0; }\n";
+        std::fs::write(repo.join("src/api.ts"), api_base).unwrap();
+        std::fs::write(repo.join("src/caller_a.ts"), caller_a_base).unwrap();
+        std::fs::write(repo.join("src/caller_b.ts"), caller_b_base).unwrap();
+        std::fs::write(repo.join("src/obsolete.ts"), obsolete).unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        // 1) Edit a changed target: both clean callers appear as context.
+        std::fs::write(
+            repo.join("src/api.ts"),
+            "export function compute(x: number) { return x + 2; }\n",
+        )
+        .unwrap();
+        cache.sync_paths(&repo, &["src/api.ts".to_string()]).unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "workflow target edit");
+        {
+            let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+            let context_names: Vec<&str> = delta
+                .nodes
+                .iter()
+                .filter(|n| n.role == change_model::NodeRole::Context)
+                .map(|n| n.name.as_str())
+                .collect();
+            assert!(context_names.contains(&"runA"));
+            assert!(context_names.contains(&"runB"));
+        }
+
+        // 2) A caller becomes dirty: it leaves comparison context, the other remains.
+        std::fs::write(
+            repo.join("src/caller_a.ts"),
+            "import { compute } from './api';\nexport function runA() { return compute(3) + 1; }\n",
+        )
+        .unwrap();
+        cache
+            .sync_paths(&repo, &["src/caller_a.ts".to_string()])
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "workflow caller dirty");
+        {
+            let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+            assert!(!delta
+                .nodes
+                .iter()
+                .any(|n| n.role == change_model::NodeRole::Context && n.name == "runA"));
+            assert!(delta
+                .nodes
+                .iter()
+                .any(|n| n.role == change_model::NodeRole::Context && n.name == "runB"));
+        }
+
+        // 3) Reverting the caller to HEAD restores its unchanged-context contribution.
+        std::fs::write(repo.join("src/caller_a.ts"), caller_a_base).unwrap();
+        cache
+            .sync_paths(&repo, &["src/caller_a.ts".to_string()])
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "workflow caller reverted");
+        {
+            let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+            assert!(delta
+                .nodes
+                .iter()
+                .any(|n| n.role == change_model::NodeRole::Context && n.name == "runA"));
+        }
+
+        // 4) Add, edit, and delete dirty files in sequence.
+        std::fs::write(repo.join("src/new.ts"), "export function fresh() { return 1; }\n").unwrap();
+        cache.sync_paths(&repo, &["src/new.ts".to_string()]).unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "workflow add file");
+
+        std::fs::write(repo.join("src/new.ts"), "export function fresh() { return 2; }\n").unwrap();
+        cache.sync_paths(&repo, &["src/new.ts".to_string()]).unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "workflow edit added file");
+
+        std::fs::remove_file(repo.join("src/obsolete.ts")).unwrap();
+        cache
+            .sync_paths(&repo, &["src/obsolete.ts".to_string()])
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "workflow delete file");
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_structural_ignore_change_rebuilds_and_matches_full() {
+        let repo = init_temp_repo("incremental_structural");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        std::fs::write(repo.join("src/b.ts"), "export function beta() { return 1; }\n").unwrap();
+        std::fs::write(repo.join(".topoindexignore"), "# none\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 2; }\n").unwrap();
+        std::fs::write(repo.join("src/b.ts"), "export function beta() { return 2; }\n").unwrap();
+        cache
+            .sync_paths(
+                &repo,
+                &["src/a.ts".to_string(), "src/b.ts".to_string()],
+            )
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "before structural ignore change");
+
+        // Ignoring b.ts invalidates the session via the structural path handle.
+        std::fs::write(repo.join(".topoindexignore"), "src/b.ts\n").unwrap();
+        cache
+            .sync_paths(&repo, &[".topoindexignore".to_string()])
+            .unwrap();
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "after structural ignore change");
+        let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(!delta
+            .nodes
+            .iter()
+            .any(|n| n.after_span.as_ref().is_some_and(|s| s.file == "src/b.ts")));
+        assert!(delta.nodes.iter().any(|n| n.name == "alpha"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    fn search_hits_for_line(path: &str, source: &str, needle: &str) -> Vec<code_analysis::search::SearchHit> {
+        let mut hits = Vec::new();
+        let mut offset = 0usize;
+        for (idx, chunk) in source.split_inclusive('\n').enumerate() {
+            let start = offset;
+            offset += chunk.len();
+            let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.contains(needle) {
+                hits.push(code_analysis::search::SearchHit {
+                    path: path.to_string(),
+                    line: idx + 1,
+                    line_byte_start: start,
+                    line_byte_end: offset,
+                    line_text: line.to_string(),
+                });
+            }
+        }
+        hits
+    }
+
+    fn hit_hashes(repo: &Path, paths: &[&str]) -> Vec<(String, code_analysis::ContentHash)> {
+        paths
+            .iter()
+            .map(|path| {
+                let bytes = std::fs::read(repo.join(path)).unwrap();
+                ((*path).to_string(), code_analysis::ContentHash::hash_bytes(&bytes))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sync_stale_hit_paths_unchanged_has_zero_parses_and_no_disk_write() {
+        let repo = init_temp_repo("hit_sync_unchanged");
+        let db_path = repo.join(".test_hit_sync.db");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+
+        let mut cache = RepoIndexCache::open(&db_path).unwrap();
+        cache.get_or_refresh(&repo).unwrap();
+        let parses_before = cache.parsed_parse_count(&repo).unwrap();
+        let generation_before = cache.working_manifest(&repo).unwrap().generation;
+
+        let observer = rusqlite::Connection::open(&db_path).unwrap();
+        let data_version_before: i64 = observer
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap();
+
+        let hits = hit_hashes(&repo, &["src/a.ts"]);
+        let outcome = cache.sync_stale_hit_paths(&repo, &hits, 8).unwrap();
+        assert_eq!(
+            outcome,
+            HitSyncOutcome::Ready {
+                stale_paths: Vec::new()
+            }
+        );
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_before);
+        assert_eq!(
+            cache.working_manifest(&repo).unwrap().generation,
+            generation_before
+        );
+        let data_version_after: i64 = observer
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(data_version_before, data_version_after);
+
+        let source = std::fs::read_to_string(repo.join("src/a.ts")).unwrap();
+        let hits = search_hits_for_line("src/a.ts", &source, "alpha");
+        let report = cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .annotate_search_hits(&hits);
+        assert!(matches!(
+            report.hits[0].kind,
+            code_analysis::search::SearchHitKind::Def { .. }
+        ));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sync_stale_hit_paths_reparses_changed_hit_and_annotations_are_fresh() {
+        let repo = init_temp_repo("hit_sync_changed");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let parses_before = cache.parsed_parse_count(&repo).unwrap();
+
+        let new_source = "export function beta() { return 2; }\n";
+        std::fs::write(repo.join("src/a.ts"), new_source).unwrap();
+        let hits = hit_hashes(&repo, &["src/a.ts"]);
+        let outcome = cache.sync_stale_hit_paths(&repo, &hits, 8).unwrap();
+        assert_eq!(
+            outcome,
+            HitSyncOutcome::Ready {
+                stale_paths: Vec::new()
+            }
+        );
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_before + 1);
+
+        let hits = search_hits_for_line("src/a.ts", new_source, "beta");
+        let report = cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .annotate_search_hits(&hits);
+        match &report.hits[0].kind {
+            code_analysis::search::SearchHitKind::Def { symbol } => {
+                assert_eq!(symbol.qualified_name, "beta");
+            }
+            other => panic!("expected fresh def annotation, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sync_stale_hit_paths_drops_structural_hits_without_refresh() {
+        let repo = init_temp_repo("hit_sync_structural");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        std::fs::write(repo.join(".topoindexignore"), "# none\n").unwrap();
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let parses_before = cache.parsed_parse_count(&repo).unwrap();
+        let generation_before = cache.working_manifest(&repo).unwrap().generation;
+
+        // Rewriting the ignore file would normally trigger a full structural refresh.
+        std::fs::write(repo.join(".topoindexignore"), "src/a.ts\n").unwrap();
+        let hits = hit_hashes(&repo, &[".topoindexignore"]);
+        let outcome = cache.sync_stale_hit_paths(&repo, &hits, 8).unwrap();
+        assert_eq!(
+            outcome,
+            HitSyncOutcome::Ready {
+                stale_paths: Vec::new()
+            }
+        );
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_before);
+        let manifest = cache.working_manifest(&repo).unwrap();
+        assert_eq!(manifest.generation, generation_before);
+        assert!(manifest.entries.contains_key("src/a.ts"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sync_stale_hit_paths_cold_cache_returns_not_ready_and_stays_cold() {
+        let repo = init_temp_repo("hit_sync_cold");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
+        let mut cache = RepoIndexCache::new();
+        let hits = hit_hashes(&repo, &["src/a.ts"]);
+        let outcome = cache.sync_stale_hit_paths(&repo, &hits, 8).unwrap();
+        assert_eq!(outcome, HitSyncOutcome::NotReady);
+        assert!(!cache.is_warm(&repo));
+        assert!(cache.get_cached_index(&repo).is_none());
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sync_stale_hit_paths_over_cap_marks_only_stale_files_for_raw_fallback() {
+        let repo = init_temp_repo("hit_sync_over_cap");
+        for (name, body) in [
+            ("a.ts", "export function alpha() { return 1; }\n"),
+            ("b.ts", "export function beta() { return 1; }\n"),
+            ("c.ts", "export function gamma() { return 1; }\n"),
+            ("d.ts", "export function delta() { return 1; }\n"),
+        ] {
+            std::fs::write(repo.join("src").join(name), body).unwrap();
+        }
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let parses_before = cache.parsed_parse_count(&repo).unwrap();
+
+        for name in ["a.ts", "b.ts", "c.ts"] {
+            std::fs::write(
+                repo.join("src").join(name),
+                format!("export function fresh_{}() {{ return 2; }}\n", name.replace('.', "_")),
+            )
+            .unwrap();
+        }
+        let hits = hit_hashes(&repo, &["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]);
+        let outcome = cache.sync_stale_hit_paths(&repo, &hits, 2).unwrap();
+        assert_eq!(
+            outcome,
+            HitSyncOutcome::Ready {
+                stale_paths: vec![
+                    "src/a.ts".to_string(),
+                    "src/b.ts".to_string(),
+                    "src/c.ts".to_string(),
+                ]
+            }
+        );
+        assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_before);
+
+        let mut search_hits = Vec::new();
+        for name in ["a.ts", "b.ts", "c.ts", "d.ts"] {
+            let source = std::fs::read_to_string(repo.join("src").join(name)).unwrap();
+            let needle = if name == "d.ts" { "delta" } else { "fresh_" };
+            search_hits.extend(search_hits_for_line(
+                &format!("src/{name}"),
+                &source,
+                needle,
+            ));
+        }
+        let stale_paths: std::collections::HashSet<String> = match &outcome {
+            HitSyncOutcome::Ready { stale_paths } => stale_paths.iter().cloned().collect(),
+            HitSyncOutcome::NotReady => unreachable!(),
+        };
+        let report = cache
+            .get_cached_index(&repo)
+            .unwrap()
+            .annotate_search_hits_with_stale(&search_hits, &stale_paths);
+        for annotated in &report.hits {
+            if annotated.hit.path == "src/d.ts" {
+                assert!(matches!(
+                    annotated.kind,
+                    code_analysis::search::SearchHitKind::Def { .. }
+                ));
+            } else {
+                assert!(matches!(
+                    annotated.kind,
+                    code_analysis::search::SearchHitKind::Unindexed
+                ));
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }

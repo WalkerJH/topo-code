@@ -20,8 +20,8 @@ pub use schema::tool_definitions_with_options;
 /// read-only calls. Unknown tools are conservatively treated as mutating.
 pub fn tool_is_mutating(name: &str) -> bool {
     match name {
-        "read" | "grep" | "find_references" | "glob" | "repo_outline" | "review_changes"
-        | "web_search" | "web_fetch" => false,
+        "read" | "grep" | "glob" | "repo_outline" | "review_changes" | "web_search"
+        | "web_fetch" => false,
         "edit" | "write" | "shell" => true,
         _ => true,
     }
@@ -29,7 +29,7 @@ pub fn tool_is_mutating(name: &str) -> bool {
 
 use edit::{tool_edit, tool_write};
 use read::tool_read;
-use repo::{tool_find_references, tool_repo_outline, tool_review_changes};
+use repo::{tool_repo_outline, tool_review_changes};
 use search::{tool_glob, tool_grep};
 use shell::tool_shell;
 use web::{tool_web_fetch, tool_web_search};
@@ -79,9 +79,8 @@ pub async fn execute_tool_with_context(
             record_touched_files(ctx, &res);
             res
         }
-        "grep" => wrap(tool_grep(ctx.repo, &args), false),
-        "find_references" => wrap(
-            tool_find_references(ctx.repo, ctx.index_cache, &args),
+        "grep" => wrap(
+            tool_grep(ctx.repo, ctx.index_cache, &args),
             false,
         ),
         "glob" => wrap(tool_glob(ctx.repo, &args), false),
