@@ -46,11 +46,11 @@ pub(super) fn tool_repo_outline(
     let max_syms = args
         .get("max_symbols_per_file")
         .and_then(|v| v.as_u64())
-        .map(|v| v as usize);
+        .map(|v| (v as usize).clamp(1, 1000));
     let max_lines = args
         .get("max_lines")
         .and_then(|v| v.as_u64())
-        .map(|v| v as usize);
+        .map(|v| (v as usize).clamp(1, 2000));
     let package = args.get("package").and_then(|v| v.as_str());
 
     let mut cache = index_cache

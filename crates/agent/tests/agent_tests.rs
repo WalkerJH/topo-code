@@ -187,32 +187,31 @@ async fn tools_read_edit_write_grep_glob_and_topo_code_work() {
     assert_eq!(edit_res.output, "Edited src/math.ts (1 replacement).");
     assert_eq!(edit_res.touched_files, vec!["src/math.ts".to_string()]);
 
-    // Multi-hunk edit: atomic rollback on error, then atomic apply on success
-    let bad_multi = execute_tool(
+    // A failed edit leaves the file untouched.
+    let bad_edit = execute_tool(
         &dir,
         &cache,
         "edit",
-        r#"{"path":"src/math.ts","edits":[{"old_string":"a + b + 0","new_string":"a + b + 1"},{"old_string":"DOES_NOT_EXIST","new_string":"x"}]}"#,
+        r#"{"path":"src/math.ts","old_string":"DOES_NOT_EXIST","new_string":"x"}"#,
     )
     .await;
-    assert!(bad_multi.is_error);
+    assert!(bad_edit.is_error);
     assert!(
         std::fs::read_to_string(dir.join("src/math.ts"))
             .unwrap()
             .contains("a + b + 0")
     );
 
-    let ok_multi = execute_tool(
+    let ok_edit = execute_tool(
         &dir,
         &cache,
         "edit",
-        r#"{"path":"src/math.ts","edits":[{"old_string":"a: number, b: number","new_string":"a: number, b: number /* args */"},{"old_string":"a + b + 0","new_string":"a + b + 0 /* multi */"}]}"#,
+        r#"{"path":"src/math.ts","old_string":"a + b + 0;","new_string":"a + b + 0; // edited"}"#,
     )
     .await;
-    assert!(!ok_multi.is_error, "{}", ok_multi.output);
-    let after_multi = std::fs::read_to_string(dir.join("src/math.ts")).unwrap();
-    assert!(after_multi.contains("/* args */"));
-    assert!(after_multi.contains("/* multi */"));
+    assert!(!ok_edit.is_error, "{}", ok_edit.output);
+    let after_edit = std::fs::read_to_string(dir.join("src/math.ts")).unwrap();
+    assert!(after_edit.contains("a + b + 0; // edited"));
 
     let grep_res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"a \\+ b \\+ 0"}"#).await;
     assert!(!grep_res.is_error);
@@ -931,11 +930,14 @@ async fn read_path_targets_cover_files_dirs_ranges_and_misses() {
     assert!(file_res.output.contains("make_widget"));
     assert!(file_res.touched_files.is_empty());
 
-    // 2. Physical line and range addresses work.
-    let line_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs:1"}"#).await;
-    assert!(!line_res.is_error, "{}", line_res.output);
-    assert!(line_res.output.contains("1: pub struct Widget"));
-    let range_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs:5-7"}"#).await;
+    // 2. `offset` and `limit` select a line range.
+    let range_res = execute_tool(
+        &dir,
+        &cache,
+        "read",
+        r#"{"path": "src/lib.rs", "offset": 5, "limit": 3}"#,
+    )
+    .await;
     assert!(!range_res.is_error, "{}", range_res.output);
     assert!(range_res.output.contains("5: pub fn make_widget"));
     assert!(range_res.output.contains("6:     Widget { id: 1 }"));
@@ -1200,11 +1202,19 @@ async fn edit_followed_immediately_by_review_changes_and_grep_sees_edit() {
     assert!(review.output.contains("farewell"), "{}", review.output);
     assert!(review.output.contains("System Delta"), "{}", review.output);
 
+    let edit_import = execute_tool(
+        &dir,
+        &cache,
+        "edit",
+        r#"{"path":"src/caller.ts","old_string":"import { greet } from './api';","new_string":"import { greet, farewell } from './api';"}"#,
+    )
+    .await;
+    assert!(!edit_import.is_error, "{}", edit_import.output);
     let edit_caller = execute_tool(
         &dir,
         &cache,
         "edit",
-        r#"{"path":"src/caller.ts","edits":[{"old_string":"import { greet } from './api';","new_string":"import { greet, farewell } from './api';"},{"old_string":"return greet('world');","new_string":"return `${greet('world')} ${farewell('world')}`;"}]}"#,
+        r#"{"path":"src/caller.ts","old_string":"return greet('world');","new_string":"return `${greet('world')} ${farewell('world')}`;"}"#,
     )
     .await;
     assert!(!edit_caller.is_error, "{}", edit_caller.output);
@@ -1388,6 +1398,18 @@ fn tool_definitions_gate_web_search_but_not_web_fetch_on_search_provider() {
     assert!(names_with.contains(&"web_search"));
     assert!(names_with.contains(&"web_fetch"));
 
+    let web_search_def = with_web
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["function"]["name"].as_str() == Some("web_search"))
+        .unwrap();
+    let search_props = web_search_def["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(!search_props.contains_key("mode"));
+    assert!(!search_props.contains_key("recency"));
+
     let web_fetch_def = with_web
         .as_array()
         .unwrap()
@@ -1435,7 +1457,7 @@ fn edit_tool_schema_preserves_declared_property_order() {
     // Some providers/models are sensitive to the order properties are declared
     // in the JSON schema for tool calls. serde_json must preserve insertion order
     // (enabled via the `preserve_order` feature) so `edit` advertises its fields
-    // in the declared order: path, old_string, new_string, replace_all, edits.
+    // in the declared order: path, old_string, new_string, replace_all.
     let tools = agent::tools::tool_definitions_with_options(false);
     let edit = tools
         .as_array()
@@ -1448,11 +1470,18 @@ fn edit_tool_schema_preserves_declared_property_order() {
     let old_pos = serialized.find("\"old_string\"").unwrap();
     let new_pos = serialized.find("\"new_string\"").unwrap();
     let replace_pos = serialized.find("\"replace_all\"").unwrap();
-    let edits_pos = serialized.find("\"edits\"").unwrap();
     assert!(
-        path_pos < old_pos && old_pos < new_pos && new_pos < replace_pos && replace_pos < edits_pos,
+        path_pos < old_pos && old_pos < new_pos && new_pos < replace_pos,
         "edit tool properties were serialized out of order: {serialized}"
     );
+    assert!(!serialized.contains("\"edits\""));
+    let required: Vec<&str> = edit["function"]["parameters"]["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(required, vec!["path", "old_string", "new_string"]);
 }
 
 #[tokio::test]

@@ -36,25 +36,7 @@ fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
     Ok(())
 }
 
-const SYSTEM_PROMPT: &str = "\
-You are a coding agent.
-
-You have access to standard agent tools (`grep`, `glob`, `read`, `edit`, `write`), as well as several specialized tools:
-- `repo_outline` get a compact structural outline of the repository by package, with files and key symbols.
-- `review_changes` inspect uncommitted changes as a compact structural summary of code changes and their impact.
-- `web_search` search the web for up-to-date documentation, APIs, error messages, or external references.
-- `web_fetch` fetch a known public URL and extract its content as clean Markdown or structured line-oriented JSON with `json_path` selection.
-
-Use `grep` to find a UI label, a code comment, or cast a wide net across multiple types of symbols. On indexed code files it groups resolved references by enclosing symbol and shows definitions with their signatures; comments and text matches stay as plain lines.
-
-`shell` runs a bash command. Prefer your other tools over `shell`.
-
-Your tools don't have persistent state. The arguments you pass to one tool call don't affect subsequent tool calls, and each `shell` call gets a fresh session.
-
-Batch independent read-only calls (`read`, `grep`, `glob`, `review_changes`) in a single turn where appropriate (up to 16 calls); they may run concurrently. Any `edit`, `write`, or `shell` calls in a batch are applied in the order given.
-
-While working on a coding or research task, don't get stuck on a particular phase of the task. Complete the phase (the phase could be gathering information, making changes, validating changes, etc), then move to the next phase at a brisk pace instead of exhaustively investigating edge cases and theories.
-";
+const SYSTEM_PROMPT: &str = include_str!("../system_prompt.md");
 
 fn current_utc_date() -> String {
     let secs = SystemTime::now()
@@ -1186,7 +1168,7 @@ impl ReadDedupCache {
     fn parse_read_key(args_json: &str) -> Option<ReadDedupKey> {
         let v: serde_json::Value = serde_json::from_str(args_json).ok()?;
         let raw_path = v.get("path").and_then(|x| x.as_str())?.trim();
-        if raw_path.is_empty() || raw_path.contains(':') {
+        if raw_path.is_empty() {
             return None;
         }
         let norm_path = raw_path
@@ -1457,9 +1439,6 @@ mod tests {
         let key2 =
             ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx", "offset": 2001}"#).unwrap();
         assert!(cache.check(&key2).is_none());
-
-        // Path line-range reads are not deduplicated.
-        assert!(ReadDedupCache::parse_read_key(r#"{"path": "src/App.tsx:1-20"}"#).is_none());
 
         // Full (non-truncated) read nudge.
         let full_key = ReadDedupCache::parse_read_key(r#"{"path": "src/small.ts"}"#).unwrap();

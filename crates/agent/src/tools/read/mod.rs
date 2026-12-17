@@ -16,8 +16,7 @@ const READ_TINY_TAIL_LINES: usize = 100;
 const READ_MAX_BYTES: usize = 64 * 1024;
 const READ_MAX_LINE_CHARS: usize = 2000;
 
-/// File/directory reader: `path` (optionally `:line` / `:start-end`),
-/// `offset`, and `limit`.
+/// File/directory reader with `path`, `offset`, and `limit`.
 pub(super) async fn tool_read(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
@@ -28,107 +27,17 @@ pub(super) async fn tool_read(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let offset = args
-        .get("offset")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).max(1));
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as usize);
 
     let Some(path_str) = raw_path else {
         anyhow::bail!("{}", missing_path_error(args));
     };
 
-    // `path:line` or `path:start-end` — coordinate address.
-    if let Some((file_part, range_part)) = split_file_range(path_str) {
-        let range_resolved = resolve_path(repo, file_part)?;
-        reject_agent_hidden(repo, &range_resolved)?;
-        if !range_resolved.exists() {
-            return Ok((path_miss_message(repo, index_cache, file_part), Vec::new()));
-        }
-        let (start, end) = parse_range(range_part, offset, limit)?;
-        return read_file_lines(repo, file_part, &range_resolved, start, end)
-            .map(|out| (out, Vec::new()));
-    }
-
-    // Whole file / directory.
     let resolved = resolve_path(repo, path_str)?;
     reject_agent_hidden(repo, &resolved)?;
     if !resolved.exists() {
         return Ok((path_miss_message(repo, index_cache, path_str), Vec::new()));
     }
     read_path_target(repo, index_cache, &resolved, path_str, args).await
-}
-
-/// Split a trailing `:line` or `:start-end` suffix from a physical path.
-fn split_file_range(s: &str) -> Option<(&str, &str)> {
-    let idx = s.rfind(':')?;
-    let range = &s[idx + 1..];
-    if range.is_empty() || range.bytes().any(|b| !(b.is_ascii_digit() || b == b'-')) {
-        return None;
-    }
-    Some((&s[..idx], range))
-}
-
-fn parse_range(
-    range_str: &str,
-    explicit_offset: Option<usize>,
-    explicit_limit: Option<usize>,
-) -> Result<(usize, usize)> {
-    let (range_start, range_end) = if let Some((a_str, b_str)) = range_str.split_once('-') {
-        let (Ok(a), Ok(b)) = (a_str.trim().parse::<usize>(), b_str.trim().parse::<usize>()) else {
-            anyhow::bail!("invalid range `{range_str}` (expected `start-end` of lines)");
-        };
-        (a.max(1), b.max(1))
-    } else {
-        let line = range_str
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| anyhow::anyhow!("invalid line range `{range_str}`"))?;
-        (line.max(1), line.max(1))
-    };
-    let start = explicit_offset.unwrap_or(range_start);
-    let end = explicit_limit
-        .map(|l| start.saturating_add(l.saturating_sub(1)))
-        .unwrap_or(range_end.max(start));
-    Ok((start, end.max(start)))
-}
-
-/// Read an explicit `start..=end` line range from a file with line numbers.
-fn read_file_lines(
-    repo: &Path,
-    display_path: &str,
-    path: &Path,
-    start: usize,
-    end: usize,
-) -> Result<String> {
-    reject_agent_hidden(repo, path)?;
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let lines: Vec<&str> = content.lines().collect();
-    let total = lines.len();
-    let start = start.max(1);
-    if start > total {
-        anyhow::bail!(
-            "range `{start}..={end}` is beyond end of file `{display_path}` (file has {total} lines); the last line is {total}"
-        );
-    }
-    let end = end.max(start).min(total);
-    let mut out = String::new();
-    for line_no in start..=end {
-        let _ = writeln!(out, "{line_no}: {}", lines[line_no - 1]);
-    }
-    let _ = write!(
-        out,
-        "// {}:{}-{} ({} lines)",
-        display_path,
-        start,
-        end,
-        end.saturating_sub(start) + 1
-    );
-    Ok(out)
 }
 
 /// Render a file's indexed top-level definitions as a jump-outline (used when a whole-file
@@ -260,7 +169,7 @@ async fn read_path_target(
     if huge_file && !explicit_offset && !explicit_limit {
         let _ = writeln!(
             out,
-            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}:start-end\")` to target a region.",
+            "// Note: `{raw_display}` is {file_bytes} bytes (above the {} byte index limit); showing lines {}-{}. Use `grep` or `read(path=\"{raw_display}\", offset=<line>, limit=<lines>)` to target a region.",
             code_analysis::MAX_INDEX_FILE_BYTES,
             start_idx + 1,
             actual_end_idx
@@ -316,7 +225,7 @@ fn missing_path_error(args: &Value) -> String {
     }
 
     let mut msg = String::from(
-        "missing required parameter: `read` requires `path` (e.g. `read(path=\"src/lib.rs\")` or `read(path=\"src/lib.rs:40-80\")`).",
+        "missing required parameter: `read` requires `path` (e.g. `read(path=\"src/lib.rs\")` or `read(path=\"src/lib.rs\", offset=40, limit=40)`).",
     );
     if !preserved.is_empty() {
         let mut example = serde_json::Map::new();

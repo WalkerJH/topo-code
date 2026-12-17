@@ -17,7 +17,7 @@ pub(super) async fn tool_shell(repo: &Path, args: &Value) -> Result<String> {
         .get("timeout_ms")
         .and_then(|v| v.as_u64())
         .unwrap_or(60_000)
-        .min(300_000);
+        .clamp(1, 300_000);
 
     let mut cmd = tokio::process::Command::new("bash");
     cmd.arg("-c").arg(command).current_dir(&workdir);

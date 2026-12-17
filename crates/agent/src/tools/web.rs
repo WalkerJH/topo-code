@@ -46,17 +46,6 @@ pub(super) async fn tool_web_search(ctx: &ToolContext<'_>, args: &Value) -> Resu
                 .collect()
         })
         .unwrap_or_default();
-    let recency = args
-        .get("recency")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let mode = args
-        .get("mode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
     let owned_client;
     let client = match ctx.http_client {
         Some(c) => c,
@@ -74,8 +63,8 @@ pub(super) async fn tool_web_search(ctx: &ToolContext<'_>, args: &Value) -> Resu
             max_results,
             include_domains,
             exclude_domains,
-            recency,
-            mode,
+            recency: None,
+            mode: String::new(),
         },
     )
     .await?;

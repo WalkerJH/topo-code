@@ -16,6 +16,7 @@ use code_analysis::{ContentHash, FileClassifier, MAX_INDEX_FILE_BYTES};
 /// change or branch switch) stale files fall back to raw/unindexed lines instead of parsing a
 /// large batch under the cache lock.
 const MAX_STALE_HIT_PATHS: usize = 8;
+const MAX_SEARCH_LIMIT: usize = 2000;
 
 fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
     let root_owned = root.to_path_buf();
@@ -104,7 +105,7 @@ pub(super) fn tool_grep(
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
+        .map(|v| (v as usize).clamp(1, MAX_SEARCH_LIMIT))
         .unwrap_or(100);
     let include = args
         .get("include")
@@ -240,7 +241,7 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
+        .map(|v| (v as usize).clamp(1, MAX_SEARCH_LIMIT))
         .unwrap_or(100);
     let include_ignored = args
         .get("include_ignored")
