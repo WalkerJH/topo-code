@@ -2,12 +2,11 @@
 
 Topo Code is an open-source AI coding workspace, powered by structural codebase indexing.
 
-**Build Faster.** Give your AI agents precise, powerful tools, allowing them to build fast with minimal cost. Topo Code protects your context window while enhancing your AI agents' capabilities.
+**Build faster.** Give your AI agents precise, powerful tools, allowing them to build fast with minimal cost. Topo Code protects your context window while enhancing your AI agents' capabilities.
 
-**Review with Confidence.** See exactly what your AI agents are building in a UI that makes code review intuitive. Your AI agents get the same tools to review their own work.
+**Keep up with your agents, and review with confidence.** Retain your understanding of the project while your AI agents work.
 
-**Build, Review, and Edit, All in One.** Build with AI agents, review changes, and edit code by hand, all in the same interface, with seamless integration.
-
+**Build, review, and edit, all in one.** Build with AI agents, review changes, and edit code by hand, all in the same interface, with seamless integration.
 
 ## Development
 
