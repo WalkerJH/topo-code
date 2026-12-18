@@ -25,10 +25,12 @@ import {
 import { AgentPane } from "./AgentPane";
 import { SettingsModal } from "./SettingsModal";
 import {
+  configureLanguagePacks,
   fetchDelta,
   fetchFileLines,
   fetchAgentStates,
   fetchHealth,
+  fetchLanguagePacks,
   loadRepo,
   fetchNeighborhood,
   pickRepoFolder,
@@ -38,6 +40,7 @@ import {
   subscribeServerEvents,
   type AgentEvent,
   type IndexProgressEvent,
+  type LanguagePackInfo,
 } from "./client";
 
 function repoBasename(repoKey: string): string {
@@ -167,7 +170,48 @@ export const App: React.FC = () => {
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
+  const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
+  const [packSetupOpen, setPackSetupOpen] = useState(false);
+  const [packSetupPacks, setPackSetupPacks] = useState<LanguagePackInfo[]>([]);
+  const [packSetupSelected, setPackSetupSelected] = useState<Set<string>>(new Set());
+  const [packSetupSaving, setPackSetupSaving] = useState(false);
+  const [packSetupError, setPackSetupError] = useState<string | null>(null);
   const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchLanguagePacks(repo || null);
+        if (cancelled) return;
+        setLanguagePacks(res.packs);
+        if (res.needs_setup) {
+          setPackSetupPacks(res.packs);
+          setPackSetupOpen(true);
+        }
+      } catch {
+        // Language packs are optional; ignore failures and keep syntax-only mode.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [repo, settingsVersion]);
+
+  const handleSavePackSetup = async () => {
+    setPackSetupSaving(true);
+    setPackSetupError(null);
+    try {
+      const res = await configureLanguagePacks(Array.from(packSetupSelected));
+      setLanguagePacks(res.packs);
+      setPackSetupOpen(false);
+      setSettingsVersion((v) => v + 1);
+    } catch (err) {
+      setPackSetupError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPackSetupSaving(false);
+    }
+  };
 
   const subscribeAgentEvents = useCallback(
     (listener: (ev: AgentEvent) => void) => {
@@ -438,6 +482,39 @@ export const App: React.FC = () => {
 
   const activeMode = hasVisitedModule ? mode : deferredMode;
   const showModule = hasVisitedModule || deferredMode === "module";
+  const fidelityValues = Object.values(delta?.fidelity ?? {});
+  const semanticFidelityLabel =
+    fidelityValues.length === 0
+      ? null
+      : fidelityValues.every((value) => value === "semantic")
+        ? "Semantic"
+        : fidelityValues.some((value) => value === "semantic")
+          ? "Semantic (partial)"
+          : "Syntax-only";
+  const packCoversLanguage = (pack: LanguagePackInfo, langKey: string) =>
+    pack.languages.some((lang) => {
+      const normalized = lang.toLowerCase();
+      if (langKey === "ts") {
+        return normalized === "typescript" || normalized === "tsx" || normalized === "ts";
+      }
+      return normalized === langKey;
+    });
+  const missingPackLanguages = Array.from(
+    new Set(
+      Object.entries(delta?.fidelity ?? {})
+        .filter(([, value]) => value !== "semantic")
+        .map(([langKey]) => langKey)
+        .filter(
+          (langKey) =>
+            !languagePacks.some(
+              (pack) =>
+                pack.installed &&
+                pack.status === "ready" &&
+                packCoversLanguage(pack, langKey),
+            ),
+        ),
+    ),
+  );
 
   if (booting) {
     return (
@@ -512,6 +589,28 @@ export const App: React.FC = () => {
               </span>
             );
           })()}
+          {semanticFidelityLabel && (
+            <span
+              title={Object.entries(delta?.fidelity ?? {})
+                .map(([lang, fidelity]) => `${lang}: ${fidelity}`)
+                .join(", ")}
+              style={{
+                marginLeft: 10,
+                fontSize: "0.72rem",
+                fontWeight: 600,
+                padding: "2px 7px",
+                borderRadius: 999,
+                border:
+                  semanticFidelityLabel === "Syntax-only"
+                    ? "1px solid rgba(148, 163, 184, 0.4)"
+                    : "1px solid rgba(34, 197, 94, 0.45)",
+                color:
+                  semanticFidelityLabel === "Syntax-only" ? "#94a3b8" : "#4ade80",
+              }}
+            >
+              {semanticFidelityLabel}
+            </span>
+          )}
         </div>
 
         <div className={styles.controls}>
@@ -533,6 +632,28 @@ export const App: React.FC = () => {
       </header>
 
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
+
+      {missingPackLanguages.length > 0 && repo && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "4px 12px",
+            fontSize: "0.78rem",
+            background: "rgba(148, 163, 184, 0.08)",
+            borderBottom: "1px solid rgba(148, 163, 184, 0.16)",
+          }}
+        >
+          <span>
+            Semantic indexing is not available for {missingPackLanguages.join(", ")}
+            {" "}— using Tree-sitter syntax fidelity.
+          </span>
+          <Button variant="link" onClick={() => setShowSettingsModal(true)}>
+            Open Language Packs
+          </Button>
+        </div>
+      )}
 
       <div className={styles.workspace}>
         <div className={styles.agentWrap}>
@@ -674,6 +795,59 @@ export const App: React.FC = () => {
         currentRepo={repo}
         onSelectRepo={handleApplyRepo}
       />
+
+      {packSetupOpen && (
+        <Modal
+          aria-label="Choose languages"
+          header={<h3 className={styles.modalTitle}>Choose your languages</h3>}
+          onClose={() => setPackSetupOpen(false)}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.85 }}>
+              Install optional Language Packs for compiler-grade semantic resolution.
+              Tree-sitter structural analysis works out of the box for every repository.
+            </p>
+            {packSetupError && <ErrorBanner variant="text">{packSetupError}</ErrorBanner>}
+            {packSetupPacks.map((pack) => (
+              <label
+                key={pack.id}
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 8,
+                  padding: 8,
+                  borderRadius: 8,
+                  border: "1px solid rgba(148, 163, 184, 0.25)",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={packSetupSelected.has(pack.id)}
+                  onChange={(e) => {
+                    setPackSetupSelected((prev) => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(pack.id);
+                      else next.delete(pack.id);
+                      return next;
+                    });
+                  }}
+                />
+                <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <strong>{pack.name}</strong>
+                  <span style={{ fontSize: "0.75rem", opacity: 0.8 }}>
+                    {pack.description}
+                  </span>
+                </span>
+              </label>
+            ))}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <Button onClick={() => void handleSavePackSetup()} disabled={packSetupSaving}>
+                {packSetupSaving ? "Installing…" : "Continue"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 };

@@ -6,6 +6,7 @@ pub mod incremental;
 pub mod matcher;
 pub mod projection;
 pub mod query;
+pub mod semantic;
 
 pub use changed_files::{filter_changed_files, read_changed_files};
 pub use engine::{
@@ -21,3 +22,7 @@ pub use projection::{
     materialize_node_projection,
 };
 pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood};
+pub use semantic::{
+    ScipEnricher, SemanticEnricher, SemanticResolution, apply_semantic_enricher,
+    apply_semantic_resolution, apply_semantic_resolution_to_edges,
+};

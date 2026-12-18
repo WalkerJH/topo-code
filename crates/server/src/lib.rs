@@ -15,8 +15,9 @@ use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -67,11 +68,24 @@ struct ActiveRepo {
     progress: Option<IndexProgressPayload>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+struct SemanticRepoState {
+    repo: Option<String>,
+    /// `syntax_only`, `indexing`, `semantic`, or `error`.
+    phase: String,
+    last_error: Option<String>,
+    last_indexed_at: Option<i64>,
+    indexed_packs: Vec<String>,
+    job_id: u64,
+}
+
 struct AppState {
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
+    language_packs: Arc<Mutex<analysis_cache::LanguagePackRegistry>>,
+    semantic: Arc<Mutex<SemanticRepoState>>,
     agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
@@ -123,6 +137,10 @@ async fn prepare_server(
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
+    let language_packs = Arc::new(Mutex::new(
+        analysis_cache::LanguagePackRegistry::open_default(),
+    ));
+    let semantic = Arc::new(Mutex::new(SemanticRepoState::default()));
     let agent = Arc::new(agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
@@ -130,6 +148,8 @@ async fn prepare_server(
         latest_worktree_delta,
         events_tx,
         progress_tx,
+        language_packs,
+        semantic,
         agent,
         active: Mutex::new(ActiveRepo {
             repo: canonical_repo.clone(),
@@ -166,6 +186,21 @@ async fn prepare_server(
             "/api/index/repos",
             get(handle_index_repos_list).delete(handle_index_repos_delete),
         )
+        .route("/api/language-packs", get(handle_language_packs_list))
+        .route(
+            "/api/language-packs/configure",
+            post(handle_language_packs_configure),
+        )
+        .route(
+            "/api/language-packs/{id}/install",
+            post(handle_language_pack_install),
+        )
+        .route(
+            "/api/language-packs/{id}",
+            delete(handle_language_pack_remove),
+        )
+        .route("/api/semantic/status", get(handle_semantic_status))
+        .route("/api/semantic/position", get(handle_semantic_position))
         .route("/api/events", get(handle_events))
         .route("/api/agent/state", get(handle_agent_state))
         .route("/api/agent/prompt", post(handle_agent_prompt))
@@ -267,6 +302,14 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
     if let Ok(mut cache) = state.latest_worktree_delta.lock() {
         cache.key = None;
         cache.delta = None;
+    }
+    if let Ok(mut semantic) = state.semantic.lock() {
+        *semantic = SemanticRepoState {
+            repo: Some(canonical.to_string_lossy().to_string()),
+            phase: "syntax_only".to_string(),
+            job_id: semantic.job_id.wrapping_add(1),
+            ..Default::default()
+        };
     }
     // Repo load clears active session binding / stops any in-flight agent run.
     state.agent.reset();
@@ -533,8 +576,218 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 elapsed(),
                 true,
             );
+            spawn_semantic_index(state.clone(), repo.clone(), token);
         }
         let _ = repo_label;
+    });
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Starts a background SCIP indexing pass for `repo` using installed/ready Language Packs.
+/// Never blocks the delta path: failures are recorded as non-fatal diagnostics and syntax
+/// fidelity remains available.
+fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
+    if !is_current_active(&state, &repo, token) {
+        return;
+    }
+    let registry_snapshot = match state.language_packs.lock() {
+        Ok(registry) => registry.clone(),
+        Err(_) => return,
+    };
+    let response = registry_snapshot.list(Some(&repo));
+    let ready_packs: Vec<String> = response
+        .packs
+        .iter()
+        .filter(|pack| {
+            pack.installed
+                && pack.status == analysis_cache::LanguagePackStatus::Ready
+        })
+        .map(|pack| pack.id.clone())
+        .collect();
+    let job_id = {
+        let Ok(mut semantic) = state.semantic.lock() else {
+            return;
+        };
+        if semantic.phase == "indexing" {
+            return;
+        }
+        semantic.job_id = semantic.job_id.wrapping_add(1);
+        semantic.repo = Some(repo.to_string_lossy().to_string());
+        if ready_packs.is_empty() {
+            semantic.phase = "syntax_only".to_string();
+            semantic.last_error = None;
+            semantic.indexed_packs.clear();
+            return;
+        }
+        semantic.phase = "indexing".to_string();
+        semantic.last_error = None;
+        semantic.job_id
+    };
+
+    tokio::spawn(async move {
+        let state_c = state.clone();
+        let repo_c = repo.clone();
+        let mut registry = registry_snapshot;
+        let result = tokio::task::spawn_blocking(move || -> Result<(Vec<String>, Option<String>)> {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let root = registry
+                .data_dir()
+                .join("tmp")
+                .join("scip")
+                .join(format!("{stamp}"));
+            let work_out = root.join("work");
+            let results = registry.index_repo(&repo_c, &work_out);
+            let mut indexed_packs = Vec::new();
+            if !results.is_empty() {
+                let indexes = results.into_iter().map(|(id, index)| {
+                    indexed_packs.push(id);
+                    index
+                }).collect();
+                let merged = code_analysis::scip::ScipIndex::merge(indexes);
+                let snapshot =
+                    code_analysis::scip::ScipSnapshot::from_index(merged, &repo_c);
+                let mut cache = state_c
+                    .index_cache
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                cache.store_scip_snapshot(&repo_c, "worktree", &snapshot)?;
+                // Populate a base snapshot for HEAD when one is not already stored.
+                if let Ok(identity) = repo_git::read_head_identity(&repo_c)
+                    && let Some(oid) = identity.head_oid
+                {
+                    let commit_key = format!("commit:{oid}");
+                    let already = cache
+                        .load_scip_snapshot(&repo_c, &commit_key)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if !already {
+                        let clean = Command::new("git")
+                            .current_dir(&repo_c)
+                            .args(["status", "--porcelain"])
+                            .output()
+                            .ok()
+                            .is_some_and(|o| o.status.success() && o.stdout.is_empty());
+                        if clean {
+                            cache.store_scip_snapshot(&repo_c, &commit_key, &snapshot)?;
+                        } else {
+                            let wt_root = registry
+                                .data_dir()
+                                .join("tmp")
+                                .join("semantic-worktrees");
+                            let _ = std::fs::create_dir_all(&wt_root);
+                            let wt_path = wt_root.join(format!("{}-{}", std::process::id(), stamp));
+                            let _ = std::fs::remove_dir_all(&wt_path);
+                            let added = Command::new("git")
+                                .current_dir(&repo_c)
+                                .args(["worktree", "add", "--detach"])
+                                .arg(&wt_path)
+                                .arg(&oid)
+                                .output()
+                                .ok()
+                                .is_some_and(|o| o.status.success());
+                            if added {
+                                let base_out = root.join("base");
+                                let base_results =
+                                    registry.index_repo(&wt_path, &base_out);
+                                if !base_results.is_empty() {
+                                    let base_merged =
+                                        code_analysis::scip::ScipIndex::merge(
+                                            base_results
+                                                .into_iter()
+                                                .map(|(_, index)| index)
+                                                .collect(),
+                                        );
+                                    let base_snapshot =
+                                        code_analysis::scip::ScipSnapshot::from_index(
+                                            base_merged, &wt_path,
+                                        );
+                                    cache.store_scip_snapshot(
+                                        &repo_c,
+                                        &commit_key,
+                                        &base_snapshot,
+                                    )?;
+                                }
+                                let _ = Command::new("git")
+                                    .current_dir(&repo_c)
+                                    .args(["worktree", "remove", "--force"])
+                                    .arg(&wt_path)
+                                    .output();
+                            }
+                        }
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            }
+            let packs_info = registry.list(Some(&repo_c));
+            let last_error = packs_info
+                .packs
+                .iter()
+                .flat_map(|pack| pack.diagnostics.iter())
+                .rev()
+                .find(|line| line.starts_with("ERROR:"))
+                .cloned()
+                .or_else(|| {
+                    if indexed_packs.is_empty() {
+                        Some("No semantic index produced; keeping syntax fallback".to_string())
+                    } else {
+                        None
+                    }
+                });
+            Ok((indexed_packs, last_error))
+        })
+        .await;
+        if !is_current_active(&state, &repo, token) {
+            return;
+        }
+        match result {
+            Ok(Ok((indexed_packs, last_error))) => {
+                if let Ok(mut semantic) = state.semantic.lock()
+                    && semantic.job_id == job_id
+                {
+                    semantic.phase = if indexed_packs.is_empty() {
+                        "syntax_only".to_string()
+                    } else {
+                        "semantic".to_string()
+                    };
+                    semantic.indexed_packs = indexed_packs;
+                    semantic.last_error = last_error;
+                    semantic.last_indexed_at = Some(now_unix_secs());
+                }
+            }
+            Ok(Err(e)) => {
+                if let Ok(mut semantic) = state.semantic.lock()
+                    && semantic.job_id == job_id
+                {
+                    semantic.phase = "error".to_string();
+                    semantic.last_error = Some(format!("{e:#}"));
+                }
+            }
+            Err(e) => {
+                if let Ok(mut semantic) = state.semantic.lock()
+                    && semantic.job_id == job_id
+                {
+                    semantic.phase = "error".to_string();
+                    semantic.last_error = Some(format!("semantic indexing task error: {e}"));
+                }
+            }
+        }
+        if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+            cache.key = None;
+            cache.delta = None;
+        }
+        let _ = state.events_tx.send(DeltaUpdatedPayload {
+            repo: repo.to_string_lossy().to_string(),
+        });
     });
 }
 
@@ -859,6 +1112,7 @@ fn spawn_repo_watcher(
                         cache.delta = None;
                     }
                     let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
+                    spawn_semantic_index(state.clone(), repo.clone(), token);
                 }
                 continue;
             }
@@ -941,6 +1195,7 @@ fn spawn_repo_watcher(
                     cache.delta = None;
                 }
                 let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
+                spawn_semantic_index(state.clone(), repo.clone(), token);
             }
         }
     });
@@ -1850,6 +2105,259 @@ async fn handle_agent_models(
     )
 }
 
+fn normalize_pack_id(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "typescript" | "ts" | "tsx" | "javascript" | "js" => Some("typescript"),
+        "rust" | "rs" => Some("rust"),
+        "go" | "golang" => Some("go"),
+        _ => None,
+    }
+}
+
+fn trigger_semantic_for_active(state: &Arc<AppState>) {
+    let (repo, token) = match state.active.lock() {
+        Ok(active) => {
+            if !active.ready {
+                return;
+            }
+            (active.repo.clone(), active.warmup_token)
+        }
+        Err(_) => return,
+    };
+    if let Some(repo) = repo {
+        spawn_semantic_index(state.clone(), repo, token);
+    }
+}
+
+async fn handle_language_packs_list(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let repo = requested_repo_from_params(&state, &params);
+    let Ok(registry) = state.language_packs.lock() else {
+        return json_err(anyhow::anyhow!("language pack registry poisoned"));
+    };
+    serialize_json(&registry.list(repo.as_deref()))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigureLanguagePacksRequest {
+    languages: Vec<String>,
+}
+
+async fn handle_language_packs_configure(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ConfigureLanguagePacksRequest>,
+) -> Response {
+    let selected: Vec<String> = req
+        .languages
+        .iter()
+        .filter_map(|value| normalize_pack_id(value).map(str::to_string))
+        .collect();
+    let state_c = state.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePacksResponse> {
+        let mut registry = state_c
+            .language_packs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("language pack registry poisoned"))?;
+        registry.configure(&selected)
+    })
+    .await;
+    match res {
+        Ok(Ok(response)) => {
+            if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+                cache.key = None;
+                cache.delta = None;
+            }
+            trigger_semantic_for_active(&state);
+            serialize_json(&response)
+        }
+        Ok(Err(e)) => json_err(e),
+        Err(e) => json_err(anyhow::anyhow!("task join error: {e}")),
+    }
+}
+
+async fn handle_language_pack_install(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(id) = normalize_pack_id(&id) else {
+        return json_error_status(StatusCode::NOT_FOUND, "unknown language pack");
+    };
+    let state_c = state.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePackInfo> {
+        let mut registry = state_c
+            .language_packs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("language pack registry poisoned"))?;
+        registry.install(id)
+    })
+    .await;
+    match res {
+        Ok(Ok(info)) => {
+            if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+                cache.key = None;
+                cache.delta = None;
+            }
+            trigger_semantic_for_active(&state);
+            serialize_json(&info)
+        }
+        Ok(Err(e)) => json_err(e),
+        Err(e) => json_err(anyhow::anyhow!("task join error: {e}")),
+    }
+}
+
+async fn handle_language_pack_remove(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(id) = normalize_pack_id(&id) else {
+        return json_error_status(StatusCode::NOT_FOUND, "unknown language pack");
+    };
+    let state_c = state.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePackInfo> {
+        let mut registry = state_c
+            .language_packs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("language pack registry poisoned"))?;
+        registry.remove(id)
+    })
+    .await;
+    match res {
+        Ok(Ok(info)) => {
+            if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+                cache.key = None;
+                cache.delta = None;
+            }
+            trigger_semantic_for_active(&state);
+            serialize_json(&info)
+        }
+        Ok(Err(e)) => json_err(e),
+        Err(e) => json_err(anyhow::anyhow!("task join error: {e}")),
+    }
+}
+
+async fn handle_semantic_status(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let repo = requested_repo_from_params(&state, &params);
+    let semantic = state
+        .semantic
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let packs = state
+        .language_packs
+        .lock()
+        .map(|registry| registry.list(repo.as_deref()))
+        .ok();
+    let snapshot_keys = repo
+        .as_deref()
+        .and_then(|repo| {
+            state
+                .index_cache
+                .lock()
+                .ok()
+                .and_then(|cache| cache.list_scip_snapshot_keys(repo).ok())
+        })
+        .unwrap_or_default();
+    serialize_json(&json!({
+        "semantic": semantic,
+        "packs": packs.as_ref().map(|p| p.packs.clone()).unwrap_or_default(),
+        "needs_setup": packs.as_ref().map(|p| p.needs_setup).unwrap_or(false),
+        "data_dir": packs.as_ref().map(|p| p.data_dir.clone()).unwrap_or_default(),
+        "snapshot_keys": snapshot_keys,
+    }))
+}
+
+async fn handle_semantic_position(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
+    let repo = match require_ready_repo(&state, &requested) {
+        Ok(repo) => repo,
+        Err(resp) => return resp,
+    };
+    let Some(file) = params.get("file").filter(|s| !s.is_empty()).cloned() else {
+        return json_err(anyhow::anyhow!("missing file"));
+    };
+    let line: usize = match params.get("line").and_then(|s| s.parse().ok()) {
+        Some(line) if line > 0 => line,
+        _ => return json_err(anyhow::anyhow!("missing or invalid 1-based line")),
+    };
+    let column: usize = params
+        .get("column")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let snapshot_param = params
+        .get("snapshot")
+        .cloned()
+        .unwrap_or_else(|| "worktree".to_string());
+
+    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let cache = state
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let index = cache
+            .get_cached_index(&repo)
+            .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
+        let hashes = cache.get_cached_hashes(&repo).unwrap_or_default();
+        let mut files: HashMap<String, code_analysis::scip::ScipFileSymbols> = HashMap::new();
+        for indexed in &index.files {
+            files.insert(
+                indexed.path.clone(),
+                code_analysis::scip::ScipFileSymbols {
+                    symbols: indexed.symbols.clone(),
+                    content_hash: hashes.get(&indexed.path).copied(),
+                },
+            );
+        }
+        let snapshot_key = if snapshot_param == "base" || snapshot_param == "HEAD" {
+            let mut key = format!("ref:{snapshot_param}");
+            if cache.load_scip_snapshot(&repo, &key)?.is_none()
+                && let Ok(identity) = repo_git::read_head_identity(&repo)
+                && let Some(oid) = identity.head_oid
+                && cache
+                    .load_scip_snapshot(&repo, &format!("commit:{oid}"))?
+                    .is_some()
+            {
+                key = format!("commit:{oid}");
+            }
+            key
+        } else {
+            snapshot_param
+        };
+        let snapshot = cache
+            .load_scip_snapshot(&repo, &snapshot_key)?
+            .ok_or_else(|| anyhow::anyhow!("semantic snapshot '{snapshot_key}' not available"))?;
+        let mapped = code_analysis::scip::MappedScipSnapshot::map(&snapshot, &files);
+        let definitions = mapped.definitions_at(&file, line, column);
+        let references = mapped.references_at(&file, line, column);
+        Ok(json!({
+            "file": file,
+            "line": line,
+            "column": column,
+            "snapshot": snapshot_key,
+            "definitions": definitions,
+            "references": references,
+            "stale_files": mapped.stale_files,
+        }))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+    .and_then(|r| r);
+    match res {
+        Ok(value) => serialize_json(&value),
+        Err(e) => json_err(e),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct DeleteMappedRepoQuery {
     repo_key: String,
@@ -1968,6 +2476,22 @@ mod tests {
             latest_worktree_delta: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
             events_tx,
             progress_tx,
+            language_packs: Arc::new(Mutex::new(
+                analysis_cache::LanguagePackRegistry::open(
+                    std::env::temp_dir().join(format!(
+                        "topo-code-test-packs-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0)
+                    )),
+                )
+                .unwrap_or_else(|_| analysis_cache::LanguagePackRegistry::open(
+                    std::env::temp_dir().join("topo-code-test-packs-fallback")
+                ).unwrap_or_else(|_| panic!("open test pack registry"))),
+            )),
+            semantic: Arc::new(Mutex::new(SemanticRepoState::default())),
             agent,
             active: Mutex::new(ActiveRepo {
                 repo,

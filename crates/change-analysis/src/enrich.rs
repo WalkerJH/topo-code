@@ -3,6 +3,7 @@ use change_model::{
     Resolution, SystemDelta,
 };
 use code_analysis::index::RepoIndex;
+use crate::semantic::{SemanticEnricher, apply_semantic_resolution};
 use code_analysis::lang::{
     ExtractedSymbol, call_matches_symbol, canonical_owner_name, type_ref_matches_symbol,
 };
@@ -54,12 +55,20 @@ impl EnrichmentCache {
         index: &RepoIndex,
         delta: &mut SystemDelta,
         exclude_paths: &HashSet<String>,
+        semantic: Option<&dyn SemanticEnricher>,
     ) -> usize {
         let specs = target_specs(delta);
         if specs.is_empty() {
             self.targets.clear();
             return 0;
         }
+        let changed_ids: HashSet<String> = delta
+            .nodes
+            .iter()
+            .filter(|node| node.role == NodeRole::Changed)
+            .map(|node| node.id.clone())
+            .collect();
+        let semantic_resolution = semantic.map(|enricher| enricher.resolve(&changed_ids));
 
         let spec_by_id: HashMap<&str, &TargetSpec> =
             specs.iter().map(|spec| (spec.target_id.as_str(), spec)).collect();
@@ -146,6 +155,38 @@ impl EnrichmentCache {
                 .insert(contribution.caller_id.clone());
         }
 
+        // Semantic edges may reference unchanged callers not found by the approximate
+        // resolver. Materialize their context nodes so exact edges have valid endpoints.
+        if let Some(resolution) = &semantic_resolution {
+            for edge in &resolution.edges {
+                for endpoint in [&edge.from, &edge.to] {
+                    if existing_node_ids.contains(endpoint) {
+                        continue;
+                    }
+                    let Some((file, symbol)) = index.symbol_by_canonical_id(endpoint) else {
+                        continue;
+                    };
+                    if exclude_paths.contains(&file.path) {
+                        continue;
+                    }
+                    if existing_node_ids.insert(endpoint.clone()) {
+                        context_nodes_by_id.insert(
+                            endpoint.clone(),
+                            context_node_from_symbol(endpoint, symbol),
+                        );
+                    }
+                }
+                if changed_ids.contains(&edge.to) && edge.from != edge.to
+                    && existing_node_ids.contains(&edge.from)
+                {
+                    callers_per_changed
+                        .entry(edge.to.clone())
+                        .or_default()
+                        .insert(edge.from.clone());
+                }
+            }
+        }
+
         let mut context_nodes: Vec<NodeDelta> =
             context_nodes_by_id.into_values().collect();
         for (idx, node) in context_nodes.iter_mut().enumerate() {
@@ -154,6 +195,10 @@ impl EnrichmentCache {
 
         delta.nodes.extend(context_nodes);
         delta.edges.extend(new_edges);
+
+        if let Some(resolution) = semantic_resolution {
+            apply_semantic_resolution(&resolution, delta);
+        }
 
         for cluster in &mut delta.clusters {
             let mut unique_callers = HashSet::new();
@@ -362,5 +407,16 @@ pub fn enrich_delta_excluding(
     exclude_paths: &HashSet<String>,
 ) {
     let mut cache = EnrichmentCache::default();
-    cache.apply(index, delta, exclude_paths);
+    cache.apply(index, delta, exclude_paths, None);
+}
+
+/// Public helper for callers that have a prebuilt semantic enricher.
+pub fn enrich_delta_with_enricher(
+    index: &RepoIndex,
+    delta: &mut SystemDelta,
+    exclude_paths: &HashSet<String>,
+    semantic: &dyn SemanticEnricher,
+) {
+    let mut cache = EnrichmentCache::default();
+    cache.apply(index, delta, exclude_paths, Some(semantic));
 }

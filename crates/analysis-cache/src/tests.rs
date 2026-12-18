@@ -1578,3 +1578,94 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
 
         let _ = std::fs::remove_dir_all(&repo);
     }
+
+    #[test]
+    fn scip_snapshots_round_trip_with_document_hashes() {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "topo_code_scip_store_{}_{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join("index.db");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn save() {}\n").unwrap();
+
+        let hash = code_analysis::ContentHash::hash_bytes(b"pub fn save() {}\n").0;
+        let snapshot = code_analysis::scip::ScipSnapshot {
+            metadata: Some(code_analysis::scip::ScipMetadata {
+                tool_name: "test-indexer".to_string(),
+                ..Default::default()
+            }),
+            documents: vec![code_analysis::scip::ScipStoredDocument {
+                document: code_analysis::scip::ScipDocument {
+                    relative_path: "src/lib.rs".to_string(),
+                    language: "Rust".to_string(),
+                    ..Default::default()
+                },
+                content_hash: hash,
+            }],
+            external_symbols: Vec::new(),
+        };
+
+        let mut cache = crate::RepoIndexCache::open(&db).unwrap();
+        cache
+            .store_scip_snapshot(&repo, "commit:abc123", &snapshot)
+            .unwrap();
+        assert_eq!(
+            cache.list_scip_snapshot_keys(&repo).unwrap(),
+            vec!["commit:abc123".to_string()]
+        );
+        let loaded = cache
+            .load_scip_snapshot(&repo, "commit:abc123")
+            .unwrap()
+            .expect("snapshot persisted");
+        assert_eq!(loaded.documents.len(), 1);
+        assert_eq!(loaded.documents[0].document.relative_path, "src/lib.rs");
+        assert_eq!(loaded.documents[0].content_hash, hash);
+        assert!(loaded.is_fresh("src/lib.rs", Some(code_analysis::ContentHash(hash))));
+        assert!(!loaded.is_fresh(
+            "src/lib.rs",
+            Some(code_analysis::ContentHash::hash_bytes(b"changed"))
+        ));
+        assert_eq!(
+            loaded.metadata.as_ref().map(|m| m.tool_name.as_str()),
+            Some("test-indexer")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn language_packs_ship_empty_and_track_install_state() {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let data_dir = std::env::temp_dir().join(format!(
+            "topo_code_packs_{}_{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let mut registry = crate::LanguagePackRegistry::open(data_dir.clone()).unwrap();
+        let initial = registry.list(None);
+        assert!(initial.needs_setup);
+        assert!(
+            initial.packs.iter().all(|pack| !pack.installed
+                && pack.status == crate::LanguagePackStatus::NotInstalled)
+        );
+        let empty = registry.configure(&[]).unwrap();
+        assert!(!empty.needs_setup);
+        assert!(empty.packs.iter().all(|pack| !pack.installed));
+
+        // Enabling Rust does not download anything; status reflects local toolchain health.
+        let info = registry.install("rust").unwrap();
+        assert!(info.installed);
+        assert_ne!(info.status, crate::LanguagePackStatus::NotInstalled);
+        let removed = registry.remove("rust").unwrap();
+        assert!(!removed.installed);
+        assert_eq!(removed.status, crate::LanguagePackStatus::NotInstalled);
+        // Reloading from disk preserves configuration.
+        let reloaded = crate::LanguagePackRegistry::open(data_dir.clone()).unwrap();
+        assert!(reloaded.is_initialized());
+        assert!(reloaded.list(None).packs.iter().all(|pack| !pack.installed));
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }

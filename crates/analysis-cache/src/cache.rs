@@ -162,6 +162,24 @@ impl RepoIndexCache {
         self.working_manifest(repo).map(|m| m.generation)
     }
 
+    /// Returns content hashes for the cached working snapshot, if loaded.
+    pub fn get_cached_hashes(
+        &self,
+        repo: &Path,
+    ) -> Option<HashMap<String, ContentHash>> {
+        let key = cache_key(repo);
+        let entry = self.repos.get(&key)?;
+        Some(entry.snapshot.hashes().clone())
+    }
+
+    /// Returns `true` if any configured SCIP snapshot exists for `repo`.
+    pub fn has_semantic_snapshot(&self, repo: &Path, snapshot_key: &str) -> bool {
+        self.load_scip_snapshot(repo, snapshot_key)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     /// Verifies every supported working-tree file by content hash and queues only changed/new
     /// files for parsing. Does not parse files; use [`Self::refresh_batch`] afterwards.
     pub fn verify_manifest(&mut self, repo: &Path) -> Result<IndexBatchStatus> {
@@ -344,11 +362,62 @@ impl RepoIndexCache {
         base_ref: &str,
         head_ref: Option<&str>,
     ) -> Result<SystemDelta> {
+        let (base_scip, head_scip) = self.load_semantic_snapshots(repo, base_ref, head_ref);
         let key = cache_key(repo);
         let entry = self.repos.entry(key).or_default();
-        entry
-            .delta
-            .compute_snapshot_delta(&mut entry.snapshot, repo, base_ref, head_ref)
+        entry.delta.compute_snapshot_delta(
+            &mut entry.snapshot,
+            repo,
+            base_ref,
+            head_ref,
+            base_scip.as_ref(),
+            head_scip.as_ref(),
+        )
+    }
+
+    fn load_semantic_snapshots(
+        &self,
+        repo: &Path,
+        base_ref: &str,
+        head_ref: Option<&str>,
+    ) -> (
+        Option<code_analysis::scip::ScipSnapshot>,
+        Option<code_analysis::scip::ScipSnapshot>,
+    ) {
+        let load_for_ref = |reference: &str| -> Option<code_analysis::scip::ScipSnapshot> {
+            if let Ok(Some(snapshot)) = self.load_scip_snapshot(repo, reference) {
+                return Some(snapshot);
+            }
+            if let Ok(Some(snapshot)) =
+                self.load_scip_snapshot(repo, &format!("ref:{reference}"))
+            {
+                return Some(snapshot);
+            }
+            if let Ok(Some(snapshot)) =
+                self.load_scip_snapshot(repo, &format!("commit:{reference}"))
+            {
+                return Some(snapshot);
+            }
+            if reference == "HEAD"
+                && let Ok(identity) = repo_git::read_head_identity(repo)
+                && let Some(oid) = identity.head_oid
+                && let Ok(Some(snapshot)) =
+                    self.load_scip_snapshot(repo, &format!("commit:{oid}"))
+            {
+                return Some(snapshot);
+            }
+            None
+        };
+        let base = load_for_ref(base_ref);
+        let head = match head_ref {
+            Some(reference) => load_for_ref(reference),
+            None => self
+                .load_scip_snapshot(repo, "worktree")
+                .ok()
+                .flatten()
+                .or_else(|| load_for_ref("HEAD")),
+        };
+        (base, head)
     }
 
     /// Materializes lazy structural/text diff projections for all changed nodes in `delta`,
@@ -525,6 +594,41 @@ impl RepoIndexCache {
             store.delete_repo(repo_key)?;
         }
         Ok(())
+    }
+
+    /// Persists a SCIP snapshot for `repo` keyed by snapshot/commit.
+    pub fn store_scip_snapshot(
+        &mut self,
+        repo: &Path,
+        snapshot_key: &str,
+        snapshot: &code_analysis::scip::ScipSnapshot,
+    ) -> Result<()> {
+        let Some(store) = self.disk.as_mut() else {
+            return Ok(());
+        };
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.save_scip_snapshot(&key, snapshot_key, snapshot)
+    }
+
+    /// Loads a persisted SCIP snapshot for `repo`.
+    pub fn load_scip_snapshot(
+        &self,
+        repo: &Path,
+        snapshot_key: &str,
+    ) -> Result<Option<code_analysis::scip::ScipSnapshot>> {
+        let Some(store) = self.disk.as_ref() else {
+            return Ok(None);
+        };
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.load_scip_snapshot(&key, snapshot_key)
+    }
+
+    pub fn list_scip_snapshot_keys(&self, repo: &Path) -> Result<Vec<String>> {
+        let Some(store) = self.disk.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let key = cache_key(repo).to_string_lossy().to_string();
+        store.list_scip_snapshot_keys(&key)
     }
 
     /// Clears all cached repositories (both in-memory and on disk).

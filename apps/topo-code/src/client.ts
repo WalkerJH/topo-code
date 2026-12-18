@@ -669,6 +669,149 @@ export function subscribeServerEvents(
   };
 }
 
+export type LanguagePackStatus =
+  | "ready"
+  | "missing_prerequisite"
+  | "not_installed"
+  | "error";
+
+export interface PrerequisiteStatus {
+  name: string;
+  found: boolean;
+  path?: string | null;
+}
+
+export interface LanguagePackInfo {
+  id: string;
+  name: string;
+  languages: string[];
+  description: string;
+  distribution: string;
+  indexer: string;
+  installed: boolean;
+  status: LanguagePackStatus;
+  prerequisites: PrerequisiteStatus[];
+  indexer_path?: string | null;
+  diagnostics: string[];
+  can_install: boolean;
+}
+
+export interface LanguagePacksResponse {
+  packs: LanguagePackInfo[];
+  needs_setup: boolean;
+  data_dir: string;
+}
+
+export async function fetchLanguagePacks(
+  repo?: string | null,
+): Promise<LanguagePacksResponse> {
+  const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+  const res = await apiFetch(`/api/language-packs${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function configureLanguagePacks(
+  languages: string[],
+): Promise<LanguagePacksResponse> {
+  const res = await apiFetch("/api/language-packs/configure", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ languages }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function installLanguagePack(
+  id: string,
+): Promise<LanguagePackInfo> {
+  const res = await apiFetch(`/api/language-packs/${encodeURIComponent(id)}/install`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function removeLanguagePack(
+  id: string,
+): Promise<LanguagePackInfo> {
+  const res = await apiFetch(`/api/language-packs/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export interface SemanticRepoState {
+  repo?: string | null;
+  phase: string;
+  last_error?: string | null;
+  last_indexed_at?: number | null;
+  indexed_packs: string[];
+}
+
+export interface SemanticStatusResponse {
+  semantic: SemanticRepoState;
+  packs: LanguagePackInfo[];
+  needs_setup: boolean;
+  data_dir: string;
+  snapshot_keys: string[];
+}
+
+export async function fetchSemanticStatus(
+  repo?: string | null,
+): Promise<SemanticStatusResponse> {
+  const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+  const res = await apiFetch(`/api/semantic/status${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export interface ScipRange {
+  start_line: number;
+  start_character: number;
+  end_line: number;
+  end_character: number;
+}
+
+export interface SemanticLocation {
+  file: string;
+  range: ScipRange;
+  symbol: string;
+  display_name?: string | null;
+  canonical_id?: string | null;
+}
+
+export interface SemanticPositionResponse {
+  file: string;
+  line: number;
+  column: number;
+  snapshot: string;
+  definitions: SemanticLocation[];
+  references: SemanticLocation[];
+  stale_files: string[];
+}
+
+export async function fetchSemanticPosition(
+  repo: string,
+  file: string,
+  line: number,
+  column = 0,
+  snapshot = "worktree",
+): Promise<SemanticPositionResponse> {
+  const q = new URLSearchParams({
+    repo,
+    file,
+    line: String(line),
+    column: String(column),
+    snapshot,
+  });
+  const res = await apiFetch(`/api/semantic/position?${q}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
 async function extractErr(res: Response): Promise<string> {
   try {
     const body = await res.json();

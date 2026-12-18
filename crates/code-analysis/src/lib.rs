@@ -3,6 +3,7 @@ pub mod explore;
 pub mod index;
 pub mod lang;
 pub mod parsed;
+pub mod scip;
 pub mod search;
 pub mod snapshot;
 pub mod workspace;

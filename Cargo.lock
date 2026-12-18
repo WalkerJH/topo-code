@@ -76,6 +76,7 @@ dependencies = [
  "change-model",
  "code-analysis",
  "dirs 6.0.0",
+ "ignore",
  "postcard",
  "repo-git",
  "rusqlite",

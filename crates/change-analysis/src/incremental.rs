@@ -9,6 +9,9 @@ use crate::engine::{
 };
 use crate::enrich::EnrichmentCache;
 use crate::matcher::{match_cross_file_symbols, match_local_symbols};
+use crate::semantic::{
+    ScipEnricher, SemanticEnricher, apply_semantic_resolution_to_edges,
+};
 use change_model::{
     EdgeKind, EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, RawFileDiff, RelatedKind,
     SystemDelta,
@@ -16,8 +19,9 @@ use change_model::{
 use code_analysis::boundary::ContentHash;
 use code_analysis::index::RepoIndex;
 use code_analysis::lang::{
-    ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints,
+    ExtractedSymbol, LanguageId, ParsedFile, ensure_symbol_fingerprints,
 };
+use code_analysis::scip::{ScipFileSymbols, ScipSnapshot};
 use code_analysis::parsed::ParsedStateCache;
 use repo_git::ChangedFile;
 use std::collections::hash_map::DefaultHasher;
@@ -298,6 +302,18 @@ impl IncrementalDelta {
 
     /// Computes the current unenriched `SystemDelta` plus lazy projection keys.
     pub fn compute_delta(&mut self) -> (SystemDelta, crate::projection::ProjectionKeys) {
+        let (delta, keys, _) = self.compute_delta_internal(None);
+        (delta, keys)
+    }
+
+    fn compute_delta_internal(
+        &mut self,
+        semantic: Option<SemanticBuildContext<'_>>,
+    ) -> (
+        SystemDelta,
+        crate::projection::ProjectionKeys,
+        Option<ScipEnricher>,
+    ) {
         let mut stats = IncrementalDeltaStats {
             files_reanalyzed_local: std::mem::take(&mut self.pending_local_analyzed),
             ..Default::default()
@@ -486,8 +502,69 @@ impl IncrementalDelta {
         self.unmapped_cache
             .retain(|path, _| self.files.contains_key(path));
 
-        // 6. Assemble and derive projection keys from current content hashes.
-        let fidelity = fidelity_map(&self.files);
+        // 6. Apply shared semantic resolution before assembly so exact edges participate in
+        // clustering and finalization identically to changed-file edge construction.
+        let mut fidelity = fidelity_map(&self.files);
+        let mut semantic_enricher = None;
+        if let Some(ctx) = semantic {
+            let changed_id_set: HashSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
+            let changed_id_refs: HashSet<&str> =
+                changed_id_set.iter().map(String::as_str).collect();
+            let mut base_files: HashMap<String, ScipFileSymbols> = ctx
+                .index
+                .files
+                .iter()
+                .map(|file| {
+                    (
+                        file.path.clone(),
+                        ScipFileSymbols {
+                            symbols: file.symbols.clone(),
+                            content_hash: ctx.index_hashes.get(&file.path).copied(),
+                        },
+                    )
+                })
+                .collect();
+            let mut head_files = base_files.clone();
+            let mut changed_files: Vec<(String, String)> = Vec::new();
+            for state in self.files.values() {
+                let before_path = state.before_path();
+                if let Some(before_pf) = &state.before_parsed {
+                    base_files.insert(
+                        before_path.clone(),
+                        ScipFileSymbols::from_parsed(before_pf),
+                    );
+                }
+                if let Some(after_pf) = &state.after_parsed {
+                    head_files.insert(
+                        state.changed.path.clone(),
+                        ScipFileSymbols::from_parsed(after_pf),
+                    );
+                }
+                let lang_key = LanguageId::from_path(&state.changed.path)
+                    .or_else(|| LanguageId::from_path(&before_path))
+                    .map(|lang| lang.key().to_string());
+                if let Some(lang_key) = lang_key {
+                    changed_files.push((state.changed.path.clone(), lang_key));
+                }
+            }
+            let enricher = ScipEnricher::new(
+                ctx.base,
+                ctx.head,
+                &base_files,
+                &head_files,
+                &changed_files,
+            );
+            let resolution = enricher.resolve(&changed_id_set);
+            apply_semantic_resolution_to_edges(&resolution, &mut edges, &changed_id_refs);
+            for key in &resolution.language_keys {
+                if fidelity.contains_key(key) {
+                    fidelity.insert(key.clone(), Fidelity::Semantic);
+                }
+            }
+            semantic_enricher = Some(enricher);
+        }
+
+        // 7. Assemble and derive projection keys from current content hashes.
         let delta = assemble_delta(
             &self.base_ref,
             &self.head_ref,
@@ -499,7 +576,7 @@ impl IncrementalDelta {
         );
         let projection_keys = projection_keys_for_delta(&delta, &self.files);
         self.last_stats = stats;
-        (delta, projection_keys)
+        (delta, projection_keys, semantic_enricher)
     }
 
     /// Computes the current delta enriched with unchanged context callers from `index`.
@@ -511,10 +588,40 @@ impl IncrementalDelta {
     ) -> (SystemDelta, crate::projection::ProjectionKeys) {
         let (mut delta, projection_keys) = self.compute_delta();
         let exclude = enrichment_exclude_paths(&delta);
-        let targets = self.enrichment.apply(index, &mut delta, &exclude);
+        let targets = self.enrichment.apply(index, &mut delta, &exclude, None);
         self.last_stats.enrichment_targets_recomputed = targets;
         (delta, projection_keys)
     }
+
+    /// Computes a snapshot delta with both changed-file edge construction and unchanged-caller
+    /// enrichment consuming the same SCIP semantic enricher.
+    pub fn compute_delta_with_index_and_semantic(
+        &mut self,
+        index: &RepoIndex,
+        index_hashes: &HashMap<String, ContentHash>,
+        base_scip: Option<&ScipSnapshot>,
+        head_scip: Option<&ScipSnapshot>,
+    ) -> (SystemDelta, crate::projection::ProjectionKeys) {
+        let (mut delta, projection_keys, enricher) =
+            self.compute_delta_internal(Some(SemanticBuildContext {
+                index,
+                index_hashes,
+                base: base_scip,
+                head: head_scip,
+            }));
+        let exclude = enrichment_exclude_paths(&delta);
+        let semantic = enricher.as_ref().map(|e| e as &dyn SemanticEnricher);
+        let targets = self.enrichment.apply(index, &mut delta, &exclude, semantic);
+        self.last_stats.enrichment_targets_recomputed = targets;
+        (delta, projection_keys)
+    }
+}
+
+struct SemanticBuildContext<'a> {
+    index: &'a RepoIndex,
+    index_hashes: &'a HashMap<String, ContentHash>,
+    base: Option<&'a ScipSnapshot>,
+    head: Option<&'a ScipSnapshot>,
 }
 
 fn analyze_file_state(

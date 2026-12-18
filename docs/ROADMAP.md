@@ -1,6 +1,6 @@
 # Roadmap
 
-This document tracks the remaining work for **Topo Code**.
+This document tracks the upcoming work planned for **Topo Code**.
 
 ## `1`. Progressive Semantic Fidelity (SCIP Foundation)
 

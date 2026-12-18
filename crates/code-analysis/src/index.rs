@@ -163,6 +163,21 @@ impl RepoIndex {
         })
     }
 
+    /// Looks up an indexed symbol by its canonical Topo Code node id.
+    pub fn symbol_by_canonical_id(
+        &self,
+        canonical_id: &str,
+    ) -> Option<(&IndexedFile, &ExtractedSymbol)> {
+        let rest = canonical_id.strip_prefix("sym:")?;
+        let (file_path, _) = rest.rsplit_once(':')?;
+        let file = self.files.iter().find(|file| file.path == file_path)?;
+        let symbol = file
+            .symbols
+            .iter()
+            .find(|symbol| symbol.canonical_id() == canonical_id)?;
+        Some((file, symbol))
+    }
+
     /// Returns candidate files that call any of `callees` or reference any of `type_names`,
     /// ordered by their position in the index. Read-only query used by change analysis for
     /// unchanged-caller enrichment.

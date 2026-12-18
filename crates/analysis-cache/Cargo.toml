@@ -10,10 +10,12 @@ change-analysis = { path = "../change-analysis" }
 change-model = { path = "../change-model" }
 code-analysis = { path = "../code-analysis" }
 dirs.workspace = true
+ignore = "0.4"
 postcard.workspace = true
 repo-git = { path = "../repo-git" }
 rusqlite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -21,12 +21,16 @@ import {
   deleteSearchProvider,
   fetchAgentModels,
   fetchAgentSettings,
+  fetchLanguagePacks,
   fetchMappedRepos,
   fetchModelProviders,
   fetchSearchProviders,
+  installLanguagePack,
+  removeLanguagePack,
   updateAgentSettings,
   upsertModelProvider,
   upsertSearchProvider,
+  type LanguagePackInfo,
   type MappedRepoInfo,
   type ModelInfo,
   type ModelProvider,
@@ -237,6 +241,81 @@ export function SettingsModal({
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
+
+  // Language Packs
+  const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
+  const [languagePacksDir, setLanguagePacksDir] = useState("");
+  const [languagePacksError, setLanguagePacksError] = useState<string | null>(null);
+  const [languagePackBusy, setLanguagePackBusy] = useState<string | null>(null);
+
+  const loadLanguagePacks = useCallback(async () => {
+    try {
+      const res = await fetchLanguagePacks(currentRepo || null);
+      setLanguagePacks(res.packs);
+      setLanguagePacksDir(res.data_dir);
+      setLanguagePacksError(null);
+    } catch (err) {
+      setLanguagePacksError(err instanceof Error ? err.message : String(err));
+    }
+  }, [currentRepo]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadLanguagePacks();
+  }, [open, loadLanguagePacks]);
+
+  const handleInstallPack = async (id: string) => {
+    setLanguagePackBusy(id);
+    setLanguagePacksError(null);
+    try {
+      await installLanguagePack(id);
+      await loadLanguagePacks();
+      onSettingsChanged();
+    } catch (err) {
+      setLanguagePacksError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLanguagePackBusy(null);
+    }
+  };
+
+  const handleRemovePack = async (id: string) => {
+    setLanguagePackBusy(id);
+    setLanguagePacksError(null);
+    try {
+      await removeLanguagePack(id);
+      await loadLanguagePacks();
+      onSettingsChanged();
+    } catch (err) {
+      setLanguagePacksError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLanguagePackBusy(null);
+    }
+  };
+
+  const packStatusLabel = (pack: LanguagePackInfo) => {
+    switch (pack.status) {
+      case "ready":
+        return "Ready";
+      case "missing_prerequisite":
+        return "Missing prerequisite";
+      case "error":
+        return "Indexing diagnostics";
+      default:
+        return "Not installed";
+    }
+  };
+
+  const packStatusColor = (pack: LanguagePackInfo) => {
+    switch (pack.status) {
+      case "ready":
+        return "#16a34a";
+      case "missing_prerequisite":
+      case "error":
+        return "#d97706";
+      default:
+        return "#64748b";
+    }
+  };
 
   const activeModelProvider = useMemo(
     () => modelProviders.find((p) => p.is_active) ?? null,
@@ -801,7 +880,108 @@ export function SettingsModal({
             </Field>
           </section>
 
-          {/* 4. Data */}
+          {/* 4. Language Packs */}
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>Language Packs</h3>
+            <div className={styles.hint}>
+              Optional SCIP indexers enable compiler-grade semantic resolution. Tree-sitter
+              structural analysis remains built-in and works without any packs.
+              {languagePacksDir ? ` Stored in ${languagePacksDir}.` : ""}
+            </div>
+            {languagePacksError && <ErrorBanner variant="text">{languagePacksError}</ErrorBanner>}
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
+              {languagePacks.map((pack) => (
+                <div
+                  key={pack.id}
+                  style={{
+                    border: "1px solid rgba(148, 163, 184, 0.25)",
+                    borderRadius: 8,
+                    padding: 10,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <strong>{pack.name}</strong>
+                      <span
+                        style={{
+                          fontSize: "0.75rem",
+                          fontWeight: 600,
+                          color: packStatusColor(pack),
+                        }}
+                      >
+                        {packStatusLabel(pack)}
+                      </span>
+                    </div>
+                    {pack.installed ? (
+                      <Button
+                        onClick={() => void handleRemovePack(pack.id)}
+                        disabled={languagePackBusy === pack.id}
+                      >
+                        {languagePackBusy === pack.id ? "Removing…" : "Remove"}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        onClick={() => void handleInstallPack(pack.id)}
+                        disabled={languagePackBusy === pack.id || !pack.can_install}
+                      >
+                        {languagePackBusy === pack.id ? "Installing…" : "Install"}
+                      </Button>
+                    )}
+                  </div>
+                  <div className={styles.hint}>{pack.description}</div>
+                  <div style={{ fontSize: "0.75rem", opacity: 0.8 }}>
+                    Distribution: {pack.distribution} · Indexer: {pack.indexer}
+                    {pack.indexer_path ? ` (${pack.indexer_path})` : ""}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {pack.prerequisites.map((prereq) => (
+                      <span
+                        key={prereq.name}
+                        title={prereq.path ?? "Not found on PATH"}
+                        style={{
+                          fontSize: "0.72rem",
+                          padding: "1px 6px",
+                          borderRadius: 999,
+                          border: "1px solid rgba(148, 163, 184, 0.35)",
+                          color: prereq.found ? "#16a34a" : "#dc2626",
+                        }}
+                      >
+                        {prereq.found ? "✓" : "✗"} {prereq.name}
+                      </span>
+                    ))}
+                  </div>
+                  {pack.diagnostics.length > 0 && (
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: 6,
+                        borderRadius: 6,
+                        background: "rgba(15, 23, 42, 0.45)",
+                        fontSize: "0.7rem",
+                        overflowX: "auto",
+                        maxHeight: 120,
+                      }}
+                    >
+                      {pack.diagnostics.join("\n")}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 5. Data */}
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>Data</h3>
             <MappedReposMenu currentRepo={currentRepo} onSelectRepo={onSelectRepo} />

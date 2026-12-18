@@ -1,5 +1,6 @@
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
+use code_analysis::scip::{ScipDocument, ScipMetadata, ScipSnapshot, ScipStoredDocument, ScipSymbolInformation};
 use code_analysis::snapshot::FileStamp;
 use repo_git::HeadIdentity;
 use anyhow::{Context, Result};
@@ -11,7 +12,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Bump whenever `IndexedFile`, tree-sitter grammars, extraction queries, or persisted
 /// snapshot metadata shapes change.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 4;
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 5;
+const SCIP_SCHEMA_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredScipHeader {
+    metadata: Option<ScipMetadata>,
+    external_symbols: Vec<ScipSymbolInformation>,
+}
 
 pub fn default_index_cache_path() -> PathBuf {
     if let Ok(p) = std::env::var("TOPO_CODE_INDEX_CACHE_PATH")
@@ -110,6 +118,22 @@ impl IndexDiskStore {
                 symbolic_ref TEXT,
                 fingerprint TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS scip_snapshots (
+                repo_key TEXT NOT NULL,
+                snapshot_key TEXT NOT NULL,
+                schema_version INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (repo_key, snapshot_key)
+            );
+            CREATE TABLE IF NOT EXISTS scip_documents (
+                repo_key TEXT NOT NULL,
+                snapshot_key TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                content_hash BLOB NOT NULL,
+                payload BLOB NOT NULL,
+                PRIMARY KEY (repo_key, snapshot_key, rel_path)
             );
             ",
         )
@@ -410,6 +434,14 @@ impl IndexDiskStore {
             "DELETE FROM repo_head_state WHERE repo_key = ?1",
             params![repo_key],
         )?;
+        tx.execute(
+            "DELETE FROM scip_snapshots WHERE repo_key = ?1",
+            params![repo_key],
+        )?;
+        tx.execute(
+            "DELETE FROM scip_documents WHERE repo_key = ?1",
+            params![repo_key],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -420,8 +452,137 @@ impl IndexDiskStore {
         tx.execute("DELETE FROM cached_repos", [])?;
         tx.execute("DELETE FROM working_manifests", [])?;
         tx.execute("DELETE FROM repo_head_state", [])?;
+        tx.execute("DELETE FROM scip_snapshots", [])?;
+        tx.execute("DELETE FROM scip_documents", [])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Persists a SCIP snapshot keyed by repo and snapshot/commit key, storing per-document
+    /// content hashes for staleness checks.
+    pub fn save_scip_snapshot(
+        &mut self,
+        repo_key: &str,
+        snapshot_key: &str,
+        snapshot: &ScipSnapshot,
+    ) -> Result<()> {
+        let header = StoredScipHeader {
+            metadata: snapshot.metadata.clone(),
+            external_symbols: snapshot.external_symbols.clone(),
+        };
+        let header_payload = postcard::to_allocvec(&header)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO scip_snapshots
+                (repo_key, snapshot_key, schema_version, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(repo_key, snapshot_key) DO UPDATE SET
+                schema_version = excluded.schema_version,
+                payload = excluded.payload,
+                created_at = excluded.created_at",
+            params![
+                repo_key,
+                snapshot_key,
+                SCIP_SCHEMA_VERSION,
+                header_payload,
+                now_unix_secs()
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM scip_documents WHERE repo_key = ?1 AND snapshot_key = ?2",
+            params![repo_key, snapshot_key],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO scip_documents
+                    (repo_key, snapshot_key, rel_path, content_hash, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for stored in &snapshot.documents {
+                let payload = postcard::to_allocvec(&stored.document)?;
+                stmt.execute(params![
+                    repo_key,
+                    snapshot_key,
+                    stored.document.relative_path,
+                    stored.content_hash.as_slice(),
+                    payload
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_scip_snapshot(
+        &self,
+        repo_key: &str,
+        snapshot_key: &str,
+    ) -> Result<Option<ScipSnapshot>> {
+        let row: Option<(u32, Vec<u8>)> = self
+            .conn
+            .query_row(
+                "SELECT schema_version, payload FROM scip_snapshots
+                 WHERE repo_key = ?1 AND snapshot_key = ?2",
+                params![repo_key, snapshot_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((version, payload)) = row else {
+            return Ok(None);
+        };
+        if version != SCIP_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        let Ok(header) = postcard::from_bytes::<StoredScipHeader>(&payload) else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, content_hash, payload FROM scip_documents
+             WHERE repo_key = ?1 AND snapshot_key = ?2
+             ORDER BY rel_path ASC",
+        )?;
+        let rows = stmt.query_map(params![repo_key, snapshot_key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut documents = Vec::new();
+        for row in rows {
+            let (_rel_path, hash, payload) = row?;
+            if hash.len() != 32 {
+                continue;
+            }
+            let Ok(document) = postcard::from_bytes::<ScipDocument>(&payload) else {
+                continue;
+            };
+            let mut content_hash = [0u8; 32];
+            content_hash.copy_from_slice(&hash);
+            documents.push(ScipStoredDocument {
+                document,
+                content_hash,
+            });
+        }
+        Ok(Some(ScipSnapshot {
+            metadata: header.metadata,
+            documents,
+            external_symbols: header.external_symbols,
+        }))
+    }
+
+    pub fn list_scip_snapshot_keys(&self, repo_key: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT snapshot_key FROM scip_snapshots
+             WHERE repo_key = ?1 AND schema_version = ?2
+             ORDER BY created_at DESC, snapshot_key ASC",
+        )?;
+        let rows = stmt.query_map(params![repo_key, SCIP_SCHEMA_VERSION], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 }
 

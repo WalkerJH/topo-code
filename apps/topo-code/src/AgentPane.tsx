@@ -125,7 +125,7 @@ interface SessionViewState {
   turnStartedAt: number | null;
 }
 
-export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
+function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolIndexById = new Map<string, number>();
 

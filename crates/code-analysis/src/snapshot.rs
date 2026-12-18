@@ -145,6 +145,11 @@ impl SnapshotState {
         &self.manifest
     }
 
+    /// Content hashes for all indexed files in the current working snapshot.
+    pub fn hashes(&self) -> &HashMap<String, ContentHash> {
+        &self.analyzed_hashes
+    }
+
     pub fn parsed_cache(&self) -> &ParsedStateCache {
         &self.parsed_cache
     }
