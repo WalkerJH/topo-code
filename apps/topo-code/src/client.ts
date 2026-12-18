@@ -187,7 +187,6 @@ export interface PromptTimings {
   client_send_at_ms: number | null;
   server_received_at_ms: number;
   auth_resolved_ms: number | null;
-  checkpoint_ms: number | null;
   turns: TurnTimings[];
 }
 
@@ -197,8 +196,6 @@ export interface SessionSnapshot {
   status: AgentStatus;
   model: string;
   reasoning_effort?: string | null;
-  checkpoint_sha: string | null;
-  can_revert?: boolean;
   messages: ChatMessage[];
   usage: TokenUsage;
   turn: number;
@@ -216,7 +213,6 @@ export interface SessionListItem {
   usage: TokenUsage;
   created_at: number;
   updated_at: number;
-  can_revert: boolean;
 }
 
 export interface AgentSettings {
@@ -228,7 +224,6 @@ export type AgentEvent =
       type: "session_started";
       session_id: string;
       model: string;
-      checkpoint_sha: string | null;
     }
   | {
       type: "session_summary_updated";
@@ -264,8 +259,7 @@ export type AgentEvent =
       timings?: TurnTimings | null;
     }
   | { type: "timings_updated"; timings: PromptTimings }
-  | { type: "status_changed"; status: AgentStatus; message: string | null }
-  | { type: "reverted"; sha: string };
+  | { type: "status_changed"; status: AgentStatus; message: string | null };
 
 export interface AgentPromptRequest {
   repo?: string;
@@ -446,13 +440,6 @@ export async function stopAgent(): Promise<boolean> {
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { stopped: boolean };
   return data.stopped;
-}
-
-export async function revertAgent(): Promise<string> {
-  const res = await apiFetch("/api/agent/revert", { method: "POST" });
-  if (!res.ok) throw new Error(await extractErr(res));
-  const data = (await res.json()) as { sha: string };
-  return data.sha;
 }
 
 export async function resetAgent(): Promise<void> {

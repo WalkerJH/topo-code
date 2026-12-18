@@ -1,6 +1,3 @@
-use crate::checkpoint::{
-    GitCheckpoint, can_revert_checkpoint, create_checkpoint, revert_checkpoint,
-};
 use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
 use crate::store::{PersistedSessionMeta, ResolvedSearchProvider, SETTING_SUMMARY_MODEL, Store};
 use crate::tools::{
@@ -89,7 +86,6 @@ pub struct AgentSession {
     pub summary: Option<String>,
     pub config: AgentConfig,
     pub status: AgentStatus,
-    pub checkpoint: Option<GitCheckpoint>,
     pub messages: Vec<ChatMessage>,
     pub persisted_message_count: usize,
     pub usage: TokenUsage,
@@ -113,7 +109,6 @@ impl AgentSession {
             summary: None,
             config,
             status: AgentStatus::Idle,
-            checkpoint: None,
             messages: Vec::new(),
             persisted_message_count: 0,
             usage: TokenUsage::default(),
@@ -126,25 +121,12 @@ impl AgentSession {
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
-        let can_revert = self
-            .checkpoint
-            .as_ref()
-            .is_some_and(|cp| can_revert_checkpoint(&self.config.repo, cp));
-        self.snapshot_with_revert(can_revert)
-    }
-
-    pub fn snapshot_with_revert(&self, can_revert: bool) -> SessionSnapshot {
         SessionSnapshot {
             session_id: self.session_id.clone(),
             summary: self.summary.clone(),
             status: self.status,
             model: self.config.model.clone(),
             reasoning_effort: self.config.reasoning_effort.clone(),
-            checkpoint_sha: self
-                .checkpoint
-                .as_ref()
-                .map(|c| c.display_sha().to_string()),
-            can_revert,
             messages: self.messages.clone(),
             usage: self.usage.clone(),
             turn: self.turn,
@@ -161,7 +143,6 @@ impl AgentSession {
             summary: self.summary.as_deref(),
             model: &self.config.model,
             status: self.status,
-            checkpoint: self.checkpoint.as_ref(),
             usage: &self.usage,
             turn: self.turn,
             last_error: self.last_error.as_deref(),
@@ -236,26 +217,7 @@ impl AgentRuntime {
     pub fn snapshot(&self) -> Option<SessionSnapshot> {
         let guard = self.session.lock().ok()?;
         let sess = guard.as_ref()?;
-        let can_revert = self.compute_can_revert(sess);
-        Some(sess.snapshot_with_revert(can_revert))
-    }
-
-    fn compute_can_revert(&self, sess: &AgentSession) -> bool {
-        let Some(cp) = sess.checkpoint.as_ref() else {
-            return false;
-        };
-        if !can_revert_checkpoint(&sess.config.repo, cp) {
-            return false;
-        }
-        if let Some(store) = &self.store {
-            let repo_str = sess.config.repo.to_string_lossy();
-            if let Ok(Some(latest_id)) = store.latest_session_id_for_repo(&repo_str)
-                && latest_id != sess.session_id
-            {
-                return false;
-            }
-        }
-        true
+        Some(sess.snapshot())
     }
 
     fn persist_session(&self, sess: &mut AgentSession) {
@@ -271,15 +233,9 @@ impl AgentRuntime {
         };
         let repo_str = repo.to_string_lossy().to_string();
         let records = store.list_sessions_for_repo(&repo_str, 50)?;
-        let latest_id = records.first().map(|r| r.session_id.as_str());
         let items = records
             .iter()
             .map(|r| {
-                let is_latest = latest_id == Some(r.session_id.as_str());
-                let can_revert = is_latest
-                    && r.checkpoint
-                        .as_ref()
-                        .is_some_and(|cp| can_revert_checkpoint(repo, cp));
                 let summary = r
                     .summary
                     .as_deref()
@@ -297,7 +253,6 @@ impl AgentRuntime {
                     usage: r.usage.clone(),
                     created_at: r.created_at,
                     updated_at: r.updated_at,
-                    can_revert,
                 }
             })
             .collect();
@@ -346,7 +301,6 @@ impl AgentRuntime {
             summary: rec.summary,
             config,
             status,
-            checkpoint: rec.checkpoint,
             messages: rec.messages,
             persisted_message_count,
             usage: rec.usage,
@@ -356,8 +310,7 @@ impl AgentRuntime {
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         };
-        let can_revert = self.compute_can_revert(&sess);
-        let snap = sess.snapshot_with_revert(can_revert);
+        let snap = sess.snapshot();
 
         let mut guard = self
             .session
@@ -401,34 +354,6 @@ impl AgentRuntime {
             return Ok(false);
         };
         store.delete_session(session_id)
-    }
-
-    pub fn revert(&self) -> Result<String> {
-        self.stop();
-        let (repo, cp) = {
-            let guard = self
-                .session
-                .lock()
-                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            let sess = guard
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("no active agent session"))?;
-            let cp = sess
-                .checkpoint
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("no git checkpoint recorded for this session"))?;
-            (sess.config.repo.clone(), cp)
-        };
-
-        let sha = revert_checkpoint(&repo, &cp)?;
-        if let Ok(mut cache) = self.index_cache.lock() {
-            // Revert mutates the working tree directly; reconcile through the normal refresh path.
-            let _ = cache.get_or_refresh(&repo);
-        }
-        let _ = self
-            .events_tx
-            .send(AgentEvent::Reverted { sha: sha.clone() });
-        Ok(sha)
     }
 
     pub fn start_prompt(&self, config: AgentConfig, prompt: String) -> Result<SessionSnapshot> {
@@ -500,15 +425,12 @@ impl AgentRuntime {
                 let session_id = Uuid::new_v4().to_string();
                 let mut sess = AgentSession::with_session_id(session_id, config.clone());
                 sess.summary = Some(fallback_summary.clone());
-                sess.checkpoint = create_checkpoint(&config.repo).ok();
-                let checkpoint_ms = Some(prompt_started.elapsed().as_millis() as u64);
                 sess.status = AgentStatus::Running;
                 sess.timings.push(PromptTimings {
                     prompt_index: 1,
                     client_send_at_ms: config.client_send_at_ms,
                     server_received_at_ms,
                     auth_resolved_ms,
-                    checkpoint_ms,
                     turns: Vec::new(),
                 });
                 prompt_idx = 0;
@@ -530,7 +452,6 @@ impl AgentRuntime {
                     client_send_at_ms: config.client_send_at_ms,
                     server_received_at_ms,
                     auth_resolved_ms,
-                    checkpoint_ms: None,
                     turns: Vec::new(),
                 });
                 prompt_idx = sess.timings.len() - 1;
@@ -539,15 +460,13 @@ impl AgentRuntime {
             let sess = guard
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("active session missing before snapshot"))?;
-            let can_revert = self.compute_can_revert(sess);
-            sess.snapshot_with_revert(can_revert)
+            sess.snapshot()
         };
 
         if is_new_session {
             let _ = self.events_tx.send(AgentEvent::SessionStarted {
                 session_id: snapshot.session_id.clone(),
                 model: snapshot.model.clone(),
-                checkpoint_sha: snapshot.checkpoint_sha.clone(),
             });
             if let Some(summary) = snapshot.summary.clone() {
                 let _ = self.events_tx.send(AgentEvent::SessionSummaryUpdated {

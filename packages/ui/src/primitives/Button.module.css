@@ -64,17 +64,6 @@
   background: var(--red-bg-hover);
 }
 
-.warn {
-  background: var(--amber-bg);
-  border-color: var(--amber-border-strong);
-  color: var(--amber);
-  font-weight: 600;
-}
-
-.warn:hover:not(:disabled) {
-  background: var(--amber-bg);
-}
-
 .link {
   border: none;
   background: transparent;

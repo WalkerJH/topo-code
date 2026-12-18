@@ -169,7 +169,6 @@ async fn prepare_server(
         .route("/api/agent/state", get(handle_agent_state))
         .route("/api/agent/prompt", post(handle_agent_prompt))
         .route("/api/agent/stop", post(handle_agent_stop))
-        .route("/api/agent/revert", post(handle_agent_revert))
         .route("/api/agent/reset", post(handle_agent_reset))
         .route(
             "/api/agent/sessions",
@@ -1449,22 +1448,6 @@ async fn handle_agent_stop(State(state): State<Arc<AppState>>) -> Response {
     json_ok(json!({ "stopped": stopped }).to_string())
 }
 
-async fn handle_agent_revert(State(state): State<Arc<AppState>>) -> Response {
-    if let Err(resp) = require_ready_active(&state) {
-        return resp;
-    }
-    let agent = state.agent.clone();
-    let res = tokio::task::spawn_blocking(move || agent.revert())
-        .await
-        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
-        .and_then(|r| r);
-
-    match res {
-        Ok(sha) => json_ok(json!({ "sha": sha }).to_string()),
-        Err(e) => json_err(e),
-    }
-}
-
 async fn handle_agent_reset(State(state): State<Arc<AppState>>) -> Response {
     if let Err(resp) = require_ready_active(&state) {
         return resp;
@@ -2057,7 +2040,6 @@ mod tests {
 
         for resp in [
             handle_agent_stop(State(state.clone())).await,
-            handle_agent_revert(State(state.clone())).await,
             handle_agent_reset(State(state.clone())).await,
             handle_agent_session_load(State(state.clone()), AxumPath("s".to_string())).await,
             handle_agent_session_delete(State(state.clone()), AxumPath("s".to_string())).await,

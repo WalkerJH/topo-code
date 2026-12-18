@@ -33,7 +33,6 @@ import {
   fetchNeighborhood,
   pickRepoFolder,
   resetAgent,
-  revertAgent,
   sendAgentPrompt,
   stopAgent,
   subscribeServerEvents,
@@ -580,10 +579,6 @@ export const App: React.FC = () => {
             }
             onStop={async () => {
               await stopAgent();
-            }}
-            onRevert={async () => {
-              await revertAgent();
-              await refreshDelta(repo);
             }}
             onReset={resetAgent}
           />

@@ -176,7 +176,6 @@ pub enum AgentEvent {
     SessionStarted {
         session_id: String,
         model: String,
-        checkpoint_sha: Option<String>,
     },
     SessionSummaryUpdated {
         session_id: String,
@@ -220,9 +219,6 @@ pub enum AgentEvent {
         status: AgentStatus,
         message: Option<String>,
     },
-    Reverted {
-        sha: String,
-    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,7 +241,6 @@ pub struct PromptTimings {
     pub client_send_at_ms: Option<i64>,
     pub server_received_at_ms: i64,
     pub auth_resolved_ms: Option<u64>,
-    pub checkpoint_ms: Option<u64>,
     pub turns: Vec<TurnTimings>,
 }
 
@@ -258,9 +253,6 @@ pub struct SessionSnapshot {
     pub model: String,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    pub checkpoint_sha: Option<String>,
-    #[serde(default)]
-    pub can_revert: bool,
     pub messages: Vec<ChatMessage>,
     pub usage: TokenUsage,
     pub turn: usize,
@@ -280,7 +272,6 @@ pub struct SessionListItem {
     pub usage: TokenUsage,
     pub created_at: i64,
     pub updated_at: i64,
-    pub can_revert: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -160,7 +160,6 @@ interface AgentPaneProps {
     baseUrl?: string;
   }) => Promise<SessionSnapshot>;
   onStop: () => Promise<void>;
-  onRevert: () => Promise<void>;
   onReset: () => Promise<void>;
 }
 
@@ -172,7 +171,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   subscribeAgentEvents,
   onSendPrompt,
   onStop,
-  onRevert,
   onReset,
 }) => {
   const [status, setStatus] = useState<AgentStatus>("idle");
@@ -205,7 +203,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const hasModelProvider = Boolean(activeModelProvider) || envFallbackAvailable;
 
   const [sessionSummary, setSessionSummary] = useState<string | null>(null);
-  const [canRevert, setCanRevert] = useState(false);
   const [usage, setUsage] = useState<TokenUsage>({
     prompt_tokens: 0,
     completion_tokens: 0,
@@ -253,7 +250,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           setModel(sess.model);
           setReasoningEffort(sess.reasoning_effort ?? "");
           setSessionSummary(sess.summary ?? null);
-          setCanRevert(Boolean(sess.can_revert));
           setUsage(sess.usage);
           setLastError(sess.last_error);
           setTimeline(snapshotToTimeline(sess.messages));
@@ -338,7 +334,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         case "session_started":
           setStatus("running");
           setLastError(null);
-          setCanRevert(Boolean(ev.checkpoint_sha));
           break;
         case "session_summary_updated":
           setSessionSummary(ev.summary);
@@ -457,16 +452,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               { kind: "system", id: `sys-${Date.now()}`, text: "Run cancelled." },
             ]);
           }
-          break;
-        case "reverted":
-          setTimeline((prev) => [
-            ...prev,
-            {
-              kind: "system",
-              id: `rev-${Date.now()}`,
-              text: `Reverted to checkpoint ${ev.sha}`,
-            },
-          ]);
           break;
         default:
           break;
@@ -672,7 +657,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       });
       setStatus(snap.status);
       if (snap.summary) setSessionSummary(snap.summary);
-      setCanRevert(Boolean(snap.can_revert));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setLastError(msg);
@@ -687,7 +671,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       await onReset();
       setStatus("idle");
       setSessionSummary(null);
-      setCanRevert(false);
       setUsage({
         prompt_tokens: 0,
         completion_tokens: 0,
@@ -734,7 +717,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       if (snap.model) setModel(snap.model);
       setReasoningEffort(snap.reasoning_effort ?? "");
       setSessionSummary(snap.summary ?? null);
-      setCanRevert(Boolean(snap.can_revert));
       setUsage(snap.usage);
       setLastError(snap.last_error);
       setTimeline(snapshotToTimeline(snap.messages));
@@ -743,15 +725,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       setPromptTimings(snap.timings ?? []);
       turnStartedAtRef.current = null;
       setLiveTurnMs(0);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleRevert = async () => {
-    try {
-      await onRevert();
-      setCanRevert(false);
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
     }
@@ -1017,15 +990,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 onClick={() => void onStop()}
               >
                 Stop
-              </Button>
-            )}
-            {!isRunning && canRevert && (
-              <Button
-                variant="warn"
-                onClick={() => void handleRevert()}
-                title="Revert working tree to session start checkpoint"
-              >
-                Revert session changes
               </Button>
             )}
           </div>

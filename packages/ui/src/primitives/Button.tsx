@@ -7,7 +7,6 @@ export type ButtonVariant =
   | "active"
   | "ghost"
   | "danger"
-  | "warn"
   | "link";
 
 export type ButtonSize = "md" | "xs";
@@ -25,7 +24,6 @@ const variantClass: Record<ButtonVariant, string | undefined> = {
   active: styles.active,
   ghost: styles.ghost,
   danger: styles.danger,
-  warn: styles.warn,
   link: styles.link,
 };
 

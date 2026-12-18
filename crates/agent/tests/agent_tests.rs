@@ -1,4 +1,3 @@
-use agent::checkpoint::{create_checkpoint, revert_checkpoint};
 use agent::store::{Store, UpsertModelProviderInput};
 use agent::tools::{ToolContext, ToolExecResult, execute_tool_with_context};
 use std::path::PathBuf;
@@ -129,31 +128,6 @@ async fn edit_and_write_results_contain_only_standard_output() {
     assert!(!write_res.output.contains("<edit_impact>"));
     assert!(!write_res.output.contains("<boundary_warning>"));
     assert_eq!(write_res.touched_files, vec!["src/new.ts".to_string()]);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn checkpoint_and_revert_restores_tracked_and_cleans_untracked() {
-    let dir = init_temp_repo("cp");
-    std::fs::write(dir.join("src/lib.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
-    commit_all(&dir, "init");
-
-    // Dirty tracked file before checkpoint
-    std::fs::write(dir.join("src/lib.rs"), "pub fn a() -> i32 { 2 }\n").unwrap();
-    let cp = create_checkpoint(&dir).unwrap();
-
-    // Agent modifies tracked file and writes a new untracked file
-    std::fs::write(dir.join("src/lib.rs"), "pub fn a() -> i32 { 99 }\n").unwrap();
-    std::fs::write(dir.join("src/new_file.rs"), "pub fn b() {}\n").unwrap();
-
-    revert_checkpoint(&dir, &cp).unwrap();
-
-    assert_eq!(
-        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
-        "pub fn a() -> i32 { 2 }\n"
-    );
-    assert!(!dir.join("src/new_file.rs").exists());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -476,8 +450,7 @@ async fn shell_truncates_large_output_inline() {
 }
 
 #[test]
-fn session_persistence_and_can_revert_work() {
-    use agent::checkpoint::create_checkpoint;
+fn session_persistence_and_deletion_work() {
     use agent::session::AgentRuntime;
     use agent::store::{PersistedSessionMeta, SETTING_SUMMARY_MODEL, Store};
     use agent::types::{AgentStatus, ChatMessage, TokenUsage};
@@ -510,7 +483,6 @@ fn session_persistence_and_can_revert_work() {
     );
 
     // 2. Persist two sessions on the same repo
-    let cp = create_checkpoint(&repo).unwrap();
     let repo_str = repo.to_string_lossy().to_string();
     let empty_usage = TokenUsage::default();
 
@@ -522,7 +494,6 @@ fn session_persistence_and_can_revert_work() {
                 summary: Some("First task"),
                 model: "anthropic/claude-sonnet-4.5",
                 status: AgentStatus::Completed,
-                checkpoint: Some(&cp),
                 usage: &empty_usage,
                 turn: 1,
                 last_error: None,
@@ -546,7 +517,6 @@ fn session_persistence_and_can_revert_work() {
                 summary: Some("Second task"),
                 model: "anthropic/claude-sonnet-4.5",
                 status: AgentStatus::Completed,
-                checkpoint: Some(&cp),
                 usage: &empty_usage,
                 turn: 2,
                 last_error: None,
@@ -568,40 +538,12 @@ fn session_persistence_and_can_revert_work() {
     let list = runtime.list_sessions(&repo).unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].session_id, "sess-2");
-    assert!(
-        list[0].can_revert,
-        "latest session at HEAD should be revertible"
-    );
     assert_eq!(list[1].session_id, "sess-1");
-    assert!(
-        !list[1].can_revert,
-        "older session superseded by newer session should not be revertible"
-    );
 
     // Load sess-2 and verify snapshot
     let loaded2 = runtime.load_session("sess-2").unwrap();
     assert_eq!(loaded2.summary.as_deref(), Some("Second task"));
-    assert!(loaded2.can_revert);
     assert_eq!(loaded2.messages.len(), 1);
-
-    // Advance HEAD with a new commit; now sess-2 should no longer be cleanly revertible
-    std::fs::write(repo.join("b.txt"), "new commit\n").unwrap();
-    let _ = Command::new("git")
-        .current_dir(&repo)
-        .args(["add", "."])
-        .status()
-        .unwrap();
-    let _ = Command::new("git")
-        .current_dir(&repo)
-        .args(["commit", "-m", "second"])
-        .status()
-        .unwrap();
-
-    let loaded2_after_commit = runtime.load_session("sess-2").unwrap();
-    assert!(
-        !loaded2_after_commit.can_revert,
-        "session should not be revertible after HEAD moved"
-    );
 
     // Deleting sess-1 removes its session row and messages while leaving sess-2 intact
     assert!(store.delete_session("sess-1").unwrap());
@@ -1655,75 +1597,6 @@ async fn edit_followed_immediately_by_review_changes_and_grep_sees_edit() {
     assert!(grep.output.contains("src/caller.ts"), "{}", grep.output);
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn runtime_revert_refreshes_snapshot_index() {
-    use agent::checkpoint::create_checkpoint;
-    use agent::session::AgentRuntime;
-    use agent::store::PersistedSessionMeta;
-    use agent::types::{AgentStatus, ChatMessage, TokenUsage};
-    use std::sync::Arc;
-
-    let repo = init_temp_repo("revert_refresh");
-    std::fs::write(repo.join("src/lib.rs"), "pub fn old_fn() {}\n").unwrap();
-    commit_all(&repo, "init");
-
-    let checkpoint = create_checkpoint(&repo).unwrap();
-    std::fs::write(repo.join("src/lib.rs"), "pub fn new_fn() {}\n").unwrap();
-
-    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
-    {
-        let mut guard = cache.lock().unwrap();
-        guard.get_or_refresh(&repo).unwrap();
-        let outline = guard
-            .get_cached_index(&repo)
-            .unwrap()
-            .repo_outline(Some(10));
-        assert!(outline.contains("new_fn"));
-        assert!(!outline.contains("old_fn"));
-    }
-
-    let db_path = repo.join("revert_store.db");
-    let store = Arc::new(Store::open(&db_path).unwrap());
-    let repo_str = repo.to_string_lossy().to_string();
-    let usage = TokenUsage::default();
-    store
-        .save_session_incremental(
-            &PersistedSessionMeta {
-                session_id: "sess-revert",
-                repo: &repo_str,
-                summary: Some("revert"),
-                model: "anthropic/claude-sonnet-4.5",
-                status: AgentStatus::Completed,
-                checkpoint: Some(&checkpoint),
-                usage: &usage,
-                turn: 1,
-                last_error: None,
-                timings: &[],
-                max_turns: None,
-                model_provider_id: None,
-                reasoning_effort: None,
-                created_at: 1,
-                updated_at: 1,
-            },
-            &[ChatMessage::user("prompt")],
-            0,
-        )
-        .unwrap();
-    let runtime = AgentRuntime::with_store(cache.clone(), Some(store));
-    runtime.load_session("sess-revert").unwrap();
-    runtime.revert().unwrap();
-
-    let guard = cache.lock().unwrap();
-    let outline = guard
-        .get_cached_index(&repo)
-        .unwrap()
-        .repo_outline(Some(10));
-    assert!(outline.contains("old_fn"), "{outline}");
-    assert!(!outline.contains("new_fn"), "{outline}");
-
-    let _ = std::fs::remove_dir_all(&repo);
 }
 
 #[test]

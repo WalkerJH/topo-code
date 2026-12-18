@@ -9,6 +9,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent"
+version = "0.1.0"
+dependencies = [
+ "analysis-cache",
+ "anyhow",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
+ "dirs 6.0.0",
+ "futures-util",
+ "globset",
+ "ignore",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -456,6 +478,7 @@ dependencies = [
 name = "change-model"
 version = "0.1.0"
 dependencies = [
+ "code-model",
  "schemars",
  "serde",
  "serde_json",
@@ -476,7 +499,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "change-model",
+ "code-model",
  "ignore",
  "rayon",
  "repo-git",
@@ -485,6 +508,14 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "code-model"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
 ]
 
 [[package]]
@@ -3334,6 +3365,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "analysis-cache",
+ "anyhow",
+ "axum",
+ "change-analysis",
+ "change-model",
+ "code-analysis",
+ "notify-debouncer-mini",
+ "repo-git",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tower-http",
+]
+
+[[package]]
 name = "servo_arc"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4127,53 +4178,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "code-analysis",
+ "server",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
- "server",
-]
-
-[[package]]
-name = "agent"
-version = "0.1.0"
-dependencies = [
- "analysis-cache",
- "anyhow",
- "change-analysis",
- "change-model",
- "code-analysis",
- "dirs 6.0.0",
- "futures-util",
- "globset",
- "ignore",
- "regex",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "server"
-version = "0.1.0"
-dependencies = [
- "analysis-cache",
- "anyhow",
- "axum",
- "change-analysis",
- "change-model",
- "code-analysis",
- "notify-debouncer-mini",
- "repo-git",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "agent",
- "tower-http",
 ]
 
 [[package]]

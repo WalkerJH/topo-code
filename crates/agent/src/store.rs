@@ -1,4 +1,3 @@
-use crate::checkpoint::GitCheckpoint;
 use crate::types::{AgentStatus, ChatMessage, PromptTimings, TokenUsage};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,7 +16,6 @@ pub struct PersistedSessionSummary {
     pub summary: Option<String>,
     pub model: String,
     pub status: AgentStatus,
-    pub checkpoint: Option<GitCheckpoint>,
     pub usage: TokenUsage,
     pub turn: usize,
     pub created_at: i64,
@@ -31,7 +29,6 @@ pub struct PersistedSessionMeta<'a> {
     pub summary: Option<&'a str>,
     pub model: &'a str,
     pub status: AgentStatus,
-    pub checkpoint: Option<&'a GitCheckpoint>,
     pub usage: &'a TokenUsage,
     pub turn: usize,
     pub last_error: Option<&'a str>,
@@ -50,7 +47,6 @@ pub struct PersistedSessionRecord {
     pub summary: Option<String>,
     pub model: String,
     pub status: AgentStatus,
-    pub checkpoint: Option<GitCheckpoint>,
     pub messages: Vec<ChatMessage>,
     pub usage: TokenUsage,
     pub turn: usize,
@@ -353,7 +349,6 @@ impl Store {
                 summary TEXT,
                 model TEXT NOT NULL,
                 status TEXT NOT NULL,
-                checkpoint_json TEXT,
                 usage_json TEXT NOT NULL,
                 turn INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT,
@@ -1151,7 +1146,6 @@ impl Store {
         persisted_message_count: usize,
     ) -> Result<usize> {
         let start = persisted_message_count.min(messages.len());
-        let checkpoint_json = meta.checkpoint.map(serde_json::to_string).transpose()?;
         let usage_json = serde_json::to_string(meta.usage)?;
         let timings_json = serde_json::to_string(meta.timings)?;
         let status_str = serde_json::to_string(&meta.status)?;
@@ -1164,22 +1158,21 @@ impl Store {
 
         tx.execute(
             "INSERT INTO agent_sessions (
-                session_id, repo, summary, model, status, checkpoint_json,
+                session_id, repo, summary, model, status,
                 usage_json, turn, last_error, timings_json,
                 max_turns, model_provider_id, reasoning_effort,
                 created_at, updated_at
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13,
-                ?14, ?15
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12,
+                ?13, ?14
              )
              ON CONFLICT(session_id) DO UPDATE SET
                 repo = excluded.repo,
                 summary = COALESCE(excluded.summary, agent_sessions.summary),
                 model = excluded.model,
                 status = excluded.status,
-                checkpoint_json = excluded.checkpoint_json,
                 usage_json = excluded.usage_json,
                 turn = excluded.turn,
                 last_error = excluded.last_error,
@@ -1194,7 +1187,6 @@ impl Store {
                 meta.summary,
                 meta.model,
                 status_str,
-                checkpoint_json,
                 usage_json,
                 meta.turn as i64,
                 meta.last_error,
@@ -1245,7 +1237,7 @@ impl Store {
             .lock()
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let mut stmt = conn.prepare(
-            "SELECT session_id, repo, summary, model, status, checkpoint_json,
+            "SELECT session_id, repo, summary, model, status,
                     usage_json, turn, created_at, updated_at
              FROM agent_sessions
              WHERE repo = ?1
@@ -1267,7 +1259,7 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let row = conn
             .query_row(
-                "SELECT session_id, repo, summary, model, status, checkpoint_json,
+                "SELECT session_id, repo, summary, model, status,
                         usage_json, turn, last_error, timings_json,
                         max_turns, model_provider_id, reasoning_effort,
                         created_at, updated_at
@@ -1298,24 +1290,6 @@ impl Store {
         Ok(Some(rec))
     }
 
-    pub fn latest_session_id_for_repo(&self, repo: &str) -> Result<Option<String>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
-        let id = conn
-            .query_row(
-                "SELECT session_id FROM agent_sessions
-                 WHERE repo = ?1
-                 ORDER BY updated_at DESC, created_at DESC
-                 LIMIT 1",
-                params![repo],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        Ok(id)
-    }
-
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let mut conn = self
             .conn
@@ -1333,13 +1307,9 @@ impl Store {
 
 fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionSummary> {
     let status_str: String = row.get(4)?;
-    let checkpoint_json: Option<String> = row.get(5)?;
-    let usage_json: String = row.get(6)?;
+    let usage_json: String = row.get(5)?;
 
     let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
-    let checkpoint: Option<GitCheckpoint> = checkpoint_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
     let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
 
     Ok(PersistedSessionSummary {
@@ -1348,24 +1318,19 @@ fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Persiste
         summary: row.get(2)?,
         model: row.get(3)?,
         status,
-        checkpoint,
         usage,
-        turn: row.get::<_, i64>(7)?.max(0) as usize,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
+        turn: row.get::<_, i64>(6)?.max(0) as usize,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionRecord> {
     let status_str: String = row.get(4)?;
-    let checkpoint_json: Option<String> = row.get(5)?;
-    let usage_json: String = row.get(6)?;
-    let timings_json: String = row.get(9)?;
+    let usage_json: String = row.get(5)?;
+    let timings_json: String = row.get(8)?;
 
     let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
-    let checkpoint: Option<GitCheckpoint> = checkpoint_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
     let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
     let timings: Vec<PromptTimings> = serde_json::from_str(&timings_json).unwrap_or_default();
 
@@ -1375,20 +1340,19 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
         summary: row.get(2)?,
         model: row.get(3)?,
         status,
-        checkpoint,
         messages: Vec::new(),
         usage,
-        turn: row.get::<_, i64>(7)?.max(0) as usize,
-        last_error: row.get(8)?,
+        turn: row.get::<_, i64>(6)?.max(0) as usize,
+        last_error: row.get(7)?,
         timings,
         max_turns: row
-            .get::<_, Option<i64>>(10)?
+            .get::<_, Option<i64>>(9)?
             .filter(|&v| v > 0)
             .map(|v| v as usize),
-        model_provider_id: row.get(11)?,
-        reasoning_effort: row.get(12)?,
-        created_at: row.get(13)?,
-        updated_at: row.get(14)?,
+        model_provider_id: row.get(10)?,
+        reasoning_effort: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
     })
 }
 
