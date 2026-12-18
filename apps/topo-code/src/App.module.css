@@ -51,24 +51,11 @@
 
 .agentWrap {
   flex-shrink: 0;
-  min-width: 280px;
+  width: 680px;
   max-width: 680px;
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-
-.resizer {
-  width: 4px;
-  cursor: col-resize;
-  background: transparent;
-  flex-shrink: 0;
-  transition: background 0.12s ease;
-}
-
-.resizer:hover,
-.resizerActive {
-  background: var(--accent-emphasis);
 }
 
 .inspectorPane {

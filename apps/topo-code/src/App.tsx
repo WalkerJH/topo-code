@@ -167,8 +167,6 @@ export const App: React.FC = () => {
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
-  const [agentWidth, setAgentWidth] = useState(390);
-  const [resizing, setResizing] = useState(false);
   const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(new Set());
 
   const subscribeAgentEvents = useCallback(
@@ -317,21 +315,6 @@ export const App: React.FC = () => {
       },
     );
   }, [repo, refreshDelta]);
-
-  useEffect(() => {
-    if (!resizing) return;
-    const onMove = (e: MouseEvent) => {
-      const clamped = Math.max(280, Math.min(680, e.clientX));
-      setAgentWidth(clamped);
-    };
-    const onUp = () => setResizing(false);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [resizing]);
 
   const changedNodeIds = useMemo(
     () =>
@@ -552,7 +535,7 @@ export const App: React.FC = () => {
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
 
       <div className={styles.workspace}>
-        <div className={styles.agentWrap} style={{ width: agentWidth }}>
+        <div className={styles.agentWrap}>
           <AgentPane
             repo={repo}
             snapshotReady={snapshotReady}
@@ -583,17 +566,6 @@ export const App: React.FC = () => {
             onReset={resetAgent}
           />
         </div>
-        <div
-          className={`${styles.resizer} ${resizing ? styles.resizerActive : ""}`}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            setResizing(true);
-          }}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize Agent Pane"
-        />
-
         <div className={styles.inspectorPane}>
           {delta ? (
             <>
