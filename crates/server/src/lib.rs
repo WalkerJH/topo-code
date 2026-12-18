@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use notify_debouncer_mini::notify::event::ModifyKind;
-use notify_debouncer_mini::notify::{
+use notify::event::ModifyKind;
+use notify::{
     Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     recommended_watcher,
 };
@@ -114,6 +114,7 @@ async fn prepare_server(
     port: u16,
     dist_dir: Option<PathBuf>,
 ) -> Result<(tokio::net::TcpListener, u16, Router)> {
+    code_analysis::init_thread_pool(None);
     let canonical_repo = match repo {
         Some(repo) => Some(repo_git::canonical_git_repo(&repo)?),
         None => None,
@@ -632,7 +633,7 @@ fn spawn_git_metadata_watcher(
     let git_dir_cb = git_dir.clone();
     let common_dir_cb = common_dir.clone();
     let mut watcher = recommended_watcher(
-        move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
+        move |res: notify::Result<NotifyEvent>| {
             let Ok(ev) = res else { return };
             if is_mutating_event(&ev)
                 && ev
@@ -761,7 +762,7 @@ fn spawn_repo_watcher(
     let repo = repo_git::canonical_git_repo(repo).ok()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RepoWatcherMsg>();
     let mut watcher = recommended_watcher(
-        move |res: notify_debouncer_mini::notify::Result<NotifyEvent>| {
+        move |res: notify::Result<NotifyEvent>| {
             let Ok(ev) = res else { return };
             if ev.need_rescan() {
                 let _ = tx.send(RepoWatcherMsg::Rescan);
@@ -950,7 +951,7 @@ fn spawn_repo_watcher(
 fn watch_relevant_dirs(
     watcher: &mut dyn Watcher,
     root: &Path,
-) -> notify_debouncer_mini::notify::Result<()> {
+) -> notify::Result<()> {
     let classifier = code_analysis::FileClassifier::new(root);
     watch_relevant_dirs_from(watcher, root, root, &classifier, None)
 }
@@ -961,7 +962,7 @@ fn watch_relevant_dirs_from(
     start: &Path,
     classifier: &code_analysis::FileClassifier,
     mut collected_files: Option<&mut Vec<PathBuf>>,
-) -> notify_debouncer_mini::notify::Result<()> {
+) -> notify::Result<()> {
     let mut stack = vec![start.to_path_buf()];
     while let Some(dir) = stack.pop() {
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;

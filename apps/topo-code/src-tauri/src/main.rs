@@ -4,7 +4,6 @@ use tauri_plugin_dialog::DialogExt;
 struct TauriAppState {
     server_url: String,
     _tokio_rt: tokio::runtime::Runtime,
-    _server_handle: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
 #[tauri::command]
@@ -50,7 +49,10 @@ fn is_git_repo(path: &Path) -> bool {
 }
 
 fn main() {
-    code_analysis::init_thread_pool(None);
+    // GTK3 uses the GLib program name as the Wayland app_id (not the
+    // GtkApplication ID), so set it to the identifier to match our desktop entry.
+    #[cfg(target_os = "linux")]
+    glib::set_prgname(Some("dev.topocode.app"));
 
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -58,14 +60,13 @@ fn main() {
         .build()
         .expect("tokio runtime");
 
-    let (port, server_handle) = tokio_rt
+    let (port, _server_handle) = tokio_rt
         .block_on(server::spawn_server(None, 0, None))
         .expect("failed to start embedded server");
 
     let state = TauriAppState {
         server_url: format!("http://127.0.0.1:{port}"),
         _tokio_rt: tokio_rt,
-        _server_handle: server_handle,
     };
 
     tauri::Builder::default()

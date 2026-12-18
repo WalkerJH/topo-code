@@ -8,12 +8,9 @@
   "scripts": {
     "contract:gen": "cargo run -q -p change-model --bin emit-ts",
     "contract:check": "cargo run -q -p change-model --bin emit-ts -- --check",
-    "predev": "npm run contract:gen",
-    "dev": "concurrently --kill-others -n server,ui -c blue,green \"npm run dev:server\" \"npm run dev:ui:wait\"",
+    "dev": "concurrently --kill-others -n server,ui -c blue,green \"npm run dev:server\" \"node scripts/wait-for-server.mjs && npm run dev:ui\"",
     "dev:server": "cargo run -p server --",
     "dev:ui": "npm --workspace @topo-code/topo-code run dev",
-    "dev:ui:wait": "node scripts/wait-for-server.mjs && npm run dev:ui",
-    "prebuild:ui": "npm run contract:check",
     "build:ui": "npm --workspace @topo-code/topo-code run build"
   },
   "devDependencies": {

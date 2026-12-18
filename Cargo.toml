@@ -9,6 +9,17 @@ members = [
     "crates/analysis-cache",
     "crates/agent",
     "crates/server",
+    "apps/topo-code/src-tauri",
+]
+default-members = [
+    "crates/code-model",
+    "crates/change-model",
+    "crates/repo-git",
+    "crates/code-analysis",
+    "crates/change-analysis",
+    "crates/analysis-cache",
+    "crates/agent",
+    "crates/server",
 ]
 
 [workspace.package]
@@ -21,7 +32,7 @@ anyhow = "1"
 axum = "0.8"
 blake3 = "1"
 dirs = "6"
-notify-debouncer-mini = "0.5"
+notify = "7"
 postcard = { version = "1", features = ["alloc"] }
 rayon = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }

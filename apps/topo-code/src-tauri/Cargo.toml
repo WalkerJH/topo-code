@@ -1,17 +1,17 @@
 [package]
 name = "topo-code"
-version = "0.1.0"
-edition = "2024"
-
-[workspace]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-anyhow = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-tokio = { version = "1", features = ["rt-multi-thread"] }
-code-analysis = { path = "../../../crates/code-analysis" }
+tokio.workspace = true
 server = { path = "../../../crates/server" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.22"
