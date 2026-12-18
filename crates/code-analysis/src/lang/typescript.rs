@@ -73,16 +73,50 @@ impl LanguageAdapter for TypeScriptAdapter {
                 return None;
             }
         }
+        if sym_capture == "symbol.method" {
+            let parent = node.parent()?;
+            if parent.kind() == "class_body" {
+                return Some((node, exported));
+            }
+            // Object-literal methods are properties of the enclosing object, not class
+            // methods. Keep only those directly owned by a top-level variable binding
+            // (e.g. `const handlers = { onClick() {} }`) and inherit its export status.
+            if parent.kind() == "object"
+                && let Some(binding) = parent.parent()
+                && binding.kind() == "variable_declarator"
+                && let Some(decl) = binding.parent()
+                && let Some(scope) = decl.parent()
+                && matches!(
+                    scope.kind(),
+                    "program" | "module" | "internal_module" | "export_statement"
+                )
+            {
+                return Some((node, scope.kind() == "export_statement"));
+            }
+            return None;
+        }
         Some((node, exported))
     }
 
     fn find_owner_name(&self, node: Node, source: &str) -> Option<String> {
         let mut cur = node.parent();
         while let Some(parent) = cur {
-            if parent.kind() == "class_declaration" {
-                if let Some(name_n) = parent.child_by_field_name("name") {
-                    return Some(node_text(name_n, source).to_string());
+            match parent.kind() {
+                "class_declaration" => {
+                    return parent
+                        .child_by_field_name("name")
+                        .map(|name_n| node_text(name_n, source).to_string());
                 }
+                "class" | "object" => {
+                    // Class-expression and object-literal members belong to the variable
+                    // binding that owns the expression (e.g. `const handlers = { ... }`).
+                    return parent
+                        .parent()
+                        .filter(|binding| binding.kind() == "variable_declarator")
+                        .and_then(|binding| binding.child_by_field_name("name"))
+                        .map(|name_n| node_text(name_n, source).to_string());
+                }
+                _ => {}
             }
             cur = parent.parent();
         }
@@ -100,7 +134,9 @@ impl LanguageAdapter for TypeScriptAdapter {
             Visibility::Internal
         } else if text.starts_with("private ") {
             Visibility::Private
-        } else if node.kind() == "method_definition" {
+        } else if node.kind() == "method_definition"
+            && node.parent().is_some_and(|p| p.kind() == "class_body")
+        {
             Visibility::Public
         } else {
             Visibility::Private
@@ -326,4 +362,108 @@ fn ts_imp_matches_pkg(imp: &str, pkg: &str) -> bool {
         }
     }
     ib.len() == pb.len() || matches!(ib[pb.len()], b'_' | b'/' | b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ExtractedSymbol, LanguageId, ParseOptions, parse_file_with_options};
+    use code_model::{NodeKind, Visibility};
+
+    fn parse_symbols(path: &str, lang: LanguageId, source: &str) -> Vec<ExtractedSymbol> {
+        parse_file_with_options(path, lang, source, ParseOptions::default())
+            .expect("parse")
+            .symbols
+    }
+
+    fn find<'a>(symbols: &'a [ExtractedSymbol], qualified: &str) -> &'a ExtractedSymbol {
+        symbols
+            .iter()
+            .find(|s| s.qualified_name == qualified)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {qualified}; got {:?}",
+                    symbols
+                        .iter()
+                        .map(|s| &s.qualified_name)
+                        .collect::<Vec<_>>()
+                )
+            })
+    }
+
+    #[test]
+    fn object_literal_methods_are_owned_by_their_binding_and_not_implicitly_public() {
+        let src = r#"
+const markdownComponents = {
+  pre({ children }) { return children; },
+  code() { return null; },
+};
+
+export const handlers = {
+  onClick() { return 1; },
+};
+
+export class Widget {
+  render() { return null; }
+  private secret() { return 0; }
+}
+
+const WidgetExpr = class {
+  draw() { return null; }
+};
+"#;
+        let symbols = parse_symbols("src/example.tsx", LanguageId::Tsx, src);
+
+        let pre = find(&symbols, "markdownComponents.pre");
+        assert_eq!(pre.kind, NodeKind::Method);
+        assert_eq!(pre.owner_name.as_deref(), Some("markdownComponents"));
+        assert_eq!(pre.visibility, Visibility::Private);
+
+        let code = find(&symbols, "markdownComponents.code");
+        assert_eq!(code.visibility, Visibility::Private);
+
+        let on_click = find(&symbols, "handlers.onClick");
+        assert_eq!(on_click.owner_name.as_deref(), Some("handlers"));
+        assert_eq!(on_click.visibility, Visibility::Public);
+
+        let render = find(&symbols, "Widget.render");
+        assert_eq!(render.owner_name.as_deref(), Some("Widget"));
+        assert_eq!(render.visibility, Visibility::Public);
+
+        let secret = find(&symbols, "Widget.secret");
+        assert_eq!(secret.visibility, Visibility::Private);
+
+        let draw = find(&symbols, "WidgetExpr.draw");
+        assert_eq!(draw.owner_name.as_deref(), Some("WidgetExpr"));
+        assert_eq!(draw.visibility, Visibility::Public);
+    }
+
+    #[test]
+    fn nested_object_literal_methods_do_not_fragment_enclosing_symbols() {
+        let src = r#"
+export function build() {
+  const local = {
+    helper() { return 1; },
+  };
+  return local;
+}
+
+const outer = {
+  nested: {
+    inner() { return 1; },
+  },
+};
+"#;
+        let symbols = parse_symbols("src/example.ts", LanguageId::TypeScript, src);
+        let names: Vec<&str> = symbols.iter().map(|s| s.qualified_name.as_str()).collect();
+        assert!(
+            !names.contains(&"local.helper"),
+            "unexpected symbols: {names:?}"
+        );
+        assert!(
+            !names.contains(&"outer.inner"),
+            "unexpected symbols: {names:?}"
+        );
+        assert!(names.contains(&"build"));
+        assert!(names.contains(&"outer"));
+    }
 }
