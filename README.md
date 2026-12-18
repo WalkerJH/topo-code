@@ -23,8 +23,7 @@ First, install these prerequisites:
 #### Run in Browser
 
 Running the UI in a browser window is the quickest way to get started.
-The browser UI is just for testing; it's missing some features from the desktop UI.
-Production polish is reserved for the desktop UI.
+The browser UI is just for testing and is missing some features from the desktop UI.
 
 ```bash
 npm install
