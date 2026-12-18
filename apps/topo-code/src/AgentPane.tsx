@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Ellipsis, Plus, Trash2, X } from "lucide-react";
 import {
   Button,
   Chevron,
   EmptyState,
   ErrorBanner,
   Markdown,
+  Modal,
   Pill,
   Popover,
   Select,
@@ -17,7 +19,7 @@ import {
   deleteAgentSession,
   fetchAgentModels,
   fetchAgentSessions,
-  fetchAgentState,
+  fetchAgentStates,
   fetchModelProviders,
   loadAgentSession,
   type AgentEvent,
@@ -37,6 +39,14 @@ const STATUS_TONE: Record<AgentStatus, PillTone> = {
   completed: "green",
   cancelled: "amber",
   error: "red",
+};
+
+const EMPTY_USAGE: TokenUsage = {
+  prompt_tokens: 0,
+  completion_tokens: 0,
+  total_tokens: 0,
+  context_tokens: 0,
+  cost_usd: 0,
 };
 
 const FALLBACK_MODELS: ModelInfo[] = [
@@ -102,6 +112,19 @@ type TimelineSegment =
   | { kind: "item"; index: number; item: TimelineItem }
   | { kind: "run"; id: string; items: TimelineItem[] };
 
+interface SessionViewState {
+  sessionId: string;
+  status: AgentStatus;
+  model: string;
+  reasoningEffort: string;
+  summary: string | null;
+  usage: TokenUsage;
+  lastError: string | null;
+  timeline: TimelineItem[];
+  promptTimings: PromptTimings[];
+  turnStartedAt: number | null;
+}
+
 export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolIndexById = new Map<string, number>();
@@ -145,6 +168,198 @@ export function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
   return items;
 }
 
+function snapshotToView(snap: SessionSnapshot): SessionViewState {
+  return {
+    sessionId: snap.session_id,
+    status: snap.status,
+    model: snap.model,
+    reasoningEffort: snap.reasoning_effort ?? "",
+    summary: snap.summary ?? null,
+    usage: snap.usage ?? { ...EMPTY_USAGE },
+    lastError: snap.last_error,
+    timeline: snapshotToTimeline(snap.messages),
+    promptTimings: snap.timings ?? [],
+    turnStartedAt: snap.status === "running" ? performance.now() : null,
+  };
+}
+
+function createEmptySessionView(sessionId: string, model = ""): SessionViewState {
+  return {
+    sessionId,
+    status: "idle",
+    model,
+    reasoningEffort: "",
+    summary: null,
+    usage: { ...EMPTY_USAGE },
+    lastError: null,
+    timeline: [],
+    promptTimings: [],
+    turnStartedAt: null,
+  };
+}
+
+function finalizeActiveReasoning(timeline: TimelineItem[]): TimelineItem[] {
+  return timeline.map((item) =>
+    item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
+  );
+}
+
+function applyEventToSession(
+  prev: SessionViewState,
+  ev: AgentEvent,
+): SessionViewState {
+  switch (ev.type) {
+    case "session_started":
+      return {
+        ...prev,
+        model: ev.model || prev.model,
+        status: "running",
+        lastError: null,
+      };
+    case "session_summary_updated":
+      return {
+        ...prev,
+        summary: ev.summary,
+      };
+    case "turn_started":
+      return {
+        ...prev,
+        turnStartedAt: performance.now(),
+      };
+    case "assistant_reasoning_delta": {
+      const timeline = prev.timeline;
+      const last = timeline[timeline.length - 1];
+      if (last && last.kind === "reasoning" && last.active) {
+        const copy = timeline.slice();
+        copy[copy.length - 1] = { ...last, text: last.text + ev.text };
+        return { ...prev, timeline: copy };
+      }
+      return {
+        ...prev,
+        timeline: [
+          ...timeline,
+          {
+            kind: "reasoning",
+            id: `reason-${Date.now()}-${timeline.length}`,
+            text: ev.text,
+            active: true,
+          },
+        ],
+      };
+    }
+    case "assistant_delta": {
+      const finalized = finalizeActiveReasoning(prev.timeline);
+      const last = finalized[finalized.length - 1];
+      if (last && last.kind === "assistant") {
+        const copy = finalized.slice();
+        copy[copy.length - 1] = { ...last, text: last.text + ev.text };
+        return { ...prev, timeline: copy };
+      }
+      return {
+        ...prev,
+        timeline: [
+          ...finalized,
+          {
+            kind: "assistant",
+            id: `asst-${Date.now()}-${finalized.length}`,
+            text: ev.text,
+          },
+        ],
+      };
+    }
+    case "tool_call_started":
+      return {
+        ...prev,
+        timeline: [
+          ...finalizeActiveReasoning(prev.timeline),
+          {
+            kind: "tool",
+            id: ev.id,
+            name: ev.name,
+            arguments: ev.arguments,
+            running: true,
+          },
+        ],
+      };
+    case "tool_call_completed":
+      return {
+        ...prev,
+        timeline: prev.timeline.map((item) =>
+          item.kind === "tool" && item.id === ev.id
+            ? {
+                ...item,
+                output: ev.output,
+                isError: ev.is_error,
+                durationMs: ev.duration_ms,
+                running: false,
+              }
+            : item,
+        ),
+      };
+    case "usage_updated":
+      return {
+        ...prev,
+        usage: ev.session_usage,
+      };
+    case "timings_updated": {
+      const idx = prev.promptTimings.findIndex(
+        (p) => p.prompt_index === ev.timings.prompt_index,
+      );
+      if (idx >= 0) {
+        const copy = prev.promptTimings.slice();
+        copy[idx] = ev.timings;
+        return { ...prev, promptTimings: copy };
+      }
+      return { ...prev, promptTimings: [...prev.promptTimings, ev.timings] };
+    }
+    case "turn_completed":
+      return {
+        ...prev,
+        timeline: finalizeActiveReasoning(prev.timeline),
+        turnStartedAt: null,
+      };
+    case "status_changed": {
+      const finalized = finalizeActiveReasoning(prev.timeline);
+      const nextTimeline =
+        ev.status === "cancelled"
+          ? [
+              ...finalized,
+              {
+                kind: "system" as const,
+                id: `sys-${Date.now()}-${finalized.length}`,
+                text: "Run cancelled.",
+              },
+            ]
+          : finalized;
+      return {
+        ...prev,
+        status: ev.status,
+        turnStartedAt: ev.status === "running" ? prev.turnStartedAt : null,
+        timeline: nextTimeline,
+        lastError:
+          ev.status === "error" && ev.message ? ev.message : prev.lastError,
+      };
+    }
+    default:
+      return prev;
+  }
+}
+
+function statusDotClass(status: AgentStatus): string {
+  switch (status) {
+    case "running":
+      return `${styles.statusDot} ${styles.statusDotRunning}`;
+    case "completed":
+      return `${styles.statusDot} ${styles.statusDotCompleted}`;
+    case "error":
+      return `${styles.statusDot} ${styles.statusDotError}`;
+    case "cancelled":
+      return `${styles.statusDot} ${styles.statusDotCancelled}`;
+    default:
+      return styles.statusDot;
+  }
+}
+
 interface AgentPaneProps {
   repo: string;
   snapshotReady: boolean;
@@ -152,6 +367,7 @@ interface AgentPaneProps {
   onOpenSettings: () => void;
   subscribeAgentEvents: (listener: (ev: AgentEvent) => void) => () => void;
   onSendPrompt: (opts: {
+    sessionId?: string;
     prompt: string;
     model: string;
     reasoningEffort?: string;
@@ -159,8 +375,8 @@ interface AgentPaneProps {
     apiKey?: string;
     baseUrl?: string;
   }) => Promise<SessionSnapshot>;
-  onStop: () => Promise<void>;
-  onReset: () => Promise<void>;
+  onStop: (sessionId?: string) => Promise<void>;
+  onReset: (sessionId?: string) => Promise<void>;
 }
 
 export const AgentPane: React.FC<AgentPaneProps> = ({
@@ -173,11 +389,19 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   onStop,
   onReset,
 }) => {
-  const [status, setStatus] = useState<AgentStatus>("idle");
-  const [model, setModel] = useState<string>("");
-  const [reasoningEffort, setReasoningEffort] = useState<string>("");
+  const [sessionsById, setSessionsById] = useState<
+    Record<string, SessionViewState>
+  >({});
+  const [sessionOrder, setSessionOrder] = useState<string[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
-  // Dynamic model catalog shared by both selectors
+  // Draft state for a brand-new (unsent) session composer
+  const [draftModel, setDraftModel] = useState<string>("");
+  const [draftReasoningEffort, setDraftReasoningEffort] = useState<string>("");
+  const [draftTimeline, setDraftTimeline] = useState<TimelineItem[]>([]);
+  const [draftError, setDraftError] = useState<string | null>(null);
+
+  // Dynamic model catalog shared by selectors
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -186,7 +410,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [modelProviders, setModelProviders] = useState<ModelProvider[]>([]);
   const [envFallbackAvailable, setEnvFallbackAvailable] = useState(false);
 
-  // Persisted sessions dropdown
+  // Persisted sessions dropdown & deletion confirmation
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -194,7 +418,18 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(
     null,
   );
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<
+    string | null
+  >(null);
+  const [pendingDeleteSession, setPendingDeleteSession] = useState<{
+    sessionId: string;
+    summary: string;
+    isRunning: boolean;
+  } | null>(null);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const sessionsPickerRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const activeModelProvider = useMemo(
     () => modelProviders.find((p) => p.is_active) ?? null,
@@ -202,25 +437,67 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   );
   const hasModelProvider = Boolean(activeModelProvider) || envFallbackAvailable;
 
-  const [sessionSummary, setSessionSummary] = useState<string | null>(null);
-  const [usage, setUsage] = useState<TokenUsage>({
-    prompt_tokens: 0,
-    completion_tokens: 0,
-    total_tokens: 0,
-    cost_usd: 0,
-  });
-  const [lastError, setLastError] = useState<string | null>(null);
-  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
-  const [promptTimings, setPromptTimings] = useState<PromptTimings[]>([]);
-  const [liveTurnMs, setLiveTurnMs] = useState(0);
-
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [liveTurnMs, setLiveTurnMs] = useState(0);
 
-  const hasLiveEventsRef = useRef(false);
-  const turnStartedAtRef = useRef<number | null>(null);
+  const liveEventSessionIdsRef = useRef<Set<string>>(new Set());
+
+  const activeSession = activeSessionId
+    ? sessionsById[activeSessionId] ?? null
+    : null;
+  const status: AgentStatus = activeSession ? activeSession.status : "idle";
+  const model = activeSession ? activeSession.model : draftModel;
+  const reasoningEffort = activeSession
+    ? activeSession.reasoningEffort
+    : draftReasoningEffort;
+  const usage = activeSession ? activeSession.usage : EMPTY_USAGE;
+  const lastError = activeSession ? activeSession.lastError : draftError;
+  const timeline = activeSession ? activeSession.timeline : draftTimeline;
+  const promptTimings = activeSession ? activeSession.promptTimings : [];
+  const isRunning = status === "running";
+
+  const runningCount = useMemo(
+    () =>
+      Object.values(sessionsById).filter((s) => s.status === "running").length,
+    [sessionsById],
+  );
+
+  const upsertSessionOrder = (id: string) => {
+    setSessionOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  };
+
+  const setModel = (next: string) => {
+    if (activeSessionId && sessionsById[activeSessionId]) {
+      setSessionsById((prev) => {
+        const existing = prev[activeSessionId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [activeSessionId]: { ...existing, model: next },
+        };
+      });
+    } else {
+      setDraftModel(next);
+    }
+  };
+
+  const setReasoningEffort = (next: string) => {
+    if (activeSessionId && sessionsById[activeSessionId]) {
+      setSessionsById((prev) => {
+        const existing = prev[activeSessionId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [activeSessionId]: { ...existing, reasoningEffort: next },
+        };
+      });
+    } else {
+      setDraftReasoningEffort(next);
+    }
+  };
 
   const loadModels = async (profileId?: string, refresh = false) => {
     setModelsLoading(true);
@@ -237,26 +514,35 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  // Load saved session state, provider model_providers, and model catalog on mount
+  // Load saved live sessions, model providers, and model catalog on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      let sessionHasModel = false;
       try {
-        const sess = await fetchAgentState();
-        if (!cancelled && sess && !hasLiveEventsRef.current) {
-          sessionHasModel = Boolean(sess.model);
-          setStatus(sess.status);
-          setModel(sess.model);
-          setReasoningEffort(sess.reasoning_effort ?? "");
-          setSessionSummary(sess.summary ?? null);
-          setUsage(sess.usage);
-          setLastError(sess.last_error);
-          setTimeline(snapshotToTimeline(sess.messages));
-          if (sess.timings) setPromptTimings(sess.timings);
+        const state = await fetchAgentStates();
+        if (!cancelled && state.sessions.length > 0) {
+          const initialViews: Record<string, SessionViewState> = {};
+          const ids: string[] = [];
+          for (const snap of state.sessions) {
+            if (!liveEventSessionIdsRef.current.has(snap.session_id)) {
+              initialViews[snap.session_id] = snapshotToView(snap);
+            }
+            ids.push(snap.session_id);
+          }
+          if (Object.keys(initialViews).length > 0) {
+            setSessionsById((prev) => ({ ...initialViews, ...prev }));
+          }
+          setSessionOrder((prev) => {
+            const merged = [...prev];
+            for (const id of ids) {
+              if (!merged.includes(id)) merged.push(id);
+            }
+            return merged;
+          });
+          setActiveSessionId((prev) => prev ?? ids[0] ?? null);
         }
       } catch {
-        // Ignore if running in Tauri or server has no active agent session.
+        // Ignore if server has no active agent sessions.
       }
 
       try {
@@ -265,13 +551,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         setModelProviders(res.model_providers);
         setEnvFallbackAvailable(res.env_fallback_available);
         const active = res.model_providers.find((p) => p.is_active);
-        if (!sessionHasModel) {
-          if (active?.default_model) {
-            setModel(active.default_model);
-          }
-          if (active?.default_reasoning_effort) {
-            setReasoningEffort(active.default_reasoning_effort);
-          }
+        if (active?.default_model) {
+          setDraftModel((prev) => prev || active.default_model || "");
+        }
+        if (active?.default_reasoning_effort) {
+          setDraftReasoningEffort(
+            (prev) => prev || active.default_reasoning_effort || "",
+          );
         }
         await loadModels(active?.id, false);
       } catch {
@@ -305,7 +591,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   // Close sessions dropdown on outside click or Escape
   useEffect(() => {
-    if (!sessionsOpen) return;
+    if (!sessionsOpen) {
+      setConfirmDeleteSessionId(null);
+      return;
+    }
     const onMouseDown = (e: MouseEvent) => {
       if (
         sessionsPickerRef.current &&
@@ -325,141 +614,47 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     };
   }, [sessionsOpen]);
 
-  // Subscribe directly to SSE agent events so rapid chunks are never dropped by React batching
+  // Close active session overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(e.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  useEffect(() => {
+    setMoreMenuOpen(false);
+  }, [activeSessionId]);
+
+  // Subscribe to SSE agent events and route each event strictly by ev.session_id
   useEffect(() => {
     return subscribeAgentEvents((ev) => {
-      hasLiveEventsRef.current = true;
+      const sid = ev.session_id;
+      if (!sid) return;
+      liveEventSessionIdsRef.current.add(sid);
 
-      switch (ev.type) {
-        case "session_started":
-          setStatus("running");
-          setLastError(null);
-          break;
-        case "session_summary_updated":
-          setSessionSummary(ev.summary);
-          break;
-        case "turn_started":
-          turnStartedAtRef.current = performance.now();
-          break;
-        case "assistant_reasoning_delta":
-          setTimeline((prev) => {
-            const last = prev[prev.length - 1];
-            if (last && last.kind === "reasoning" && last.active) {
-              const copy = prev.slice();
-              copy[copy.length - 1] = { ...last, text: last.text + ev.text };
-              return copy;
-            }
-            return [
-              ...prev,
-              {
-                kind: "reasoning",
-                id: `reason-${Date.now()}-${prev.length}`,
-                text: ev.text,
-                active: true,
-              },
-            ];
-          });
-          break;
-        case "assistant_delta":
-          setTimeline((prev) => {
-            const finalized = prev.map((item) =>
-              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
-            );
-            const last = finalized[finalized.length - 1];
-            if (last && last.kind === "assistant") {
-              const copy = finalized.slice();
-              copy[copy.length - 1] = { ...last, text: last.text + ev.text };
-              return copy;
-            }
-            return [
-              ...finalized,
-              {
-                kind: "assistant",
-                id: `asst-${Date.now()}-${finalized.length}`,
-                text: ev.text,
-              },
-            ];
-          });
-          break;
-        case "tool_call_started":
-          setTimeline((prev) => [
-            ...prev.map((item) =>
-              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
-            ),
-            {
-              kind: "tool",
-              id: ev.id,
-              name: ev.name,
-              arguments: ev.arguments,
-              running: true,
-            },
-          ]);
-          break;
-        case "tool_call_completed":
-          setTimeline((prev) =>
-            prev.map((item) =>
-              item.kind === "tool" && item.id === ev.id
-                ? {
-                    ...item,
-                    output: ev.output,
-                    isError: ev.is_error,
-                    durationMs: ev.duration_ms,
-                    running: false,
-                  }
-                : item,
-            ),
-          );
-          break;
-        case "usage_updated":
-          setUsage(ev.session_usage);
-          break;
-        case "timings_updated":
-          setPromptTimings((prev) => {
-            const idx = prev.findIndex((p) => p.prompt_index === ev.timings.prompt_index);
-            if (idx >= 0) {
-              const copy = prev.slice();
-              copy[idx] = ev.timings;
-              return copy;
-            }
-            return [...prev, ev.timings];
-          });
-          break;
-        case "turn_completed":
-          setTimeline((prev) =>
-            prev.map((item) =>
-              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
-            ),
-          );
-          turnStartedAtRef.current = null;
-          setLiveTurnMs(0);
-          break;
-        case "status_changed":
-          setStatus(ev.status);
-          if (ev.status !== "running") {
-            turnStartedAtRef.current = null;
-            setLiveTurnMs(0);
-          }
-          setTimeline((prev) =>
-            prev.map((item) =>
-              item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
-            ),
-          );
-          if (ev.status === "error" && ev.message) {
-            setLastError(ev.message);
-          } else if (ev.status === "cancelled") {
-            setTimeline((prev) => [
-              ...prev,
-              { kind: "system", id: `sys-${Date.now()}`, text: "Run cancelled." },
-            ]);
-          }
-          break;
-        default:
-          break;
-      }
+      setSessionsById((prev) => {
+        const base = prev[sid] ?? createEmptySessionView(sid);
+        const updated = applyEventToSession(base, ev);
+        return { ...prev, [sid]: updated };
+      });
+      setSessionOrder((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
     });
   }, [subscribeAgentEvents]);
-
-  const isRunning = status === "running";
 
   // Group consecutive reasoning/tool items into collapsible runs.
   const segments = useMemo<TimelineSegment[]>(() => {
@@ -619,79 +814,177 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     Math.floor((workingMs % 60000) / 1000),
   ).padStart(2, "0")}s`;
 
-  // Keep the working-time indicator live while a turn is in progress
+  const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
   useEffect(() => {
-    if (!isRunning) {
+    if (!isRunning || activeTurnStartedAt === null) {
       setLiveTurnMs(0);
       return;
     }
-    const id = window.setInterval(() => {
-      const start = turnStartedAtRef.current;
-      if (start !== null) {
-        setLiveTurnMs(Math.round(performance.now() - start));
-      }
-    }, 1000);
+    const tick = () => {
+      setLiveTurnMs(Math.max(0, Math.round(performance.now() - activeTurnStartedAt)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [isRunning]);
+  }, [isRunning, activeTurnStartedAt]);
+
+  const handleNewSession = () => {
+    setActiveSessionId(null);
+    setDraftTimeline([]);
+    setDraftError(null);
+    setPrompt("");
+    if (activeModelProvider?.default_model) {
+      setDraftModel(activeModelProvider.default_model);
+    }
+    if (activeModelProvider?.default_reasoning_effort) {
+      setDraftReasoningEffort(activeModelProvider.default_reasoning_effort);
+    }
+  };
+
+  const closeSessionTab = async (sessionId: string) => {
+    const closing = sessionsById[sessionId];
+    if (closing?.status === "running") {
+      try {
+        await onStop(sessionId);
+      } catch {
+        // Proceed with closing tab view.
+      }
+    }
+    try {
+      await onReset(sessionId);
+    } catch {
+      // Ignore if session wasn't in server memory.
+    }
+    const nextOrder = sessionOrder.filter((id) => id !== sessionId);
+    setSessionsById((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    setSessionOrder(nextOrder);
+    if (activeSessionId === sessionId) {
+      setActiveSessionId(nextOrder[nextOrder.length - 1] ?? null);
+    }
+  };
+
+  const handleCloseTab = async (
+    e: React.MouseEvent,
+    sessionId: string,
+  ) => {
+    e.stopPropagation();
+    await closeSessionTab(sessionId);
+  };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
     if (!trimmed || submitting || isRunning) return;
 
+    const targetSessionId = activeSessionId ?? undefined;
+    const chosenModel =
+      model.trim() || activeModelProvider?.default_model || FALLBACK_MODELS[0].id;
+    const userMsgId = `usr-${Date.now()}`;
+
     setSubmitting(true);
-    setLastError(null);
     setPrompt("");
-    turnStartedAtRef.current = null;
-    setTimeline((prev) => [
-      ...prev,
-      { kind: "user", id: `usr-${Date.now()}`, text: trimmed },
-    ]);
+
+    if (targetSessionId) {
+      setSessionsById((prev) => {
+        const existing =
+          prev[targetSessionId] ??
+          createEmptySessionView(targetSessionId, chosenModel);
+        return {
+          ...prev,
+          [targetSessionId]: {
+            ...existing,
+            lastError: null,
+            turnStartedAt: null,
+            timeline: [
+              ...existing.timeline,
+              { kind: "user", id: userMsgId, text: trimmed },
+            ],
+          },
+        };
+      });
+    } else {
+      setDraftError(null);
+      setDraftTimeline([{ kind: "user", id: userMsgId, text: trimmed }]);
+    }
 
     try {
       const snap = await onSendPrompt({
+        sessionId: targetSessionId,
         prompt: trimmed,
-        model: model.trim() || FALLBACK_MODELS[0].id,
+        model: chosenModel,
         reasoningEffort: effectiveReasoningEffort || undefined,
         profileId: activeModelProvider?.id,
       });
-      setStatus(snap.status);
-      if (snap.summary) setSessionSummary(snap.summary);
+      const sid = snap.session_id;
+      setSessionsById((prev) => {
+        const existing = prev[sid];
+        if (!existing) {
+          return {
+            ...prev,
+            [sid]: {
+              ...snapshotToView(snap),
+              timeline: [
+                ...snapshotToTimeline(snap.messages),
+                { kind: "user", id: userMsgId, text: trimmed },
+              ],
+            },
+          };
+        }
+        // Preserve live events that may have already arrived via SSE; ensure the
+        // optimistic user message is present at the start for a newly created session.
+        const hasThisUserMsg = existing.timeline.some(
+          (item) => item.id === userMsgId || (item.kind === "user" && item.text === trimmed),
+        );
+        return {
+          ...prev,
+          [sid]: {
+            ...existing,
+            model: snap.model || existing.model,
+            reasoningEffort: snap.reasoning_effort ?? existing.reasoningEffort,
+            summary: existing.summary ?? snap.summary ?? null,
+            status:
+              existing.status === "idle" ? snap.status : existing.status,
+            timeline:
+              !targetSessionId && !hasThisUserMsg
+                ? [{ kind: "user", id: userMsgId, text: trimmed }, ...existing.timeline]
+                : existing.timeline,
+          },
+        };
+      });
+      upsertSessionOrder(sid);
+      if (!targetSessionId) {
+        setActiveSessionId(sid);
+        setDraftTimeline([]);
+        setDraftError(null);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setLastError(msg);
-      setStatus("error");
+      if (targetSessionId) {
+        setSessionsById((prev) => {
+          const existing = prev[targetSessionId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [targetSessionId]: {
+              ...existing,
+              lastError: msg,
+              status: existing.status === "running" ? "running" : "error",
+            },
+          };
+        });
+      } else {
+        setDraftError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleReset = async () => {
-    try {
-      await onReset();
-      setStatus("idle");
-      setSessionSummary(null);
-      setUsage({
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        total_tokens: 0,
-        context_tokens: 0,
-        cost_usd: 0,
-      });
-      setLastError(null);
-      setTimeline([]);
-      setExpandedTools({});
-      setExpandedRuns({});
-      setPromptTimings([]);
-      turnStartedAtRef.current = null;
-      setLiveTurnMs(0);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleToggleSessions = async () => {
-    if (isRunning) return;
     const next = !sessionsOpen;
     setSessionsOpen(next);
     if (next) {
@@ -709,115 +1002,188 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   };
 
   const handleSelectSession = async (sessionId: string) => {
-    if (isRunning) return;
     setSessionsOpen(false);
+    // If already live in memory, switch straight to it without clobbering live SSE state.
+    if (sessionsById[sessionId]) {
+      setActiveSessionId(sessionId);
+      upsertSessionOrder(sessionId);
+      return;
+    }
     try {
       const snap = await loadAgentSession(sessionId);
-      setStatus(snap.status);
-      if (snap.model) setModel(snap.model);
-      setReasoningEffort(snap.reasoning_effort ?? "");
-      setSessionSummary(snap.summary ?? null);
-      setUsage(snap.usage);
-      setLastError(snap.last_error);
-      setTimeline(snapshotToTimeline(snap.messages));
-      setExpandedTools({});
-      setExpandedRuns({});
-      setPromptTimings(snap.timings ?? []);
-      turnStartedAtRef.current = null;
-      setLiveTurnMs(0);
+      setSessionsById((prev) => {
+        if (prev[snap.session_id] && liveEventSessionIdsRef.current.has(snap.session_id)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [snap.session_id]: snapshotToView(snap),
+        };
+      });
+      upsertSessionOrder(snap.session_id);
+      setActiveSessionId(snap.session_id);
+      setDraftError(null);
     } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
+      setDraftError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleDeleteSession = async (
-    e: React.MouseEvent,
+  const performDeleteSession = async (
     sessionId: string,
+    source: "popover" | "modal",
   ) => {
-    e.stopPropagation();
-    if (isRunning || deletingSessionId) return;
+    if (deletingSessionId) return;
     setDeletingSessionId(sessionId);
-    setSessionsError(null);
+    if (source === "popover") {
+      setSessionsError(null);
+    } else {
+      setDeleteModalError(null);
+    }
     try {
       await deleteAgentSession(sessionId);
+      const nextOrder = sessionOrder.filter((id) => id !== sessionId);
       setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
+      setSessionsById((prev) => {
+        if (!prev[sessionId]) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setSessionOrder(nextOrder);
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(nextOrder[nextOrder.length - 1] ?? null);
+      }
+      setConfirmDeleteSessionId((prev) => (prev === sessionId ? null : prev));
+      if (source === "modal") {
+        setPendingDeleteSession(null);
+      }
     } catch (err) {
-      setSessionsError(
-        err instanceof Error ? err.message : String(err),
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      if (source === "popover") {
+        setSessionsError(msg);
+      } else {
+        setDeleteModalError(msg);
+      }
     } finally {
       setDeletingSessionId(null);
     }
   };
 
+  const handleRequestDeleteFromPopover = (
+    e: React.MouseEvent,
+    sessionId: string,
+    summary: string,
+    isRunningSession: boolean,
+  ) => {
+    e.stopPropagation();
+    if (isRunningSession) {
+      setSessionsOpen(false);
+      setDeleteModalError(null);
+      setPendingDeleteSession({ sessionId, summary, isRunning: true });
+      return;
+    }
+    setConfirmDeleteSessionId(sessionId);
+  };
+
+  const handleRequestDeleteActive = () => {
+    if (!activeSession) return;
+    setMoreMenuOpen(false);
+    setDeleteModalError(null);
+    setPendingDeleteSession({
+      sessionId: activeSession.sessionId,
+      summary: activeSession.summary || "Untitled session",
+      isRunning: activeSession.status === "running",
+    });
+  };
+
+  const openTabs = sessionOrder
+    .map((id) => sessionsById[id])
+    .filter((s): s is SessionViewState => Boolean(s));
+
   return (
     <aside className={styles.pane} aria-label="Agent Session">
-      <div className={styles.header}>
-        <div className={styles.headerLeft}>
-          <span className={styles.title}>Agent</span>
-          <Pill tone={STATUS_TONE[status]} bordered>
-            {isRunning && <span className={styles.pulseDot} />}
-            {status}
-          </Pill>
-          {sessionSummary && (
-            <span className={styles.sessionSummary} title={sessionSummary}>
-              {sessionSummary}
-            </span>
+      <div className={styles.sessionBar}>
+        <div
+          className={styles.sessionTabsList}
+          role="tablist"
+          aria-label="Open agent sessions"
+        >
+          {openTabs.map((sess) => {
+            const isActive = sess.sessionId === activeSessionId;
+            const label = sess.summary || "New session";
+            return (
+              <div
+                key={sess.sessionId}
+                className={`${styles.sessionTab} ${isActive ? styles.sessionTabActive : ""}`}
+                role="tab"
+                aria-selected={isActive}
+              >
+                <button
+                  type="button"
+                  className={styles.sessionTabBtn}
+                  onClick={() => setActiveSessionId(sess.sessionId)}
+                  title={`${label} (${sess.status})`}
+                >
+                  <span className={statusDotClass(sess.status)} />
+                  <span className={styles.sessionTabTitle}>{label}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.sessionTabClose}
+                  onClick={(e) => void handleCloseTab(e, sess.sessionId)}
+                  aria-label={`Close session ${label}`}
+                  title={
+                    sess.status === "running"
+                      ? "Stop and close tab (history stays saved)"
+                      : "Close tab (history stays saved)"
+                  }
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
+          {activeSessionId === null && (
+            <div
+              className={`${styles.sessionTab} ${styles.sessionTabActive}`}
+              role="tab"
+              aria-selected={true}
+            >
+              <span className={statusDotClass("idle")} />
+              <span className={styles.sessionTabTitle}>New session</span>
+            </div>
           )}
         </div>
 
-        <div className={styles.headerRight}>
-          <ModelSelect
-            value={model}
-            onChange={(next) => setModel(next)}
-            models={models}
-            modelsLoading={modelsLoading}
-            modelsError={modelsError}
-            onRefresh={() => { void loadModels(activeModelProvider?.id, true); }}
-            disabled={isRunning}
-            title={`Model: ${model}`}
-          />
-
-          <Select
-            size="sm"
-            className={styles.reasoningSelect}
-            value={effectiveReasoningEffort}
-            onChange={(e) => setReasoningEffort(e.target.value)}
-            disabled={isRunning || reasoningOptions.length === 0}
-            aria-label="Reasoning effort"
-            title={
-              reasoningOptions.length > 0
-                ? `Reasoning effort: ${effectiveReasoningEffort || "default"}`
-                : "No reasoning variants for this model"
-            }
+        <div className={styles.sessionBarActions}>
+          <button
+            type="button"
+            className={styles.newTabBtn}
+            onClick={handleNewSession}
+            title="New session"
+            aria-label="New session"
           >
-            <option value="">default</option>
-            {reasoningOptions.map((effort) => (
-              <option key={effort} value={effort}>
-                {effort}
-              </option>
-            ))}
-          </Select>
+            <Plus size={14} aria-hidden="true" />
+          </button>
 
           <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
             <button
               type="button"
               className={`${styles.iconBtn} ${sessionsOpen ? styles.iconBtnActive : ""}`}
-              disabled={isRunning}
               onClick={() => void handleToggleSessions()}
               title={
-                isRunning
-                  ? "Finish or stop the running session before switching"
+                runningCount > 0
+                  ? `${runningCount} running · Browse sessions for this repository`
                   : "Browse prior sessions for this repository"
               }
             >
-              Sessions <Chevron />
+              Sessions{runningCount > 0 ? ` (${runningCount})` : ""} <Chevron />
             </button>
 
             {sessionsOpen && (
               <Popover placement="bottom-end" className={styles.sessionsPopover}>
                 <div className={styles.sessionsPopoverHeader}>
-                  <span>Prior Sessions</span>
+                  <span>Sessions</span>
                 </div>
                 {sessionsLoading ? (
                   <EmptyState compact>Loading sessions…</EmptyState>
@@ -833,7 +1199,49 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   <div className={styles.sessionsList}>
                     {sessions.map((s) => {
                       const isDeleting = deletingSessionId === s.session_id;
-                      const summary = s.summary || "Untitled session";
+                      const isConfirming =
+                        confirmDeleteSessionId === s.session_id;
+                      const live = sessionsById[s.session_id];
+                      const displayStatus = live ? live.status : s.status;
+                      const summary =
+                        live?.summary || s.summary || "Untitled session";
+                      if (isConfirming) {
+                        return (
+                          <div
+                            key={s.session_id}
+                            className={`${styles.sessionOption} ${styles.sessionConfirmRow}`}
+                          >
+                            <span
+                              className={styles.sessionConfirmText}
+                              title={summary}
+                            >
+                              Delete &ldquo;{summary}&rdquo;?
+                            </span>
+                            <div className={styles.sessionConfirmActions}>
+                              <Button
+                                size="xs"
+                                disabled={isDeleting}
+                                onClick={() => setConfirmDeleteSessionId(null)}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                disabled={isDeleting}
+                                onClick={() =>
+                                  void performDeleteSession(
+                                    s.session_id,
+                                    "popover",
+                                  )
+                                }
+                              >
+                                {isDeleting ? "Deleting…" : "Delete"}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
                         <div
                           key={s.session_id}
@@ -843,14 +1251,23 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                             type="button"
                             className={styles.sessionSelectBtn}
                             onClick={() => void handleSelectSession(s.session_id)}
-                            disabled={isRunning}
                           >
                             <div className={styles.sessionOptionTitle}>
+                              <span
+                                className={statusDotClass(displayStatus)}
+                                style={{
+                                  display: "inline-block",
+                                  marginRight: 6,
+                                }}
+                              />
                               {summary}
                             </div>
                             <div className={styles.sessionOptionMeta}>
                               <span>{s.model}</span>
                               <span>
+                                {displayStatus === "running"
+                                  ? "running · "
+                                  : ""}
                                 {s.turn} {s.turn === 1 ? "turn" : "turns"} ·{" "}
                                 {formatRelativeTime(s.updated_at)}
                               </span>
@@ -859,14 +1276,23 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                           <button
                             type="button"
                             className={styles.sessionDeleteBtn}
-                            disabled={isRunning || isDeleting}
+                            disabled={isDeleting}
                             onClick={(e) =>
-                              void handleDeleteSession(e, s.session_id)
+                              handleRequestDeleteFromPopover(
+                                e,
+                                s.session_id,
+                                summary,
+                                displayStatus === "running",
+                              )
                             }
                             aria-label={`Delete session ${summary}`}
-                            title="Delete saved session"
+                            title={
+                              displayStatus === "running"
+                                ? "Stop and permanently delete running session"
+                                : "Permanently delete saved session"
+                            }
                           >
-                            ×
+                            <Trash2 size={14} aria-hidden="true" />
                           </button>
                         </div>
                       );
@@ -879,22 +1305,81 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         </div>
       </div>
 
-      <div className={styles.metricsBar}>
-        <div className={styles.metricsGroup}>
+      <div className={styles.statusBar}>
+        <Pill tone={STATUS_TONE[status]} bordered>
+          {isRunning && <span className={styles.pulseDot} />}
+          {status}
+        </Pill>
+
+        <div className={styles.statusBarRight}>
           <span
             className={styles.contextLabel}
             title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
           >
             {contextRemainingPct}% Context Remaining
           </span>
-        </div>
-        <div className={styles.metricsGroup}>
-          <span className={styles.costValue} title="Total session cost (AI + web search)">
+          <span className={styles.metricsSep} aria-hidden="true">
+            ·
+          </span>
+          <span
+            className={styles.costValue}
+            title="Total session cost (AI + web search)"
+          >
             ${usage.cost_usd.toFixed(4)}
           </span>
-          <span className={styles.timeValue} title="Total working time across the session">
+          <span className={styles.metricsSep} aria-hidden="true">
+            ·
+          </span>
+          <span
+            className={styles.timeValue}
+            title="Total working time across the session"
+          >
             {workingTimeLabel}
           </span>
+
+          {activeSession && (
+            <div className={styles.moreMenuWrap} ref={moreMenuRef}>
+              <button
+                type="button"
+                className={`${styles.moreMenuBtn} ${moreMenuOpen ? styles.iconBtnActive : ""}`}
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                aria-label="Session actions"
+                aria-expanded={moreMenuOpen}
+                title="Session actions"
+              >
+                <Ellipsis size={14} aria-hidden="true" />
+              </button>
+              {moreMenuOpen && (
+                <Popover placement="bottom-end" className={styles.morePopover}>
+                  <button
+                    type="button"
+                    className={styles.moreMenuItem}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void closeSessionTab(activeSession.sessionId);
+                    }}
+                  >
+                    <span className={styles.moreMenuIcon} aria-hidden="true">
+                      <X size={14} />
+                    </span>
+                    <span>
+                      {isRunning ? "Stop & close tab" : "Close tab"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.moreMenuItem} ${styles.moreMenuItemDanger}`}
+                    onClick={handleRequestDeleteActive}
+                  >
+                    <span className={styles.moreMenuIcon} aria-hidden="true">
+                      <Trash2 size={14} />
+                    </span>
+                    <span>Delete session…</span>
+                  </button>
+                </Popover>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -981,30 +1466,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       </div>
 
       <form className={styles.composer} onSubmit={handleSubmit}>
-        <div className={styles.actionRow}>
-          <div className={styles.actionGroup}>
-            {isRunning && (
-              <Button
-                variant="danger"
-                disabled={!snapshotReady}
-                onClick={() => void onStop()}
-              >
-                Stop
-              </Button>
-            )}
-          </div>
-          {!isRunning && (timeline.length > 0 || lastError !== null) && (
-            <Button
-              disabled={!snapshotReady}
-              onClick={() => void handleReset()}
-            >
-              New Session
-            </Button>
-          )}
-        </div>
-
         {!hasModelProvider && (
-          <div className={styles.authStatusNote} style={{ marginBottom: 8 }}>
+          <div className={styles.authStatusNote}>
             No Model Provider configured.{" "}
             <Button variant="link" onClick={onOpenSettings}>
               Open Settings
@@ -1013,37 +1476,162 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           </div>
         )}
 
-        <div className={styles.inputRow}>
-          <Textarea
-            className={styles.textarea}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
-            placeholder={
-              !snapshotReady
-                ? "Waiting for repository snapshot…"
-                : !hasModelProvider
-                  ? "Configure a Model Provider in Settings to start…"
-                  : isRunning
-                    ? "Agent is running…"
-                    : "Describe a task…"
+        <Textarea
+          className={styles.textarea}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void handleSubmit();
             }
-            disabled={!snapshotReady || !hasModelProvider || isRunning || submitting}
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={!snapshotReady || !hasModelProvider || isRunning || submitting || !prompt.trim()}
-          >
-            {submitting ? "Sending…" : "Send"}
-          </Button>
+          }}
+          placeholder={
+            !snapshotReady
+              ? "Waiting for repository snapshot…"
+              : !hasModelProvider
+                ? "Configure a Model Provider in Settings to start…"
+                : isRunning
+                  ? "Agent is running…"
+                  : "Describe a task…"
+          }
+          disabled={!snapshotReady || !hasModelProvider || isRunning || submitting}
+        />
+
+        <div className={styles.composerFooter}>
+          <div className={styles.composerPickers}>
+            <ModelSelect
+              value={model}
+              onChange={(next) => setModel(next)}
+              models={models}
+              modelsLoading={modelsLoading}
+              modelsError={modelsError}
+              onRefresh={() => {
+                void loadModels(activeModelProvider?.id, true);
+              }}
+              disabled={isRunning}
+              placement="top-start"
+              title={`Model: ${model}`}
+            />
+
+            <Select
+              size="sm"
+              className={styles.reasoningSelect}
+              value={effectiveReasoningEffort}
+              onChange={(e) => setReasoningEffort(e.target.value)}
+              disabled={isRunning || reasoningOptions.length === 0}
+              aria-label="Reasoning effort"
+              title={
+                reasoningOptions.length > 0
+                  ? `Reasoning effort: ${effectiveReasoningEffort || "default"}`
+                  : "No reasoning variants for this model"
+              }
+            >
+              <option value="">default</option>
+              {reasoningOptions.map((effort) => (
+                <option key={effort} value={effort}>
+                  {effort}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className={styles.composerActions}>
+            {isRunning && activeSessionId ? (
+              <Button
+                variant="danger"
+                disabled={!snapshotReady}
+                onClick={() => void onStop(activeSessionId)}
+              >
+                Stop
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={
+                  !snapshotReady ||
+                  !hasModelProvider ||
+                  isRunning ||
+                  submitting ||
+                  !prompt.trim()
+                }
+              >
+                {submitting ? "Sending…" : "Send"}
+              </Button>
+            )}
+          </div>
         </div>
       </form>
+
+      {pendingDeleteSession && (
+        <Modal
+          aria-label="Delete session"
+          onClose={() => {
+            if (!deletingSessionId) {
+              setPendingDeleteSession(null);
+              setDeleteModalError(null);
+            }
+          }}
+          header={
+            <h3 className={styles.modalTitle}>
+              {pendingDeleteSession.isRunning
+                ? "Stop and delete running session?"
+                : "Delete session permanently?"}
+            </h3>
+          }
+          actions={
+            <>
+              <Button
+                disabled={Boolean(deletingSessionId)}
+                onClick={() => {
+                  setPendingDeleteSession(null);
+                  setDeleteModalError(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                disabled={Boolean(deletingSessionId)}
+                onClick={() =>
+                  void performDeleteSession(
+                    pendingDeleteSession.sessionId,
+                    "modal",
+                  )
+                }
+              >
+                {deletingSessionId === pendingDeleteSession.sessionId
+                  ? "Deleting…"
+                  : pendingDeleteSession.isRunning
+                    ? "Stop & delete"
+                    : "Delete session"}
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.modalBody}>
+            {pendingDeleteSession.isRunning ? (
+              <>
+                <strong>&ldquo;{pendingDeleteSession.summary}&rdquo;</strong> is
+                currently running. Deleting it will stop the active turn and
+                permanently remove its saved history.
+              </>
+            ) : (
+              <>
+                Permanently delete{" "}
+                <strong>&ldquo;{pendingDeleteSession.summary}&rdquo;</strong> and
+                its saved history? This cannot be undone.
+              </>
+            )}
+          </p>
+          {deleteModalError && (
+            <ErrorBanner tone="warning" variant="strip">
+              {deleteModalError}
+            </ErrorBanner>
+          )}
+        </Modal>
+      )}
     </aside>
   );
 };
@@ -1079,3 +1667,4 @@ function formatRelativeTime(epochMs: number): string {
   if (diffDays < 30) return `${diffDays}d ago`;
   return new Date(epochMs).toLocaleDateString();
 }
+

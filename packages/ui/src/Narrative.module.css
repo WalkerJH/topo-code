@@ -618,6 +618,7 @@
 }
 
 .extractedFromArrow {
+  flex-shrink: 0;
   opacity: 0.8;
 }
 
@@ -705,7 +706,14 @@
   color: var(--red);
 }
 
+.crossrefLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .crossrefArrow {
+  flex-shrink: 0;
   opacity: 0.7;
 }
 
@@ -745,6 +753,9 @@
 }
 
 .signalBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   cursor: pointer;
   font-family: inherit;
   transition: background 0.15s ease, color 0.15s ease;

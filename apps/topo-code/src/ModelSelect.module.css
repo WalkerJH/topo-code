@@ -68,13 +68,26 @@
 }
 
 .refreshBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 4px 8px;
-  font-size: 0.75rem;
+  line-height: 1;
   cursor: pointer;
+}
+
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .refreshBtn:hover:not(:disabled) {

@@ -272,7 +272,8 @@
 }
 
 .diffGapDots {
-  letter-spacing: 0.15em;
+  display: inline-block;
+  vertical-align: middle;
   opacity: 0.7;
 }
 
@@ -389,6 +390,8 @@
 }
 
 .diffExpandIcon {
+  display: inline-flex;
+  align-items: center;
   opacity: 0.85;
 }
 

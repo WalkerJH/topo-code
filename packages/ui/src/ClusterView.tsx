@@ -1,4 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  ArrowUp,
+  ArrowUpRight,
+  CornerDownRight,
+} from "lucide-react";
 import { NodeDiffContent, UnifiedDiffBlock, type LoadContextFn } from "./DiffPane";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
@@ -890,7 +896,12 @@ const FlowStepCard: React.FC<{
                 className={`${styles.stepRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
                 title={treeRelationTooltip(relation, edgeChange)}
               >
-                <span className={styles.stepEdgeArrow}>↳</span> {relation}
+                <CornerDownRight
+                  size={12}
+                  className={styles.stepEdgeArrow}
+                  aria-hidden="true"
+                />
+                {relation}
               </span>
             )}
             <span className={styles.stepSymbolName}>{node.qualified_name}</span>
@@ -926,9 +937,11 @@ const FlowStepCard: React.FC<{
                   <span>
                     Extracted from <strong>{extractedFrom.name}</strong>
                   </span>
-                  <span className={styles.extractedFromArrow} aria-hidden="true">
-                    ↗
-                  </span>
+                  <ArrowUpRight
+                    size={13}
+                    className={styles.extractedFromArrow}
+                    aria-hidden="true"
+                  />
                 </button>
               ) : (
                 <span
@@ -966,7 +979,8 @@ const FlowStepCard: React.FC<{
                 title={`Inspect ${unchangedCallerCount} unchanged ${unchangedCallerCount === 1 ? "caller" : "callers"} in the repository`}
               >
                 {unchangedCallerCount}{" "}
-                {unchangedCallerCount === 1 ? "caller" : "callers"} ↗
+                {unchangedCallerCount === 1 ? "caller" : "callers"}
+                <ArrowUpRight size={13} aria-hidden="true" />
               </button>
             )}
             {isExpanded && hasViewToggle && (
@@ -1005,12 +1019,23 @@ const FlowStepCard: React.FC<{
                 onClick={() => onJumpToNode(ref.targetId)}
                 title={`${crossRefTooltip(ref.relation, ref.name, ref.change)} Jump to ${ref.name}`}
               >
-                <span>
-                  → {ref.relation} <strong>{ref.name}</strong>
+                <span className={styles.crossrefLabel}>
+                  <ArrowRight size={12} aria-hidden="true" />
+                  {ref.relation} <strong>{ref.name}</strong>
                 </span>
-                <span className={styles.crossrefArrow}>
-                  {ref.scope === "shared" ? "↑" : "↗"}
-                </span>
+                {ref.scope === "shared" ? (
+                  <ArrowUp
+                    size={13}
+                    className={styles.crossrefArrow}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ArrowUpRight
+                    size={13}
+                    className={styles.crossrefArrow}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             ))}
           </div>

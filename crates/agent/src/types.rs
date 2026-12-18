@@ -182,20 +182,25 @@ pub enum AgentEvent {
         summary: String,
     },
     TurnStarted {
+        session_id: String,
         turn: usize,
     },
     AssistantReasoningDelta {
+        session_id: String,
         text: String,
     },
     AssistantDelta {
+        session_id: String,
         text: String,
     },
     ToolCallStarted {
+        session_id: String,
         id: String,
         name: String,
         arguments: String,
     },
     ToolCallCompleted {
+        session_id: String,
         id: String,
         name: String,
         output: String,
@@ -203,22 +208,44 @@ pub enum AgentEvent {
         duration_ms: u64,
     },
     UsageUpdated {
+        session_id: String,
         turn_usage: TokenUsage,
         session_usage: TokenUsage,
     },
     TurnCompleted {
+        session_id: String,
         turn: usize,
         finish_reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timings: Option<TurnTimings>,
     },
     TimingsUpdated {
+        session_id: String,
         timings: PromptTimings,
     },
     StatusChanged {
+        session_id: String,
         status: AgentStatus,
         message: Option<String>,
     },
+}
+
+impl AgentEvent {
+    pub fn session_id(&self) -> &str {
+        match self {
+            AgentEvent::SessionStarted { session_id, .. }
+            | AgentEvent::SessionSummaryUpdated { session_id, .. }
+            | AgentEvent::TurnStarted { session_id, .. }
+            | AgentEvent::AssistantReasoningDelta { session_id, .. }
+            | AgentEvent::AssistantDelta { session_id, .. }
+            | AgentEvent::ToolCallStarted { session_id, .. }
+            | AgentEvent::ToolCallCompleted { session_id, .. }
+            | AgentEvent::UsageUpdated { session_id, .. }
+            | AgentEvent::TurnCompleted { session_id, .. }
+            | AgentEvent::TimingsUpdated { session_id, .. }
+            | AgentEvent::StatusChanged { session_id, .. } => session_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

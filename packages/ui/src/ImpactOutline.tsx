@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { ArrowRight, CornerDownRight } from "lucide-react";
 import styles from "./ImpactOutline.module.css";
 import { Chevron } from "./primitives/Chevron";
 import {
@@ -192,7 +193,17 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                       {e.change === "added" ? "+" : "-"}
                     </span>
                     <span className={styles.edgeText} title={`${e.from} -> ${e.to}`}>
-                      {shortPath(stripPrefix(e.from))} → {stripPrefix(e.to)}
+                      <span className={styles.edgePath}>
+                        {shortPath(stripPrefix(e.from))}
+                      </span>
+                      <ArrowRight
+                        size={12}
+                        className={styles.edgeArrow}
+                        aria-hidden="true"
+                      />
+                      <span className={styles.edgePath}>
+                        {stripPrefix(e.to)}
+                      </span>
                     </span>
                   </li>
                 ))}
@@ -468,7 +479,8 @@ const NodeRow: React.FC<{
                     : "Nested under the symbol above"
                 }
               >
-                ↳{relation ? ` ${relation}` : ""}
+                <CornerDownRight size={12} aria-hidden="true" />
+                {relation}
               </span>
             )}
             {relation && depth === 0 && (

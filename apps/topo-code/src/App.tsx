@@ -27,7 +27,7 @@ import { SettingsModal } from "./SettingsModal";
 import {
   fetchDelta,
   fetchFileLines,
-  fetchAgentState,
+  fetchAgentStates,
   fetchHealth,
   loadRepo,
   fetchNeighborhood,
@@ -410,8 +410,8 @@ export const App: React.FC = () => {
       if (nextRepo === repo) return;
       void (async () => {
         try {
-          const session = await fetchAgentState();
-          if (session?.status === "running") {
+          const state = await fetchAgentStates();
+          if (state.running_session_ids.length > 0) {
             setPendingSwitchRepo(nextRepo);
             return;
           }
@@ -537,12 +537,14 @@ export const App: React.FC = () => {
       <div className={styles.workspace}>
         <div className={styles.agentWrap}>
           <AgentPane
+            key={repo}
             repo={repo}
             snapshotReady={snapshotReady}
             settingsVersion={settingsVersion}
             onOpenSettings={() => setShowSettingsModal(true)}
             subscribeAgentEvents={subscribeAgentEvents}
             onSendPrompt={({
+              sessionId,
               prompt,
               model,
               reasoningEffort,
@@ -551,6 +553,7 @@ export const App: React.FC = () => {
               baseUrl,
             }) =>
               sendAgentPrompt({
+                session_id: sessionId,
                 repo,
                 model,
                 reasoning_effort: reasoningEffort,
@@ -560,10 +563,12 @@ export const App: React.FC = () => {
                 base_url: baseUrl,
               })
             }
-            onStop={async () => {
-              await stopAgent();
+            onStop={async (sessionId) => {
+              await stopAgent(sessionId);
             }}
-            onReset={resetAgent}
+            onReset={async (sessionId) => {
+              await resetAgent(sessionId);
+            }}
           />
         </div>
         <div className={styles.inspectorPane}>
@@ -637,7 +642,7 @@ export const App: React.FC = () => {
           aria-label="Switch repository"
           header={
             <h3 className={styles.modalTitle}>
-              Stop running agent and switch repo?
+              Stop running agents and switch repo?
             </h3>
           }
           actions={
@@ -649,15 +654,15 @@ export const App: React.FC = () => {
                 variant="primary"
                 onClick={() => void confirmSwitchRepo()}
               >
-                Stop agent & switch
+                Stop agents & switch
               </Button>
             </>
           }
         >
           <p className={styles.modalBody}>
-            An agent turn is running in <code>{repo}</code>. Switching to{" "}
-            <code>{pendingSwitchRepo}</code> will stop the in-flight turn and clear
-            the active session binding. Persisted session history remains.
+            One or more agent sessions are running in <code>{repo}</code>. Switching to{" "}
+            <code>{pendingSwitchRepo}</code> will stop all in-flight turns and clear
+            active session bindings. Persisted session history remains.
           </p>
         </Modal>
       )}

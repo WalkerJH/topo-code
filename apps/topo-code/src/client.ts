@@ -51,11 +51,33 @@ export async function loadRepo(repo: string): Promise<HealthStatus & { repo: str
   return res.json();
 }
 
-export async function fetchAgentState(): Promise<SessionSnapshot | null> {
-  const res = await apiFetch("/api/agent/state");
+export interface AgentStateResponse {
+  session: SessionSnapshot | null;
+  sessions: SessionSnapshot[];
+  running_session_ids: string[];
+}
+
+export async function fetchAgentState(
+  sessionId?: string,
+): Promise<SessionSnapshot | null> {
+  const qs = sessionId?.trim()
+    ? `?session_id=${encodeURIComponent(sessionId.trim())}`
+    : "";
+  const res = await apiFetch(`/api/agent/state${qs}`);
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { session: SessionSnapshot | null };
-  return data.session;
+  return data.session ?? null;
+}
+
+export async function fetchAgentStates(): Promise<AgentStateResponse> {
+  const res = await apiFetch("/api/agent/state");
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as Partial<AgentStateResponse>;
+  return {
+    session: data.session ?? null,
+    sessions: data.sessions ?? (data.session ? [data.session] : []),
+    running_session_ids: data.running_session_ids ?? [],
+  };
 }
 
 /**
@@ -230,17 +252,19 @@ export type AgentEvent =
       session_id: string;
       summary: string;
     }
-  | { type: "turn_started"; turn: number }
-  | { type: "assistant_reasoning_delta"; text: string }
-  | { type: "assistant_delta"; text: string }
+  | { type: "turn_started"; session_id: string; turn: number }
+  | { type: "assistant_reasoning_delta"; session_id: string; text: string }
+  | { type: "assistant_delta"; session_id: string; text: string }
   | {
       type: "tool_call_started";
+      session_id: string;
       id: string;
       name: string;
       arguments: string;
     }
   | {
       type: "tool_call_completed";
+      session_id: string;
       id: string;
       name: string;
       output: string;
@@ -249,19 +273,27 @@ export type AgentEvent =
     }
   | {
       type: "usage_updated";
+      session_id: string;
       turn_usage: TokenUsage;
       session_usage: TokenUsage;
     }
   | {
       type: "turn_completed";
+      session_id: string;
       turn: number;
       finish_reason: string | null;
       timings?: TurnTimings | null;
     }
-  | { type: "timings_updated"; timings: PromptTimings }
-  | { type: "status_changed"; status: AgentStatus; message: string | null };
+  | { type: "timings_updated"; session_id: string; timings: PromptTimings }
+  | {
+      type: "status_changed";
+      session_id: string;
+      status: AgentStatus;
+      message: string | null;
+    };
 
 export interface AgentPromptRequest {
+  session_id?: string;
   repo?: string;
   model?: string;
   reasoning_effort?: string;
@@ -435,15 +467,23 @@ export async function sendAgentPrompt(
   return data.session;
 }
 
-export async function stopAgent(): Promise<boolean> {
-  const res = await apiFetch("/api/agent/stop", { method: "POST" });
+export async function stopAgent(sessionId?: string): Promise<boolean> {
+  const res = await apiFetch("/api/agent/stop", {
+    method: "POST",
+    headers: sessionId ? { "Content-Type": "application/json" } : undefined,
+    body: sessionId ? JSON.stringify({ session_id: sessionId }) : undefined,
+  });
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { stopped: boolean };
   return data.stopped;
 }
 
-export async function resetAgent(): Promise<void> {
-  const res = await apiFetch("/api/agent/reset", { method: "POST" });
+export async function resetAgent(sessionId?: string): Promise<void> {
+  const res = await apiFetch("/api/agent/reset", {
+    method: "POST",
+    headers: sessionId ? { "Content-Type": "application/json" } : undefined,
+    body: sessionId ? JSON.stringify({ session_id: sessionId }) : undefined,
+  });
   if (!res.ok) throw new Error(await extractErr(res));
 }
 

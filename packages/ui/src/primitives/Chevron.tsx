@@ -1,4 +1,5 @@
 import React from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import styles from "./Chevron.module.css";
 
 export interface ChevronProps
@@ -15,7 +16,7 @@ export const Chevron: React.FC<ChevronProps> = ({
 
   return (
     <span aria-hidden="true" className={classes} {...rest}>
-      {open ? "▾" : "▸"}
+      {open ? <ChevronDown size="1em" /> : <ChevronRight size="1em" />}
     </span>
   );
 };

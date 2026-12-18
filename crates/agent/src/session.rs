@@ -9,6 +9,7 @@ use crate::types::{
     SessionSnapshot, TokenUsage, ToolCall, TurnTimings,
 };
 use anyhow::Result;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -173,10 +174,10 @@ fn truncate_summary(prompt: &str, max_chars: usize) -> String {
 }
 
 pub struct AgentRuntime {
-    session: Arc<Mutex<Option<AgentSession>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<Mutex<AgentSession>>>>>,
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
-    cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    cancel_txs: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     http_client: reqwest::Client,
     store: Option<Arc<Store>>,
 }
@@ -191,12 +192,12 @@ impl AgentRuntime {
         index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
         store: Option<Arc<Store>>,
     ) -> Self {
-        let (events_tx, _) = broadcast::channel(256);
+        let (events_tx, _) = broadcast::channel(2048);
         Self {
-            session: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
             index_cache,
             events_tx,
-            cancel_tx: Arc::new(Mutex::new(None)),
+            cancel_txs: Arc::new(Mutex::new(HashMap::new())),
             http_client: reqwest::Client::new(),
             store,
         }
@@ -214,10 +215,62 @@ impl AgentRuntime {
         self.events_tx.subscribe()
     }
 
-    pub fn snapshot(&self) -> Option<SessionSnapshot> {
-        let guard = self.session.lock().ok()?;
-        let sess = guard.as_ref()?;
-        Some(sess.snapshot())
+    pub fn snapshot(&self, session_id: Option<&str>) -> Option<SessionSnapshot> {
+        let sessions = self.sessions.lock().ok()?;
+        if let Some(id) = session_id {
+            let sess_arc = sessions.get(id)?.clone();
+            drop(sessions);
+            let guard = sess_arc.lock().ok()?;
+            return Some(guard.snapshot());
+        }
+        let mut best: Option<(i64, SessionSnapshot)> = None;
+        let arcs: Vec<Arc<Mutex<AgentSession>>> = sessions.values().cloned().collect();
+        drop(sessions);
+        for sess_arc in arcs {
+            if let Ok(guard) = sess_arc.lock() {
+                let updated = guard.updated_at;
+                if best.as_ref().is_none_or(|(prev, _)| updated > *prev) {
+                    best = Some((updated, guard.snapshot()));
+                }
+            }
+        }
+        best.map(|(_, snap)| snap)
+    }
+
+    pub fn snapshots(&self) -> Vec<SessionSnapshot> {
+        let arcs: Vec<Arc<Mutex<AgentSession>>> = match self.sessions.lock() {
+            Ok(map) => map.values().cloned().collect(),
+            Err(_) => return Vec::new(),
+        };
+        let mut items: Vec<(i64, SessionSnapshot)> = Vec::with_capacity(arcs.len());
+        for sess_arc in arcs {
+            if let Ok(guard) = sess_arc.lock() {
+                items.push((guard.updated_at, guard.snapshot()));
+            }
+        }
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.into_iter().map(|(_, s)| s).collect()
+    }
+
+    pub fn running_session_ids(&self) -> Vec<String> {
+        let arcs: Vec<Arc<Mutex<AgentSession>>> = match self.sessions.lock() {
+            Ok(map) => map.values().cloned().collect(),
+            Err(_) => return Vec::new(),
+        };
+        let mut ids = Vec::new();
+        for sess_arc in arcs {
+            if let Ok(guard) = sess_arc.lock()
+                && guard.status == AgentStatus::Running
+            {
+                ids.push(guard.session_id.clone());
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    pub fn has_running_sessions(&self) -> bool {
+        !self.running_session_ids().is_empty()
     }
 
     fn persist_session(&self, sess: &mut AgentSession) {
@@ -228,14 +281,12 @@ impl AgentRuntime {
     }
 
     pub fn list_sessions(&self, repo: &Path) -> Result<Vec<SessionListItem>> {
-        let Some(store) = &self.store else {
-            return Ok(Vec::new());
-        };
         let repo_str = repo.to_string_lossy().to_string();
-        let records = store.list_sessions_for_repo(&repo_str, 50)?;
-        let items = records
-            .iter()
-            .map(|r| {
+        let mut by_id: HashMap<String, SessionListItem> = HashMap::new();
+
+        if let Some(store) = &self.store {
+            let records = store.list_sessions_for_repo(&repo_str, 50)?;
+            for r in records {
                 let summary = r
                     .summary
                     .as_deref()
@@ -243,33 +294,67 @@ impl AgentRuntime {
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| "Untitled session".to_string());
-                SessionListItem {
-                    session_id: r.session_id.clone(),
-                    summary,
-                    repo: r.repo.clone(),
-                    model: r.model.clone(),
-                    status: r.status,
-                    turn: r.turn,
-                    usage: r.usage.clone(),
-                    created_at: r.created_at,
-                    updated_at: r.updated_at,
-                }
-            })
-            .collect();
+                by_id.insert(
+                    r.session_id.clone(),
+                    SessionListItem {
+                        session_id: r.session_id,
+                        summary,
+                        repo: r.repo,
+                        model: r.model,
+                        status: r.status,
+                        turn: r.turn,
+                        usage: r.usage,
+                        created_at: r.created_at,
+                        updated_at: r.updated_at,
+                    },
+                );
+            }
+        }
+
+        // Overlay live in-memory session state so running sessions are always accurate.
+        let arcs: Vec<Arc<Mutex<AgentSession>>> = match self.sessions.lock() {
+            Ok(map) => map.values().cloned().collect(),
+            Err(_) => Vec::new(),
+        };
+        for sess_arc in arcs {
+            if let Ok(sess) = sess_arc.lock()
+                && sess.config.repo == repo
+            {
+                let summary = sess
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| "Untitled session".to_string());
+                by_id.insert(
+                    sess.session_id.clone(),
+                    SessionListItem {
+                        session_id: sess.session_id.clone(),
+                        summary,
+                        repo: sess.config.repo.to_string_lossy().to_string(),
+                        model: sess.config.model.clone(),
+                        status: sess.status,
+                        turn: sess.turn,
+                        usage: sess.usage.clone(),
+                        created_at: sess.created_at,
+                        updated_at: sess.updated_at,
+                    },
+                );
+            }
+        }
+
+        let mut items: Vec<SessionListItem> = by_id.into_values().collect();
+        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(items)
     }
 
-    pub fn load_session(&self, session_id: &str) -> Result<SessionSnapshot> {
+    fn load_session_arc(&self, session_id: &str) -> Result<Arc<Mutex<AgentSession>>> {
+        // Return the live in-memory session if already loaded (even if running).
+        if let Ok(map) = self.sessions.lock()
+            && let Some(existing) = map.get(session_id)
         {
-            let guard = self
-                .session
-                .lock()
-                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            if let Some(existing) = guard.as_ref()
-                && existing.status == AgentStatus::Running
-            {
-                anyhow::bail!("cannot switch sessions while agent is running");
-            }
+            return Ok(existing.clone());
         }
 
         let store = self
@@ -297,7 +382,7 @@ impl AgentRuntime {
             client_send_at_ms: None,
         };
         let sess = AgentSession {
-            session_id: rec.session_id,
+            session_id: rec.session_id.clone(),
             summary: rec.summary,
             config,
             status,
@@ -310,20 +395,28 @@ impl AgentRuntime {
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         };
-        let snap = sess.snapshot();
+        let arc = Arc::new(Mutex::new(sess));
 
-        let mut guard = self
-            .session
+        let mut map = self
+            .sessions
             .lock()
-            .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-        *guard = Some(sess);
-
-        Ok(snap)
+            .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
+        // Avoid racing against a concurrent load of the same session_id.
+        let entry = map.entry(session_id.to_string()).or_insert_with(|| arc.clone());
+        Ok(entry.clone())
     }
 
-    pub fn stop(&self) -> bool {
-        if let Ok(guard) = self.cancel_tx.lock()
-            && let Some(tx) = guard.as_ref()
+    pub fn load_session(&self, session_id: &str) -> Result<SessionSnapshot> {
+        let arc = self.load_session_arc(session_id)?;
+        let guard = arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+        Ok(guard.snapshot())
+    }
+
+    pub fn stop(&self, session_id: &str) -> bool {
+        if let Ok(guard) = self.cancel_txs.lock()
+            && let Some(tx) = guard.get(session_id)
         {
             let _ = tx.send(true);
             return true;
@@ -331,32 +424,52 @@ impl AgentRuntime {
         false
     }
 
+    pub fn stop_all(&self) -> usize {
+        let Ok(guard) = self.cancel_txs.lock() else {
+            return 0;
+        };
+        let mut count = 0;
+        for tx in guard.values() {
+            let _ = tx.send(true);
+            count += 1;
+        }
+        count
+    }
+
+    pub fn close_session(&self, session_id: &str) {
+        self.stop(session_id);
+        if let Ok(mut cguard) = self.cancel_txs.lock() {
+            cguard.remove(session_id);
+        }
+        if let Ok(mut sguard) = self.sessions.lock() {
+            sguard.remove(session_id);
+        }
+    }
+
     pub fn reset(&self) {
-        self.stop();
-        if let Ok(mut guard) = self.session.lock() {
-            *guard = None;
+        self.stop_all();
+        if let Ok(mut cguard) = self.cancel_txs.lock() {
+            cguard.clear();
+        }
+        if let Ok(mut sguard) = self.sessions.lock() {
+            sguard.clear();
         }
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
-        self.stop();
-        let is_active = {
-            let guard = self
-                .session
-                .lock()
-                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            guard.as_ref().is_some_and(|s| s.session_id == session_id)
-        };
-        if is_active {
-            self.reset();
-        }
+        self.close_session(session_id);
         let Some(store) = &self.store else {
             return Ok(false);
         };
         store.delete_session(session_id)
     }
 
-    pub fn start_prompt(&self, config: AgentConfig, prompt: String) -> Result<SessionSnapshot> {
+    pub fn start_prompt(
+        &self,
+        session_id: Option<String>,
+        config: AgentConfig,
+        prompt: String,
+    ) -> Result<SessionSnapshot> {
         let prompt_started = Instant::now();
         let server_received_at_ms = now_epoch_ms();
 
@@ -391,39 +504,16 @@ impl AgentRuntime {
         }
         let auth_resolved_ms = Some(prompt_started.elapsed().as_millis() as u64);
 
-        {
-            let guard = self
-                .session
-                .lock()
-                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            if let Some(existing) = guard.as_ref()
-                && existing.status == AgentStatus::Running
-            {
-                anyhow::bail!("agent session is already running");
-            }
-        }
-
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        if let Ok(mut cguard) = self.cancel_tx.lock() {
-            *cguard = Some(cancel_tx);
-        }
-
+        let fallback_summary = truncate_summary(&prompt, 50);
         let is_new_session;
         let prompt_idx;
-        let fallback_summary = truncate_summary(&prompt, 50);
-        let snapshot = {
-            let mut guard = self
-                .session
-                .lock()
-                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            let needs_new = match guard.as_ref() {
-                None => true,
-                Some(s) => s.config.repo != config.repo,
-            };
-            is_new_session = needs_new;
-            if needs_new {
-                let session_id = Uuid::new_v4().to_string();
-                let mut sess = AgentSession::with_session_id(session_id, config.clone());
+        let session_arc: Arc<Mutex<AgentSession>>;
+        let snapshot: SessionSnapshot;
+
+        match session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => {
+                let new_id = Uuid::new_v4().to_string();
+                let mut sess = AgentSession::with_session_id(new_id.clone(), config.clone());
                 sess.summary = Some(fallback_summary.clone());
                 sess.status = AgentStatus::Running;
                 sess.timings.push(PromptTimings {
@@ -435,42 +525,69 @@ impl AgentRuntime {
                 });
                 prompt_idx = 0;
                 self.persist_session(&mut sess);
-                *guard = Some(sess);
-            } else {
-                let sess = guard
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("existing session missing at prompt start"))?;
-                sess.config = config.clone();
-                if sess.summary.is_none() {
-                    sess.summary = Some(fallback_summary.clone());
-                }
-                sess.status = AgentStatus::Running;
-                sess.last_error = None;
-                let next_idx = sess.timings.len() + 1;
-                sess.timings.push(PromptTimings {
-                    prompt_index: next_idx,
-                    client_send_at_ms: config.client_send_at_ms,
-                    server_received_at_ms,
-                    auth_resolved_ms,
-                    turns: Vec::new(),
-                });
-                prompt_idx = sess.timings.len() - 1;
-                self.persist_session(sess);
+                snapshot = sess.snapshot();
+                let arc = Arc::new(Mutex::new(sess));
+                let mut map = self
+                    .sessions
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
+                map.insert(new_id, arc.clone());
+                session_arc = arc;
+                is_new_session = true;
             }
-            let sess = guard
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("active session missing before snapshot"))?;
-            sess.snapshot()
-        };
+            Some(target_id) => {
+                let arc = self.load_session_arc(target_id)?;
+                {
+                    let mut sess = arc
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+                    if sess.status == AgentStatus::Running {
+                        anyhow::bail!("agent session is already running");
+                    }
+                    if sess.config.repo != config.repo {
+                        anyhow::bail!(
+                            "session '{target_id}' belongs to a different repository ({})",
+                            sess.config.repo.display()
+                        );
+                    }
+                    sess.config = config.clone();
+                    if sess.summary.is_none() {
+                        sess.summary = Some(fallback_summary.clone());
+                    }
+                    sess.status = AgentStatus::Running;
+                    sess.last_error = None;
+                    let next_idx = sess.timings.len() + 1;
+                    sess.timings.push(PromptTimings {
+                        prompt_index: next_idx,
+                        client_send_at_ms: config.client_send_at_ms,
+                        server_received_at_ms,
+                        auth_resolved_ms,
+                        turns: Vec::new(),
+                    });
+                    prompt_idx = sess.timings.len() - 1;
+                    self.persist_session(&mut sess);
+                    snapshot = sess.snapshot();
+                }
+                session_arc = arc;
+                is_new_session = false;
+            }
+        }
+
+        let active_session_id = snapshot.session_id.clone();
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let cancel_tx_for_cleanup = cancel_tx.clone();
+        if let Ok(mut cguard) = self.cancel_txs.lock() {
+            cguard.insert(active_session_id.clone(), cancel_tx);
+        }
 
         if is_new_session {
             let _ = self.events_tx.send(AgentEvent::SessionStarted {
-                session_id: snapshot.session_id.clone(),
+                session_id: active_session_id.clone(),
                 model: snapshot.model.clone(),
             });
             if let Some(summary) = snapshot.summary.clone() {
                 let _ = self.events_tx.send(AgentEvent::SessionSummaryUpdated {
-                    session_id: snapshot.session_id.clone(),
+                    session_id: active_session_id.clone(),
                     summary,
                 });
             }
@@ -484,9 +601,9 @@ impl AgentRuntime {
                     let http_client = self.http_client.clone();
                     let base_url = base_url.clone();
                     let api_key = api_key.clone();
-                    let session_id = snapshot.session_id.clone();
+                    let session_id = active_session_id.clone();
                     let prompt_for_summary = prompt.clone();
-                    let session_arc = self.session.clone();
+                    let session_arc_summary = session_arc.clone();
                     let events_tx = self.events_tx.clone();
                     tokio::spawn(async move {
                         let sys = "Summarize the user's coding task in 4-7 words as a concise session title. Return only the title, without quotes or trailing punctuation.";
@@ -510,10 +627,7 @@ impl AgentRuntime {
                                 .join(" ");
                             if !cleaned.is_empty() {
                                 let final_summary: String = cleaned.chars().take(80).collect();
-                                if let Ok(mut guard) = session_arc.lock()
-                                    && let Some(sess) = guard.as_mut()
-                                    && sess.session_id == session_id
-                                {
+                                if let Ok(mut sess) = session_arc_summary.lock() {
                                     sess.summary = Some(final_summary.clone());
                                 }
                                 let _ = store.update_session_summary(&session_id, &final_summary);
@@ -528,18 +642,20 @@ impl AgentRuntime {
             }
         }
         let _ = self.events_tx.send(AgentEvent::StatusChanged {
+            session_id: active_session_id.clone(),
             status: AgentStatus::Running,
             message: None,
         });
 
-        let session_arc = self.session.clone();
         let index_cache = self.index_cache.clone();
         let events_tx = self.events_tx.clone();
         let http_client = self.http_client.clone();
         let store = self.store.clone();
+        let cancel_txs = self.cancel_txs.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
+                &active_session_id,
                 session_arc.clone(),
                 index_cache,
                 events_tx.clone(),
@@ -567,9 +683,15 @@ impl AgentRuntime {
                 }
             };
 
-            if let Ok(mut guard) = session_arc.lock()
-                && let Some(sess) = guard.as_mut()
+            if let Ok(mut cguard) = cancel_txs.lock()
+                && cguard
+                    .get(&active_session_id)
+                    .is_some_and(|existing| existing.same_channel(&cancel_tx_for_cleanup))
             {
+                cguard.remove(&active_session_id);
+            }
+
+            if let Ok(mut sess) = session_arc.lock() {
                 sess.status = final_status;
                 sess.last_error = err_msg.clone();
                 sess.updated_at = now_epoch_ms();
@@ -578,6 +700,7 @@ impl AgentRuntime {
                 }
             }
             let _ = events_tx.send(AgentEvent::StatusChanged {
+                session_id: active_session_id,
                 status: final_status,
                 message: err_msg,
             });
@@ -630,10 +753,11 @@ async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
 /// executing the calls sequentially in emitted order: results are appended in that
 /// order regardless of which concurrent future finished first.
 async fn execute_tool_phase(
+    session_id: &str,
     calls: &[ToolCall],
     env: &ToolExecEnv<'_>,
     events_tx: &broadcast::Sender<AgentEvent>,
-    session_arc: &Arc<Mutex<Option<AgentSession>>>,
+    session_arc: &Arc<Mutex<AgentSession>>,
     turn_usage: &mut TokenUsage,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<bool> {
@@ -646,6 +770,7 @@ async fn execute_tool_phase(
 
     for tc in calls {
         let _ = events_tx.send(AgentEvent::ToolCallStarted {
+            session_id: session_id.to_string(),
             id: tc.id.clone(),
             name: tc.function.name.clone(),
             arguments: tc.function.arguments.clone(),
@@ -697,6 +822,7 @@ async fn execute_tool_phase(
 
         let tool_cost_usd = result.cost_usd;
         let _ = events_tx.send(AgentEvent::ToolCallCompleted {
+            session_id: session_id.to_string(),
             id: tc.id.clone(),
             name: tc.function.name.clone(),
             output: result.output.clone(),
@@ -707,24 +833,20 @@ async fn execute_tool_phase(
         if tool_cost_usd > 0.0 && tool_cost_usd.is_finite() {
             turn_usage.cost_usd += tool_cost_usd;
             let session_usage = {
-                let mut guard = session_arc
+                let mut sess = session_arc
                     .lock()
                     .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-                let sess = guard
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("session missing"))?;
                 sess.usage.cost_usd += tool_cost_usd;
                 sess.usage.clone()
             };
             let _ = events_tx.send(AgentEvent::UsageUpdated {
+                session_id: session_id.to_string(),
                 turn_usage: turn_usage.clone(),
                 session_usage,
             });
         }
 
-        if let Ok(mut guard) = session_arc.lock()
-            && let Some(sess) = guard.as_mut()
-        {
+        if let Ok(mut sess) = session_arc.lock() {
             sess.messages
                 .push(ChatMessage::tool_result(&tc.id, result.output));
         }
@@ -735,7 +857,8 @@ async fn execute_tool_phase(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop(
-    session_arc: Arc<Mutex<Option<AgentSession>>>,
+    session_id: &str,
+    session_arc: Arc<Mutex<AgentSession>>,
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     events_tx: broadcast::Sender<AgentEvent>,
     http_client: reqwest::Client,
@@ -749,12 +872,9 @@ async fn run_agent_loop(
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<AgentStatus> {
     let (repo, model, reasoning_effort, max_turns, needs_init) = {
-        let guard = session_arc
+        let sess = session_arc
             .lock()
             .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-        let sess = guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("session missing"))?;
         (
             sess.config.repo.clone(),
             sess.config.model.clone(),
@@ -766,19 +886,16 @@ async fn run_agent_loop(
 
     if needs_init {
         let system_msg = format!("{SYSTEM_PROMPT}\n\n{}", format_env_block(&repo));
-        if let Ok(mut guard) = session_arc.lock()
-            && let Some(sess) = guard.as_mut()
-        {
+        if let Ok(mut sess) = session_arc.lock() {
             sess.messages.push(ChatMessage::system(system_msg));
         }
     }
 
-    if let Ok(mut guard) = session_arc.lock()
-        && let Some(sess) = guard.as_mut()
-    {
+    if let Ok(mut sess) = session_arc.lock() {
         sess.messages.push(ChatMessage::user(prompt));
         if let Some(pt) = sess.timings.get(prompt_idx) {
             let _ = events_tx.send(AgentEvent::TimingsUpdated {
+                session_id: session_id.to_string(),
                 timings: pt.clone(),
             });
         }
@@ -809,17 +926,17 @@ async fn run_agent_loop(
         let turn_started_elapsed_ms = prompt_started.elapsed().as_millis() as u64;
 
         let (turn, messages) = {
-            let mut guard = session_arc
+            let mut sess = session_arc
                 .lock()
                 .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            let sess = guard
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("session missing"))?;
             sess.turn += 1;
             (sess.turn, sess.messages.clone())
         };
 
-        let _ = events_tx.send(AgentEvent::TurnStarted { turn });
+        let _ = events_tx.send(AgentEvent::TurnStarted {
+            session_id: session_id.to_string(),
+            turn,
+        });
 
         let llm_request_sent_ms = Some(turn_started.elapsed().as_millis() as u64);
         let completion = stream_chat_completion(
@@ -834,11 +951,13 @@ async fn run_agent_loop(
             cancel_rx,
             |delta_text| {
                 let _ = events_tx.send(AgentEvent::AssistantDelta {
+                    session_id: session_id.to_string(),
                     text: delta_text.to_string(),
                 });
             },
             |reasoning_text| {
                 let _ = events_tx.send(AgentEvent::AssistantReasoningDelta {
+                    session_id: session_id.to_string(),
                     text: reasoning_text.to_string(),
                 });
             },
@@ -861,12 +980,9 @@ async fn run_agent_loop(
 
         let mut turn_usage = completion.usage.clone();
         let session_usage = {
-            let mut guard = session_arc
+            let mut sess = session_arc
                 .lock()
                 .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
-            let sess = guard
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("session missing"))?;
             sess.usage.accumulate(&completion.usage);
             let context_tokens = if completion.usage.total_tokens > 0 {
                 completion.usage.total_tokens
@@ -888,6 +1004,7 @@ async fn run_agent_loop(
         };
 
         let _ = events_tx.send(AgentEvent::UsageUpdated {
+            session_id: session_id.to_string(),
             turn_usage: turn_usage.clone(),
             session_usage,
         });
@@ -908,12 +1025,16 @@ async fn run_agent_loop(
             let updated_prompt_timings =
                 record_turn_timings(&session_arc, &store, prompt_idx, turn_timings.clone());
             let _ = events_tx.send(AgentEvent::TurnCompleted {
+                session_id: session_id.to_string(),
                 turn,
                 finish_reason: completion.finish_reason.clone(),
                 timings: Some(turn_timings),
             });
             if let Some(pt) = updated_prompt_timings {
-                let _ = events_tx.send(AgentEvent::TimingsUpdated { timings: pt });
+                let _ = events_tx.send(AgentEvent::TimingsUpdated {
+                    session_id: session_id.to_string(),
+                    timings: pt,
+                });
             }
             if !has_content {
                 match completion.finish_reason.as_deref() {
@@ -939,6 +1060,7 @@ async fn run_agent_loop(
         let tools_started = Instant::now();
         for phase in tool_execution_phases(&completion.tool_calls) {
             if execute_tool_phase(
+                session_id,
                 &completion.tool_calls[phase],
                 &env,
                 &events_tx,
@@ -968,24 +1090,27 @@ async fn run_agent_loop(
         let updated_prompt_timings =
             record_turn_timings(&session_arc, &store, prompt_idx, turn_timings.clone());
         let _ = events_tx.send(AgentEvent::TurnCompleted {
+            session_id: session_id.to_string(),
             turn,
             finish_reason: completion.finish_reason,
             timings: Some(turn_timings),
         });
         if let Some(pt) = updated_prompt_timings {
-            let _ = events_tx.send(AgentEvent::TimingsUpdated { timings: pt });
+            let _ = events_tx.send(AgentEvent::TimingsUpdated {
+                session_id: session_id.to_string(),
+                timings: pt,
+            });
         }
     }
 }
 
 fn record_turn_timings(
-    session_arc: &Arc<Mutex<Option<AgentSession>>>,
+    session_arc: &Arc<Mutex<AgentSession>>,
     store: &Option<Arc<Store>>,
     prompt_idx: usize,
     turn_timings: TurnTimings,
 ) -> Option<PromptTimings> {
-    if let Ok(mut guard) = session_arc.lock()
-        && let Some(sess) = guard.as_mut()
+    if let Ok(mut sess) = session_arc.lock()
         && let Some(pt) = sess.timings.get_mut(prompt_idx)
     {
         pt.turns.push(turn_timings);
@@ -1081,7 +1206,7 @@ mod tests {
             reasoning_effort: None,
             client_send_at_ms: None,
         };
-        let session_arc = Arc::new(Mutex::new(Some(AgentSession::new(config))));
+        let session_arc = Arc::new(Mutex::new(AgentSession::new(config)));
         let (events_tx, _events_rx) = broadcast::channel(64);
         let (_cancel_tx, mut cancel_rx) = watch::channel(false);
         let mut usage = TokenUsage::default();
@@ -1100,6 +1225,7 @@ mod tests {
 
         for phase in tool_execution_phases(&calls) {
             let cancelled = execute_tool_phase(
+                "test-session",
                 &calls[phase],
                 &env,
                 &events_tx,
@@ -1113,7 +1239,7 @@ mod tests {
         }
 
         let guard = session_arc.lock().unwrap();
-        let messages = &guard.as_ref().unwrap().messages;
+        let messages = &guard.messages;
         let ids: Vec<&str> = messages
             .iter()
             .map(|m| m.tool_call_id.as_deref().unwrap())
@@ -1150,5 +1276,138 @@ mod tests {
             .to_string();
         assert!(err.contains("17 parallel tool calls"), "got: {err}");
         assert!(err.contains("limit of 16"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn runtime_supports_concurrent_sessions_and_scoped_stop_delete() {
+        use super::AgentRuntime;
+        use crate::types::AgentStatus;
+
+        let dir = std::env::temp_dir().join(format!(
+            "agent_multi_sess_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
+        let runtime = AgentRuntime::with_store(cache, None);
+        let mut rx = runtime.subscribe();
+
+        // Start two concurrent sessions pointing at an unreachable local port so both stay
+        // spawned (or fail quickly without touching external services). Using a mock SSE
+        // server keeps both truly Running simultaneously.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
+                    let _ = stream.write_all(headers.as_bytes()).await;
+                    let _ = stream
+                        .write_all(
+                            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+                        )
+                        .await;
+                    // Keep stream open until client cancels.
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                });
+            }
+        });
+
+        let make_cfg = |model: &str| AgentConfig {
+            repo: dir.clone(),
+            model: model.to_string(),
+            model_provider_id: None,
+            api_key: Some("test-key".to_string()),
+            base_url: Some(format!("http://{addr}/v1")),
+            max_turns: None,
+            reasoning_effort: None,
+            client_send_at_ms: None,
+        };
+
+        let s1 = runtime
+            .start_prompt(None, make_cfg("model-a"), "first task".to_string())
+            .unwrap();
+        let s2 = runtime
+            .start_prompt(None, make_cfg("model-b"), "second task".to_string())
+            .unwrap();
+        assert_ne!(s1.session_id, s2.session_id);
+        assert_eq!(runtime.snapshots().len(), 2);
+        assert_eq!(runtime.running_session_ids().len(), 2);
+
+        // Sending a second prompt to an already-running session is rejected,
+        // while the other session remains unaffected.
+        let dup_err = runtime
+            .start_prompt(
+                Some(s1.session_id.clone()),
+                make_cfg("model-a"),
+                "overlap".to_string(),
+            )
+            .expect_err("running session must reject concurrent prompt");
+        assert!(dup_err.to_string().contains("already running"));
+
+        // Loading a live running session returns its snapshot without error.
+        let loaded_s1 = runtime.load_session(&s1.session_id).unwrap();
+        assert_eq!(loaded_s1.status, AgentStatus::Running);
+
+        // Wait for events from both sessions, confirming every event carries session_id.
+        let mut saw_s1_delta = false;
+        let mut saw_s2_delta = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline && !(saw_s1_delta && saw_s2_delta) {
+            if let Ok(Ok(ev)) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+            {
+                if ev.session_id() == s1.session_id
+                    && matches!(ev, crate::types::AgentEvent::AssistantDelta { .. })
+                {
+                    saw_s1_delta = true;
+                }
+                if ev.session_id() == s2.session_id
+                    && matches!(ev, crate::types::AgentEvent::AssistantDelta { .. })
+                {
+                    saw_s2_delta = true;
+                }
+            }
+        }
+        assert!(saw_s1_delta, "expected AssistantDelta for session 1");
+        assert!(saw_s2_delta, "expected AssistantDelta for session 2");
+
+        // Deleting/stopping session 1 must NOT stop session 2.
+        let _ = runtime.delete_session(&s1.session_id).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(runtime.snapshot(Some(&s1.session_id)).is_none());
+        let s2_snap = runtime.snapshot(Some(&s2.session_id)).unwrap();
+        assert_eq!(s2_snap.status, AgentStatus::Running);
+
+        // Stopping session 2 cancels only session 2.
+        assert!(runtime.stop(&s2.session_id));
+        let stop_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < stop_deadline {
+            if runtime.snapshot(Some(&s2.session_id)).map(|s| s.status)
+                == Some(AgentStatus::Cancelled)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            runtime.snapshot(Some(&s2.session_id)).unwrap().status,
+            AgentStatus::Cancelled
+        );
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

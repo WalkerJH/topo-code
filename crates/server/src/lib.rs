@@ -1378,6 +1378,8 @@ async fn handle_events(
 #[derive(Debug, Deserialize)]
 struct AgentPromptRequest {
     #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
     repo: Option<String>,
     #[serde(default)]
     model: Option<String>,
@@ -1396,11 +1398,28 @@ struct AgentPromptRequest {
     client_send_at_ms: Option<i64>,
 }
 
-async fn handle_agent_state(State(state): State<Arc<AppState>>) -> Response {
-    match state.agent.snapshot() {
-        Some(snap) => serialize_json(&json!({ "session": snap })),
-        None => json_ok(json!({ "session": null }).to_string()),
-    }
+#[derive(Debug, Default, Deserialize)]
+struct SessionTargetRequest {
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+async fn handle_agent_state(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target_id = params
+        .get("session_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let session = state.agent.snapshot(target_id);
+    let sessions = state.agent.snapshots();
+    let running_session_ids = state.agent.running_session_ids();
+    serialize_json(&json!({
+        "session": session,
+        "sessions": sessions,
+        "running_session_ids": running_session_ids,
+    }))
 }
 
 async fn handle_agent_prompt(
@@ -1435,26 +1454,67 @@ async fn handle_agent_prompt(
         client_send_at_ms: req.client_send_at_ms,
     };
 
-    match state.agent.start_prompt(config, req.prompt) {
+    match state.agent.start_prompt(req.session_id, config, req.prompt) {
         Ok(snap) => serialize_json(&json!({ "session": snap })),
         Err(e) => json_err(e),
     }
 }
 
-async fn handle_agent_stop(State(state): State<Arc<AppState>>) -> Response {
-    if let Err(resp) = require_ready_active(&state) {
-        return resp;
+fn parse_optional_session_id(
+    params: &HashMap<String, String>,
+    body: Option<&axum::body::Bytes>,
+) -> Option<String> {
+    if let Some(id) = params
+        .get("session_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(id.to_string());
     }
-    let stopped = state.agent.stop();
-    json_ok(json!({ "stopped": stopped }).to_string())
+    if let Some(bytes) = body
+        && !bytes.is_empty()
+        && let Ok(parsed) = serde_json::from_slice::<SessionTargetRequest>(bytes)
+    {
+        return parsed
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+    }
+    None
 }
 
-async fn handle_agent_reset(State(state): State<Arc<AppState>>) -> Response {
+async fn handle_agent_stop(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
     if let Err(resp) = require_ready_active(&state) {
         return resp;
     }
-    state.agent.reset();
-    json_ok(json!({ "reset": true }).to_string())
+    let session_id = parse_optional_session_id(&params, Some(&body));
+    let stopped = match session_id.as_deref() {
+        Some(id) => state.agent.stop(id),
+        None => state.agent.stop_all() > 0,
+    };
+    json_ok(json!({ "stopped": stopped, "session_id": session_id }).to_string())
+}
+
+async fn handle_agent_reset(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(resp) = require_ready_active(&state) {
+        return resp;
+    }
+    let session_id = parse_optional_session_id(&params, Some(&body));
+    match session_id.as_deref() {
+        Some(id) => state.agent.close_session(id),
+        None => state.agent.reset(),
+    }
+    json_ok(json!({ "reset": true, "session_id": session_id }).to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -2024,6 +2084,7 @@ mod tests {
         let resp = handle_agent_prompt(
             State(state.clone()),
             Json(AgentPromptRequest {
+                session_id: None,
                 repo: Some(repo_str.clone()),
                 model: None,
                 model_provider_id: None,
@@ -2040,8 +2101,8 @@ mod tests {
         assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
 
         for resp in [
-            handle_agent_stop(State(state.clone())).await,
-            handle_agent_reset(State(state.clone())).await,
+            handle_agent_stop(State(state.clone()), Query(HashMap::new()), axum::body::Bytes::new()).await,
+            handle_agent_reset(State(state.clone()), Query(HashMap::new()), axum::body::Bytes::new()).await,
             handle_agent_session_load(State(state.clone()), AxumPath("s".to_string())).await,
             handle_agent_session_delete(State(state.clone()), AxumPath("s".to_string())).await,
         ] {

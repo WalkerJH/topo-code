@@ -1,4 +1,5 @@
 import React from "react";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import styles from "./NeighborhoodDrawer.module.css";
 import shared from "./shared.module.css";
 import { Button } from "./primitives/Button";
@@ -71,17 +72,24 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
         {(canJump || canInspect) && (
           <div className={styles.actions}>
             {canJump && (
-              <Button size="xs" onClick={() => onJumpToNode!(n.id)}>
-                Jump to diff ↗
+              <Button
+                size="xs"
+                className={styles.iconBtn}
+                onClick={() => onJumpToNode!(n.id)}
+              >
+                Jump to diff
+                <ArrowUpRight size={13} aria-hidden="true" />
               </Button>
             )}
             {canInspect && (
               <Button
                 size="xs"
                 variant="ghost"
+                className={styles.iconBtn}
                 onClick={() => onInspectNeighbor!(n.id)}
               >
-                Neighbors →
+                Neighbors
+                <ArrowRight size={13} aria-hidden="true" />
               </Button>
             )}
           </div>

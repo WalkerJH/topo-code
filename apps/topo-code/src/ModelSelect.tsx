@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Chevron, EmptyState, ErrorBanner, Input, Popover } from "@topo-code/ui";
+import { Loader2, RefreshCw } from "lucide-react";
+import {
+  Chevron,
+  EmptyState,
+  ErrorBanner,
+  Input,
+  Popover,
+  type PopoverPlacement,
+} from "@topo-code/ui";
 import type { ModelInfo } from "./client";
 import styles from "./ModelSelect.module.css";
 
@@ -16,6 +24,7 @@ export interface ModelSelectProps {
   defaultToolsOnly?: boolean;
   fullWidth?: boolean;
   title?: string;
+  placement?: PopoverPlacement;
 }
 
 export const ModelSelect: React.FC<ModelSelectProps> = ({
@@ -31,6 +40,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
   defaultToolsOnly = true,
   fullWidth = false,
   title,
+  placement = "bottom-start",
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -116,7 +126,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
       </button>
 
       {open && (
-        <Popover placement="bottom-start" className={styles.popover}>
+        <Popover placement={placement} className={styles.popover}>
           <div className={styles.searchRow}>
             <Input
               ref={searchRef}
@@ -141,7 +151,15 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
                 onClick={onRefresh}
                 title="Refresh model list"
               >
-                {modelsLoading ? "…" : "↻"}
+                {modelsLoading ? (
+                  <Loader2
+                    size={14}
+                    className={styles.spin}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <RefreshCw size={14} aria-hidden="true" />
+                )}
               </button>
             )}
           </div>

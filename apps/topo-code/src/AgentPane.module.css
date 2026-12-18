@@ -7,39 +7,54 @@
   border-right: 1px solid var(--border);
 }
 
-.header {
+.sessionBar {
   height: 46px;
   box-sizing: border-box;
   flex-shrink: 0;
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 12px;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
 }
 
-.headerLeft {
+.sessionTabsList {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 6px 6px 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.sessionBarActions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 6px;
+  padding: 0 10px 0 8px;
 }
 
-.title {
-  font-size: 0.8125rem;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.sessionSummary {
-  font-size: 0.75rem;
+.newTabBtn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
+  cursor: pointer;
+  padding: 0;
+}
+
+.newTabBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .pulseDot {
@@ -53,12 +68,6 @@
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
-}
-
-.headerRight {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .reasoningSelect {
@@ -101,6 +110,30 @@
   border-bottom: none;
 }
 
+.sessionConfirmRow {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--red-bg);
+}
+
+.sessionConfirmText {
+  font-size: 0.75rem;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sessionConfirmActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .sessionSelectBtn {
   flex: 1;
   display: flex;
@@ -126,7 +159,7 @@
 
 .sessionDeleteBtn {
   flex-shrink: 0;
-  width: 26px;
+  width: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -134,9 +167,9 @@
   border-left: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--muted);
-  font-size: 0.9375rem;
   line-height: 1;
   cursor: pointer;
+  padding: 0;
 }
 
 .sessionDeleteBtn:hover:not(:disabled) {
@@ -167,16 +200,209 @@
   color: var(--muted);
 }
 
+.sessionTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  max-width: 160px;
+  min-width: 0;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+.sessionTab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sessionTabActive {
+  max-width: 260px;
+  padding-right: 10px;
+  background: var(--bg-surface);
+  border-color: var(--border);
+  border-bottom-color: var(--accent);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.sessionTabBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sessionTabTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sessionTabClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 3px;
+  line-height: 1;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.sessionTabClose:hover {
+  color: var(--text);
+  background: var(--bg-hover-strong);
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.statusDotRunning {
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.statusDotCompleted {
+  background: var(--green);
+}
+
+.statusDotError {
+  background: var(--red);
+}
+
+.statusDotCancelled {
+  background: var(--amber);
+}
+
+.statusBar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.statusBarRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.metricsSep {
+  color: var(--border-strong);
+  user-select: none;
+}
+
+.moreMenuWrap {
+  position: relative;
+  margin-left: 2px;
+}
+
+.moreMenuBtn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.moreMenuBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.morePopover {
+  width: 180px;
+  padding: 4px;
+  gap: 2px;
+}
+
+.moreMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.moreMenuItem:hover {
+  background: var(--bg-hover);
+}
+
+.moreMenuItemDanger {
+  color: var(--red);
+}
+
+.moreMenuItemDanger:hover {
+  background: var(--red-bg);
+}
+
+.moreMenuIcon {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 0.9375rem;
+  line-height: 1;
+}
+
 .authStatusNote {
   font-size: 0.75rem;
   color: var(--muted);
-  padding: 4px 0;
+  padding: 2px 0;
 }
 
 .iconBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 4px 8px;
+  height: 26px;
+  padding: 0 8px;
   font-size: 0.75rem;
   cursor: pointer;
   background: var(--bg);
@@ -200,26 +426,6 @@
   font-size: 0.75rem;
   color: var(--text);
   cursor: pointer;
-}
-
-.metricsBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 0.75rem;
-  color: var(--muted);
-  background: var(--bg);
-  border-bottom: 1px solid var(--border-subtle);
-  font-variant-numeric: tabular-nums;
-}
-
-.metricsGroup {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 
 .costValue {
@@ -460,26 +666,44 @@
   gap: 8px;
 }
 
-.actionRow {
+.textarea {
+  width: 100%;
+  max-height: 150px;
+}
+
+.composerFooter {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
-.actionGroup {
+.composerPickers {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
-.inputRow {
+.composerActions {
   display: flex;
-  gap: 8px;
-  align-items: flex-end;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-.textarea {
-  flex: 1;
-  max-height: 150px;
+.modalTitle {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.modalBody {
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.modalBody:last-child {
+  margin-bottom: 0;
 }

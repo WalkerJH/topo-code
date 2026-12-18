@@ -79,6 +79,12 @@
   margin-top: 2px;
 }
 
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .muted {
   color: var(--muted);
   font-size: 0.75rem;

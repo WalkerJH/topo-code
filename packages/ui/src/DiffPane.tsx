@@ -1,4 +1,11 @@
 import React, { useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  ChevronsUpDown,
+  Ellipsis,
+} from "lucide-react";
 import styles from "./DiffPane.module.css";
 import shared from "./shared.module.css";
 import { Button } from "./primitives/Button";
@@ -112,7 +119,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                   <span>
                     Extracted from <strong>{extractedFrom.name}</strong>
                   </span>
-                  <span aria-hidden="true">↗</span>
+                  <ArrowUpRight size={13} aria-hidden="true" />
                 </button>
               ) : (
                 <span
@@ -1085,7 +1092,11 @@ export const UnifiedDiffBlock: React.FC<{
           if (direction !== "between") return null;
           return (
             <div key={`${subKey}-${segIdx}`} className={styles.diffGapCell}>
-              <span className={styles.diffGapDots}>···</span>
+              <Ellipsis
+                size={14}
+                className={styles.diffGapDots}
+                aria-hidden="true"
+              />
               {trailingContext && (
                 <span className={styles.diffGapContext}>{trailingContext}</span>
               )}
@@ -1094,7 +1105,13 @@ export const UnifiedDiffBlock: React.FC<{
         }
 
         const icon =
-          direction === "up" ? "↑" : direction === "down" ? "↓" : "⇕";
+          direction === "up" ? (
+            <ArrowUp size={13} aria-hidden="true" />
+          ) : direction === "down" ? (
+            <ArrowDown size={13} aria-hidden="true" />
+          ) : (
+            <ChevronsUpDown size={13} aria-hidden="true" />
+          );
         const noun = count === 1 ? "line" : "lines";
 
         if (count <= CONTEXT_DIRECT_EXPAND_MAX) {
@@ -1471,7 +1488,11 @@ export const SplitDiffBlock: React.FC<{
           if (item.type === "gap") {
             return (
               <div key={i} className={styles.diffGapCell}>
-                <span className={styles.diffGapDots}>···</span>
+                <Ellipsis
+                  size={14}
+                  className={styles.diffGapDots}
+                  aria-hidden="true"
+                />
                 {item.context && (
                   <span className={styles.diffGapContext}>{item.context}</span>
                 )}

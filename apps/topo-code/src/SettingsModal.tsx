@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Trash2 } from "lucide-react";
 import {
   Button,
   Chevron,
@@ -176,7 +177,7 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
                       aria-label={`Delete ${item.repo_key}`}
                       title="Delete saved repo index"
                     >
-                      ×
+                      <Trash2 size={14} aria-hidden="true" />
                     </button>
                   </div>
                 );
