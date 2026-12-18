@@ -72,7 +72,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           className={`${styles.modeTab} ${mode === "flow" ? styles.modeTabActive : ""}`}
           onClick={() => onModeChange("flow")}
         >
-          By Cluster
+          By Group
         </button>
         <button
           className={`${styles.modeTab} ${mode === "module" ? styles.modeTabActive : ""}`}
@@ -86,7 +86,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
         <div className={styles.sidebarBody}>
           {doc.sharedNodes.length > 0 && (
             <TierGroup
-              title="Shared Across Clusters"
+              title="Shared Across Groups"
               count={doc.sharedNodes.length}
               open={openTiers.shared}
               onToggle={() => toggleTier("shared")}
@@ -116,7 +116,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {doc.flows.length > 0 && (
             <TierGroup
-              title="Clusters"
+              title="Groups"
               count={doc.flows.length}
               open={openTiers.flows}
               onToggle={() => toggleTier("flows")}
@@ -137,7 +137,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {doc.standaloneGroups.length > 0 && (
             <TierGroup
-              title="Standalone"
+              title="Ungrouped"
               count={doc.standaloneGroups.reduce(
                 (sum, g) => sum + g.steps.length,
                 0,
@@ -202,7 +202,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
           {doc.mechanicalNodes.length > 0 && (
             <TierGroup
-              title="Mechanical & Cosmetic"
+              title="Cosmetic"
               count={doc.mechanicalNodes.length}
               open={openTiers.mechanical}
               onToggle={() => toggleTier("mechanical")}
@@ -329,8 +329,8 @@ const FlowOutlineGroup: React.FC<{
     outlineArchetypeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
   const title = clusterTitle(flow.cluster);
   const tooltip = summaryText
-    ? `${title}\n${summaryText} — click to scroll to this cluster`
-    : `${title} — click to scroll to this cluster`;
+    ? `${title}\n${summaryText} — click to scroll to this group`
+    : `${title} — click to scroll to this group`;
 
   return (
     <div className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}>
@@ -338,7 +338,7 @@ const FlowOutlineGroup: React.FC<{
         <button
           className={styles.clusterChevronBtn}
           onClick={() => setOpen((v) => !v)}
-          aria-label={open ? "Collapse cluster" : "Expand cluster"}
+          aria-label={open ? "Collapse group" : "Expand group"}
         >
           <Chevron open={open} />
         </button>

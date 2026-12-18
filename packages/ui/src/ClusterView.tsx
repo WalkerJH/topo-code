@@ -197,10 +197,10 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
           <span className={styles.scopeTitle}>
-            <strong>By Cluster</strong>
+            <strong>By Group</strong>
             <span className={styles.stats}>
               {doc.flows.length > 0 &&
-                `${doc.flows.length} ${doc.flows.length === 1 ? "cluster" : "clusters"} · `}
+                `${doc.flows.length} ${doc.flows.length === 1 ? "group" : "groups"} · `}
               {doc.totalFiles} files · {doc.totalChangedNodes} symbols
               {(doc.totalLineDelta.added > 0 ||
                 doc.totalLineDelta.removed > 0) && (
@@ -245,11 +245,11 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
       </div>
 
       <div className={styles.stream}>
-        {/* Shared Across Clusters */}
+        {/* Shared Across Groups */}
         {doc.sharedNodes.length > 0 && (
           <ChapterSection
             tone="shared"
-            title="Shared Across Clusters"
+            title="Shared Across Groups"
             meta={`${doc.sharedNodes.length} ${doc.sharedNodes.length === 1 ? "symbol" : "symbols"}`}
             lineDelta={sharedLineDelta}
           >
@@ -273,7 +273,7 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
           </ChapterSection>
         )}
 
-        {/* Clusters */}
+        {/* Groups */}
         {doc.flows.map((flow) => (
           <FlowSectionBlock
             key={flow.cluster.id}
@@ -293,11 +293,11 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
           />
         ))}
 
-        {/* Standalone Changes */}
+        {/* Ungrouped Changes */}
         {doc.standaloneGroups.length > 0 && (
           <ChapterSection
             tone="muted"
-            title="Standalone Changes"
+            title="Ungrouped Changes"
             meta={`${doc.standaloneGroups.length} ${doc.standaloneGroups.length === 1 ? "file" : "files"}`}
             lineDelta={standaloneLineDelta}
           >
@@ -322,7 +322,7 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
         {doc.mechanicalNodes.length > 0 && (
           <ChapterSection
             tone="muted"
-            title="Mechanical & Cosmetic"
+            title="Cosmetic"
             meta={`${doc.mechanicalNodes.length} ${doc.mechanicalNodes.length === 1 ? "symbol" : "symbols"}`}
             lineDelta={mechanicalLineDelta}
             collapsed={!showMechanical}
@@ -556,7 +556,7 @@ const FlowSectionBlock: React.FC<{
         ) : summaryLoading ? (
           <div
             className={styles.flowIntentShimmer}
-            aria-label="Generating cluster summary"
+            aria-label="Generating group summary"
           />
         ) : null
       }
@@ -574,7 +574,7 @@ const FlowSectionBlock: React.FC<{
     >
       {flow.sharedFoundations.length > 0 && (
         <div className={styles.sharedFoundationsBox}>
-          <div className={styles.sharedFoundationsLabel}>Shared in this cluster</div>
+          <div className={styles.sharedFoundationsLabel}>Shared in this group</div>
           {groupConsecutiveStepsByFile(flow.sharedFoundations).map((fg, idx) => (
             <FileStepBlock
               key={`shared:${fg.file}:${idx}`}

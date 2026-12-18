@@ -374,10 +374,10 @@ fn cluster_title(cluster: &Cluster) -> String {
 fn archetype_label(archetype: ClusterArchetype) -> &'static str {
     match archetype {
         ClusterArchetype::ApiChange => "API Change",
-        ClusterArchetype::NewFeature => "New Feature",
+        ClusterArchetype::NewFeature => "New Code",
         ClusterArchetype::Removal => "Removal",
-        ClusterArchetype::Refactor => "Refactor",
-        ClusterArchetype::Wiring => "Cross-Module Wiring",
+        ClusterArchetype::Refactor => "Restructure",
+        ClusterArchetype::Wiring => "Shared",
         ClusterArchetype::Tests => "Tests",
         ClusterArchetype::LogicUpdate => "Logic Update",
         ClusterArchetype::Mechanical => "Mechanical",

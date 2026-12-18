@@ -47,13 +47,13 @@ export function archetypeLabel(archetype?: ClusterArchetype): string {
     case "api_change":
       return "API Change";
     case "new_feature":
-      return "New Feature";
+      return "New Code";
     case "removal":
       return "Removal";
     case "refactor":
-      return "Refactor";
+      return "Restructure";
     case "wiring":
-      return "Cross-Module Wiring";
+      return "Shared";
     case "tests":
       return "Tests";
     case "logic_update":

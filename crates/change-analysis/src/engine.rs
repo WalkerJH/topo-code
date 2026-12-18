@@ -2994,7 +2994,7 @@ mod tests {
         assert_eq!(arch, ClusterArchetype::Tests);
         assert_eq!(scope, "tests/auth_tests.rs");
 
-        // All Created (even public) -> New Feature
+        // All Created (even public) -> New Code
         let nf = make_node(
             "nf1",
             "createSession",

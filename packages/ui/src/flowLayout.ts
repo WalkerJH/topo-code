@@ -54,7 +54,7 @@ export function treeRelationTooltip(
     case "extracted":
       return "Extracted from the parent symbol.";
     case "shared":
-      return "Shared across clusters.";
+      return "Shared across groups.";
     default:
       return undefined;
   }
@@ -797,7 +797,7 @@ function formatAggregateSignal(signal: AggregateSignal): ChangeSignal {
       return {
         kind: "coupling",
         label: `+${signal.count} ${signal.count === 1 ? "import" : "imports"}`,
-        title: `${signal.count} new module import edge(s) in files touched by this cluster`,
+        title: `${signal.count} new module import edge(s) in files touched by this group`,
       };
     case "visibility_widened":
       return {
