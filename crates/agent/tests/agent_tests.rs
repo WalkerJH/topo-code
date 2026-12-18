@@ -620,11 +620,13 @@ fn batch_read_and_filtered_glob_grep_work() {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join("sub/target/debug")).unwrap();
     std::fs::write(repo.join(".gitignore"), "target/\npackage-lock.json\n").unwrap();
-    // `.topoignore` is not recognized anymore; `.topoindexignore` stays visible to standard
-    // tools; `.topoagentignore` is always hidden, even with `include_ignored`.
+    // Only the three central mechanisms apply; `.ignore` and legacy `.topoignore` are not used.
+    // `.topoindexignore` stays visible to standard tools; `.topoagentignore` is always hidden.
+    std::fs::write(repo.join(".ignore"), "dot-ignored.ts\n").unwrap();
     std::fs::write(repo.join(".topoignore"), "legacy-visible.json\n").unwrap();
     std::fs::write(repo.join(".topoindexignore"), "indexed-ignored.ts\n").unwrap();
     std::fs::write(repo.join(".topoagentignore"), "src/secret.ts\n").unwrap();
+    std::fs::write(repo.join("dot-ignored.ts"), "export const M3M4 = 'dot';\n").unwrap();
     std::fs::write(
         repo.join("src/lib.ts"),
         "export function alpha() { return 1; }\nexport function beta() { return 2; }\n",
@@ -635,7 +637,11 @@ fn batch_read_and_filtered_glob_grep_work() {
         "export const M3M4 = 'secret';\n",
     )
     .unwrap();
-    std::fs::write(repo.join("indexed-ignored.ts"), "export const IND = 1;\n").unwrap();
+    std::fs::write(
+        repo.join("indexed-ignored.ts"),
+        "export const M3M4 = 'indexed';\n",
+    )
+    .unwrap();
     std::fs::write(repo.join("README.md"), "# Project\n").unwrap();
     std::fs::write(repo.join("legacy-visible.json"), "{\"legacy\": \"M3M4\"}\n").unwrap();
     std::fs::write(
@@ -665,6 +671,7 @@ fn batch_read_and_filtered_glob_grep_work() {
         assert!(!glob_res.is_error);
         assert!(glob_res.output.contains("README.md"));
         assert!(glob_res.output.contains("src/lib.ts"));
+        assert!(glob_res.output.contains("dot-ignored.ts"));
         assert!(glob_res.output.contains("legacy-visible.json"));
         assert!(glob_res.output.contains("indexed-ignored.ts"));
         assert!(!glob_res.output.contains("package-lock.json"));
@@ -676,9 +683,30 @@ fn batch_read_and_filtered_glob_grep_work() {
         // 3. grep skips gitignored files by default and always skips agent-hidden paths.
         let grep_res = execute_tool(&repo, &cache, "grep", r#"{"pattern": "M3M4"}"#).await;
         assert!(!grep_res.is_error);
+        assert!(grep_res.output.contains("dot-ignored.ts"));
+        assert!(grep_res.output.contains("indexed-ignored.ts"));
         assert!(grep_res.output.contains("legacy-visible.json"));
         assert!(!grep_res.output.contains("package-lock.json"));
         assert!(!grep_res.output.contains("src/secret.ts"));
+
+        let secret_grep = execute_tool(
+            &repo,
+            &cache,
+            "grep",
+            r#"{"pattern": "M3M4", "path": "src/secret.ts"}"#,
+        )
+        .await;
+        assert!(secret_grep.is_error, "{}", secret_grep.output);
+        assert!(secret_grep.output.contains(".topoagentignore"));
+        let secret_grep_all = execute_tool(
+            &repo,
+            &cache,
+            "grep",
+            r#"{"pattern": "M3M4", "path": "src/secret.ts", "include_ignored": true}"#,
+        )
+        .await;
+        assert!(secret_grep_all.is_error, "{}", secret_grep_all.output);
+        assert!(secret_grep_all.output.contains(".topoagentignore"));
 
         // 4. include_ignored: true surfaces gitignored files but never `.topoagentignore` paths.
         let glob_all = execute_tool(
@@ -1221,6 +1249,28 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
     assert!(path_typo.output.contains("Did you mean:"));
     assert!(path_typo.output.contains("src/api.ts"));
 
+    // Missing paths in `grep` suggest `grep` (with the pattern) rather than `read`.
+    let grep_path_typo = execute_tool(
+        &dir,
+        &cache,
+        "grep",
+        r#"{"pattern":"greet","path":"src/apt.ts"}"#,
+    )
+    .await;
+    assert!(grep_path_typo.is_error, "{}", grep_path_typo.output);
+    assert!(
+        grep_path_typo
+            .output
+            .contains(r#"call `grep` with `{"pattern":"greet","path":"src/api.ts"}`"#),
+        "got: {}",
+        grep_path_typo.output
+    );
+    assert!(
+        !grep_path_typo.output.contains("call `read`"),
+        "got: {}",
+        grep_path_typo.output
+    );
+
     // Directory typos suggest the directory rather than every file beneath it.
     let dir_typo = execute_tool(&dir, &cache, "read", r#"{"path":"src/widgts"}"#).await;
     assert!(!dir_typo.is_error, "{}", dir_typo.output);
@@ -1336,6 +1386,15 @@ async fn list_tool_lists_dirs_respects_ignores_and_handles_errors() {
         !ignored_res.output.contains("secret.txt"),
         "{}",
         ignored_res.output
+    );
+
+    // An explicit path to a gitignored directory is listed without `include_ignored`.
+    let ignored_dir_res = execute_tool(&dir, &cache, "list", r#"{"path":"src/ignored_dir"}"#).await;
+    assert!(!ignored_dir_res.is_error, "{}", ignored_dir_res.output);
+    assert!(
+        ignored_dir_res.output.contains("nested.txt"),
+        "{}",
+        ignored_dir_res.output
     );
 
     // Empty directories get explicit feedback.
@@ -2298,8 +2357,18 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     let repo = init_temp_repo("grep_multiline_binary_paths");
     let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
 
-    std::fs::write(repo.join(".gitignore"), "ignored.ts\n").unwrap();
-    std::fs::write(repo.join("ignored.ts"), "export const secret_ignored = 1;\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "ignored.ts\nignored_dir/\n").unwrap();
+    std::fs::write(
+        repo.join("ignored.ts"),
+        "export const secret_ignored = 1;\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.join("ignored_dir")).unwrap();
+    std::fs::write(
+        repo.join("ignored_dir/nested.ts"),
+        "export const nested_ignored = 1;\n",
+    )
+    .unwrap();
     std::fs::write(repo.join("binary.dat"), b"needle_in_bin\0\x01\x02").unwrap();
     std::fs::write(
         repo.join("a_multiline.rs"),
@@ -2323,7 +2392,26 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     assert!(missing.output.contains("not found"), "{}", missing.output);
     assert!(!cache.lock().unwrap().is_warm(&repo));
 
-    // Explicit gitignored file path returns a helpful `.gitignore` hint unless `include_ignored` is true.
+    // Root walks skip gitignored files and explain why on a zero-match result.
+    let ignored_root = execute_tool(&repo, &cache, "grep", r#"{"pattern":"secret_ignored"}"#).await;
+    assert!(!ignored_root.is_error, "{}", ignored_root.output);
+    assert!(
+        ignored_root
+            .output
+            .starts_with("grep \"secret_ignored\" — 0 matches"),
+        "{}",
+        ignored_root.output
+    );
+    assert!(
+        ignored_root
+            .output
+            .contains("gitignored files were skipped"),
+        "{}",
+        ignored_root.output
+    );
+    assert!(!ignored_root.output.contains("ignored.ts"));
+
+    // Explicit gitignored files and directories are searched without `include_ignored`.
     let ignored_explicit = execute_tool(
         &repo,
         &cache,
@@ -2331,11 +2419,30 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
         r#"{"pattern":"secret_ignored","path":"ignored.ts"}"#,
     )
     .await;
-    assert!(ignored_explicit.is_error, "{}", ignored_explicit.output);
+    assert!(!ignored_explicit.is_error, "{}", ignored_explicit.output);
     assert!(
-        ignored_explicit.output.contains(".gitignore"),
+        ignored_explicit.output.contains("ignored.ts:1:"),
         "{}",
         ignored_explicit.output
+    );
+    let ignored_dir_explicit = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"nested_ignored","path":"ignored_dir"}"#,
+    )
+    .await;
+    assert!(
+        !ignored_dir_explicit.is_error,
+        "{}",
+        ignored_dir_explicit.output
+    );
+    assert!(
+        ignored_dir_explicit
+            .output
+            .contains("ignored_dir/nested.ts:1:"),
+        "{}",
+        ignored_dir_explicit.output
     );
     let ignored_allowed = execute_tool(
         &repo,
@@ -2351,10 +2458,56 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
         ignored_allowed.output
     );
 
+    // `glob` follows the same explicit-path and zero-match hint behavior.
+    let ignored_glob_root = execute_tool(&repo, &cache, "glob", r#"{"pattern":"**/*.ts"}"#).await;
+    assert!(!ignored_glob_root.is_error, "{}", ignored_glob_root.output);
+    assert!(
+        ignored_glob_root.output.contains("No files matched."),
+        "{}",
+        ignored_glob_root.output
+    );
+    assert!(
+        ignored_glob_root
+            .output
+            .contains("gitignored files were skipped"),
+        "{}",
+        ignored_glob_root.output
+    );
+    assert!(!ignored_glob_root.output.contains("ignored.ts"));
+    let ignored_glob_file = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        r#"{"pattern":"ignored.ts","path":"ignored.ts"}"#,
+    )
+    .await;
+    assert!(!ignored_glob_file.is_error, "{}", ignored_glob_file.output);
+    assert!(
+        ignored_glob_file.output.contains("ignored.ts"),
+        "{}",
+        ignored_glob_file.output
+    );
+    let ignored_glob_dir = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        r#"{"pattern":"*.ts","path":"ignored_dir"}"#,
+    )
+    .await;
+    assert!(!ignored_glob_dir.is_error, "{}", ignored_glob_dir.output);
+    assert!(
+        ignored_glob_dir.output.contains("ignored_dir/nested.ts"),
+        "{}",
+        ignored_glob_dir.output
+    );
+
     // Binary file containing `\0` is skipped.
     let bin = execute_tool(&repo, &cache, "grep", r#"{"pattern":"needle_in_bin"}"#).await;
     assert!(!bin.is_error, "{}", bin.output);
-    assert_eq!(bin.output, "grep \"needle_in_bin\" — 0 matches");
+    assert_eq!(
+        bin.output,
+        "grep \"needle_in_bin\" — 0 matches\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
+    );
 
     // Zero-match output includes active filters.
     let filtered_miss = execute_tool(
@@ -2367,7 +2520,7 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     assert!(!filtered_miss.is_error, "{}", filtered_miss.output);
     assert_eq!(
         filtered_miss.output,
-        "grep \"needle_in_bin\" — 0 matches (include: \"*.rs\", literal: true)"
+        "grep \"needle_in_bin\" — 0 matches (include: \"*.rs\", literal: true)\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
     );
 
     // Multiline regex matches across `\n`.

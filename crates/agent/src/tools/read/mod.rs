@@ -1,5 +1,5 @@
 use super::path::{reject_agent_hidden, repo_relative_path, resolve_path};
-use super::suggest::path_miss_message;
+use super::suggest::{PathMissCaller, path_miss_message};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fmt::Write;
@@ -31,7 +31,10 @@ pub(super) async fn tool_read(
     let resolved = resolve_path(repo, path_str)?;
     reject_agent_hidden(repo, &resolved)?;
     if !resolved.exists() {
-        return Ok((path_miss_message(repo, index_cache, path_str), Vec::new()));
+        return Ok((
+            path_miss_message(repo, index_cache, path_str, PathMissCaller::Read),
+            Vec::new(),
+        ));
     }
     read_path_target(repo, index_cache, &resolved, path_str, args).await
 }

@@ -299,7 +299,7 @@ impl FileClassifier {
         is_structural_path(rel_path)
     }
 
-    fn ignore_has_whitelists(&self) -> bool {
+    pub fn has_whitelists(&self) -> bool {
         self.git_excludes.num_whitelists() > 0
             || self
                 .topoindex
@@ -328,7 +328,7 @@ impl FileClassifier {
             .git_exclude(false);
         let repo = self.repo.clone();
         let classifier = self.clone();
-        let has_whitelists = self.ignore_has_whitelists();
+        let has_whitelists = self.has_whitelists();
         builder.filter_entry(move |entry| {
             if entry.path() == repo {
                 return true;

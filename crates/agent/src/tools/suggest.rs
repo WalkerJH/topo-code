@@ -5,10 +5,17 @@ use std::sync::Mutex;
 
 const MIN_SUGGESTION_SCORE: f32 = 0.65;
 
+pub(super) enum PathMissCaller<'a> {
+    Read,
+    List,
+    Grep { pattern: &'a str },
+}
+
 pub(super) fn path_miss_message(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     raw_path: &str,
+    caller: PathMissCaller<'_>,
 ) -> String {
     let mut candidates: Vec<(f32, bool, String)> = Vec::new();
     if let Ok(mut cache) = index_cache.lock()
@@ -74,15 +81,24 @@ pub(super) fn path_miss_message(
         let _ = writeln!(out, "Did you mean:");
         for (is_dir, path) in chosen {
             let path_json = serde_json::to_string(&path).unwrap_or_else(|_| format!("\"{path}\""));
-            let (tool, suffix) = if is_dir {
-                ("list", " (directory)")
-            } else {
-                ("read", "")
-            };
-            let _ = writeln!(
-                out,
-                "  - call `{tool}` with `{{\"path\":{path_json}}}`{suffix}"
-            );
+            let suffix = if is_dir { " (directory)" } else { "" };
+            match caller {
+                PathMissCaller::Read | PathMissCaller::List => {
+                    let tool = if is_dir { "list" } else { "read" };
+                    let _ = writeln!(
+                        out,
+                        "  - call `{tool}` with `{{\"path\":{path_json}}}`{suffix}"
+                    );
+                }
+                PathMissCaller::Grep { pattern } => {
+                    let pattern_json = serde_json::to_string(pattern)
+                        .unwrap_or_else(|_| format!("\"{pattern}\""));
+                    let _ = writeln!(
+                        out,
+                        "  - call `grep` with `{{\"pattern\":{pattern_json},\"path\":{path_json}}}`{suffix}"
+                    );
+                }
+            }
         }
     }
     out

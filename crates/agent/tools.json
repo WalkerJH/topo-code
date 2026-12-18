@@ -19,12 +19,12 @@
     "type": "function",
     "function": {
       "name": "list",
-      "description": "List the entries in a directory. Respects `.gitignore` and `.topoagentignore` by default; directories end with `/`.",
+      "description": "List the entries in a directory. Skips entries ignored by `.gitignore`; an explicit `path` to a gitignored directory is still listed. `.topoagentignore` paths are always hidden. Directories end with `/`.",
       "parameters": {
         "type": "object",
         "properties": {
           "path": { "type": "string", "description": "Directory to list, relative to the repository root or absolute; defaults to the repository root." },
-          "include_ignored": { "type": "boolean", "default": false, "description": "Also list entries ignored by `.gitignore`. Paths in `.topoagentignore` remain hidden." },
+          "include_ignored": { "type": "boolean", "default": false, "description": "Also list entries ignored by `.gitignore` (e.g. build output). Prefer an explicit `path` to target a specific ignored directory. Paths in `.topoagentignore` remain hidden." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200, "description": "Maximum number of entries to return." }
         }
       }
@@ -66,7 +66,7 @@
     "type": "function",
     "function": {
       "name": "grep",
-      "description": "Search file contents by regex or literal text. Respects `.gitignore` and `.topoagentignore` by default. Results use the standard `path:line: text` format; matches that are definitions or resolved references include inline symbol annotations when available.",
+      "description": "Search file contents by regex or literal text. Skips files ignored by `.gitignore` during directory walks; an explicit `path` to a gitignored file or directory is still searched. `.topoagentignore` paths are never searched. Results use the standard `path:line: text` format; matches that are definitions or resolved references include inline symbol annotations when available.",
       "parameters": {
         "type": "object",
         "required": ["pattern"],
@@ -76,7 +76,7 @@
           "include": { "type": "string", "description": "Glob filter matched against repo-relative or path-relative paths, or file names (e.g. `*.md`, `crates/**/*.rs`)." },
           "case_sensitive": { "type": "boolean", "default": true, "description": "Whether matching is case-sensitive." },
           "literal": { "type": "boolean", "default": false, "description": "Treat `pattern` as literal text instead of a regular expression." },
-          "include_ignored": { "type": "boolean", "default": false, "description": "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden." },
+          "include_ignored": { "type": "boolean", "default": false, "description": "Also search gitignored files during broad walks (includes build output and dependencies such as `target/` or `node_modules/`). Prefer an explicit `path` for a specific ignored file or directory. Paths in `.topoagentignore` remain hidden." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100, "description": "Maximum number of matching lines to return." }
         }
       }
@@ -86,14 +86,14 @@
     "type": "function",
     "function": {
       "name": "glob",
-      "description": "Find file paths matching a glob pattern. Respects `.gitignore` and `.topoagentignore` by default. For a package's overall files and symbols, use `repo_outline`.",
+      "description": "Find file paths matching a glob pattern. Skips files ignored by `.gitignore` during directory walks; an explicit `path` to a gitignored file or directory is still searched. `.topoagentignore` paths are never searched. For a package's overall files and symbols, use `repo_outline`.",
       "parameters": {
         "type": "object",
         "required": ["pattern"],
         "properties": {
           "pattern": { "type": "string", "description": "Glob pattern matched against repo-relative or path-relative paths, or file names (e.g. `src/**/*`, `*.rs`)." },
-          "path": { "type": "string", "description": "Directory to search under, relative to the repository root or absolute; must resolve inside the repository. Defaults to the repository root." },
-          "include_ignored": { "type": "boolean", "default": false, "description": "Also search files ignored by `.gitignore` (e.g. build output or dependencies). Paths in `.topoagentignore` remain hidden." },
+          "path": { "type": "string", "description": "Directory or file to search under, relative to the repository root or absolute; must resolve inside the repository. Defaults to the repository root." },
+          "include_ignored": { "type": "boolean", "default": false, "description": "Also search gitignored files during broad walks (includes build output and dependencies such as `target/` or `node_modules/`). Prefer an explicit `path` for a specific ignored file or directory. Paths in `.topoagentignore` remain hidden." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100, "description": "Maximum number of file paths to return." }
         }
       }

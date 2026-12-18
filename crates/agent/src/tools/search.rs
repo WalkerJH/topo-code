@@ -1,5 +1,5 @@
 use super::path::{reject_outside_repo, resolve_path};
-use super::suggest::path_miss_message;
+use super::suggest::{PathMissCaller, path_miss_message};
 use anyhow::{Context, Result};
 use globset::{GlobBuilder, GlobMatcher};
 use ignore::WalkBuilder;
@@ -8,7 +8,8 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use analysis_cache::{HitSyncOutcome, RepoIndexCache};
 use code_analysis::search::{SearchHit, SearchReport};
@@ -171,35 +172,82 @@ fn pattern_targets_newlines(pattern: &str, literal: bool) -> bool {
     false
 }
 
-fn build_filtered_walker(root: &Path, include_ignored: bool) -> ignore::Walk {
-    let root_owned = root.to_path_buf();
-    let mut builder = WalkBuilder::new(root);
-    builder.hidden(false);
-    builder.sort_by_file_name(|a, b| a.cmp(b));
-    if include_ignored {
-        builder
-            .git_ignore(false)
-            .git_global(false)
-            .git_exclude(false)
-            .ignore(false)
-            .parents(false)
-            .add_custom_ignore_filename(".topoagentignore");
-    } else {
-        builder.add_custom_ignore_filename(".topoagentignore");
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchVisibility {
+    Visible,
+    AgentHidden,
+    GitIgnored,
+}
+
+fn search_visibility(
+    classifier: &FileClassifier,
+    rel: &str,
+    include_gitignored: bool,
+) -> SearchVisibility {
+    if !rel.is_empty() && classifier.is_agent_hidden(rel) {
+        return SearchVisibility::AgentHidden;
     }
+    if !include_gitignored && !rel.is_empty() && classifier.is_gitignored(rel) {
+        return SearchVisibility::GitIgnored;
+    }
+    SearchVisibility::Visible
+}
+
+fn build_filtered_walker(
+    repo: &Path,
+    repo_canon: &Path,
+    root: &Path,
+    classifier: &FileClassifier,
+    include_gitignored: bool,
+    skipped_gitignored: Arc<AtomicBool>,
+) -> ignore::Walk {
+    let repo_owned = repo.to_path_buf();
+    let repo_canon_owned = repo_canon.to_path_buf();
+    let root_owned = root.to_path_buf();
+    let can_prune = !classifier.has_whitelists();
+    let classifier = classifier.clone();
+    let mut builder = WalkBuilder::new(root);
     builder
+        .hidden(false)
+        .ignore(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .parents(false)
+        .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |entry| {
-            if entry.path() == root_owned {
-                return include_ignored
-                    || entry
-                        .file_name()
-                        .to_str()
-                        .is_none_or(|name| name != ".git");
+            let path = entry.path();
+            if path == root_owned {
+                return true;
             }
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                && entry.file_name().to_string_lossy() == ".git"
-            {
+            let Some(rel) = repo_rel_str(&repo_owned, &repo_canon_owned, path) else {
+                return true;
+            };
+            if rel.is_empty() {
+                return true;
+            }
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir && entry.file_name().to_string_lossy() == ".git" {
                 return false;
+            }
+            if can_prune {
+                if is_dir {
+                    if classifier.is_agent_hidden_dir(&rel) {
+                        return false;
+                    }
+                    if !include_gitignored && classifier.is_gitignored_dir(&rel) {
+                        skipped_gitignored.store(true, Ordering::Relaxed);
+                        return false;
+                    }
+                } else {
+                    if classifier.is_agent_hidden(&rel) {
+                        return false;
+                    }
+                    if !include_gitignored && classifier.is_gitignored(&rel) {
+                        skipped_gitignored.store(true, Ordering::Relaxed);
+                        return false;
+                    }
+                }
             }
             true
         })
@@ -213,26 +261,8 @@ fn repo_rel_str(repo: &Path, repo_canon: &Path, path: &Path) -> Option<String> {
         .map(|p| p.to_string_lossy().replace('\\', "/"))
 }
 
-fn search_visible(
-    classifier: &FileClassifier,
-    repo: &Path,
-    path: &Path,
-    include_ignored: bool,
-) -> bool {
-    let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
-    let rel = path
-        .strip_prefix(&repo_canon)
-        .or_else(|_| path.strip_prefix(repo))
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    if !rel.is_empty() && classifier.is_agent_hidden(&rel) {
-        return false;
-    }
-    if !include_ignored && !rel.is_empty() && classifier.is_gitignored(&rel) {
-        return false;
-    }
-    true
+fn skipped_gitignored_hint() -> &'static str {
+    "\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
 }
 
 pub(super) fn tool_grep(
@@ -312,7 +342,15 @@ pub(super) fn tool_grep(
     if !root.exists() {
         let raw_display = raw_path.unwrap_or(".");
         if cache_warm {
-            anyhow::bail!("{}", path_miss_message(repo, index_cache, raw_display));
+            anyhow::bail!(
+                "{}",
+                path_miss_message(
+                    repo,
+                    index_cache,
+                    raw_display,
+                    PathMissCaller::Grep { pattern }
+                )
+            );
         }
         anyhow::bail!(
             "Path `{raw_display}` not found. Use `list` for directories, or `glob`/`grep` to locate files in the repo."
@@ -320,6 +358,7 @@ pub(super) fn tool_grep(
     }
 
     let root_rel_in_repo = repo_rel_str(repo, &repo_canon, &root);
+    let mut explicit_root_gitignored = false;
     if let Some(ref rel) = root_rel_in_repo
         && !rel.is_empty()
     {
@@ -334,19 +373,24 @@ pub(super) fn tool_grep(
                     "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
                 );
             }
-            if !include_ignored && classifier.is_gitignored(rel) {
+            if classifier.is_gitignored(rel) {
+                explicit_root_gitignored = true;
+            }
+        } else if root.is_dir() {
+            if classifier.is_agent_hidden_dir(rel) {
                 anyhow::bail!(
-                    "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
+                    "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
                 );
             }
-        } else if root.is_dir() && classifier.is_agent_hidden_dir(rel) {
-            anyhow::bail!(
-                "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
-            );
+            if classifier.is_gitignored_dir(rel) {
+                explicit_root_gitignored = true;
+            }
         }
     }
+    let include_gitignored = include_ignored || explicit_root_gitignored;
 
     let root_is_dir = root.is_dir();
+    let skipped_gitignored = Arc::new(AtomicBool::new(false));
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut hit_hashes: Vec<(String, ContentHash)> = Vec::new();
     let mut truncated = false;
@@ -354,18 +398,32 @@ pub(super) fn tool_grep(
     let mut total_files = 0usize;
     let mut count_capped = false;
     let count_cap = GREP_COUNT_CAP.max(limit);
-    'walk: for entry in build_filtered_walker(&root, include_ignored).flatten() {
+    'walk: for entry in build_filtered_walker(
+        repo,
+        &repo_canon,
+        &root,
+        &classifier,
+        include_gitignored,
+        Arc::clone(&skipped_gitignored),
+    )
+    .flatten()
+    {
         let path = entry.path();
         if !path.is_file() {
-            continue;
-        }
-        if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
         let rel_in_repo = repo_rel_str(repo, &repo_canon, path);
         let rel = rel_in_repo
             .clone()
             .unwrap_or_else(|| path.to_string_lossy().to_string());
+        match search_visibility(&classifier, &rel, include_gitignored) {
+            SearchVisibility::Visible => {}
+            SearchVisibility::GitIgnored => {
+                skipped_gitignored.store(true, Ordering::Relaxed);
+                continue;
+            }
+            SearchVisibility::AgentHidden => continue,
+        }
         if let Some(ref filter) = include {
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let root_rel = if root_is_dir {
@@ -519,16 +577,6 @@ pub(super) fn tool_grep(
     }
 
     if hits.is_empty() {
-        if !include_ignored
-            && root_is_dir
-            && let Some(ref rel) = root_rel_in_repo
-            && !rel.is_empty()
-            && classifier.is_gitignored_dir(rel)
-        {
-            anyhow::bail!(
-                "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
-            );
-        }
         let mut filters = Vec::new();
         if let Some(p) = raw_path {
             filters.push(format!("path: \"{p}\""));
@@ -545,11 +593,15 @@ pub(super) fn tool_grep(
         if include_ignored {
             filters.push("include_ignored: true".to_string());
         }
-        return Ok(if filters.is_empty() {
+        let mut out = if filters.is_empty() {
             format!("grep \"{pattern}\" — 0 matches")
         } else {
             format!("grep \"{pattern}\" — 0 matches ({})", filters.join(", "))
-        });
+        };
+        if !include_gitignored && skipped_gitignored.load(Ordering::Relaxed) {
+            out.push_str(skipped_gitignored_hint());
+        }
+        return Ok(out);
     }
 
     let report: Option<SearchReport> = if cache_warm {
@@ -625,6 +677,7 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     }
 
     let root_rel_in_repo = repo_rel_str(repo, &repo_canon, &root);
+    let mut explicit_root_gitignored = false;
     if let Some(ref rel) = root_rel_in_repo
         && !rel.is_empty()
     {
@@ -633,23 +686,45 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
                 "path `{rel}` is inside `.git`; pass `{{\"include_ignored\":true}}` to search it"
             );
         }
-        if root.is_dir() && classifier.is_agent_hidden_dir(rel) {
-            anyhow::bail!(
-                "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
-            );
+        if root.is_file() {
+            if classifier.is_agent_hidden(rel) {
+                anyhow::bail!(
+                    "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
+                );
+            }
+            if classifier.is_gitignored(rel) {
+                explicit_root_gitignored = true;
+            }
+        } else if root.is_dir() {
+            if classifier.is_agent_hidden_dir(rel) {
+                anyhow::bail!(
+                    "path is hidden by `.topoagentignore` and cannot be accessed by agent tools: {rel}"
+                );
+            }
+            if classifier.is_gitignored_dir(rel) {
+                explicit_root_gitignored = true;
+            }
         }
     }
+    let include_gitignored = include_ignored || explicit_root_gitignored;
 
     let root_is_dir = root.is_dir();
+    let skipped_gitignored = Arc::new(AtomicBool::new(false));
     let collect_cap = limit.max(1000);
     let mut matches: Vec<(usize, String)> = Vec::new();
     let mut hit_collect_cap = false;
-    for entry in build_filtered_walker(&root, include_ignored).flatten() {
+    for entry in build_filtered_walker(
+        repo,
+        &repo_canon,
+        &root,
+        &classifier,
+        include_gitignored,
+        Arc::clone(&skipped_gitignored),
+    )
+    .flatten()
+    {
         let path = entry.path();
         if !path.is_file() {
-            continue;
-        }
-        if !search_visible(&classifier, repo, path, include_ignored) {
             continue;
         }
         let rel_path = path
@@ -657,6 +732,14 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
             .or_else(|_| path.strip_prefix(repo))
             .unwrap_or(path);
         let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+        match search_visibility(&classifier, &rel_str, include_gitignored) {
+            SearchVisibility::Visible => {}
+            SearchVisibility::GitIgnored => {
+                skipped_gitignored.store(true, Ordering::Relaxed);
+                continue;
+            }
+            SearchVisibility::AgentHidden => continue,
+        }
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let root_rel = if root_is_dir {
             path.strip_prefix(&root)
@@ -680,17 +763,11 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     matches.truncate(limit);
     let out_paths: Vec<String> = matches.into_iter().map(|(_, p)| p).collect();
     if out_paths.is_empty() {
-        if !include_ignored
-            && root_is_dir
-            && let Some(ref rel) = root_rel_in_repo
-            && !rel.is_empty()
-            && classifier.is_gitignored_dir(rel)
-        {
-            anyhow::bail!(
-                "path `{rel}` is ignored by `.gitignore`; pass `{{\"include_ignored\":true}}` to search it"
-            );
+        let mut out = "No files matched.".to_string();
+        if !include_gitignored && skipped_gitignored.load(Ordering::Relaxed) {
+            out.push_str(skipped_gitignored_hint());
         }
-        Ok("No files matched.".to_string())
+        Ok(out)
     } else {
         let mut out = out_paths.join("\n");
         if total_found > limit || hit_collect_cap {

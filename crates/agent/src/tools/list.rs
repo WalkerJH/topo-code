@@ -1,5 +1,5 @@
 use super::path::{reject_agent_hidden, repo_relative_path, resolve_path};
-use super::suggest::path_miss_message;
+use super::suggest::{PathMissCaller, path_miss_message};
 use anyhow::{Context, Result};
 use code_analysis::FileClassifier;
 use serde_json::Value;
@@ -28,6 +28,7 @@ pub(super) async fn tool_list(
             repo,
             index_cache,
             raw_path.unwrap_or("."),
+            PathMissCaller::List,
         ));
     }
     if !resolved.is_dir() {
@@ -50,6 +51,9 @@ async fn list_directory(repo: &Path, path: &Path, args: &Value) -> Result<String
         .unwrap_or(LIST_DEFAULT_LIMIT);
 
     let classifier = FileClassifier::new(repo);
+    let root_rel = repo_relative_path(repo, path);
+    let include_gitignored =
+        include_ignored || (!root_rel.is_empty() && classifier.is_gitignored_dir(&root_rel));
     let mut entries = Vec::new();
     let mut rd = tokio::fs::read_dir(path)
         .await
@@ -71,7 +75,7 @@ async fn list_directory(repo: &Path, path: &Path, args: &Value) -> Result<String
         if hidden {
             continue;
         }
-        if !include_ignored {
+        if !include_gitignored {
             let ignored = if is_dir {
                 classifier.is_gitignored_dir(&rel)
             } else {
