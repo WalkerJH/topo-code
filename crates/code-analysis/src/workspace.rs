@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// A single SCIP indexing target within a repository (e.g. a Cargo workspace root,
+/// A single semantic indexing target within a repository (e.g. a Cargo workspace root,
 /// standalone crate, TypeScript project/workspace, or Go module).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IndexTarget {
@@ -29,7 +29,7 @@ impl IndexTarget {
     }
 }
 
-/// Discovers ecosystem-aware SCIP indexing targets in `repo` using a single directory walk.
+/// Discovers ecosystem-aware semantic indexing targets in `repo` using a single directory walk.
 ///
 /// Deduplicates nested manifests covered by a parent workspace so indexers are invoked once
 /// per workspace/project rather than once per member crate or package.

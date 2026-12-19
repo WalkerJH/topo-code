@@ -621,6 +621,10 @@ export interface SemanticProgressEvent {
   total: number;
   elapsed_ms: number;
   finished: boolean;
+  state?: LspServerState;
+  message?: string | null;
+  error?: string | null;
+  progress?: LspProgress | null;
 }
 
 export function subscribeServerEvents(
@@ -767,38 +771,36 @@ export async function removeLanguagePack(
   return res.json();
 }
 
-export interface TargetIndexStatus {
+export type LspServerState =
+  | "stopped"
+  | "starting"
+  | "indexing"
+  | "ready"
+  | "error";
+
+export interface LspProgress {
+  percentage?: number | null;
+  message?: string | null;
+  title?: string | null;
+}
+
+export interface LspTargetStatus {
   pack_id: string;
   root: string;
-  status: string;
+  state: LspServerState;
   error?: string | null;
-}
-
-export interface SemanticProgressState {
-  pack_id?: string | null;
-  root?: string | null;
-  current: number;
-  total: number;
-  elapsed_ms: number;
-  finished: boolean;
-}
-
-export interface SemanticRepoState {
-  repo?: string | null;
-  phase: string;
-  last_error?: string | null;
-  last_indexed_at?: number | null;
-  indexed_packs: string[];
-  targets?: TargetIndexStatus[];
-  progress?: SemanticProgressState | null;
+  message?: string | null;
+  progress?: LspProgress | null;
+  pid?: number | null;
+  restart_count: number;
 }
 
 export interface SemanticStatusResponse {
-  semantic: SemanticRepoState;
+  repo?: string | null;
+  targets: LspTargetStatus[];
   packs: LanguagePackInfo[];
   needs_setup: boolean;
   data_dir: string;
-  snapshot_keys: string[];
 }
 
 export async function fetchSemanticStatus(
@@ -810,7 +812,7 @@ export async function fetchSemanticStatus(
   return res.json();
 }
 
-export interface ScipRange {
+export interface SemanticRange {
   start_line: number;
   start_character: number;
   end_line: number;
@@ -819,7 +821,7 @@ export interface ScipRange {
 
 export interface SemanticLocation {
   file: string;
-  range: ScipRange;
+  range: SemanticRange;
   symbol: string;
   display_name?: string | null;
   canonical_id?: string | null;
@@ -829,10 +831,13 @@ export interface SemanticPositionResponse {
   file: string;
   line: number;
   column: number;
-  snapshot: string;
+  state: LspServerState;
+  fidelity: "syntax" | "semantic";
   definitions: SemanticLocation[];
   references: SemanticLocation[];
+  hover?: string | null;
   stale_files: string[];
+  error?: string | null;
 }
 
 export async function fetchSemanticPosition(
@@ -840,14 +845,12 @@ export async function fetchSemanticPosition(
   file: string,
   line: number,
   column = 0,
-  snapshot = "worktree",
 ): Promise<SemanticPositionResponse> {
   const q = new URLSearchParams({
     repo,
     file,
     line: String(line),
     column: String(column),
-    snapshot,
   });
   const res = await apiFetch(`/api/semantic/position?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));

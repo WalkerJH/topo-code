@@ -2,12 +2,26 @@
 
 This document tracks the upcoming work planned for **Topo Code**.
 
-## 1. Progressive Semantic Fidelity — Remaining SCIP Work
+## 1. Persistent LSP Semantic Fidelity
 
-The shared `SemanticEnricher`, SCIP ingestion and snapshot persistence, position queries, exact-edge enrichment, stale-snapshot degradation, and optional Language Pack distribution/UX are implemented for TypeScript/TSX and Rust. Remaining:
+Semantic enrichment is backed by **persistent per-target LSP sessions** (managed by
+`analysis-cache::lsp::LspManager`) with always-on tree-sitter fallback. Language Packs install
+and supervise `rust-analyzer`, `typescript-language-server` (+ `typescript`), and `gopls`; SCIP
+batch indexing and snapshot persistence have been removed. Sessions are lazily started per
+`(repo_root, target_root, pack_id)`, track readiness/progress through LSP `$/progress`, sync files
+from the workspace watcher, expose readiness via `/api/semantic/status`, and degrade immediately
+to tree-sitter when cold, missing, or busy. Remaining work:
 
-- **Finish the Go vertical slice:** The Go Language Pack and `scip-go` invocation/download path exist, but `code-analysis` does not parse Go yet (`LanguageId`, Tree-sitter query pack, adapter, visibility and owner rules). Add Go structural support so SCIP monikers map to canonical Topo Code node IDs and exact edges/`fidelity` work end-to-end. This depends on the Go coverage in section 2.
-- **Add end-to-end SCIP golden tests:** Current unit and integration tests use synthetic encoded fixtures. Add checked-in `.scip` fixtures or golden tests produced by the real `scip-typescript`, `rust-analyzer scip`, and `scip-go` indexers covering moniker-to-node mapping, exact-edge resolution, base/head snapshot changes, stale-snapshot degradation, position queries, and conservation of diff, including the three Language Pack distribution patterns (managed npm package, system toolchain binary, standalone downloaded binary).
+- **Go structural vertical slice:** Go LSP sessions (`gopls`) and Language Pack installation are
+  supported, but `code-analysis` does not parse Go yet (`LanguageId`, Tree-sitter query pack,
+  adapter, visibility and owner rules). Add Go structural support so canonical symbol-span mapping
+  and semantic edge/diagnostic enrichment work end-to-end. This depends on the Go coverage in
+  section 2.
+- **LSP protocol parity and golden tests:** Expand fake-server and real-server integration coverage
+  for Rust, TypeScript, and Go covering `definition`/`references`/`hover`, progress state,
+  coalesced `didOpen`/`didChange`/`didSave`/`didClose` bursts, crash restart backoff, idle TTL
+  shutdown, manifest-triggered reloads, and target-wide diagnostics (including open-file-only
+  candidate caller diagnostics for TypeScript).
 
 ## 2. 11-Language Coverage & Core Accuracy
 
@@ -23,7 +37,7 @@ Current built-in structural support covers TypeScript/TSX and Rust. Expand `code
 8. **C#** (`.cs`)
 9. **Ruby** (`.rb`)
 
-Language coverage is **not blocked on SCIP indexer availability**. Tree-sitter query packs and editor syntax highlighting ship **built-in** for each language to provide the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by an opt-in SCIP Language Pack.
+Language coverage is **not blocked on LSP server availability**. Tree-sitter query packs and editor syntax highlighting ship **built-in** for each language to provide the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by an opt-in LSP Language Pack.
 
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**
@@ -34,20 +48,20 @@ Language coverage is **not blocked on SCIP indexer availability**. Tree-sitter q
   Keep diffing, matching, and clustering language-agnostic while isolating language rules:
   - **Visibility mapping:** Go exported vs. package-private; Python/Ruby `_`/`__` conventions and Ruby `private`/`protected` sections; Java/Kotlin/C#/C++ access modifiers; C `static` vs. header declarations.
   - **Owner linking (`member_of`):** Go receiver methods, Kotlin extension functions, C++ out-of-line definitions (`Foo::bar()`).
-  - **Import extraction & conservative fallback resolution:** Extract imports sufficiently for file signals and syntax scoping. Do not build deep per-language grouped-import, barrel/re-export, path-alias, or dispatch-resolution heuristics ahead of SCIP; keep syntax resolution minimal and shared, marked `Approximate`, and let SCIP upgrade it to `Exact` where available.
+  - **Import extraction & conservative fallback resolution:** Extract imports sufficiently for file signals and syntax scoping. Do not build deep per-language grouped-import, barrel/re-export, path-alias, or dispatch-resolution heuristics ahead of LSP; keep syntax resolution minimal and shared, marked `Approximate`, and let persistent LSP sessions upgrade it to `Exact` where available.
   - **Cosmetic normalization & wrapper node kinds:** Language-aware ignorable punctuation and wrapper blocks (`with_statement` in Python, `defer`/`select` in Go, `begin`/`rescue` in Ruby, `try_with_resources_statement` in Java).
-- **Golden test suite (`crates/code-analysis/tests/`):** Verify symbol/visibility extraction, wrapper detection (`EditOp::Wrapped`), full rewrite fallback (`EditOp::BodyRewritten`), cosmetic-only collapsing (`EditOp::CosmeticOnly`), and fallback caller enrichment with strict conservation of diff. Exact semantic resolution is tested through the SCIP adapters in section 1.
+- **Golden test suite (`crates/code-analysis/tests/`):** Verify symbol/visibility extraction, wrapper detection (`EditOp::Wrapped`), full rewrite fallback (`EditOp::BodyRewritten`), cosmetic-only collapsing (`EditOp::CosmeticOnly`), and fallback caller enrichment with strict conservation of diff. Exact semantic resolution is tested through the LSP adapters in section 1.
 
 ## 3. Code Editing & Navigation View
 
 Add a code editing view to **Topo Code**, opened in place of the diff viewer, allowing users to make manual edits and explore the codebase independently of AI agents as needed.
 
-- **Main-panel views & navigation:** Add a `Changes` / `Code` switch in the main panel. Remove the `NeighborhoodDrawer` overlay and route its jump/inspect actions into the Code view instead; keep caller/callee and reference browsing available from SCIP-backed semantic data.
+- **Main-panel views & navigation:** Add a `Changes` / `Code` switch in the main panel. Remove the `NeighborhoodDrawer` overlay and route its jump/inspect actions into the Code view instead; keep caller/callee and reference browsing available from LSP-backed semantic data.
 - **File picker & tabs:** Nested file tree on the left respecting `.gitignore` with lazy loading or response caps for large repos; multiple open files in tabs with dirty indicators, per-tab cursor/undo/scroll state, save shortcuts, and close confirmation.
 - **Editor surface:** Integrate a CodeMirror-based editor with syntax highlighting for supported languages, plain-text fallback for unindexed files, binary/large-file guards, and read-only handling where editing is unsafe.
 - **File I/O & conflict safety:** Add repo file-tree, full-file read, and save endpoints to `server` (shared by browser and Tauri) with atomic writes, repo-containment checks, size/binary validation, and optimistic concurrency (hash/mtime) so external or agent edits prompt reload/keep-mine instead of silently clobbering open buffers.
-- **SCIP-backed goto definition & references:** Wire the existing `/api/semantic/position` backend into the editor so resolving the token under the cursor in the live buffer against the latest SCIP occurrence snapshot jumps to exact definitions and inspects references; degrade gracefully while reindexing, on missing prerequisites, or when a language's Language Pack is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep live unsaved-buffer LSP resolution as an optional later upgrade.
-- **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through SCIP when unambiguous.
+- **LSP-backed goto definition & references:** Wire the existing `/api/semantic/position` backend (persistent LSP `definition`/`references`/`hover` with live workspace buffers) into the editor so resolving the token under the cursor jumps to exact definitions and inspects references; degrade gracefully while servers warm up, on missing prerequisites, or when a language's Language Pack is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep unsaved-buffer synchronization through `didChange` as the editor lands.
+- **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through LSP when unambiguous.
 
 ## 4. Ecosystem & Post-v1 Extensions
 

@@ -1,6 +1,8 @@
 import type {
   Cluster,
   ClusterArchetype,
+  Diagnostic,
+  DiagnosticSeverity,
   EdgeChange,
   EdgeKind,
   NodeDelta,
@@ -16,6 +18,8 @@ export type {
   ClusterCategory,
   ClusterStats,
   CrossRef,
+  Diagnostic,
+  DiagnosticSeverity,
   EdgeChange,
   EdgeDelta,
   EdgeKind,

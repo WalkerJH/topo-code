@@ -62,8 +62,6 @@ impl RepoDeltaCache {
         repo: &Path,
         base_ref: &str,
         head_ref: Option<&str>,
-        base_scip: Option<&code_analysis::scip::ScipSnapshot>,
-        head_scip: Option<&code_analysis::scip::ScipSnapshot>,
     ) -> Result<SystemDelta> {
         if !snapshot.is_warm() {
             anyhow::bail!(
@@ -160,12 +158,9 @@ impl RepoDeltaCache {
         }
 
         let state = self.session.as_mut().expect("delta session initialized");
-        let hashes = snapshot.hashes().clone();
         let (delta, keys) = state.session.compute_delta_with_index_and_semantic(
             snapshot.index(),
-            &hashes,
-            base_scip,
-            head_scip,
+            None,
         );
         self.projection_keys = keys;
         Ok(delta)

@@ -488,20 +488,25 @@ export const App: React.FC = () => {
       try {
         const res = await fetchSemanticStatus(repo);
         if (cancelled) return;
-        const semantic = res.semantic;
-        if (semantic.phase !== "indexing") return;
-        const progress = semantic.progress;
+        const activeTarget = res.targets.find(
+          (target) => target.state === "starting" || target.state === "indexing",
+        );
+        if (!activeTarget) return;
         setSemanticProgress((prev) => {
           if (prev && prev.repo === repo && !prev.finished) return prev;
           return {
             repo,
-            phase: semantic.phase,
-            pack_id: progress?.pack_id ?? null,
-            root: progress?.root ?? null,
-            current: progress?.current ?? 0,
-            total: progress?.total ?? 0,
-            elapsed_ms: progress?.elapsed_ms ?? 0,
+            phase: activeTarget.state,
+            pack_id: activeTarget.pack_id,
+            root: activeTarget.root,
+            current: 1,
+            total: res.targets.length,
+            elapsed_ms: 0,
             finished: false,
+            state: activeTarget.state,
+            message: activeTarget.message ?? activeTarget.progress?.message ?? null,
+            error: activeTarget.error ?? null,
+            progress: activeTarget.progress ?? null,
           };
         });
       } catch {
@@ -722,6 +727,37 @@ export const App: React.FC = () => {
       </header>
 
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
+
+      {delta && delta.diagnostics && delta.diagnostics.length > 0 && (
+        <div
+          style={{
+            maxHeight: 160,
+            overflowY: "auto",
+            padding: "8px 14px",
+            fontSize: "0.78rem",
+            background: "rgba(239, 68, 68, 0.08)",
+            borderBottom: "1px solid rgba(239, 68, 68, 0.25)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+          }}
+        >
+          <strong>
+            Diagnostics ({delta.diagnostics.length})
+          </strong>
+          {delta.diagnostics.slice(0, 50).map((diag, idx) => (
+            <div key={`${diag.file}:${diag.start_line}:${diag.start_column}:${idx}`}>
+              <code>
+                {diag.file}:{diag.start_line}:{diag.start_column}
+              </code>{" "}
+              <span style={{ textTransform: "uppercase", fontSize: "0.68rem", opacity: 0.8 }}>
+                {diag.severity}
+              </span>{" "}
+              {diag.message}
+            </div>
+          ))}
+        </div>
+      )}
 
       {missingPackLanguages.length > 0 && repo && (
         <div

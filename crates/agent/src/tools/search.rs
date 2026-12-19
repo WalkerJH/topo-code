@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use analysis_cache::{HitSyncOutcome, RepoIndexCache};
 use code_analysis::search::{SearchHit, SearchReport};
@@ -265,9 +266,10 @@ fn skipped_gitignored_hint() -> &'static str {
     "\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
 }
 
-pub(super) fn tool_grep(
+pub(super) async fn tool_grep(
     repo: &Path,
     index_cache: &Mutex<RepoIndexCache>,
+    lsp: Option<&Arc<analysis_cache::lsp::LspManager>>,
     args: &Value,
 ) -> Result<String> {
     let pattern = args
@@ -605,6 +607,7 @@ pub(super) fn tool_grep(
     }
 
     let mut enrichment_note: Option<String> = None;
+    let mut lsp_snapshot: Option<analysis_cache::lsp::SemanticIndexSnapshot> = None;
     let report: Option<SearchReport> = if cache_warm {
         match index_cache.lock() {
             Ok(mut cache) => {
@@ -621,14 +624,10 @@ pub(super) fn tool_grep(
                                 stale_paths.len()
                             ));
                         }
-                        let scip = cache.mapped_scip_snapshot(repo);
+                        lsp_snapshot = cache.semantic_snapshot(repo);
                         cache.get_cached_index(repo).map(|index| {
                             let stale_set: HashSet<String> = stale_paths.into_iter().collect();
-                            index.annotate_search_hits_with_semantic(
-                                &hits,
-                                &stale_set,
-                                scip.as_deref(),
-                            )
+                            index.annotate_search_hits_with_stale(&hits, &stale_set)
                         })
                     }
                     Ok(HitSyncOutcome::NotReady) => {
@@ -645,13 +644,25 @@ pub(super) fn tool_grep(
         None
     };
 
-    let report = match report {
-        Some(mut annotated) => {
-            annotated.classify_syntax_in_dir(repo);
-            annotated
-        }
+    let mut report = match report {
+        Some(annotated) => annotated,
         None => SearchReport::unannotated(&hits),
     };
+    if let Some(manager) = lsp {
+        if let Some(snapshot) = lsp_snapshot {
+            if let Some(note) = manager
+                .annotate_search_report(repo, &mut report, &snapshot, Duration::from_millis(150))
+                .await
+            {
+                if enrichment_note.is_none() {
+                    enrichment_note = Some(format!("  (unannotated: {note})"));
+                }
+            }
+        } else if enrichment_note.is_none() {
+            enrichment_note = Some("  (unannotated: LSP warming up)".to_string());
+        }
+    }
+    report.classify_syntax_in_dir(repo);
     let mut out = report.render_with_summary(
         pattern,
         truncated,

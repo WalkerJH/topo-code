@@ -961,7 +961,7 @@ export function SettingsModal({
                         }}
                       >
                         <div>
-                          Indexer: {pack.indexer}
+                          Language server: {pack.indexer}
                           {pack.indexer_path ? ` (${pack.indexer_path})` : ""} · {pack.distribution}
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>

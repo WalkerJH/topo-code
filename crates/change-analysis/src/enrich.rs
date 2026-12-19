@@ -1,9 +1,9 @@
 use change_model::{
     EdgeChange, EdgeDelta, EdgeKind, EditOp, NodeDelta, NodeKind, NodeRole, RecommendedView,
-    Resolution, SystemDelta,
+    RelatedKind, Resolution, SystemDelta,
 };
 use code_analysis::index::RepoIndex;
-use crate::semantic::{SemanticEnricher, apply_semantic_resolution};
+use crate::semantic::{SemanticEnricher, SemanticResolution, apply_semantic_resolution};
 use code_analysis::lang::{
     ExtractedSymbol, call_matches_symbol, canonical_owner_name, type_ref_matches_symbol,
 };
@@ -55,7 +55,7 @@ impl EnrichmentCache {
         index: &RepoIndex,
         delta: &mut SystemDelta,
         exclude_paths: &HashSet<String>,
-        semantic: Option<&dyn SemanticEnricher>,
+        semantic: Option<&SemanticResolution>,
     ) -> usize {
         let specs = target_specs(delta);
         if specs.is_empty() {
@@ -68,7 +68,7 @@ impl EnrichmentCache {
             .filter(|node| node.role == NodeRole::Changed)
             .map(|node| node.id.clone())
             .collect();
-        let semantic_resolution = semantic.map(|enricher| enricher.resolve(&changed_ids));
+        let semantic_resolution = semantic;
 
         let spec_by_id: HashMap<&str, &TargetSpec> =
             specs.iter().map(|spec| (spec.target_id.as_str(), spec)).collect();
@@ -157,7 +157,7 @@ impl EnrichmentCache {
 
         // Semantic edges may reference unchanged callers not found by the approximate
         // resolver. Materialize their context nodes so exact edges have valid endpoints.
-        if let Some(resolution) = &semantic_resolution {
+        if let Some(resolution) = semantic_resolution {
             for edge in &resolution.edges {
                 for endpoint in [&edge.from, &edge.to] {
                     if existing_node_ids.contains(endpoint) {
@@ -197,7 +197,7 @@ impl EnrichmentCache {
         delta.edges.extend(new_edges);
 
         if let Some(resolution) = semantic_resolution {
-            apply_semantic_resolution(&resolution, delta);
+            apply_semantic_resolution(resolution, delta);
         }
 
         for cluster in &mut delta.clusters {
@@ -251,6 +251,42 @@ fn target_specs(delta: &SystemDelta) -> Vec<TargetSpec> {
     }
     specs
 }
+
+/// Returns unchanged candidate caller files that mention any changed target's name. These
+/// candidates are used to pull diagnostics from open-file-only language servers (e.g.
+/// `typescript-language-server`) after rename/delete operations.
+pub fn unchanged_candidate_files(
+    index: &RepoIndex,
+    delta: &SystemDelta,
+) -> std::collections::BTreeSet<String> {
+    let mut files = std::collections::BTreeSet::new();
+    for node in &delta.nodes {
+        if node.role != NodeRole::Changed || node.ops.contains(&EditOp::Created) {
+            continue;
+        }
+        let mut names: Vec<String> = vec![node.name.clone()];
+        for rel in &node.related_symbols {
+            if rel.kind == RelatedKind::BeforeId {
+                if let Some((_, qualified)) = rel.id.rsplit_once(':') {
+                    names.push(qualified.rsplit('.').next().unwrap_or(qualified).to_string());
+                }
+            }
+        }
+        let is_type = matches!(node.kind, NodeKind::Type | NodeKind::Class);
+        for name in &names {
+            for file in index.candidate_files_for_names([name.as_str()], []) {
+                files.insert(file.path.clone());
+            }
+            if is_type {
+                for file in index.candidate_files_for_names([], [name.as_str()]) {
+                    files.insert(file.path.clone());
+                }
+            }
+        }
+    }
+    files
+}
+
 
 fn context_node_from_symbol(caller_id: &str, symbol: &ExtractedSymbol) -> NodeDelta {
     NodeDelta {
@@ -417,6 +453,14 @@ pub fn enrich_delta_with_enricher(
     exclude_paths: &HashSet<String>,
     semantic: &dyn SemanticEnricher,
 ) {
+    let resolution = semantic.resolve(
+        &delta
+            .nodes
+            .iter()
+            .filter(|node| node.role == NodeRole::Changed)
+            .map(|node| node.id.clone())
+            .collect(),
+    );
     let mut cache = EnrichmentCache::default();
-    cache.apply(index, delta, exclude_paths, Some(semantic));
+    cache.apply(index, delta, exclude_paths, Some(&resolution));
 }

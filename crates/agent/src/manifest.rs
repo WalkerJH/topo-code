@@ -33,6 +33,16 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         "# System Delta ({}..{}) | fidelity: {}",
         delta.base_ref, delta.head_ref, fidelity_str
     );
+    if delta
+        .edges
+        .iter()
+        .any(|edge| edge.change == EdgeChange::Removed)
+    {
+        let _ = writeln!(
+            out,
+            "note: Removed edges are approximate tree-sitter edges"
+        );
+    }
 
     let node_by_id: HashMap<&str, &NodeDelta> =
         delta.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -253,6 +263,29 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                 out,
                 "- {} (+{}/-{} lines) [{}]",
                 raw.file, raw.added_lines, raw.removed_lines, raw.reason
+            );
+        }
+    }
+
+    // Section 4: Live language-server diagnostics
+    if !delta.diagnostics.is_empty() {
+        let _ = writeln!(out, "\n## Diagnostics");
+        for diag in &delta.diagnostics {
+            let severity = match diag.severity {
+                change_model::DiagnosticSeverity::Error => "error",
+                change_model::DiagnosticSeverity::Warning => "warning",
+                change_model::DiagnosticSeverity::Information => "info",
+                change_model::DiagnosticSeverity::Hint => "hint",
+            };
+            let source = diag
+                .source
+                .as_deref()
+                .map(|s| format!(" [{s}]"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "- {}:{}:{}: {severity}: {}{source}",
+                diag.file, diag.start_line, diag.start_column, diag.message
             );
         }
     }
@@ -568,6 +601,7 @@ mod tests {
             clusters,
             files: Vec::new(),
             unmapped_hunks: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
 

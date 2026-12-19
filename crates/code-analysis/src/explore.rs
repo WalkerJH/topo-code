@@ -1,22 +1,11 @@
 use crate::index::{IndexedFile, RepoIndex};
 use crate::lang::{ExtractedSymbol, LanguageId, call_matches_symbol, type_ref_matches_symbol};
-use crate::scip::MappedScipSnapshot;
 use crate::workspace::match_package_root;
 use anyhow::{Result, bail};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use code_model::{NodeKind, Visibility};
-
-fn scip_fresh_for_file(scip: Option<&MappedScipSnapshot>, path: &str) -> bool {
-    scip.is_some_and(|m| !m.stale_files.contains(path) && m.occurrences_by_file.contains_key(path))
-}
-
-fn file_path_from_canonical_id(canonical_id: &str) -> Option<&str> {
-    let rest = canonical_id.strip_prefix("sym:")?;
-    let (file_path, _) = rest.rsplit_once(':')?;
-    Some(file_path)
-}
 
 pub(crate) fn kind_label(kind: NodeKind, subkind: Option<&str>) -> &str {
     if let Some(sk) = subkind {
@@ -56,19 +45,6 @@ impl RepoIndex {
         max_lines: Option<usize>,
         package_filter: Option<&str>,
     ) -> String {
-        self.repo_outline_with_semantic(max_symbols_per_file, max_lines, package_filter, None)
-    }
-
-    /// Same as [`Self::repo_outline_with_options`], but uses exact edges from a mapped SCIP
-    /// snapshot for fresh files when computing reference counts and PageRank centrality.
-    /// Files absent from or stale in `scip` fall back to tree-sitter heuristics.
-    pub fn repo_outline_with_semantic(
-        &self,
-        max_symbols_per_file: Option<usize>,
-        max_lines: Option<usize>,
-        package_filter: Option<&str>,
-        scip: Option<&MappedScipSnapshot>,
-    ) -> String {
         let max_syms = max_symbols_per_file.unwrap_or(10);
         let pkg_filter = package_filter.map(str::trim).filter(|s| !s.is_empty());
 
@@ -102,7 +78,7 @@ impl RepoIndex {
             return flat;
         }
 
-        self.render_ranked_outline(&by_pkg, total_files, total_symbols, max_syms, budget, scip)
+        self.render_ranked_outline(&by_pkg, total_files, total_symbols, max_syms, budget)
     }
 
     fn render_flat_outline(
@@ -167,7 +143,6 @@ impl RepoIndex {
         total_symbols: usize,
         max_syms: usize,
         budget: usize,
-        scip: Option<&MappedScipSnapshot>,
     ) -> String {
         // Build symbol-name -> defining file indices for fast PageRank + reference scoring.
         let mut file_idx_by_path: HashMap<&str, usize> = HashMap::with_capacity(self.files.len());
@@ -184,33 +159,9 @@ impl RepoIndex {
         // Count per-symbol incoming references and file-to-file adjacency for PageRank.
         let n = self.files.len().max(1);
         let mut out_edge_sets: Vec<HashSet<usize>> = vec![HashSet::new(); n];
-        let resolved_refs = self.resolved_ref_counts_with_semantic(scip);
-
-        // Use exact compiler-resolved edges for files fresh in SCIP.
-        if let Some(scip) = scip {
-            for edge in &scip.edges {
-                let (Some(src_path), Some(dst_path)) = (
-                    file_path_from_canonical_id(&edge.from),
-                    file_path_from_canonical_id(&edge.to),
-                ) else {
-                    continue;
-                };
-                if !scip_fresh_for_file(Some(scip), src_path) {
-                    continue;
-                }
-                if let (Some(&src_idx), Some(&dst_idx)) =
-                    (file_idx_by_path.get(src_path), file_idx_by_path.get(dst_path))
-                    && src_idx != dst_idx
-                {
-                    out_edge_sets[src_idx].insert(dst_idx);
-                }
-            }
-        }
+        let resolved_refs = self.resolved_ref_counts();
 
         for (src_idx, file) in self.files.iter().enumerate() {
-            if scip_fresh_for_file(scip, &file.path) {
-                continue;
-            }
             let targets = &mut out_edge_sets[src_idx];
             for call in &file.calls {
                 if let Some(defs) = name_to_files.get(call.callee.as_str())
@@ -435,15 +386,7 @@ impl RepoIndex {
     }
 
     /// Counts unique resolved referencers per symbol canonical id.
-    #[cfg(test)]
     fn resolved_ref_counts(&self) -> HashMap<String, usize> {
-        self.resolved_ref_counts_with_semantic(None)
-    }
-
-    fn resolved_ref_counts_with_semantic(
-        &self,
-        scip: Option<&MappedScipSnapshot>,
-    ) -> HashMap<String, usize> {
         let mut file_lang: HashMap<&str, LanguageId> = HashMap::new();
         let mut sym_by_id: HashMap<String, &ExtractedSymbol> = HashMap::new();
         let mut syms_by_name: HashMap<&str, Vec<&ExtractedSymbol>> = HashMap::new();
@@ -456,23 +399,8 @@ impl RepoIndex {
         }
 
         let mut refs: HashMap<String, HashSet<String>> = HashMap::new();
-        if let Some(scip) = scip {
-            for edge in &scip.edges {
-                if edge.from != edge.to
-                    && file_path_from_canonical_id(&edge.from)
-                        .is_some_and(|p| scip_fresh_for_file(Some(scip), p))
-                {
-                    refs.entry(edge.to.clone())
-                        .or_default()
-                        .insert(edge.from.clone());
-                }
-            }
-        }
 
         for file in &self.files {
-            if scip_fresh_for_file(scip, &file.path) {
-                continue;
-            }
             let imports: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
             let lang = file.lang;
             for call in &file.calls {
@@ -1223,144 +1151,4 @@ pub fn parse() {
         );
     }
 
-    #[test]
-    fn repo_outline_with_semantic_uses_exact_scip_edges_and_ref_counts() {
-        use crate::boundary::ContentHash;
-        use crate::lang::{ParseOptions, parse_file_with_options};
-        use crate::scip::{
-            MappedScipSnapshot, ScipDocument, ScipFileSymbols, ScipOccurrence, ScipRange,
-            ScipSnapshot, ScipStoredDocument, ScipSymbolInformation,
-        };
-
-        let alpha = "pub fn run() -> i32 {\n    1\n}\n";
-        let beta = "pub fn run() -> i32 {\n    2\n}\n";
-        let caller1 = "fn call_one() {\n    let _a = run();\n}\n";
-        let caller2 = "fn call_two() {\n    let _b = run();\n}\n";
-
-        let to_indexed = |path: &str, src: &str| {
-            let p = parse_file_with_options(path, LanguageId::Rust, src, ParseOptions::default())
-                .unwrap();
-            IndexedFile {
-                path: p.path,
-                lang: p.lang,
-                symbols: p.symbols,
-                imports: p.imports,
-                calls: p.calls,
-                type_refs: p.type_refs,
-            }
-        };
-        let idx = RepoIndex {
-            package_roots: Vec::new(),
-            lookup: std::sync::OnceLock::new(),
-            files: vec![
-                to_indexed("src/alpha.rs", alpha),
-                to_indexed("src/beta.rs", beta),
-                to_indexed("src/caller1.rs", caller1),
-                to_indexed("src/caller2.rs", caller2),
-            ],
-        };
-
-        let beta_sym = "rust-analyzer cargo app 0.1.0 beta/run().";
-        let snap = ScipSnapshot {
-            metadata: None,
-            sources: Vec::new(),
-            documents: vec![
-                ScipStoredDocument {
-                    document: ScipDocument {
-                        relative_path: "src/beta.rs".to_string(),
-                        language: "rust".to_string(),
-                        occurrences: vec![ScipOccurrence {
-                            range: ScipRange {
-                                start_line: 0,
-                                start_character: 7,
-                                end_line: 0,
-                                end_character: 10,
-                            },
-                            symbol: beta_sym.to_string(),
-                            symbol_roles: 0x1,
-                            syntax_kind: 0,
-                            enclosing_range: None,
-                        }],
-                        symbols: vec![ScipSymbolInformation {
-                            symbol: beta_sym.to_string(),
-                            display_name: Some("run".to_string()),
-                            ..Default::default()
-                        }],
-                        position_encoding: 0,
-                    },
-                    content_hash: ContentHash::hash_bytes(beta.as_bytes()).0,
-                },
-                ScipStoredDocument {
-                    document: ScipDocument {
-                        relative_path: "src/caller1.rs".to_string(),
-                        language: "rust".to_string(),
-                        occurrences: vec![ScipOccurrence {
-                            range: ScipRange {
-                                start_line: 1,
-                                start_character: 13,
-                                end_line: 1,
-                                end_character: 16,
-                            },
-                            symbol: beta_sym.to_string(),
-                            symbol_roles: 0,
-                            syntax_kind: 0,
-                            enclosing_range: None,
-                        }],
-                        symbols: Vec::new(),
-                        position_encoding: 0,
-                    },
-                    content_hash: ContentHash::hash_bytes(caller1.as_bytes()).0,
-                },
-                ScipStoredDocument {
-                    document: ScipDocument {
-                        relative_path: "src/caller2.rs".to_string(),
-                        language: "rust".to_string(),
-                        occurrences: vec![ScipOccurrence {
-                            range: ScipRange {
-                                start_line: 1,
-                                start_character: 13,
-                                end_line: 1,
-                                end_character: 16,
-                            },
-                            symbol: beta_sym.to_string(),
-                            symbol_roles: 0,
-                            syntax_kind: 0,
-                            enclosing_range: None,
-                        }],
-                        symbols: Vec::new(),
-                        position_encoding: 0,
-                    },
-                    content_hash: ContentHash::hash_bytes(caller2.as_bytes()).0,
-                },
-            ],
-            external_symbols: Vec::new(),
-        };
-        let mut files = HashMap::new();
-        for (path, src) in [
-            ("src/alpha.rs", alpha),
-            ("src/beta.rs", beta),
-            ("src/caller1.rs", caller1),
-            ("src/caller2.rs", caller2),
-        ] {
-            let f = idx.files.iter().find(|f| f.path == path).unwrap();
-            files.insert(
-                path.to_string(),
-                ScipFileSymbols {
-                    symbols: f.symbols.clone(),
-                    content_hash: Some(ContentHash::hash_bytes(src.as_bytes())),
-                },
-            );
-        }
-        let mapped = MappedScipSnapshot::map(&snap, &files);
-
-        // Force ranked mode while leaving enough budget to display top central files.
-        let outline = idx.repo_outline_with_semantic(Some(5), Some(10), None, Some(&mapped));
-        assert!(
-            outline.contains("src/beta.rs") && outline.contains("(refs: 2)"),
-            "expected beta::run to report 2 exact SCIP refs:\n{outline}"
-        );
-
-        let plain_counts = idx.resolved_ref_counts_with_semantic(None);
-        assert_eq!(plain_counts.get("sym:src/beta.rs:run").copied().unwrap_or(0), 0);
-    }
 }

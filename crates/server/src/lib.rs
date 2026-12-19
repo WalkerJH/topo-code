@@ -12,15 +12,18 @@ use notify::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+use analysis_cache::lsp::{
+    LspManager, LspServerState, LspSemanticOutcome, LspSemanticRequest, build_semantic_request,
+    map_position_result,
+};
 use change_model::SystemDelta;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -47,28 +50,6 @@ struct IndexProgressPayload {
     finished: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-struct SemanticProgressState {
-    pack_id: Option<String>,
-    root: Option<String>,
-    current: usize,
-    total: usize,
-    elapsed_ms: u64,
-    finished: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct SemanticProgressPayload {
-    repo: String,
-    phase: String,
-    pack_id: Option<String>,
-    root: Option<String>,
-    current: usize,
-    total: usize,
-    elapsed_ms: u64,
-    finished: bool,
-}
-
 struct ModelCacheEntry {
     fetched_at: Instant,
     models: Vec<agent::ModelInfo>,
@@ -90,27 +71,15 @@ struct ActiveRepo {
     progress: Option<IndexProgressPayload>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-struct SemanticRepoState {
-    repo: Option<String>,
-    /// `syntax_only`, `indexing`, `semantic`, or `error`.
-    phase: String,
-    last_error: Option<String>,
-    last_indexed_at: Option<i64>,
-    indexed_packs: Vec<String>,
-    targets: Vec<analysis_cache::TargetIndexStatus>,
-    progress: Option<SemanticProgressState>,
-    job_id: u64,
-}
-
 struct AppState {
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     language_packs: Arc<Mutex<analysis_cache::LanguagePackRegistry>>,
-    semantic: Arc<Mutex<SemanticRepoState>>,
-    semantic_progress_tx: broadcast::Sender<SemanticProgressPayload>,
+    lsp: Arc<LspManager>,
+    semantic_cache: Arc<Mutex<HashMap<String, LspSemanticOutcome>>>,
+    semantic_in_flight: Arc<Mutex<HashSet<String>>>,
     agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
@@ -160,14 +129,16 @@ async fn prepare_server(
     };
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
-    let (semantic_progress_tx, _) = broadcast::channel::<SemanticProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
-    let language_packs = Arc::new(Mutex::new(
-        analysis_cache::LanguagePackRegistry::open_default(),
-    ));
-    let semantic = Arc::new(Mutex::new(SemanticRepoState::default()));
-    let agent = Arc::new(agent::AgentRuntime::new(index_cache.clone()));
+    let language_packs_registry = analysis_cache::LanguagePackRegistry::open_default();
+    let data_dir = language_packs_registry.data_dir().to_path_buf();
+    for legacy in [data_dir.join("tmp").join("scip"), data_dir.join("tmp").join("semantic-worktrees")] {
+        let _ = std::fs::remove_dir_all(legacy);
+    }
+    let language_packs = Arc::new(Mutex::new(language_packs_registry));
+    let lsp = LspManager::new(language_packs.clone());
+    let agent = Arc::new(agent::AgentRuntime::new(index_cache.clone()).with_lsp(lsp.clone()));
 
     let state = Arc::new(AppState {
         index_cache,
@@ -175,8 +146,9 @@ async fn prepare_server(
         events_tx,
         progress_tx,
         language_packs,
-        semantic,
-        semantic_progress_tx,
+        lsp,
+        semantic_cache: Arc::new(Mutex::new(HashMap::new())),
+        semantic_in_flight: Arc::new(Mutex::new(HashSet::new())),
         agent,
         active: Mutex::new(ActiveRepo {
             repo: canonical_repo.clone(),
@@ -197,6 +169,8 @@ async fn prepare_server(
         }),
         model_cache: Arc::new(Mutex::new(HashMap::new())),
     });
+
+    spawn_lsp_status_bridge(&state);
 
     if let Some(repo) = &canonical_repo {
         activate_repo(state.clone(), repo).await?;
@@ -305,6 +279,22 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
         .lock()
         .ok()
         .and_then(|cache| cache.load_head_identity(&canonical));
+    let previous_repo = state
+        .active
+        .lock()
+        .ok()
+        .and_then(|active| active.repo.clone());
+    if let Some(previous) = &previous_repo
+        && previous != &canonical
+    {
+        state.lsp.stop_repo(previous);
+    }
+    if let Ok(mut cache) = state.semantic_cache.lock() {
+        cache.clear();
+    }
+    if let Ok(mut in_flight) = state.semantic_in_flight.lock() {
+        in_flight.clear();
+    }
     let token = {
         let mut active = state
             .active
@@ -329,14 +319,6 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
     if let Ok(mut cache) = state.latest_worktree_delta.lock() {
         cache.key = None;
         cache.delta = None;
-    }
-    if let Ok(mut semantic) = state.semantic.lock() {
-        *semantic = SemanticRepoState {
-            repo: Some(canonical.to_string_lossy().to_string()),
-            phase: "syntax_only".to_string(),
-            job_id: semantic.job_id.wrapping_add(1),
-            ..Default::default()
-        };
     }
     // Repo load clears active session binding / stops any in-flight agent run.
     state.agent.reset();
@@ -603,360 +585,36 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 elapsed(),
                 true,
             );
-            spawn_semantic_index(state.clone(), repo.clone(), token, None);
+            state.lsp.ensure_repo_started(&repo);
         }
         let _ = repo_label;
     });
 }
 
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
 
-fn changed_worktree_paths(repo: &Path) -> Option<Vec<String>> {
-    let out = Command::new("git")
-        .current_dir(repo)
-        .args(["status", "--porcelain"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut paths = Vec::new();
-    for line in text.lines() {
-        if line.len() <= 3 {
-            continue;
-        }
-        let path_part = line[3..].trim();
-        if let Some((_, new_path)) = path_part.split_once(" -> ") {
-            paths.push(new_path.trim_matches('"').to_string());
-        } else {
-            paths.push(path_part.trim_matches('"').to_string());
-        }
-    }
-    Some(paths)
-}
-
-fn emit_semantic_progress(
-    state: &AppState,
-    repo: &Path,
-    job_id: u64,
-    progress: SemanticProgressState,
-    persist: bool,
-) {
-    let payload = {
-        let Ok(mut semantic) = state.semantic.lock() else {
-            return;
-        };
-        if semantic.job_id != job_id {
-            return;
-        }
-        let payload = SemanticProgressPayload {
-            repo: repo.to_string_lossy().to_string(),
-            phase: semantic.phase.clone(),
-            pack_id: progress.pack_id.clone(),
-            root: progress.root.clone(),
-            current: progress.current,
-            total: progress.total,
-            elapsed_ms: progress.elapsed_ms,
-            finished: progress.finished,
-        };
-        semantic.progress = persist.then_some(progress);
-        payload
-    };
-    let _ = state.semantic_progress_tx.send(payload);
-}
-
-/// Starts a background SCIP indexing pass for `repo` using installed/ready Language Packs.
-/// Never blocks the delta path: failures are recorded as non-fatal diagnostics and syntax
-/// fidelity remains available.
-fn spawn_semantic_index(
-    state: Arc<AppState>,
-    repo: PathBuf,
-    token: u64,
-    changed_paths: Option<Vec<String>>,
-) {
-    if !is_current_active(&state, &repo, token) {
-        return;
-    }
-    let registry_snapshot = match state.language_packs.lock() {
-        Ok(registry) => registry.clone(),
-        Err(_) => return,
-    };
-    let response = registry_snapshot.list(Some(&repo));
-    let ready_packs: Vec<String> = response
-        .packs
-        .iter()
-        .filter(|pack| {
-            pack.installed
-                && pack.status == analysis_cache::LanguagePackStatus::Ready
-        })
-        .map(|pack| pack.id.clone())
-        .collect();
-    let job_id = {
-        let Ok(mut semantic) = state.semantic.lock() else {
-            return;
-        };
-        if semantic.phase == "indexing" {
-            return;
-        }
-        semantic.job_id = semantic.job_id.wrapping_add(1);
-        semantic.repo = Some(repo.to_string_lossy().to_string());
-        if ready_packs.is_empty() {
-            semantic.phase = "syntax_only".to_string();
-            semantic.last_error = None;
-            semantic.indexed_packs.clear();
-            semantic.targets.clear();
-            semantic.progress = None;
-            let job_id = semantic.job_id;
-            drop(semantic);
-            emit_semantic_progress(
-                &state,
-                &repo,
-                job_id,
-                SemanticProgressState {
-                    finished: true,
-                    ..Default::default()
-                },
-                false,
-            );
-            return;
-        }
-        semantic.phase = "indexing".to_string();
-        semantic.last_error = None;
-        semantic.progress = Some(SemanticProgressState::default());
-        semantic.job_id
-    };
-    emit_semantic_progress(
-        &state,
-        &repo,
-        job_id,
-        SemanticProgressState::default(),
-        true,
-    );
-
+fn spawn_lsp_status_bridge(state: &Arc<AppState>) {
+    let weak = Arc::downgrade(state);
+    let mut rx = state.lsp.subscribe_status();
     tokio::spawn(async move {
-        let started_at = Instant::now();
-        let state_c = state.clone();
-        let repo_c = repo.clone();
-        let mut registry = registry_snapshot;
-        let result = tokio::task::spawn_blocking(
-            move || -> Result<(Vec<String>, Vec<analysis_cache::TargetIndexStatus>, Option<String>)> {
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                let root = registry
-                    .data_dir()
-                    .join("tmp")
-                    .join("scip")
-                    .join(format!("{stamp}"));
-                let work_out = root.join("work");
-                let existing_worktree = state_c
-                    .index_cache
-                    .lock()
-                    .ok()
-                    .and_then(|cache| cache.load_scip_snapshot(&repo_c, "worktree").ok().flatten());
-                let all_targets = code_analysis::workspace::discover_index_targets(&repo_c);
-                let (selected_targets, base_for_merge) = if let Some(existing) = existing_worktree {
-                    let changed = changed_paths
-                        .filter(|p| !p.is_empty())
-                        .or_else(|| changed_worktree_paths(&repo_c));
-                    if let Some(changed) = changed
-                        && !changed.is_empty()
-                    {
-                        let filtered =
-                            code_analysis::workspace::filter_targets_for_paths(&all_targets, &changed);
-                        (filtered, Some(existing))
-                    } else {
-                        (all_targets, None)
-                    }
-                } else {
-                    (all_targets, None)
-                };
-                let report = registry.index_targets_with_progress(
-                    &repo_c,
-                    &work_out,
-                    &selected_targets,
-                    |progress| {
-                        emit_semantic_progress(
-                            &state_c,
-                            &repo_c,
-                            job_id,
-                            SemanticProgressState {
-                                pack_id: Some(progress.pack_id),
-                                root: Some(progress.root),
-                                current: progress.current,
-                                total: progress.total,
-                                elapsed_ms: started_at.elapsed().as_millis() as u64,
-                                finished: false,
-                            },
-                            true,
-                        );
-                    },
-                );
-                let mut indexed_packs_set = std::collections::BTreeSet::new();
-                if let Some(ref existing) = base_for_merge {
-                    for src in &existing.sources {
-                        indexed_packs_set.insert(src.pack_id.clone());
-                    }
-                }
-                if !report.indexes.is_empty() {
-                    for (source, _) in &report.indexes {
-                        indexed_packs_set.insert(source.pack_id.clone());
-                    }
-                    let delta_snapshot =
-                        code_analysis::scip::ScipSnapshot::from_target_indexes(
-                            report.indexes,
-                            &repo_c,
-                        );
-                    let snapshot = match base_for_merge {
-                        Some(existing) => existing.merge_with(delta_snapshot),
-                        None => delta_snapshot,
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    let Some(state) = weak.upgrade() else {
+                        return;
                     };
-                    let mut cache = state_c
-                        .index_cache
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                    cache.store_scip_snapshot(&repo_c, "worktree", &snapshot)?;
-                    // Populate a base snapshot for HEAD when one is not already stored.
-                    if let Ok(identity) = repo_git::read_head_identity(&repo_c)
-                        && let Some(oid) = identity.head_oid
-                    {
-                        let commit_key = format!("commit:{oid}");
-                        let already = cache
-                            .load_scip_snapshot(&repo_c, &commit_key)
-                            .ok()
-                            .flatten()
-                            .is_some();
-                        if !already {
-                            let clean = Command::new("git")
-                                .current_dir(&repo_c)
-                                .args(["status", "--porcelain"])
-                                .output()
-                                .ok()
-                                .is_some_and(|o| o.status.success() && o.stdout.is_empty());
-                            if clean {
-                                cache.store_scip_snapshot(&repo_c, &commit_key, &snapshot)?;
-                            } else {
-                                let wt_root = registry
-                                    .data_dir()
-                                    .join("tmp")
-                                    .join("semantic-worktrees");
-                                let _ = std::fs::create_dir_all(&wt_root);
-                                let wt_path =
-                                    wt_root.join(format!("{}-{}", std::process::id(), stamp));
-                                let _ = std::fs::remove_dir_all(&wt_path);
-                                let added = Command::new("git")
-                                    .current_dir(&repo_c)
-                                    .args(["worktree", "add", "--detach"])
-                                    .arg(&wt_path)
-                                    .arg(&oid)
-                                    .output()
-                                    .ok()
-                                    .is_some_and(|o| o.status.success());
-                                if added {
-                                    let base_out = root.join("base");
-                                    let base_report = registry.index_repo(&wt_path, &base_out);
-                                    if !base_report.indexes.is_empty() {
-                                        let base_snapshot =
-                                            code_analysis::scip::ScipSnapshot::from_target_indexes(
-                                                base_report.indexes,
-                                                &wt_path,
-                                            );
-                                        cache.store_scip_snapshot(
-                                            &repo_c,
-                                            &commit_key,
-                                            &base_snapshot,
-                                        )?;
-                                    }
-                                    let _ = Command::new("git")
-                                        .current_dir(&repo_c)
-                                        .args(["worktree", "remove", "--force"])
-                                        .arg(&wt_path)
-                                        .output();
-                                }
-                            }
+                    if event.state == LspServerState::Ready {
+                        if let Ok(mut cache) = state.semantic_cache.lock() {
+                            cache.clear();
                         }
+                        let _ = state.events_tx.send(DeltaUpdatedPayload {
+                            repo: event.repo.clone(),
+                        });
                     }
-                    let _ = std::fs::remove_dir_all(&root);
                 }
-                let indexed_packs: Vec<String> = indexed_packs_set.into_iter().collect();
-                let last_error = report
-                    .targets
-                    .iter()
-                    .rev()
-                    .find(|t| t.status == "failed")
-                    .and_then(|t| t.error.clone())
-                    .or_else(|| {
-                        if indexed_packs.is_empty() {
-                            Some("No semantic index produced; keeping syntax fallback".to_string())
-                        } else {
-                            None
-                        }
-                    });
-                Ok((indexed_packs, report.targets, last_error))
-            },
-        )
-        .await;
-        if !is_current_active(&state, &repo, token) {
-            return;
-        }
-        match result {
-            Ok(Ok((indexed_packs, targets, last_error))) => {
-                if let Ok(mut semantic) = state.semantic.lock()
-                    && semantic.job_id == job_id
-                {
-                    semantic.phase = if indexed_packs.is_empty() {
-                        "syntax_only".to_string()
-                    } else {
-                        "semantic".to_string()
-                    };
-                    semantic.indexed_packs = indexed_packs;
-                    semantic.targets = targets;
-                    semantic.last_error = last_error;
-                    semantic.last_indexed_at = Some(now_unix_secs());
-                }
-            }
-            Ok(Err(e)) => {
-                if let Ok(mut semantic) = state.semantic.lock()
-                    && semantic.job_id == job_id
-                {
-                    semantic.phase = "error".to_string();
-                    semantic.last_error = Some(format!("{e:#}"));
-                }
-            }
-            Err(e) => {
-                if let Ok(mut semantic) = state.semantic.lock()
-                    && semantic.job_id == job_id
-                {
-                    semantic.phase = "error".to_string();
-                    semantic.last_error = Some(format!("semantic indexing task error: {e}"));
-                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
             }
         }
-        emit_semantic_progress(
-            &state,
-            &repo,
-            job_id,
-            SemanticProgressState {
-                elapsed_ms: started_at.elapsed().as_millis() as u64,
-                finished: true,
-                ..Default::default()
-            },
-            false,
-        );
-        if let Ok(mut cache) = state.latest_worktree_delta.lock() {
-            cache.key = None;
-            cache.delta = None;
-        }
-        let _ = state.events_tx.send(DeltaUpdatedPayload {
-            repo: repo.to_string_lossy().to_string(),
-        });
     });
 }
 
@@ -1280,8 +938,11 @@ fn spawn_repo_watcher(
                         cache.key = None;
                         cache.delta = None;
                     }
+                    if let Ok(mut cache) = state.semantic_cache.lock() {
+                        cache.clear();
+                    }
+                    state.lsp.ensure_repo_started(&repo);
                     let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
-                    spawn_semantic_index(state.clone(), repo.clone(), token, None);
                 }
                 continue;
             }
@@ -1364,13 +1025,11 @@ fn spawn_repo_watcher(
                     cache.key = None;
                     cache.delta = None;
                 }
+                if let Ok(mut cache) = state.semantic_cache.lock() {
+                    cache.clear();
+                }
+                state.lsp.sync_paths(&repo, &paths_for_semantic);
                 let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
-                spawn_semantic_index(
-                    state.clone(),
-                    repo.clone(),
-                    token,
-                    Some(paths_for_semantic),
-                );
             }
         }
     });
@@ -1617,23 +1276,101 @@ async fn handle_delta(
     }
 
     let state_bg = state.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<String> {
-        let mut delta = get_worktree_delta(&state_bg, &repo)?;
+    let repo_for_bg = repo.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>, Option<LspSemanticRequest>)> {
+        let mut delta = get_worktree_delta(&state_bg, &repo_for_bg)?;
         state_bg
             .index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-            .materialize_delta_projections(&repo, &mut delta)?;
-        Ok(serde_json::to_string(&delta)?)
+            .materialize_delta_projections(&repo_for_bg, &mut delta)?;
+        let key = semantic_cache_key(&state_bg, &repo_for_bg);
+        let cached = state_bg
+            .semantic_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&key).cloned());
+        if let Some(outcome) = &cached {
+            outcome.apply_to_delta(&mut delta);
+        }
+        let request = if cached.is_none() && state_bg.lsp.is_ready_for_repo(&repo_for_bg) {
+            state_bg
+                .index_cache
+                .lock()
+                .ok()
+                .and_then(|cache| {
+                    cache.get_cached_index(&repo_for_bg).map(|index| {
+                        build_semantic_request(&repo_for_bg, index, &delta)
+                    })
+                })
+        } else {
+            None
+        };
+        let body = serde_json::to_string(&delta)?;
+        Ok((body, Some(key), request))
     })
     .await
     .map_err(|e| anyhow::anyhow!("task join error: {e}"))
     .and_then(|r| r);
 
     match res {
-        Ok(body) => json_ok(body),
+        Ok((body, key, request)) => {
+            if let (Some(key), Some(request)) = (key, request) {
+                let ready = state.lsp.is_ready_for_repo(&repo);
+                let should_spawn = ready
+                    && state
+                        .semantic_in_flight
+                        .lock()
+                        .map(|mut set| set.insert(key.clone()))
+                        .unwrap_or(false);
+                if should_spawn {
+                    let state_c = state.clone();
+                    let repo_c = repo.clone();
+                    tokio::spawn(async move {
+                        let outcome = state_c
+                            .lsp
+                            .semantic_enrichment(&repo_c, &request, Duration::from_millis(250))
+                            .await;
+                        let useful = outcome.note.is_none()
+                            && (outcome.state == LspServerState::Ready
+                                || !outcome.resolution.edges.is_empty()
+                                || !outcome.resolution.language_keys.is_empty()
+                                || !outcome.diagnostics.is_empty());
+                        if useful {
+                            if let Ok(mut cache) = state_c.semantic_cache.lock() {
+                                cache.insert(key.clone(), outcome);
+                            }
+                            let _ = state_c.events_tx.send(DeltaUpdatedPayload {
+                                repo: repo_c.to_string_lossy().to_string(),
+                            });
+                        }
+                        if let Ok(mut set) = state_c.semantic_in_flight.lock() {
+                            set.remove(&key);
+                        }
+                    });
+                }
+            }
+            json_ok(body)
+        }
         Err(e) => json_err(e),
     }
+}
+
+fn semantic_cache_key(state: &AppState, repo: &Path) -> String {
+    let canonical = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let head = state
+        .active
+        .lock()
+        .ok()
+        .and_then(|active| active.head_fingerprint.clone())
+        .unwrap_or_default();
+    let generation = state
+        .index_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.working_generation(repo))
+        .unwrap_or(0);
+    format!("{}|{}|{}", canonical.to_string_lossy(), head, generation)
 }
 
 async fn handle_neighborhood(
@@ -1802,8 +1539,28 @@ async fn handle_events(
         });
 
     let semantic_progress_stream =
-        BroadcastStream::new(state.semantic_progress_tx.subscribe()).filter_map(|msg| match msg {
-            Ok(payload) => {
+        BroadcastStream::new(state.lsp.subscribe_status()).filter_map(|msg| match msg {
+            Ok(ev) => {
+                let payload = json!({
+                    "repo": ev.repo,
+                    "phase": match ev.state {
+                        LspServerState::Stopped => "stopped",
+                        LspServerState::Starting => "starting",
+                        LspServerState::Indexing => "indexing",
+                        LspServerState::Ready => "ready",
+                        LspServerState::Error => "error",
+                    },
+                    "pack_id": ev.pack_id,
+                    "root": ev.root,
+                    "current": 1,
+                    "total": 1,
+                    "elapsed_ms": 0,
+                    "finished": ev.finished,
+                    "state": ev.state,
+                    "message": ev.message,
+                    "error": ev.error,
+                    "progress": ev.progress,
+                });
                 let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
                 Some(Ok(Event::default().event("semantic_progress").data(data)))
             }
@@ -2303,18 +2060,19 @@ fn normalize_pack_id(value: &str) -> Option<&'static str> {
     }
 }
 
-fn trigger_semantic_for_active(state: &Arc<AppState>) {
-    let (repo, token) = match state.active.lock() {
-        Ok(active) => {
-            if !active.ready {
-                return;
-            }
-            (active.repo.clone(), active.warmup_token)
-        }
+fn refresh_lsp_for_active(state: &Arc<AppState>) {
+    if let Ok(mut cache) = state.semantic_cache.lock() {
+        cache.clear();
+    }
+    if let Ok(mut in_flight) = state.semantic_in_flight.lock() {
+        in_flight.clear();
+    }
+    let repo = match state.active.lock() {
+        Ok(active) => active.repo.clone(),
         Err(_) => return,
     };
     if let Some(repo) = repo {
-        spawn_semantic_index(state.clone(), repo, token, None);
+        state.lsp.refresh_repo(&repo);
     }
 }
 
@@ -2358,7 +2116,7 @@ async fn handle_language_packs_configure(
                 cache.key = None;
                 cache.delta = None;
             }
-            trigger_semantic_for_active(&state);
+            refresh_lsp_for_active(&state);
             serialize_json(&response)
         }
         Ok(Err(e)) => json_err(e),
@@ -2388,7 +2146,7 @@ async fn handle_language_pack_install(
                 cache.key = None;
                 cache.delta = None;
             }
-            trigger_semantic_for_active(&state);
+            refresh_lsp_for_active(&state);
             serialize_json(&info)
         }
         Ok(Err(e)) => json_err(e),
@@ -2418,7 +2176,7 @@ async fn handle_language_pack_remove(
                 cache.key = None;
                 cache.delta = None;
             }
-            trigger_semantic_for_active(&state);
+            refresh_lsp_for_active(&state);
             serialize_json(&info)
         }
         Ok(Err(e)) => json_err(e),
@@ -2431,32 +2189,18 @@ async fn handle_semantic_status(
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let repo = requested_repo_from_params(&state, &params);
-    let semantic = state
-        .semantic
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
+    let targets = state.lsp.status(repo.as_deref());
     let packs = state
         .language_packs
         .lock()
         .map(|registry| registry.list(repo.as_deref()))
         .ok();
-    let snapshot_keys = repo
-        .as_deref()
-        .and_then(|repo| {
-            state
-                .index_cache
-                .lock()
-                .ok()
-                .and_then(|cache| cache.list_scip_snapshot_keys(repo).ok())
-        })
-        .unwrap_or_default();
     serialize_json(&json!({
-        "semantic": semantic,
+        "repo": repo.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "targets": targets,
         "packs": packs.as_ref().map(|p| p.packs.clone()).unwrap_or_default(),
         "needs_setup": packs.as_ref().map(|p| p.needs_setup).unwrap_or(false),
         "data_dir": packs.as_ref().map(|p| p.data_dir.clone()).unwrap_or_default(),
-        "snapshot_keys": snapshot_keys,
     }))
 }
 
@@ -2483,68 +2227,24 @@ async fn handle_semantic_position(
         .get("column")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let snapshot_param = params
-        .get("snapshot")
-        .cloned()
-        .unwrap_or_else(|| "worktree".to_string());
 
-    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        let cache = state
-            .index_cache
-            .lock()
-            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-        let index = cache
-            .get_cached_index(&repo)
-            .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
-        let hashes = cache.get_cached_hashes(&repo).unwrap_or_default();
-        let mut files: HashMap<String, code_analysis::scip::ScipFileSymbols> = HashMap::new();
-        for indexed in &index.files {
-            files.insert(
-                indexed.path.clone(),
-                code_analysis::scip::ScipFileSymbols {
-                    symbols: indexed.symbols.clone(),
-                    content_hash: hashes.get(&indexed.path).copied(),
-                },
-            );
-        }
-        let snapshot_key = if snapshot_param == "base" || snapshot_param == "HEAD" {
-            let mut key = format!("ref:{snapshot_param}");
-            if cache.load_scip_snapshot(&repo, &key)?.is_none()
-                && let Ok(identity) = repo_git::read_head_identity(&repo)
-                && let Some(oid) = identity.head_oid
-                && cache
-                    .load_scip_snapshot(&repo, &format!("commit:{oid}"))?
-                    .is_some()
-            {
-                key = format!("commit:{oid}");
-            }
-            key
-        } else {
-            snapshot_param
-        };
-        let snapshot = cache
-            .load_scip_snapshot(&repo, &snapshot_key)?
-            .ok_or_else(|| anyhow::anyhow!("semantic snapshot '{snapshot_key}' not available"))?;
-        let mapped = code_analysis::scip::MappedScipSnapshot::map(&snapshot, &files);
-        let definitions = mapped.definitions_at(&file, line, column);
-        let references = mapped.references_at(&file, line, column);
-        Ok(json!({
-            "file": file,
-            "line": line,
-            "column": column,
-            "snapshot": snapshot_key,
-            "definitions": definitions,
-            "references": references,
-            "stale_files": mapped.stale_files,
-        }))
-    })
-    .await
-    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
-    .and_then(|r| r);
-    match res {
-        Ok(value) => serialize_json(&value),
-        Err(e) => json_err(e),
-    }
+    let timeout = std::env::var("TOPO_CODE_LSP_POSITION_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_millis(1_500));
+    let result = state
+        .lsp
+        .position(&repo, &file, line, column, timeout)
+        .await;
+    let snapshot = state
+        .index_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.semantic_snapshot(&repo))
+        .unwrap_or_default();
+    let value = map_position_result(&repo, &file, line, column, result, &snapshot);
+    serialize_json(&value)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2598,7 +2298,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use std::process::Command;
-
+    
     fn init_temp_repo(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "server_{label}_{}_{}",
@@ -2656,33 +2356,34 @@ mod tests {
         let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
         let (events_tx, _) = broadcast::channel(16);
         let (progress_tx, _) = broadcast::channel(16);
-        let (semantic_progress_tx, _) = broadcast::channel(16);
-        let agent = Arc::new(agent::AgentRuntime::with_store(
-            index_cache.clone(),
-            None,
+        let language_packs = Arc::new(Mutex::new(
+            analysis_cache::LanguagePackRegistry::open(
+                std::env::temp_dir().join(format!(
+                    "topo-code-test-packs-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                )),
+            )
+            .unwrap_or_else(|_| analysis_cache::LanguagePackRegistry::open(
+                std::env::temp_dir().join("topo-code-test-packs-fallback")
+            ).unwrap_or_else(|_| panic!("open test pack registry"))),
         ));
+        let lsp = LspManager::new(language_packs.clone());
+        let agent = Arc::new(
+            agent::AgentRuntime::with_store(index_cache.clone(), None).with_lsp(lsp.clone()),
+        );
         Arc::new(AppState {
             index_cache,
             latest_worktree_delta: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
             events_tx,
             progress_tx,
-            language_packs: Arc::new(Mutex::new(
-                analysis_cache::LanguagePackRegistry::open(
-                    std::env::temp_dir().join(format!(
-                        "topo-code-test-packs-{}-{}",
-                        std::process::id(),
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos())
-                            .unwrap_or(0)
-                    )),
-                )
-                .unwrap_or_else(|_| analysis_cache::LanguagePackRegistry::open(
-                    std::env::temp_dir().join("topo-code-test-packs-fallback")
-                ).unwrap_or_else(|_| panic!("open test pack registry"))),
-            )),
-            semantic: Arc::new(Mutex::new(SemanticRepoState::default())),
-            semantic_progress_tx,
+            language_packs,
+            lsp,
+            semantic_cache: Arc::new(Mutex::new(HashMap::new())),
+            semantic_in_flight: Arc::new(Mutex::new(HashSet::new())),
             agent,
             active: Mutex::new(ActiveRepo {
                 repo,
@@ -2934,89 +2635,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn semantic_progress_updates_status_and_emits_events() {
-        let repo = init_temp_repo("semantic_progress");
+    async fn semantic_status_reports_per_target_lsp_state_without_scip_fields() {
+        let repo = init_temp_repo("semantic_status");
+        std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         let repo_str = repo.to_string_lossy().to_string();
         let state = warm_ready_state(&repo);
-        {
-            let mut semantic = state.semantic.lock().unwrap();
-            semantic.repo = Some(repo_str.clone());
-            semantic.phase = "indexing".to_string();
-            semantic.job_id = 7;
-            semantic.progress = Some(SemanticProgressState::default());
-        }
-        let mut rx = state.semantic_progress_tx.subscribe();
-        emit_semantic_progress(
-            &state,
-            &repo,
-            7,
-            SemanticProgressState {
-                pack_id: Some("typescript".to_string()),
-                root: Some("web".to_string()),
-                current: 1,
-                total: 2,
-                elapsed_ms: 42,
-                finished: false,
-            },
-            true,
-        );
-        let event = rx.try_recv().expect("expected semantic progress event");
-        assert_eq!(event.repo, repo_str);
-        assert_eq!(event.phase, "indexing");
-        assert_eq!(event.pack_id.as_deref(), Some("typescript"));
-        assert_eq!(event.root.as_deref(), Some("web"));
-        assert_eq!(event.current, 1);
-        assert_eq!(event.total, 2);
-        assert_eq!(event.elapsed_ms, 42);
-        assert!(!event.finished);
-
         let mut params = HashMap::new();
         params.insert("repo".to_string(), repo_str.clone());
-        let body = response_json(
-            handle_semantic_status(State(state.clone()), Query(params.clone())).await,
-        )
-        .await;
-        assert_eq!(body["semantic"]["phase"], "indexing");
-        assert_eq!(body["semantic"]["progress"]["pack_id"], "typescript");
-        assert_eq!(body["semantic"]["progress"]["current"], 1);
-        assert_eq!(body["semantic"]["progress"]["total"], 2);
-        assert_eq!(body["semantic"]["progress"]["finished"], false);
-
-        emit_semantic_progress(
-            &state,
-            &repo,
-            7,
-            SemanticProgressState {
-                elapsed_ms: 75,
-                finished: true,
-                ..Default::default()
-            },
-            false,
-        );
-        let finished = rx.try_recv().expect("expected finished semantic event");
-        assert!(finished.finished);
-        assert_eq!(finished.elapsed_ms, 75);
         let body = response_json(
             handle_semantic_status(State(state.clone()), Query(params)).await,
         )
         .await;
-        assert!(body["semantic"]["progress"].is_null());
-
-        // Stale job events are ignored.
-        emit_semantic_progress(
-            &state,
-            &repo,
-            6,
-            SemanticProgressState {
-                pack_id: Some("rust".to_string()),
-                current: 1,
-                total: 1,
-                finished: false,
-                ..Default::default()
-            },
-            true,
+        assert!(body.get("snapshot_keys").is_none(), "{body}");
+        assert!(body.get("semantic").is_none(), "{body}");
+        assert!(body["targets"].is_array(), "{body}");
+        assert!(
+            body["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["pack_id"] == "rust" && t["state"] == "stopped"),
+            "{body}"
         );
-        assert!(rx.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&repo);
     }
 

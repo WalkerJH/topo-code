@@ -176,6 +176,7 @@ fn truncate_summary(prompt: &str, max_chars: usize) -> String {
 pub struct AgentRuntime {
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<AgentSession>>>>>,
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
+    lsp: Option<Arc<analysis_cache::lsp::LspManager>>,
     events_tx: broadcast::Sender<AgentEvent>,
     cancel_txs: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     http_client: reqwest::Client,
@@ -196,11 +197,21 @@ impl AgentRuntime {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             index_cache,
+            lsp: None,
             events_tx,
             cancel_txs: Arc::new(Mutex::new(HashMap::new())),
             http_client: reqwest::Client::new(),
             store,
         }
+    }
+
+    pub fn with_lsp(mut self, lsp: Arc<analysis_cache::lsp::LspManager>) -> Self {
+        self.lsp = Some(lsp);
+        self
+    }
+
+    pub fn lsp_manager(&self) -> Option<&Arc<analysis_cache::lsp::LspManager>> {
+        self.lsp.as_ref()
     }
 
     pub fn store(&self) -> Option<&Arc<Store>> {
@@ -648,6 +659,7 @@ impl AgentRuntime {
         });
 
         let index_cache = self.index_cache.clone();
+        let lsp = self.lsp.clone();
         let events_tx = self.events_tx.clone();
         let http_client = self.http_client.clone();
         let store = self.store.clone();
@@ -658,6 +670,7 @@ impl AgentRuntime {
                 &active_session_id,
                 session_arc.clone(),
                 index_cache,
+                lsp,
                 events_tx.clone(),
                 http_client,
                 store.clone(),
@@ -715,6 +728,7 @@ struct ToolExecEnv<'a> {
     index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     http_client: &'a reqwest::Client,
     search_provider: Option<&'a ResolvedSearchProvider>,
+    lsp: Option<&'a Arc<analysis_cache::lsp::LspManager>>,
 }
 
 /// Split a model batch into execution phases. Consecutive read-only calls form one
@@ -794,6 +808,7 @@ async fn execute_tool_phase(
                             index_cache: env.index_cache,
                             http_client: Some(env.http_client),
                             search_provider: env.search_provider,
+                            lsp: env.lsp,
                         },
                         &tc.function.name,
                         &tc.function.arguments,
@@ -860,6 +875,7 @@ async fn run_agent_loop(
     session_id: &str,
     session_arc: Arc<Mutex<AgentSession>>,
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
+    lsp: Option<Arc<analysis_cache::lsp::LspManager>>,
     events_tx: broadcast::Sender<AgentEvent>,
     http_client: reqwest::Client,
     store: Option<Arc<Store>>,
@@ -1056,6 +1072,7 @@ async fn run_agent_loop(
             index_cache: index_cache.as_ref(),
             http_client: &http_client,
             search_provider: search_provider.as_ref(),
+            lsp: lsp.as_ref(),
         };
         let tools_started = Instant::now();
         for phase in tool_execution_phases(&completion.tool_calls) {
@@ -1195,6 +1212,7 @@ mod tests {
             index_cache: &cache,
             http_client: &http,
             search_provider: None,
+            lsp: None,
         };
         let config = AgentConfig {
             repo: dir.clone(),

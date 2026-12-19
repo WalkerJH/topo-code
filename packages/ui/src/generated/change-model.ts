@@ -9,6 +9,7 @@
 export interface SystemDelta {
   base_ref: string;
   clusters: Cluster[];
+  diagnostics?: Diagnostic[];
   edges: EdgeDelta[];
   fidelity: Record<string, Fidelity>;
   files: FileSummary[];
@@ -70,6 +71,20 @@ export interface CrossRef {
   target_id: string;
   target_name: string;
 }
+
+export interface Diagnostic {
+  code?: string;
+  end_column: number;
+  end_line: number;
+  file: string;
+  message: string;
+  severity: DiagnosticSeverity;
+  source?: string;
+  start_column: number;
+  start_line: number;
+}
+
+export type DiagnosticSeverity = "error" | "warning" | "information" | "hint";
 
 export type EdgeChange = "added" | "removed" | "unchanged_impacted";
 

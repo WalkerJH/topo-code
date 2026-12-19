@@ -815,6 +815,7 @@ pub(crate) fn assemble_delta(
         clusters,
         files: Vec::new(),
         unmapped_hunks,
+        diagnostics: Vec::new(),
     };
     finalize_delta_facts(&mut delta);
     delta
@@ -967,7 +968,7 @@ fn aggregate_signals(
 
 /// Recomputes all shared semantic facts on a delta. Idempotent; called after delta construction
 /// and again after unchanged-caller enrichment so both surfaces read one canonical model.
-pub(crate) fn finalize_delta_facts(delta: &mut SystemDelta) {
+pub fn finalize_delta_facts(delta: &mut SystemDelta) {
     let context_node_ids: HashSet<String> = delta
         .nodes
         .iter()
