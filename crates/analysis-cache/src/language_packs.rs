@@ -54,6 +54,17 @@ pub struct TargetIndexStatus {
     pub error: Option<String>,
 }
 
+/// Progress snapshot emitted immediately before indexing a runnable target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetIndexProgress {
+    pub pack_id: String,
+    pub root: String,
+    /// 1-based position of the target currently being indexed.
+    pub current: usize,
+    /// Total number of runnable targets in this pass.
+    pub total: usize,
+}
+
 /// Outcome of indexing all discovered targets in a repository.
 #[derive(Debug, Default)]
 pub struct RepoIndexReport {
@@ -657,6 +668,31 @@ impl LanguagePackRegistry {
         output_dir: &Path,
         targets: &[IndexTarget],
     ) -> RepoIndexReport {
+        self.index_targets_with_progress(repo, output_dir, targets, |_| {})
+    }
+
+    /// Same as [`Self::index_targets`], but invokes `on_progress` before each runnable target
+    /// starts. Non-runnable targets are still reported as `"skipped"` in the returned report.
+    pub fn index_targets_with_progress<F>(
+        &mut self,
+        repo: &Path,
+        output_dir: &Path,
+        targets: &[IndexTarget],
+        mut on_progress: F,
+    ) -> RepoIndexReport
+    where
+        F: FnMut(TargetIndexProgress),
+    {
+        let runnable_total = targets
+            .iter()
+            .filter(|target| {
+                Self::spec(target.pack_id).is_some_and(|spec| {
+                    self.is_installed(spec.id)
+                        && self.ready_for_language(spec.languages[0]).is_some()
+                })
+            })
+            .count();
+        let mut current = 0;
         let mut report = RepoIndexReport::default();
         for target in targets {
             let Some(spec) = Self::spec(target.pack_id) else {
@@ -671,6 +707,13 @@ impl LanguagePackRegistry {
                 });
                 continue;
             }
+            current += 1;
+            on_progress(TargetIndexProgress {
+                pack_id: target.pack_id.to_string(),
+                root: target.display_root().to_string(),
+                current,
+                total: runnable_total,
+            });
             let output = output_dir
                 .join(target.pack_id)
                 .join(format!("{}.scip", sanitize_target_name(&target.root)));

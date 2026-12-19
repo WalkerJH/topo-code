@@ -31,6 +31,7 @@ import {
   fetchAgentStates,
   fetchHealth,
   fetchLanguagePacks,
+  fetchSemanticStatus,
   loadRepo,
   fetchNeighborhood,
   pickRepoFolder,
@@ -41,6 +42,7 @@ import {
   type AgentEvent,
   type IndexProgressEvent,
   type LanguagePackInfo,
+  type SemanticProgressEvent,
 } from "./client";
 
 function repoBasename(repoKey: string): string {
@@ -145,6 +147,119 @@ const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   );
 };
 
+function semanticPackLabel(packId?: string | null): string | null {
+  if (!packId) return null;
+  switch (packId.toLowerCase()) {
+    case "typescript":
+      return "TypeScript";
+    case "rust":
+      return "Rust";
+    case "go":
+      return "Go";
+    default:
+      return packId.charAt(0).toUpperCase() + packId.slice(1);
+  }
+}
+
+interface WorkspaceIndexStatusProps {
+  indexProgress: IndexProgressEvent | null;
+  semanticProgress: SemanticProgressEvent | null;
+  fidelityLabel: string | null;
+  fidelityTitle: string;
+}
+
+const WorkspaceIndexStatus: React.FC<WorkspaceIndexStatusProps> = ({
+  indexProgress,
+  semanticProgress,
+  fidelityLabel,
+  fidelityTitle,
+}) => {
+  const semanticActive = semanticProgress !== null && !semanticProgress.finished;
+  const hasStructuralProgress = indexProgress !== null && indexProgress.total > 0;
+  const showStructural =
+    hasStructuralProgress && (!semanticActive || !indexProgress.finished);
+
+  const structuralNode =
+    showStructural && indexProgress
+      ? (() => {
+          const pct = Math.min(
+            100,
+            Math.round((indexProgress.done / indexProgress.total) * 100),
+          );
+          const secs = (indexProgress.elapsed_ms / 1000).toFixed(1);
+          return (
+            <span
+              className={`${styles.structuralStatus} ${indexProgress.finished ? styles.structuralStatusFinished : styles.structuralStatusActive}`}
+              title={`${indexProgress.done.toLocaleString()} / ${indexProgress.total.toLocaleString()} files (${secs}s)`}
+            >
+              <span>
+                {indexProgress.finished
+                  ? `Mapped ${indexProgress.total.toLocaleString()} files in ${secs}s`
+                  : `Mapping repo · ${pct}%`}
+              </span>
+              {!indexProgress.finished && (
+                <span className={styles.progressTrack}>
+                  <span
+                    className={styles.progressFill}
+                    style={{ width: `${pct}%` }}
+                  />
+                </span>
+              )}
+            </span>
+          );
+        })()
+      : null;
+
+  const semanticNode =
+    semanticActive && semanticProgress
+      ? (() => {
+          const pack = semanticPackLabel(semanticProgress.pack_id);
+          const hasTargets = semanticProgress.total > 0;
+          const current = Math.max(1, semanticProgress.current);
+          const count = hasTargets ? ` (${current}/${semanticProgress.total})` : "";
+          const label = pack
+            ? `Semantic indexing · ${pack}${count}…`
+            : "Semantic indexing…";
+          const secs = (semanticProgress.elapsed_ms / 1000).toFixed(1);
+          const title = [
+            pack
+              ? `Indexing ${pack}${semanticProgress.root ? ` in ${semanticProgress.root}` : ""}`
+              : "Preparing semantic index",
+            hasTargets
+              ? `${Math.max(0, current - 1)} / ${semanticProgress.total} targets complete`
+              : null,
+            `${secs}s`,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return (
+            <span className={styles.semanticStatus} title={title}>
+              <span className={styles.semanticDot} aria-hidden="true" />
+              <span>{label}</span>
+            </span>
+          );
+        })()
+      : null;
+
+  return (
+    <span className={styles.indexStatus}>
+      {structuralNode ?? semanticNode}
+      {fidelityLabel && (
+        <span
+          className={`${styles.fidelityBadge} ${
+            fidelityLabel === "Syntax-only"
+              ? styles.fidelitySyntax
+              : styles.fidelitySemantic
+          }`}
+          title={fidelityTitle}
+        >
+          {fidelityLabel}
+        </span>
+      )}
+    </span>
+  );
+};
+
 export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
@@ -165,6 +280,8 @@ export const App: React.FC = () => {
   const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(null);
   const [indexProgress, setIndexProgress] = useState<IndexProgressEvent | null>(null);
   const progressClearTimerRef = useRef<number | null>(null);
+  const [semanticProgress, setSemanticProgress] =
+    useState<SemanticProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
@@ -335,6 +452,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!repo) return;
+    setSemanticProgress(null);
     return subscribeServerEvents(
       () => {
         refreshDelta(repo);
@@ -357,8 +475,43 @@ export const App: React.FC = () => {
           }, 5000);
         }
       },
+      (prog) => {
+        setSemanticProgress(prog.finished ? null : prog);
+      },
     );
   }, [repo, refreshDelta]);
+
+  useEffect(() => {
+    if (!repo || !snapshotReady) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchSemanticStatus(repo);
+        if (cancelled) return;
+        const semantic = res.semantic;
+        if (semantic.phase !== "indexing") return;
+        const progress = semantic.progress;
+        setSemanticProgress((prev) => {
+          if (prev && prev.repo === repo && !prev.finished) return prev;
+          return {
+            repo,
+            phase: semantic.phase,
+            pack_id: progress?.pack_id ?? null,
+            root: progress?.root ?? null,
+            current: progress?.current ?? 0,
+            total: progress?.total ?? 0,
+            elapsed_ms: progress?.elapsed_ms ?? 0,
+            finished: false,
+          };
+        });
+      } catch {
+        // Semantic status is optional; keep syntax-only fallback.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [repo, snapshotReady, settingsVersion]);
 
   const changedNodeIds = useMemo(
     () =>
@@ -540,77 +693,14 @@ export const App: React.FC = () => {
       <header className={styles.topbar}>
         <div className={styles.brand}>
           <strong>Topo Code</strong>
-          {indexProgress && indexProgress.total > 0 && (() => {
-            const pct = Math.min(
-              100,
-              Math.round((indexProgress.done / indexProgress.total) * 100),
-            );
-            const secs = (indexProgress.elapsed_ms / 1000).toFixed(1);
-            return (
-              <span
-                style={{
-                  marginLeft: 10,
-                  display: "inline-flex",
-                  flexDirection: "column",
-                  gap: 2,
-                  fontSize: "0.75rem",
-                  fontWeight: 500,
-                  color: indexProgress.finished ? "#16a34a" : "#94a3b8",
-                  verticalAlign: "middle",
-                }}
-                title={`${indexProgress.done.toLocaleString()} / ${indexProgress.total.toLocaleString()} files (${secs}s)`}
-              >
-                <span>
-                  {indexProgress.finished
-                    ? `Mapped ${indexProgress.total.toLocaleString()} files in ${secs}s`
-                    : `Mapping repo · ${pct}%`}
-                </span>
-                {!indexProgress.finished && (
-                  <span
-                    style={{
-                      width: 96,
-                      height: 2,
-                      borderRadius: 1,
-                      background: "rgba(148, 163, 184, 0.25)",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <span
-                      style={{
-                        display: "block",
-                        height: "100%",
-                        width: `${pct}%`,
-                        background: "#38bdf8",
-                        transition: "width 150ms ease-out",
-                      }}
-                    />
-                  </span>
-                )}
-              </span>
-            );
-          })()}
-          {semanticFidelityLabel && (
-            <span
-              title={Object.entries(delta?.fidelity ?? {})
-                .map(([lang, fidelity]) => `${lang}: ${fidelity}`)
-                .join(", ")}
-              style={{
-                marginLeft: 10,
-                fontSize: "0.72rem",
-                fontWeight: 600,
-                padding: "2px 7px",
-                borderRadius: 999,
-                border:
-                  semanticFidelityLabel === "Syntax-only"
-                    ? "1px solid rgba(148, 163, 184, 0.4)"
-                    : "1px solid rgba(34, 197, 94, 0.45)",
-                color:
-                  semanticFidelityLabel === "Syntax-only" ? "#94a3b8" : "#4ade80",
-              }}
-            >
-              {semanticFidelityLabel}
-            </span>
-          )}
+          <WorkspaceIndexStatus
+            indexProgress={indexProgress}
+            semanticProgress={semanticProgress}
+            fidelityLabel={semanticFidelityLabel}
+            fidelityTitle={Object.entries(delta?.fidelity ?? {})
+              .map(([lang, fidelity]) => `${lang}: ${fidelity}`)
+              .join(", ")}
+          />
         </div>
 
         <div className={styles.controls}>

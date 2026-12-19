@@ -612,10 +612,22 @@ export interface IndexProgressEvent {
   finished: boolean;
 }
 
+export interface SemanticProgressEvent {
+  repo: string;
+  phase: string;
+  pack_id?: string | null;
+  root?: string | null;
+  current: number;
+  total: number;
+  elapsed_ms: number;
+  finished: boolean;
+}
+
 export function subscribeServerEvents(
   onDeltaUpdated: (repo: string) => void,
   onAgentEvent?: (event: AgentEvent) => void,
   onIndexProgress?: (event: IndexProgressEvent) => void,
+  onSemanticProgress?: (event: SemanticProgressEvent) => void,
 ): () => void {
   if (typeof EventSource === "undefined") {
     return () => {};
@@ -653,6 +665,18 @@ export function subscribeServerEvents(
               (ev as MessageEvent).data,
             ) as IndexProgressEvent;
             onIndexProgress(data);
+          } catch {
+            // Ignore malformed progress payloads.
+          }
+        });
+      }
+      if (onSemanticProgress) {
+        es.addEventListener("semantic_progress", (ev) => {
+          try {
+            const data = JSON.parse(
+              (ev as MessageEvent).data,
+            ) as SemanticProgressEvent;
+            onSemanticProgress(data);
           } catch {
             // Ignore malformed progress payloads.
           }
@@ -750,6 +774,15 @@ export interface TargetIndexStatus {
   error?: string | null;
 }
 
+export interface SemanticProgressState {
+  pack_id?: string | null;
+  root?: string | null;
+  current: number;
+  total: number;
+  elapsed_ms: number;
+  finished: boolean;
+}
+
 export interface SemanticRepoState {
   repo?: string | null;
   phase: string;
@@ -757,6 +790,7 @@ export interface SemanticRepoState {
   last_indexed_at?: number | null;
   indexed_packs: string[];
   targets?: TargetIndexStatus[];
+  progress?: SemanticProgressState | null;
 }
 
 export interface SemanticStatusResponse {

@@ -27,6 +27,92 @@
   gap: 10px;
 }
 
+.indexStatus {
+  margin-left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: middle;
+}
+
+.structuralStatus {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.structuralStatusActive {
+  color: #94a3b8;
+}
+
+.structuralStatusFinished {
+  color: #16a34a;
+}
+
+.progressTrack {
+  width: 96px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.progressFill {
+  display: block;
+  height: 100%;
+  background: #38bdf8;
+  transition: width 150ms ease-out;
+}
+
+.semanticStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.semanticDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: semanticPulse 1.4s ease-out infinite;
+}
+
+@keyframes semanticPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(88, 166, 255, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 5px rgba(88, 166, 255, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(88, 166, 255, 0);
+  }
+}
+
+.fidelityBadge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.fidelitySyntax {
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #94a3b8;
+}
+
+.fidelitySemantic {
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+}
+
 .repoPicker {
   display: flex;
   align-items: center;

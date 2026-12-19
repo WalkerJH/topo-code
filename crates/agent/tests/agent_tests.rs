@@ -304,7 +304,7 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
     assert!(
         grep_add
             .output
-            .contains("src/app.ts:3: return add(1, 2);  │ ref · in fn total"),
+            .contains("src/app.ts:3: return add(1, 2);  │ call · in fn total"),
         "{}",
         grep_add.output
     );
@@ -1964,7 +1964,7 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3: return salute('world');  │ ref · in fn run"),
+            .contains("src/caller.ts:3: return salute('world');  │ call · in fn run"),
         "{}",
         res.output
     );
@@ -2021,7 +2021,7 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3: return greet('world');  │ ref · in fn run"),
+            .contains("src/caller.ts:3: return greet('world');  │ call · in fn run"),
         "{}",
         res.output
     );

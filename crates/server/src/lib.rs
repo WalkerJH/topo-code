@@ -47,6 +47,28 @@ struct IndexProgressPayload {
     finished: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+struct SemanticProgressState {
+    pack_id: Option<String>,
+    root: Option<String>,
+    current: usize,
+    total: usize,
+    elapsed_ms: u64,
+    finished: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SemanticProgressPayload {
+    repo: String,
+    phase: String,
+    pack_id: Option<String>,
+    root: Option<String>,
+    current: usize,
+    total: usize,
+    elapsed_ms: u64,
+    finished: bool,
+}
+
 struct ModelCacheEntry {
     fetched_at: Instant,
     models: Vec<agent::ModelInfo>,
@@ -77,6 +99,7 @@ struct SemanticRepoState {
     last_indexed_at: Option<i64>,
     indexed_packs: Vec<String>,
     targets: Vec<analysis_cache::TargetIndexStatus>,
+    progress: Option<SemanticProgressState>,
     job_id: u64,
 }
 
@@ -87,6 +110,7 @@ struct AppState {
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     language_packs: Arc<Mutex<analysis_cache::LanguagePackRegistry>>,
     semantic: Arc<Mutex<SemanticRepoState>>,
+    semantic_progress_tx: broadcast::Sender<SemanticProgressPayload>,
     agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
@@ -136,6 +160,7 @@ async fn prepare_server(
     };
     let (events_tx, _) = broadcast::channel::<DeltaUpdatedPayload>(64);
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
+    let (semantic_progress_tx, _) = broadcast::channel::<SemanticProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
     let language_packs = Arc::new(Mutex::new(
@@ -151,6 +176,7 @@ async fn prepare_server(
         progress_tx,
         language_packs,
         semantic,
+        semantic_progress_tx,
         agent,
         active: Mutex::new(ActiveRepo {
             repo: canonical_repo.clone(),
@@ -615,6 +641,36 @@ fn changed_worktree_paths(repo: &Path) -> Option<Vec<String>> {
     Some(paths)
 }
 
+fn emit_semantic_progress(
+    state: &AppState,
+    repo: &Path,
+    job_id: u64,
+    progress: SemanticProgressState,
+    persist: bool,
+) {
+    let payload = {
+        let Ok(mut semantic) = state.semantic.lock() else {
+            return;
+        };
+        if semantic.job_id != job_id {
+            return;
+        }
+        let payload = SemanticProgressPayload {
+            repo: repo.to_string_lossy().to_string(),
+            phase: semantic.phase.clone(),
+            pack_id: progress.pack_id.clone(),
+            root: progress.root.clone(),
+            current: progress.current,
+            total: progress.total,
+            elapsed_ms: progress.elapsed_ms,
+            finished: progress.finished,
+        };
+        semantic.progress = persist.then_some(progress);
+        payload
+    };
+    let _ = state.semantic_progress_tx.send(payload);
+}
+
 /// Starts a background SCIP indexing pass for `repo` using installed/ready Language Packs.
 /// Never blocks the delta path: failures are recorded as non-fatal diagnostics and syntax
 /// fidelity remains available.
@@ -650,14 +706,36 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
             semantic.last_error = None;
             semantic.indexed_packs.clear();
             semantic.targets.clear();
+            semantic.progress = None;
+            let job_id = semantic.job_id;
+            drop(semantic);
+            emit_semantic_progress(
+                &state,
+                &repo,
+                job_id,
+                SemanticProgressState {
+                    finished: true,
+                    ..Default::default()
+                },
+                false,
+            );
             return;
         }
         semantic.phase = "indexing".to_string();
         semantic.last_error = None;
+        semantic.progress = Some(SemanticProgressState::default());
         semantic.job_id
     };
+    emit_semantic_progress(
+        &state,
+        &repo,
+        job_id,
+        SemanticProgressState::default(),
+        true,
+    );
 
     tokio::spawn(async move {
+        let started_at = Instant::now();
         let state_c = state.clone();
         let repo_c = repo.clone();
         let mut registry = registry_snapshot;
@@ -692,7 +770,27 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 } else {
                     (all_targets, None)
                 };
-                let report = registry.index_targets(&repo_c, &work_out, &selected_targets);
+                let report = registry.index_targets_with_progress(
+                    &repo_c,
+                    &work_out,
+                    &selected_targets,
+                    |progress| {
+                        emit_semantic_progress(
+                            &state_c,
+                            &repo_c,
+                            job_id,
+                            SemanticProgressState {
+                                pack_id: Some(progress.pack_id),
+                                root: Some(progress.root),
+                                current: progress.current,
+                                total: progress.total,
+                                elapsed_ms: started_at.elapsed().as_millis() as u64,
+                                finished: false,
+                            },
+                            true,
+                        );
+                    },
+                );
                 let mut indexed_packs_set = std::collections::BTreeSet::new();
                 if let Some(ref existing) = base_for_merge {
                     for src in &existing.sources {
@@ -833,6 +931,17 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 }
             }
         }
+        emit_semantic_progress(
+            &state,
+            &repo,
+            job_id,
+            SemanticProgressState {
+                elapsed_ms: started_at.elapsed().as_millis() as u64,
+                finished: true,
+                ..Default::default()
+            },
+            false,
+        );
         if let Ok(mut cache) = state.latest_worktree_delta.lock() {
             cache.key = None;
             cache.delta = None;
@@ -1678,8 +1787,22 @@ async fn handle_events(
             Err(_) => None,
         });
 
-    Sse::new(delta_stream.merge(agent_stream).merge(progress_stream))
-        .keep_alive(KeepAlive::default())
+    let semantic_progress_stream =
+        BroadcastStream::new(state.semantic_progress_tx.subscribe()).filter_map(|msg| match msg {
+            Ok(payload) => {
+                let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some(Ok(Event::default().event("semantic_progress").data(data)))
+            }
+            Err(_) => None,
+        });
+
+    Sse::new(
+        delta_stream
+            .merge(agent_stream)
+            .merge(progress_stream)
+            .merge(semantic_progress_stream),
+    )
+    .keep_alive(KeepAlive::default())
 }
 
 #[derive(Debug, Deserialize)]
@@ -2519,6 +2642,7 @@ mod tests {
         let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
         let (events_tx, _) = broadcast::channel(16);
         let (progress_tx, _) = broadcast::channel(16);
+        let (semantic_progress_tx, _) = broadcast::channel(16);
         let agent = Arc::new(agent::AgentRuntime::with_store(
             index_cache.clone(),
             None,
@@ -2544,6 +2668,7 @@ mod tests {
                 ).unwrap_or_else(|_| panic!("open test pack registry"))),
             )),
             semantic: Arc::new(Mutex::new(SemanticRepoState::default())),
+            semantic_progress_tx,
             agent,
             active: Mutex::new(ActiveRepo {
                 repo,
@@ -2793,6 +2918,94 @@ mod tests {
         assert!(state.active.lock().unwrap().ready);
         let _ = std::fs::remove_dir_all(&repo);
     }
+
+    #[tokio::test]
+    async fn semantic_progress_updates_status_and_emits_events() {
+        let repo = init_temp_repo("semantic_progress");
+        let repo_str = repo.to_string_lossy().to_string();
+        let state = warm_ready_state(&repo);
+        {
+            let mut semantic = state.semantic.lock().unwrap();
+            semantic.repo = Some(repo_str.clone());
+            semantic.phase = "indexing".to_string();
+            semantic.job_id = 7;
+            semantic.progress = Some(SemanticProgressState::default());
+        }
+        let mut rx = state.semantic_progress_tx.subscribe();
+        emit_semantic_progress(
+            &state,
+            &repo,
+            7,
+            SemanticProgressState {
+                pack_id: Some("typescript".to_string()),
+                root: Some("web".to_string()),
+                current: 1,
+                total: 2,
+                elapsed_ms: 42,
+                finished: false,
+            },
+            true,
+        );
+        let event = rx.try_recv().expect("expected semantic progress event");
+        assert_eq!(event.repo, repo_str);
+        assert_eq!(event.phase, "indexing");
+        assert_eq!(event.pack_id.as_deref(), Some("typescript"));
+        assert_eq!(event.root.as_deref(), Some("web"));
+        assert_eq!(event.current, 1);
+        assert_eq!(event.total, 2);
+        assert_eq!(event.elapsed_ms, 42);
+        assert!(!event.finished);
+
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo_str.clone());
+        let body = response_json(
+            handle_semantic_status(State(state.clone()), Query(params.clone())).await,
+        )
+        .await;
+        assert_eq!(body["semantic"]["phase"], "indexing");
+        assert_eq!(body["semantic"]["progress"]["pack_id"], "typescript");
+        assert_eq!(body["semantic"]["progress"]["current"], 1);
+        assert_eq!(body["semantic"]["progress"]["total"], 2);
+        assert_eq!(body["semantic"]["progress"]["finished"], false);
+
+        emit_semantic_progress(
+            &state,
+            &repo,
+            7,
+            SemanticProgressState {
+                elapsed_ms: 75,
+                finished: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let finished = rx.try_recv().expect("expected finished semantic event");
+        assert!(finished.finished);
+        assert_eq!(finished.elapsed_ms, 75);
+        let body = response_json(
+            handle_semantic_status(State(state.clone()), Query(params)).await,
+        )
+        .await;
+        assert!(body["semantic"]["progress"].is_null());
+
+        // Stale job events are ignored.
+        emit_semantic_progress(
+            &state,
+            &repo,
+            6,
+            SemanticProgressState {
+                pack_id: Some("rust".to_string()),
+                current: 1,
+                total: 1,
+                finished: false,
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(rx.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
     #[tokio::test]
     async fn head_commit_and_branch_switch_invalidate_delta_and_emit_refresh() {
         let repo = init_temp_repo("head_refresh");

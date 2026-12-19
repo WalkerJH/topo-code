@@ -64,6 +64,14 @@ impl SearchSymbol {
     }
 }
 
+/// Semantic role of a resolved symbol reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchRefKind {
+    Call,
+    Type,
+    Ref,
+}
+
 /// Optional symbol information attached to one search hit when the index can resolve it.
 /// Hits without enrichment are rendered as plain `path:line: text` grep lines.
 #[derive(Debug, Clone)]
@@ -74,6 +82,7 @@ pub enum SearchEnrichment {
     Ref {
         target: SearchSymbol,
         enclosing: Option<SearchSymbol>,
+        kind: SearchRefKind,
     },
     Import,
     InScope {
@@ -177,7 +186,7 @@ impl RepoIndex {
         let col_ranges = match_col_ranges(hit);
 
         let mut scip_def: Option<SearchSymbol> = None;
-        let mut scip_ref: Option<(u32, SearchSymbol, Option<SearchSymbol>)> = None;
+        let mut scip_ref: Option<(u32, SearchSymbol, Option<SearchSymbol>, SearchRefKind)> = None;
         let mut saw_scip_import = false;
         let mut saw_scip_non_workspace = false;
 
@@ -186,10 +195,10 @@ impl RepoIndex {
                 continue;
             }
             if let Some(mapped) = scip.symbols_by_moniker.get(&occ.symbol)
-                && let Some((_, sym)) = self.symbol_by_canonical_id(&mapped.canonical_id)
+                && let Some((sym_file, sym)) = self.symbol_by_canonical_id(&mapped.canonical_id)
             {
                 if occ.is_definition() {
-                    if scip_def.is_none() {
+                    if scip_def.is_none() && sym_file.path == hit.path {
                         scip_def = Some(SearchSymbol::from_extracted(sym));
                     }
                     continue;
@@ -200,16 +209,18 @@ impl RepoIndex {
                 }
                 if scip_ref
                     .as_ref()
-                    .is_none_or(|(col, _, _)| occ.range.start_character < *col)
+                    .is_none_or(|(col, _, _, _)| occ.range.start_character < *col)
                 {
                     let ref_byte = char_col_to_byte(hit, occ.range.start_character);
                     let enclosing = local_enclosing_symbol(&file.symbols, ref_byte)
                         .filter(|s| is_scope_kind(s.kind))
                         .map(SearchSymbol::from_extracted);
+                    let kind = classify_scip_ref_kind(file, hit, ref_byte, sym.kind);
                     scip_ref = Some((
                         occ.range.start_character,
                         SearchSymbol::from_extracted(sym),
                         enclosing,
+                        kind,
                     ));
                 }
             } else {
@@ -235,20 +246,27 @@ impl RepoIndex {
                 false,
             );
         }
-        if let Some((_, target, enclosing)) = scip_ref {
-            return (Some(SearchEnrichment::Ref { target, enclosing }), false);
-        }
-        if saw_scip_import {
-            return (Some(SearchEnrichment::Import), false);
-        }
-        if saw_scip_non_workspace {
-            if file.imports.iter().any(|imp| {
+        let matches_import = || {
+            file.imports.iter().any(|imp| {
                 imp.span.start_byte < hit.line_byte_end
                     && imp.span.end_byte > hit.line_byte_start
                     && matches_any_range(hit, (imp.span.start_byte, imp.span.end_byte))
-            }) {
-                return (Some(SearchEnrichment::Import), false);
-            }
+            })
+        };
+        if saw_scip_import || matches_import() {
+            return (Some(SearchEnrichment::Import), false);
+        }
+        if let Some((_, target, enclosing, kind)) = scip_ref {
+            return (
+                Some(SearchEnrichment::Ref {
+                    target,
+                    enclosing,
+                    kind,
+                }),
+                false,
+            );
+        }
+        if saw_scip_non_workspace {
             let probe_byte = hit
                 .match_ranges
                 .first()
@@ -295,7 +313,7 @@ impl RepoIndex {
             );
         }
 
-        let mut best: Option<(usize, SearchSymbol, Option<SearchSymbol>)> = None;
+        let mut best: Option<(usize, SearchSymbol, Option<SearchSymbol>, SearchRefKind)> = None;
         let mut saw_unresolved_ref = false;
         for call in &file.calls {
             if call.byte_offset < hit.line_byte_start || call.byte_offset >= hit.line_byte_end {
@@ -316,12 +334,12 @@ impl RepoIndex {
                     if let Some(target) = self.resolve_type_ref(file, hit, &tref) {
                         if best
                             .as_ref()
-                            .is_none_or(|(offset, _, _)| q_start < *offset)
+                            .is_none_or(|(offset, _, _, _)| q_start < *offset)
                         {
                             let enclosing = local_enclosing_symbol(&file.symbols, q_start)
                                 .filter(|sym| is_scope_kind(sym.kind))
                                 .map(SearchSymbol::from_extracted);
-                            best = Some((q_start, target, enclosing));
+                            best = Some((q_start, target, enclosing, SearchRefKind::Type));
                         }
                     } else {
                         saw_unresolved_ref = true;
@@ -333,11 +351,14 @@ impl RepoIndex {
                 saw_unresolved_ref = true;
                 continue;
             };
-            if best.as_ref().is_none_or(|(offset, _, _)| call.byte_offset < *offset) {
+            if best
+                .as_ref()
+                .is_none_or(|(offset, _, _, _)| call.byte_offset < *offset)
+            {
                 let enclosing = local_enclosing_symbol(&file.symbols, call.byte_offset)
                     .filter(|sym| is_scope_kind(sym.kind))
                     .map(SearchSymbol::from_extracted);
-                best = Some((call.byte_offset, target, enclosing));
+                best = Some((call.byte_offset, target, enclosing, SearchRefKind::Call));
             }
         }
         for tref in &file.type_refs {
@@ -354,17 +375,24 @@ impl RepoIndex {
             };
             if best
                 .as_ref()
-                .is_none_or(|(offset, _, _)| tref.byte_offset < *offset)
+                .is_none_or(|(offset, _, _, _)| tref.byte_offset < *offset)
             {
                 let enclosing = local_enclosing_symbol(&file.symbols, tref.byte_offset)
                     .filter(|sym| is_scope_kind(sym.kind))
                     .map(SearchSymbol::from_extracted);
-                best = Some((tref.byte_offset, target, enclosing));
+                best = Some((tref.byte_offset, target, enclosing, SearchRefKind::Type));
             }
         }
 
-        if let Some((_, target, enclosing)) = best {
-            return (Some(SearchEnrichment::Ref { target, enclosing }), false);
+        if let Some((_, target, enclosing, kind)) = best {
+            return (
+                Some(SearchEnrichment::Ref {
+                    target,
+                    enclosing,
+                    kind,
+                }),
+                false,
+            );
         }
 
         if file.imports.iter().any(|imp| {
@@ -510,6 +538,35 @@ fn extract_preceding_qualifier(hit: &SearchHit, byte_offset: usize) -> Option<&s
         None
     } else {
         Some(qual)
+    }
+}
+
+fn classify_scip_ref_kind(
+    file: &IndexedFile,
+    hit: &SearchHit,
+    ref_byte: usize,
+    target_kind: NodeKind,
+) -> SearchRefKind {
+    if file.calls.iter().any(|call| {
+        call.byte_offset >= hit.line_byte_start
+            && call.byte_offset < hit.line_byte_end
+            && ref_byte >= call.byte_offset
+            && ref_byte < call.byte_offset + call.callee.len()
+    }) {
+        return SearchRefKind::Call;
+    }
+    if file.type_refs.iter().any(|tref| {
+        tref.byte_offset >= hit.line_byte_start
+            && tref.byte_offset < hit.line_byte_end
+            && ref_byte >= tref.byte_offset
+            && ref_byte < tref.byte_offset + tref.type_name.len()
+    }) {
+        return SearchRefKind::Type;
+    }
+    match target_kind {
+        NodeKind::Function | NodeKind::Method => SearchRefKind::Call,
+        NodeKind::Type | NodeKind::Class => SearchRefKind::Type,
+        _ => SearchRefKind::Ref,
     }
 }
 
@@ -790,7 +847,16 @@ impl SearchReport {
                         }
                     }
                 }
-                Some(SearchEnrichment::Ref { target, enclosing }) => {
+                Some(SearchEnrichment::Ref {
+                    target,
+                    enclosing,
+                    kind,
+                }) => {
+                    let ref_label = match kind {
+                        SearchRefKind::Call => "call",
+                        SearchRefKind::Type => "type",
+                        SearchRefKind::Ref => "ref",
+                    };
                     let enc_label = enclosing.as_ref().map(|enc| {
                         format!(
                             "in {} {}",
@@ -801,17 +867,17 @@ impl SearchReport {
 
                     if single_legend {
                         if let Some(enc) = enc_label {
-                            let _ = write!(line, "  │ ref · {enc}");
+                            let _ = write!(line, "  │ {ref_label} · {enc}");
                         } else {
-                            line.push_str("  │ ref");
+                            let _ = write!(line, "  │ {ref_label}");
                         }
                     } else if use_legend
                         && let Some(idx) = legend_index_by_id.get(target.id.as_str())
                     {
                         if let Some(enc) = enc_label {
-                            let _ = write!(line, "  │ ref #{idx} · {enc}");
+                            let _ = write!(line, "  │ {ref_label} #{idx} · {enc}");
                         } else {
-                            let _ = write!(line, "  │ ref #{idx}");
+                            let _ = write!(line, "  │ {ref_label} #{idx}");
                         }
                     } else {
                         let target_loc = if target.file == hit.path {
@@ -823,13 +889,16 @@ impl SearchReport {
                             Some(enc) => {
                                 let _ = write!(
                                     line,
-                                    "  │ ref {} {target_loc} · {enc}",
+                                    "  │ {ref_label} {} {target_loc} · {enc}",
                                     target.qualified_name
                                 );
                             }
                             None => {
-                                let _ =
-                                    write!(line, "  │ ref {} {target_loc}", target.qualified_name);
+                                let _ = write!(
+                                    line,
+                                    "  │ {ref_label} {} {target_loc}",
+                                    target.qualified_name
+                                );
                             }
                         }
                     }
@@ -1241,7 +1310,7 @@ mod tests {
         assert!(
             rendered.contains("src/caller.ts:3: // compute needs sorted input  │ in fn run\n")
         );
-        assert!(rendered.contains("src/caller.ts:4: return compute(1);  │ ref · in fn run\n"));
+        assert!(rendered.contains("src/caller.ts:4: return compute(1);  │ call · in fn run\n"));
         assert!(rendered.contains("docs/design.md:2: compute is a no-op when idle"));
         assert!(!rendered.contains("id=sym:"));
         assert!(!rendered.contains("unknown"));
@@ -1298,11 +1367,11 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("src/caller.rs:4: let _a = AgentSession::new();  │ ref #1 · in fn make"),
+            rendered.contains("src/caller.rs:4: let _a = AgentSession::new();  │ call #1 · in fn make"),
             "{rendered}"
         );
         assert!(
-            rendered.contains("src/caller.rs:5: let _b = Cache::new();  │ ref #2 · in fn make"),
+            rendered.contains("src/caller.rs:5: let _b = Cache::new();  │ call #2 · in fn make"),
             "{rendered}"
         );
     }
@@ -1336,7 +1405,7 @@ mod tests {
         assert_eq!(enclosing.qualified_name, "run");
         let rendered = report.render("greet");
         assert!(rendered.contains("def: fn greet (src/api.ts:1-3)"));
-        assert!(rendered.contains("src/caller.ts:4: return greet('x');  │ ref · in fn run"));
+        assert!(rendered.contains("src/caller.ts:4: return greet('x');  │ call · in fn run"));
     }
 
     #[test]
@@ -1416,7 +1485,7 @@ mod tests {
         assert_eq!(target.qualified_name, "RepoIndexCache");
         let rendered = report.render("RepoIndexCache");
         assert!(rendered.contains("def: struct RepoIndexCache (src/types.rs:1-3)"));
-        assert!(rendered.contains("│ ref · in struct Holder"));
+        assert!(rendered.contains("│ type · in struct Holder"));
     }
 
     #[test]
@@ -1498,7 +1567,7 @@ mod tests {
         );
         assert!(rendered.contains("│ def #1"), "{rendered}");
         assert!(
-            rendered.contains("│ ref #2 · in fn stream"),
+            rendered.contains("│ call #2 · in fn stream"),
             "{rendered}"
         );
     }
@@ -1522,7 +1591,7 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("│ ref · in fn parse"),
+            rendered.contains("│ call · in fn parse"),
             "{rendered}"
         );
         assert!(
@@ -1548,7 +1617,7 @@ mod tests {
         let truncated = report.render_with_truncation("Item", true);
         assert!(truncated.contains("\n  def (from shown hits): struct Item (src/api.rs:1)"), "{truncated}");
         assert!(
-            truncated.contains("│ ref · in fn use_it"),
+            truncated.contains("│ type · in fn use_it"),
             "{truncated}"
         );
     }
@@ -1890,7 +1959,7 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("src/caller.rs:3: Report::empty()  │ ref · in fn make"),
+            rendered.contains("src/caller.rs:3: Report::empty()  │ type · in fn make"),
             "{rendered}"
         );
     }

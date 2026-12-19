@@ -588,17 +588,17 @@ impl MappedScipSnapshot {
                     continue;
                 };
                 let canonical_id = extracted.canonical_id();
-                mapped.symbols_by_moniker.insert(
-                    occ.symbol.clone(),
-                    MappedSymbol {
+                mapped
+                    .symbols_by_moniker
+                    .entry(occ.symbol.clone())
+                    .or_insert_with(|| MappedSymbol {
                         moniker: occ.symbol.clone(),
                         canonical_id: canonical_id.clone(),
                         name: extracted.name.clone(),
                         kind: Some(extracted.kind),
                         file: file.clone(),
                         range: occ.range,
-                    },
-                );
+                    });
                 mapped
                     .moniker_by_canonical
                     .entry(canonical_id)
