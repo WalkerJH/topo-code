@@ -1,4 +1,5 @@
-use super::manager::{LspManager, LspPositionResult, LspServerState, SessionKey};
+use super::adapters::{adapter_for_pack, adapter_for_path};
+use super::manager::{LspManager, LspPositionResult, LspServerState, LspSession, SessionKey};
 use super::protocol::{LspDiagnostic, LspLocation, lsp_position_to_byte};
 use change_analysis::{
     SemanticResolution, apply_semantic_resolution, finalize_delta_facts,
@@ -10,14 +11,15 @@ use change_model::{
 };
 use code_analysis::boundary::ContentHash;
 use code_analysis::index::RepoIndex;
-use code_analysis::lang::LanguageId;
 use code_analysis::search::{
-    SearchEnrichment, SearchHit, SearchRefKind, SearchReport, SearchSymbol,
+    AnnotatedSearchHit, SearchDiagnostic, SearchEnrichment, SearchHit, SearchRefKind, SearchReport,
+    SearchSymbol,
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 
 #[derive(Debug, Clone)]
 pub struct SymbolSpan {
@@ -32,6 +34,9 @@ pub struct SymbolSpan {
     pub end_line: usize,
     pub start_byte: usize,
     pub end_byte: usize,
+    /// File-relative byte span of the declaration identifier itself.
+    pub name_start_byte: usize,
+    pub name_end_byte: usize,
     pub signature_text: String,
 }
 
@@ -117,6 +122,8 @@ impl SemanticIndexSnapshot {
                     end_line: sym.span.end_line,
                     start_byte: sym.span.start_byte,
                     end_byte: sym.span.end_byte,
+                    name_start_byte: sym.name_span.start_byte,
+                    name_end_byte: sym.name_span.end_byte,
                     signature_text: sym.signature_text.clone(),
                 })
                 .collect();
@@ -234,7 +241,10 @@ fn load_source(
 }
 
 fn source_line_and_char(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
-    let clamped = byte.min(source.len());
+    let mut clamped = byte.min(source.len());
+    while clamped > 0 && !source.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     let before = &source[..clamped];
     let line = before.matches('\n').count() as u32;
     let line_start = before.rfind('\n').map(|idx| idx + 1).unwrap_or(0);
@@ -247,7 +257,7 @@ fn source_line_and_char(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
     (line, character)
 }
 
-fn byte_to_lsp_position(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
+pub(crate) fn byte_to_lsp_position(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
     source_line_and_char(source, byte, utf8)
 }
 
@@ -432,13 +442,15 @@ pub fn build_semantic_request(
         };
         let symbol = snapshot.symbol_by_id(&node.id);
         let byte_offset = if let Some(sym) = symbol {
-            let slice_start = sym.start_byte.min(source.len());
-            let slice_end = sym.end_byte.min(source.len());
-            source
-                .get(slice_start..slice_end)
-                .and_then(|text| text.find(&sym.name))
-                .map(|offset| slice_start + offset)
-                .unwrap_or(sym.start_byte.min(source.len()))
+            // Prefer the tree-sitter declaration-name identifier span; scanning the whole
+            // symbol slice for the name can hit a docstring/comment or the symbol body.
+            let name_start = sym.name_start_byte.min(source.len());
+            let name_end = sym.name_end_byte.min(source.len());
+            if name_start < name_end {
+                name_start
+            } else {
+                sym.start_byte.min(source.len())
+            }
         } else {
             span.start_byte.min(source.len())
         };
@@ -533,12 +545,7 @@ fn symbol_to_context_node(sym: &SymbolSpan) -> NodeDelta {
 }
 
 fn pack_language_key(pack_id: &str) -> Option<&'static str> {
-    match pack_id {
-        "typescript" => Some("ts"),
-        "rust" => Some("rust"),
-        "go" => Some("go"),
-        _ => None,
-    }
+    adapter_for_pack(pack_id).map(|adapter| adapter.language_key())
 }
 
 /// Maps a byte offset in `file` to an LSP position using the session's position encoding.
@@ -707,10 +714,10 @@ impl LspManager {
         let mut context_nodes: HashMap<String, NodeDelta> = HashMap::new();
         let mut sources: HashMap<String, Option<String>> = HashMap::new();
         let mut queried_langs: BTreeSet<String> = BTreeSet::new();
+        let mut truncated = false;
 
         // Reuse per-changed-file semantic results when content hashes match.
         let mut cache_hits: HashSet<String> = HashSet::new();
-        let mut cached_diagnostics: Vec<Diagnostic> = Vec::new();
         let mut cacheable_files = 0usize;
         let mut all_cached = true;
         for file in &request.changed_files {
@@ -749,7 +756,6 @@ impl LspManager {
                     entry.extend(cached.language_keys.iter().cloned());
                     queried_langs.extend(cached.language_keys);
                 }
-                cached_diagnostics.extend(cached.diagnostics);
             } else {
                 all_cached = false;
             }
@@ -762,6 +768,7 @@ impl LspManager {
             .collect();
         let mut per_file_new_edges: HashMap<String, Vec<EdgeDelta>> = HashMap::new();
         let mut per_file_lang: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut synced_documents: HashMap<String, bool> = HashMap::new();
 
         // Incoming references for changed symbols.
         for site in &request.changed_symbols {
@@ -769,12 +776,13 @@ impl LspManager {
                 continue;
             }
             if Instant::now() >= deadline {
+                truncated = true;
                 break;
             }
             let Some(session) = ready_by_file.get(&site.file).and_then(|s| s.as_ref()) else {
                 continue;
             };
-            if session.ensure_document(&site.file).await.is_err() {
+            if !ensure_document_once(session, &site.file, &mut synced_documents).await {
                 continue;
             }
             let utf8 = session.position_encoding();
@@ -785,6 +793,7 @@ impl LspManager {
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                truncated = true;
                 break;
             }
             let params = references_params(&canonical, &site.file, position, false);
@@ -799,6 +808,9 @@ impl LspManager {
                 }
                 Err(_) => {
                     responded = false;
+                    if Instant::now() >= deadline {
+                        truncated = true;
+                    }
                     Vec::new()
                 }
             };
@@ -919,6 +931,7 @@ impl LspManager {
         // Outgoing call/type-reference edges from changed symbols via definition queries.
         for site in &request.outgoing_sites {
             if Instant::now() >= deadline {
+                truncated = true;
                 break;
             }
             if cache_hits.contains(&site.file) {
@@ -927,7 +940,7 @@ impl LspManager {
             let Some(session) = ready_by_file.get(&site.file).and_then(|s| s.as_ref()) else {
                 continue;
             };
-            if session.ensure_document(&site.file).await.is_err() {
+            if !ensure_document_once(session, &site.file, &mut synced_documents).await {
                 continue;
             }
             let utf8 = session.position_encoding();
@@ -938,6 +951,7 @@ impl LspManager {
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                truncated = true;
                 break;
             }
             let params = definition_params(&canonical, &site.file, position);
@@ -946,7 +960,12 @@ impl LspManager {
                 .await
             {
                 Ok(value) => value,
-                Err(_) => continue,
+                Err(_) => {
+                    if Instant::now() >= deadline {
+                        truncated = true;
+                    }
+                    continue;
+                }
             };
             let responded = true;
             for location in super::protocol::locations_from_value(&canonical, &value) {
@@ -1022,18 +1041,10 @@ impl LspManager {
         }
 
         // Diagnostics across the full target/workspace plus open-file-only candidate callers.
+        // Previously these repo-wide diagnostics were cloned into every cached file entry;
+        // reuse live session push state instead so cache entries stay small and fresh.
         let diagnostics = if all_cached && cacheable_files > 0 {
-            let mut merged = cached_diagnostics;
-            merged.extend(diagnostics_to_model(&self.diagnostics_for_repo(&canonical)));
-            merged.sort_by(|a, b| {
-                a.file
-                    .cmp(&b.file)
-                    .then_with(|| a.start_line.cmp(&b.start_line))
-                    .then_with(|| a.start_column.cmp(&b.start_column))
-                    .then_with(|| a.message.cmp(&b.message))
-            });
-            merged.dedup();
-            merged
+            diagnostics_to_model(&self.diagnostics_for_repo(&canonical))
         } else {
             let mut raw_diagnostics = self.diagnostics_for_repo(&canonical);
             let candidate_wait = deadline
@@ -1053,34 +1064,36 @@ impl LspManager {
         };
 
         // Persist per-changed-file semantic results keyed by (path, content_hash, pack_id).
-        for file in &request.changed_files {
-            let Some(hash) = request.file_hashes.get(file) else {
-                continue;
-            };
-            let Some(session) = ready_by_file.get(file).and_then(|s| s.as_ref()) else {
-                continue;
-            };
-            let pack_id = session.key().pack_id.clone();
-            let edges = edges_by_file.get(file).cloned().unwrap_or_default();
-            let langs = language_keys_by_file
-                .get(file)
-                .cloned()
-                .unwrap_or_default();
-            let file_diags = diagnostics.clone();
-            let key = (
-                format!("{}/{}", canonical.to_string_lossy(), file),
-                hash.clone(),
-                pack_id,
-            );
-            if let Ok(mut cache) = self.file_cache.lock() {
-                cache.insert(
-                    key,
-                    CachedFileSemantic {
-                        edges,
-                        language_keys: langs,
-                        diagnostics: file_diags,
-                    },
+        // Never cache a result produced after the latency deadline cut work short.
+        if !truncated && Instant::now() < deadline {
+            for file in &request.changed_files {
+                let Some(hash) = request.file_hashes.get(file) else {
+                    continue;
+                };
+                let Some(session) = ready_by_file.get(file).and_then(|s| s.as_ref()) else {
+                    continue;
+                };
+                let pack_id = session.key().pack_id.clone();
+                let edges = edges_by_file.get(file).cloned().unwrap_or_default();
+                let langs = language_keys_by_file
+                    .get(file)
+                    .cloned()
+                    .unwrap_or_default();
+                let key = (
+                    format!("{}/{}", canonical.to_string_lossy(), file),
+                    hash.clone(),
+                    pack_id,
                 );
+                if let Ok(mut cache) = self.file_cache.lock() {
+                    cache.insert(
+                        key,
+                        CachedFileSemantic {
+                            edges,
+                            language_keys: langs,
+                            diagnostics: Vec::new(),
+                        },
+                    );
+                }
             }
         }
         let context_nodes: Vec<NodeDelta> = context_nodes.into_values().collect();
@@ -1105,8 +1118,53 @@ impl LspManager {
         }
     }
 
+    /// Stamps already-pushed error diagnostics onto matching search hits (Tier 0: 0 RPCs).
+    pub fn annotate_search_diagnostics(&self, repo: &Path, report: &mut SearchReport) {
+        if report.hits.is_empty() {
+            return;
+        }
+        let mut by_path: HashMap<String, Vec<(usize, usize, SearchDiagnostic)>> = HashMap::new();
+        for hit in &report.hits {
+            let path = &hit.hit.path;
+            if by_path.contains_key(path) {
+                continue;
+            }
+            let mut entries = Vec::new();
+            for diag in self.error_diagnostics_for_file(repo, path) {
+                let start_line = diag.range.start_line as usize + 1;
+                let end_line = (diag.range.end_line as usize + 1).max(start_line);
+                entries.push((
+                    start_line,
+                    end_line,
+                    SearchDiagnostic {
+                        severity: diag.severity,
+                        message: diag.message,
+                    },
+                ));
+            }
+            by_path.insert(path.clone(), entries);
+        }
+        for annotated in &mut report.hits {
+            let Some(entries) = by_path.get(&annotated.hit.path) else {
+                continue;
+            };
+            for (start, end, diag) in entries {
+                if *start <= annotated.hit.line && annotated.hit.line <= *end {
+                    if !annotated
+                        .diagnostics
+                        .iter()
+                        .any(|existing| existing.message == diag.message && existing.severity == diag.severity)
+                    {
+                        annotated.diagnostics.push(diag.clone());
+                    }
+                }
+            }
+        }
+    }
+
     /// Annotates the returned grep hits with LSP-resolved symbols using a bounded timeout.
-    /// Returns an optional note when the server is cold/busy and tree-sitter output is used.
+    /// Returns an optional note when the server is cold/busy, or explicit coverage counts when
+    /// the latency budget expires before every unresolved hit can be checked.
     pub async fn annotate_search_report(
         self: &std::sync::Arc<Self>,
         repo: &Path,
@@ -1114,125 +1172,542 @@ impl LspManager {
         snapshot: &SemanticIndexSnapshot,
         timeout: Duration,
     ) -> Option<String> {
-        const MAX_LSP_HITS: usize = 64;
+        const MAX_IN_FLIGHT: usize = 6;
         if report.hits.is_empty() {
             return None;
         }
+        // Tier 0: inline diagnostics come from in-memory session push state.
+        self.annotate_search_diagnostics(repo, report);
+        report.classify_syntax_in_dir(repo);
+
         let canonical = Self::canonical_repo(repo);
         let deadline = Instant::now() + timeout;
-        let mut any_ready = false;
+        let candidate_indices: Vec<usize> = report
+            .hits
+            .iter()
+            .enumerate()
+            .filter(|(_, hit)| hit_needs_lsp_enrichment(hit) && hit.syntax_kind.is_none())
+            .map(|(idx, _)| idx)
+            .collect();
+        if candidate_indices.is_empty() {
+            return None;
+        }
+
         let mut any_supported_hit = false;
-        let mut queried_any = false;
-        let mut sources: HashMap<String, Option<String>> = HashMap::new();
-        for idx in 0..report.hits.len().min(MAX_LSP_HITS) {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let hit = report.hits[idx].hit.clone();
-            let supported_hit = LanguageId::from_path(&hit.path).is_some()
-                || std::path::Path::new(&hit.path)
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext == "go");
-            if !supported_hit {
+        let mut path_sessions: HashMap<String, std::sync::Arc<LspSession>> = HashMap::new();
+        for &idx in &candidate_indices {
+            let path = report.hits[idx].hit.path.clone();
+            if adapter_for_path(&path).is_none() {
                 continue;
             }
             any_supported_hit = true;
-            let Some(session) = self.session_for_request_file(&canonical, &hit.path) else {
-                self.spawn_start_for_file(&canonical, &hit.path);
-                continue;
-            };
-            any_ready = true;
-            if session.ensure_document(&hit.path).await.is_err() {
-                continue;
+            if let Some(session) = self.session_for_request_file(&canonical, &path) {
+                path_sessions
+                    .entry(path)
+                    .or_insert(session);
+            } else {
+                self.spawn_start_for_file(&canonical, &path);
             }
-            let utf8 = session.position_encoding();
-            let byte = hit
-                .match_ranges
-                .first()
-                .map(|&(start, _)| start)
-                .unwrap_or(hit.line_byte_start);
-            let Some(source) = load_source(&mut sources, &canonical, &hit.path) else {
-                continue;
-            };
-            let (line, character) = byte_to_lsp_position(&source, byte, utf8);
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let params = json!({
-                "textDocument": { "uri": super::protocol::path_to_uri(&canonical.join(&hit.path)) },
-                "position": { "line": line, "character": character },
-            });
-            let value = match session
-                .request("textDocument/definition", params, remaining)
-                .await
-            {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            let locations = super::protocol::locations_from_value(&canonical, &value);
-            let Some(location) = locations.first() else {
-                continue;
-            };
-            let Some(target) = snapshot
-                .symbol_at_lsp_location(location, utf8, &mut sources)
-                .cloned()
-            else {
-                continue;
-            };
-            let hit_symbol = snapshot.symbol_at_hit(&hit).cloned();
-            queried_any = true;
-            if hit_symbol.as_ref().is_some_and(|sym| sym.id == target.id)
-                || (location.file == hit.path
-                    && location.range.start_line as usize + 1 == hit.line
-                    && hit_symbol
-                        .as_ref()
-                        .is_some_and(|sym| sym.start_line == hit.line))
-            {
-                report.hits[idx].enrichment =
-                    Some(SearchEnrichment::Def { symbol: target.search_symbol() });
-                report.hits[idx].has_unresolved_ref = false;
-                continue;
-            }
-            let line_text = source_line_at_byte(&source, byte);
-            if matches!(report.hits[idx].enrichment, Some(SearchEnrichment::Import))
-                || line_text.contains("import ")
-                || line_text.contains("require(")
-                || {
-                    let trimmed = line_text.trim_start();
-                    trimmed.starts_with("use ")
-                        || trimmed.starts_with("pub use ")
-                        || trimmed.starts_with("export ")
-                            && trimmed.contains(" from ")
-                }
-            {
-                report.hits[idx].enrichment = Some(SearchEnrichment::Import);
-                report.hits[idx].has_unresolved_ref = false;
-                continue;
-            }
-            let enclosing = hit_symbol
-                .filter(|sym| sym.id != target.id && is_enclosing_scope(sym.kind))
-                .map(|sym| sym.search_symbol());
-            let kind = classify_hit_ref_kind(snapshot, &hit, &target, byte, &source);
-            report.hits[idx].enrichment = Some(SearchEnrichment::Ref {
-                target: target.search_symbol(),
-                enclosing,
-                kind,
-            });
-            report.hits[idx].has_unresolved_ref = false;
         }
         if !any_supported_hit {
             return None;
         }
-        if !any_ready {
+
+        // Def hits present in the search results are candidate definitions for references
+        // inversion. Include their files' sessions as well.
+        let def_indices: Vec<usize> = report
+            .hits
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, hit)| {
+                matches!(hit.enrichment, Some(SearchEnrichment::Def { .. })).then_some(idx)
+            })
+            .collect();
+        for &idx in &def_indices {
+            let path = report.hits[idx].hit.path.clone();
+            if path_sessions.contains_key(&path) {
+                continue;
+            }
+            if let Some(session) = self.session_for_request_file(&canonical, &path) {
+                path_sessions.insert(path, session);
+            }
+        }
+
+        if path_sessions.is_empty() {
             return Some("LSP warming up".to_string());
+        }
+
+        let mut sources: HashMap<String, Option<String>> = HashMap::new();
+        let mut synced_documents: HashMap<String, bool> = HashMap::new();
+        let mut document_ok: HashMap<String, bool> = HashMap::new();
+        for (path, session) in &path_sessions {
+            let ok = ensure_document_once(session, path, &mut synced_documents).await;
+            document_ok.insert(path.clone(), ok);
+        }
+
+        let mut queried_any = false;
+        let mut budget_expired = false;
+
+        // Tier 1: invert resolution by querying references for Def hits in parallel, then
+        // intersect returned locations with unresolved hits instead of issuing one definition
+        // request per hit.
+        let mut ref_queries: Vec<(usize, std::sync::Arc<LspSession>, String, serde_json::Value)> =
+            Vec::new();
+        let mut ref_def_symbols: HashMap<usize, SearchSymbol> = HashMap::new();
+        for &idx in &def_indices {
+            let hit = report.hits[idx].hit.clone();
+            let symbol = match &report.hits[idx].enrichment {
+                Some(SearchEnrichment::Def { symbol }) => symbol.clone(),
+                _ => continue,
+            };
+            let Some(session) = path_sessions.get(&hit.path) else {
+                continue;
+            };
+            if !document_ok.get(&hit.path).copied().unwrap_or(false) {
+                continue;
+            }
+            let byte = snapshot
+                .symbol_by_id(&symbol.id)
+                .and_then(|sym| {
+                    (sym.name_start_byte < sym.name_end_byte).then_some(sym.name_start_byte)
+                })
+                .or_else(|| hit.match_ranges.first().map(|&(start, _)| start))
+                .unwrap_or(hit.line_byte_start);
+            let Some(source) = load_source(&mut sources, &canonical, &hit.path) else {
+                continue;
+            };
+            let utf8 = session.position_encoding();
+            let position = byte_to_lsp_position(&source, byte, utf8);
+            let params = references_params(&canonical, &hit.path, position, false);
+            ref_def_symbols.insert(idx, symbol);
+            ref_queries.push((
+                idx,
+                std::sync::Arc::clone(session),
+                "textDocument/references".to_string(),
+                params,
+            ));
+        }
+
+        let mut resolved_lsp: HashSet<usize> = HashSet::new();
+        if !ref_queries.is_empty() {
+            if Instant::now() >= deadline {
+                budget_expired = true;
+            } else {
+                let (results, expired, launched) =
+                    run_search_lsp_queries(ref_queries, MAX_IN_FLIGHT, deadline).await;
+                budget_expired |= expired;
+                queried_any |= launched > 0;
+                for (def_idx, result) in results {
+                    let Ok(value) = result else {
+                        continue;
+                    };
+                    let Some(def_symbol) = ref_def_symbols.get(&def_idx).cloned() else {
+                        continue;
+                    };
+                    let locations = super::protocol::locations_from_value(&canonical, &value);
+                    let def_utf8 = report_hits_path_encoding(&path_sessions, &report.hits[def_idx].hit.path);
+                    for location in locations {
+                        let Some(source) = load_source(&mut sources, &canonical, &location.file)
+                        else {
+                            continue;
+                        };
+                        let utf8 = path_sessions
+                            .get(&location.file)
+                            .map(|session| session.position_encoding())
+                            .unwrap_or(def_utf8);
+                        for &cand_idx in &candidate_indices {
+                            if resolved_lsp.contains(&cand_idx) {
+                                continue;
+                            }
+                            if !hit_needs_lsp_enrichment(&report.hits[cand_idx]) {
+                                continue;
+                            }
+                            let hit = report.hits[cand_idx].hit.clone();
+                            if !location_matches_hit(&hit, &location, &source, utf8) {
+                                continue;
+                            }
+                            apply_search_ref(
+                                report,
+                                snapshot,
+                                cand_idx,
+                                def_symbol.clone(),
+                                &source,
+                                location_start_byte(&location, &source, utf8),
+                            );
+                            resolved_lsp.insert(cand_idx);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bounded parallel definition fallback for unresolved hits not matched via references.
+        let fallback_indices: Vec<usize> = candidate_indices
+            .iter()
+            .copied()
+            .filter(|idx| {
+                !resolved_lsp.contains(idx)
+                    && hit_needs_lsp_enrichment(&report.hits[*idx])
+                    && path_sessions.contains_key(&report.hits[*idx].hit.path)
+                    && document_ok
+                        .get(&report.hits[*idx].hit.path)
+                        .copied()
+                        .unwrap_or(false)
+            })
+            .collect();
+        let mut def_queries: Vec<(usize, std::sync::Arc<LspSession>, String, serde_json::Value)> =
+            Vec::new();
+        let mut hit_query_bytes: HashMap<usize, usize> = HashMap::new();
+        for &idx in &fallback_indices {
+            let hit = report.hits[idx].hit.clone();
+            let Some(session) = path_sessions.get(&hit.path) else {
+                continue;
+            };
+            let Some(source) = load_source(&mut sources, &canonical, &hit.path) else {
+                continue;
+            };
+            let byte = hit_identifier_byte(snapshot, &hit);
+            let utf8 = session.position_encoding();
+            let position = byte_to_lsp_position(&source, byte, utf8);
+            let params = definition_params(&canonical, &hit.path, position);
+            hit_query_bytes.insert(idx, byte);
+            def_queries.push((
+                idx,
+                std::sync::Arc::clone(session),
+                "textDocument/definition".to_string(),
+                params,
+            ));
+        }
+        if !def_queries.is_empty() {
+            if Instant::now() >= deadline {
+                budget_expired = true;
+            } else {
+                let (results, expired, launched) =
+                    run_search_lsp_queries(def_queries, MAX_IN_FLIGHT, deadline).await;
+                budget_expired |= expired;
+                queried_any |= launched > 0;
+                for (idx, result) in results {
+                    let Ok(value) = result else {
+                        continue;
+                    };
+                    if !hit_needs_lsp_enrichment(&report.hits[idx]) {
+                        continue;
+                    }
+                    let hit = report.hits[idx].hit.clone();
+                    let locations = super::protocol::locations_from_value(&canonical, &value);
+                    let Some(location) = locations.first() else {
+                        continue;
+                    };
+                    let utf8 = report_hits_path_encoding(&path_sessions, &hit.path);
+                    let Some(target) = snapshot
+                        .symbol_at_lsp_location(location, utf8, &mut sources)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let hit_symbol = snapshot.symbol_at_hit(&hit).cloned();
+                    if hit_symbol.as_ref().is_some_and(|sym| sym.id == target.id)
+                        || (location.file == hit.path
+                            && location.range.start_line as usize + 1 == hit.line
+                            && hit_symbol
+                                .as_ref()
+                                .is_some_and(|sym| sym.start_line == hit.line))
+                    {
+                        report.hits[idx].enrichment =
+                            Some(SearchEnrichment::Def { symbol: target.search_symbol() });
+                        report.hits[idx].has_unresolved_ref = false;
+                        continue;
+                    }
+                    let byte = hit_query_bytes
+                        .get(&idx)
+                        .copied()
+                        .unwrap_or(hit.line_byte_start);
+                    let Some(source) = load_source(&mut sources, &canonical, &hit.path) else {
+                        continue;
+                    };
+                    let line_text = source_line_at_byte(&source, byte);
+                    if matches!(report.hits[idx].enrichment, Some(SearchEnrichment::Import))
+                        || line_text.contains("import ")
+                        || line_text.contains("require(")
+                        || {
+                            let trimmed = line_text.trim_start();
+                            trimmed.starts_with("use ")
+                                || trimmed.starts_with("pub use ")
+                                || trimmed.starts_with("export ")
+                                    && trimmed.contains(" from ")
+                        }
+                    {
+                        report.hits[idx].enrichment = Some(SearchEnrichment::Import);
+                        report.hits[idx].has_unresolved_ref = false;
+                        continue;
+                    }
+                    let enclosing = hit_symbol
+                        .filter(|sym| sym.id != target.id && is_enclosing_scope(sym.kind))
+                        .map(|sym| sym.search_symbol());
+                    let kind = classify_hit_ref_kind(snapshot, &hit, &target, byte, &source);
+                    report.hits[idx].enrichment = Some(SearchEnrichment::Ref {
+                        target: target.search_symbol(),
+                        enclosing,
+                        kind,
+                    });
+                    report.hits[idx].has_unresolved_ref = false;
+                }
+            }
+        }
+
+        let unverified = candidate_indices
+            .iter()
+            .filter(|&&idx| hit_needs_lsp_enrichment(&report.hits[idx]))
+            .count();
+        if budget_expired && unverified > 0 {
+            let exact = report
+                .hits
+                .iter()
+                .filter(|hit| {
+                    matches!(
+                        hit.enrichment,
+                        Some(SearchEnrichment::Def { .. })
+                            | Some(SearchEnrichment::Ref { .. })
+                            | Some(SearchEnrichment::Import)
+                    )
+                })
+                .count();
+            return Some(format!("{exact} exact, {unverified} unverified: LSP budget"));
         }
         if !queried_any && !matches!(self.repo_readiness(&canonical).0, LspServerState::Ready) {
             return Some("LSP warming up".to_string());
         }
         None
     }
+}
+
+fn report_hits_path_encoding(
+    path_sessions: &HashMap<String, std::sync::Arc<LspSession>>,
+    path: &str,
+) -> bool {
+    path_sessions
+        .get(path)
+        .map(|session| session.position_encoding())
+        .unwrap_or(false)
+}
+
+fn location_start_byte(location: &LspLocation, source: &str, utf8: bool) -> usize {
+    lsp_position_to_byte(
+        source,
+        location.range.start_line,
+        location.range.start_character,
+        utf8,
+    )
+}
+
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+fn location_matches_hit(
+    hit: &SearchHit,
+    location: &LspLocation,
+    source: &str,
+    utf8: bool,
+) -> bool {
+    if location.file != hit.path || location.range.start_line as usize + 1 != hit.line {
+        return false;
+    }
+    if hit.match_ranges.is_empty() {
+        return true;
+    }
+    let start = location_start_byte(location, source, utf8);
+    let end = lsp_position_to_byte(
+        source,
+        location.range.end_line,
+        location.range.end_character,
+        utf8,
+    )
+    .max(start.saturating_add(1));
+    hit.match_ranges
+        .iter()
+        .any(|&range| ranges_overlap((start, end), range))
+}
+
+/// Picks a tree-sitter identifier span when available, falling back to the first regex match.
+fn hit_identifier_byte(snapshot: &SemanticIndexSnapshot, hit: &SearchHit) -> usize {
+    let first_match = hit.match_ranges.first().map(|&(start, _)| start);
+    let overlaps = |span: (usize, usize)| {
+        first_match.is_none_or(|m| m >= span.0 && m < span.1)
+            || hit
+                .match_ranges
+                .iter()
+                .any(|&range| ranges_overlap(span, range))
+    };
+    if let Some(file_idx) = snapshot.files.get(&hit.path) {
+        if let Some(symbol) = file_idx.symbols.iter().find(|sym| {
+            sym.name_start_byte >= hit.line_byte_start
+                && sym.name_start_byte < hit.line_byte_end
+                && sym.name_start_byte < sym.name_end_byte
+                && overlaps((sym.name_start_byte, sym.name_end_byte))
+        }) {
+            return symbol.name_start_byte;
+        }
+        if let Some(call) = file_idx.calls.iter().find(|call| {
+            let span = (
+                call.byte_offset,
+                call.byte_offset.saturating_add(call.callee.len().max(1)),
+            );
+            call.byte_offset >= hit.line_byte_start
+                && call.byte_offset < hit.line_byte_end
+                && overlaps(span)
+        }) {
+            return call.byte_offset;
+        }
+        if let Some(tref) = file_idx.type_refs.iter().find(|tref| {
+            let span = (
+                tref.byte_offset,
+                tref.byte_offset.saturating_add(tref.type_name.len().max(1)),
+            );
+            tref.byte_offset >= hit.line_byte_start
+                && tref.byte_offset < hit.line_byte_end
+                && overlaps(span)
+        }) {
+            return tref.byte_offset;
+        }
+    }
+    first_match.unwrap_or(hit.line_byte_start)
+}
+
+fn apply_search_ref(
+    report: &mut SearchReport,
+    snapshot: &SemanticIndexSnapshot,
+    hit_idx: usize,
+    target: SearchSymbol,
+    source: &str,
+    byte: usize,
+) {
+    let hit = report.hits[hit_idx].hit.clone();
+    let hit_symbol = snapshot.symbol_at_hit(&hit).cloned();
+    let enclosing = hit_symbol
+        .filter(|sym| sym.id != target.id && is_enclosing_scope(sym.kind))
+        .map(|sym| sym.search_symbol());
+    let kind = if let Some(target_span) = snapshot.symbol_by_id(&target.id) {
+        classify_hit_ref_kind(snapshot, &hit, target_span, byte, source)
+    } else {
+        classify_ref_kind_from_symbol(&hit, target.kind, byte, source)
+    };
+    report.hits[hit_idx].enrichment = Some(SearchEnrichment::Ref {
+        target,
+        enclosing,
+        kind,
+    });
+    report.hits[hit_idx].has_unresolved_ref = false;
+}
+
+fn classify_ref_kind_from_symbol(
+    hit: &SearchHit,
+    kind: NodeKind,
+    byte: usize,
+    source: &str,
+) -> SearchRefKind {
+    let line = source_line_at_byte(source, byte);
+    if line.contains("import ") || line.contains("require(") {
+        return SearchRefKind::Ref;
+    }
+    match kind {
+        NodeKind::Function | NodeKind::Method => {
+            if hit.line_text.contains('(') {
+                SearchRefKind::Call
+            } else {
+                SearchRefKind::Ref
+            }
+        }
+        NodeKind::Type | NodeKind::Class => SearchRefKind::Type,
+        _ => SearchRefKind::Ref,
+    }
+}
+
+async fn run_search_lsp_queries(
+    queries: Vec<(usize, std::sync::Arc<LspSession>, String, serde_json::Value)>,
+    max_in_flight: usize,
+    deadline: Instant,
+) -> (Vec<(usize, anyhow::Result<serde_json::Value>)>, bool, usize) {
+    let mut queue: VecDeque<_> = queries.into();
+    let mut in_flight: JoinSet<(usize, anyhow::Result<serde_json::Value>)> = JoinSet::new();
+    let mut results = Vec::new();
+    let mut expired = false;
+    let mut launched = 0usize;
+    let limit = max_in_flight.max(1);
+    loop {
+        while in_flight.len() < limit && !queue.is_empty() {
+            if Instant::now() >= deadline {
+                expired = true;
+                break;
+            }
+            let (idx, session, method, params) = queue.pop_front().expect("queue non-empty");
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                expired = true;
+                break;
+            }
+            launched += 1;
+            in_flight.spawn(async move {
+                let result = session.request(&method, params, remaining).await;
+                (idx, result)
+            });
+        }
+        if in_flight.is_empty() {
+            break;
+        }
+        let Some(joined) = in_flight.join_next().await else {
+            break;
+        };
+        match joined {
+            Ok((idx, result)) => {
+                if result.is_err() && Instant::now() >= deadline {
+                    expired = true;
+                }
+                results.push((idx, result));
+            }
+            Err(_) => {}
+        }
+        if Instant::now() >= deadline {
+            while let Some(joined) = in_flight.try_join_next() {
+                if let Ok((idx, result)) = joined {
+                    if result.is_err() {
+                        expired = true;
+                    }
+                    results.push((idx, result));
+                }
+            }
+            if !queue.is_empty() || !in_flight.is_empty() {
+                expired = true;
+            }
+            in_flight.abort_all();
+            break;
+        }
+    }
+    (results, expired, launched)
+}
+
+fn hit_needs_lsp_enrichment(hit: &AnnotatedSearchHit) -> bool {
+    !matches!(
+        hit.enrichment,
+        Some(SearchEnrichment::Def { .. })
+            | Some(SearchEnrichment::Ref { .. })
+            | Some(SearchEnrichment::Import)
+    )
+}
+
+/// Ensures each document is synchronized at most once per semantic request, avoiding repeated
+/// full-file reads/hashes when many symbols or search hits share a file.
+async fn ensure_document_once(
+    session: &LspSession,
+    file: &str,
+    synced: &mut HashMap<String, bool>,
+) -> bool {
+    if let Some(ok) = synced.get(file) {
+        return *ok;
+    }
+    let ok = session.ensure_document(file).await.is_ok();
+    synced.insert(file.to_string(), ok);
+    ok
 }
 
 fn is_enclosing_scope(kind: NodeKind) -> bool {
@@ -1275,14 +1750,27 @@ fn classify_hit_ref_kind(
 
 /// Maps a raw LSP position result onto the public response shape with canonical node IDs.
 pub fn map_position_result(
+    repo: &Path,
+    file: &str,
+    line: usize,
+    column: usize,
+    result: LspPositionResult,
+    snapshot: &SemanticIndexSnapshot,
+) -> serde_json::Value {
+    map_position_result_with_encoding(repo, file, line, column, result, snapshot, false)
+}
+
+/// Same as [`map_position_result`], interpreting result ranges using the session's negotiated
+/// position encoding (`true` = UTF-8 offsets, `false` = UTF-16).
+pub fn map_position_result_with_encoding(
     _repo: &Path,
     file: &str,
     line: usize,
     column: usize,
     mut result: LspPositionResult,
     snapshot: &SemanticIndexSnapshot,
+    utf8: bool,
 ) -> serde_json::Value {
-    let utf8 = false;
     let mut sources: HashMap<String, Option<String>> = HashMap::new();
     let mapped = |locations: &mut Vec<LspLocation>, snapshot: &SemanticIndexSnapshot, sources: &mut HashMap<String, Option<String>>| {
         locations

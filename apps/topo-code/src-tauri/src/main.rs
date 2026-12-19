@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{Manager, RunEvent};
 use tauri_plugin_dialog::DialogExt;
 
 struct TauriAppState {
     server_url: String,
+    server_handle: Mutex<Option<server::ServerHandle>>,
     _tokio_rt: tokio::runtime::Runtime,
 }
 
@@ -60,19 +63,34 @@ fn main() {
         .build()
         .expect("tokio runtime");
 
-    let (port, _server_handle) = tokio_rt
+    let (port, server_handle) = tokio_rt
         .block_on(server::spawn_server(None, 0, None))
         .expect("failed to start embedded server");
 
     let state = TauriAppState {
         server_url: format!("http://127.0.0.1:{port}"),
+        server_handle: Mutex::new(Some(server_handle)),
         _tokio_rt: tokio_rt,
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![server_url, pick_repo_folder])
-        .run(tauri::generate_context!())
-        .expect("error while running Topo Code");
+        .build(tauri::generate_context!())
+        .expect("error while building Topo Code");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            let state = app_handle.state::<TauriAppState>();
+            let handle = state
+                .server_handle
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            if let Some(handle) = handle {
+                let _ = state._tokio_rt.block_on(handle.shutdown());
+            }
+        }
+    });
 }

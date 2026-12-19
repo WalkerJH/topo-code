@@ -73,7 +73,9 @@ pub async fn execute_tool_with_context(
 
     match name {
         "list" => wrap(tool_list(ctx.repo, ctx.index_cache, &args).await, false),
-        "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
+        "read" => {
+            wrap_with_files(tool_read(ctx.repo, ctx.index_cache, ctx.lsp, &args).await, false)
+        }
         "edit" => {
             let res = wrap_with_files(tool_edit(ctx.repo, &args).await, true);
             record_touched_files(ctx, &res);
@@ -89,7 +91,7 @@ pub async fn execute_tool_with_context(
         "shell" => wrap(tool_shell(ctx.repo, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),
         "review_changes" => wrap(
-            tool_review_changes(ctx.repo, ctx.index_cache, ctx.lsp, &args).await,
+            tool_review_changes(ctx.repo, ctx.index_cache, &args).await,
             false,
         ),
         "web_search" => wrap_with_cost(tool_web_search(ctx, &args).await, false),

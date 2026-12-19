@@ -1,7 +1,9 @@
+use super::adapters::{adapter_for_pack, adapter_for_path, known_pack_id};
 use super::protocol::{
     LspDiagnostic, LspLocation, LspProgress, LspRange, RpcConnection, RpcResult, locations_from_value,
-    path_to_uri, read_message, repo_relative_path, uri_to_path,
+    lsp_position_to_byte, path_to_uri, read_message, repo_relative_path, uri_to_path,
 };
+use super::semantic::byte_to_lsp_position;
 use crate::language_packs::{LanguagePackRegistry, LspServerSpec};
 use anyhow::{Context, Result, anyhow, bail};
 use code_analysis::lang::LanguageId;
@@ -129,7 +131,7 @@ struct SessionInner {
     connection: RpcConnection,
     capabilities: Mutex<LspCapabilities>,
     open_docs: Mutex<HashMap<String, DocumentState>>,
-    temp_open_docs: Mutex<HashSet<String>>,
+    temp_open_docs: Mutex<HashMap<String, Instant>>,
     doc_sync_lock: tokio::sync::Mutex<()>,
     child: Mutex<Option<tokio::process::Child>>,
     pid: AtomicU32,
@@ -315,6 +317,12 @@ impl LspSession {
                     )
                     .await?;
                 }
+                if let Ok(mut temp) = self.inner.temp_open_docs.lock() {
+                    temp.remove(rel_path);
+                }
+                if let Ok(mut diags) = self.inner.diagnostics.lock() {
+                    diags.remove(rel_path);
+                }
                 return Ok(());
             }
         };
@@ -356,7 +364,9 @@ impl LspSession {
         match action {
             Action::None => Ok(()),
             Action::Open { version } => {
-                let language_id = language_id_for_path(rel_path);
+                let language_id = adapter_for_pack(&self.inner.key.pack_id)
+                    .and_then(|adapter| adapter.language_id_for_path(rel_path))
+                    .unwrap_or_else(|| language_id_for_path(rel_path));
                 self.notify(
                     "textDocument/didOpen",
                     json!({
@@ -485,11 +495,38 @@ impl LspSession {
             .unwrap_or_default()
     }
 
+    /// Returns diagnostics already pushed for one repository-relative file without any RPC.
+    pub fn diagnostics_for_file(&self, rel_path: &str) -> Vec<LspDiagnostic> {
+        self.inner
+            .diagnostics
+            .lock()
+            .ok()
+            .and_then(|map| map.get(rel_path).cloned())
+            .unwrap_or_default()
+    }
+
     fn temp_docs(&self) -> Vec<String> {
         self.inner
             .temp_open_docs
             .lock()
-            .map(|set| set.iter().cloned().collect())
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns temporary documents that have been open at least `min_age` and are not part of
+    /// an in-flight request, so the supervisor can close them if the delayed cleanup skipped
+    /// them because another request was running.
+    fn stale_temp_docs(&self, min_age: Duration) -> Vec<String> {
+        let now = Instant::now();
+        self.inner
+            .temp_open_docs
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, opened_at)| now.saturating_duration_since(**opened_at) >= min_age)
+                    .map(|(path, _)| path.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -595,12 +632,7 @@ impl LspManager {
             return Some(target);
         }
         // Fallback for single-language repos without a manifest yet.
-        let lang = LanguageId::from_path(rel_path)?;
-        let pack_id = match lang.key() {
-            "ts" => "typescript",
-            "rust" => "rust",
-            _ => return None,
-        };
+        let pack_id = adapter_for_path(rel_path)?.pack_id();
         Some(IndexTarget {
             pack_id,
             root: String::new(),
@@ -614,6 +646,27 @@ impl LspManager {
         let targets = discover_index_targets(&canonical);
         for target in targets {
             self.ensure_target_started(&canonical, target, false);
+        }
+    }
+
+    /// Starts LSP sessions for `repo` when none are tracked (for example after idle TTL
+    /// shutdown). Existing ready/starting/error sessions are left to the supervisor so a
+    /// delta request does not rescan the repository on every poll.
+    pub fn ensure_repo_semantic_started(self: &Arc<Self>, repo: &Path) {
+        self.ensure_worker();
+        let canonical = Self::canonical_repo(repo);
+        let has_session = self
+            .sessions
+            .lock()
+            .map(|map| map.keys().any(|key| key.repo_root == canonical))
+            .unwrap_or(false);
+        let has_failed = self
+            .failed
+            .lock()
+            .map(|failed| failed.keys().any(|key| key.repo_root == canonical))
+            .unwrap_or(false);
+        if !has_session && !has_failed {
+            self.ensure_repo_started(&canonical);
         }
     }
 
@@ -1055,6 +1108,7 @@ impl LspManager {
     }
 
     /// Position query with immediate fallback while the server is warming up.
+    /// Returned location ranges are normalized to UTF-16 character offsets.
     pub async fn position(
         self: &Arc<Self>,
         repo: &Path,
@@ -1063,16 +1117,47 @@ impl LspManager {
         column: usize,
         timeout: Duration,
     ) -> LspPositionResult {
+        self.position_internal(repo, file, line, column, timeout, true)
+            .await
+            .0
+    }
+
+    /// Position query returning locations in the session's negotiated position encoding.
+    /// The second tuple element is `true` when ranges use UTF-8 offsets, `false` for UTF-16.
+    pub async fn position_with_encoding(
+        self: &Arc<Self>,
+        repo: &Path,
+        file: &str,
+        line: usize,
+        column: usize,
+        timeout: Duration,
+    ) -> (LspPositionResult, bool) {
+        self.position_internal(repo, file, line, column, timeout, false)
+            .await
+    }
+
+    async fn position_internal(
+        self: &Arc<Self>,
+        repo: &Path,
+        file: &str,
+        line: usize,
+        column: usize,
+        timeout: Duration,
+        normalize_to_utf16: bool,
+    ) -> (LspPositionResult, bool) {
         self.ensure_worker();
         let canonical = Self::canonical_repo(repo);
         let Some(target) = Self::target_for_file(&canonical, file) else {
-            return LspPositionResult {
-                state: LspServerState::Stopped,
-                error: Some("no language target covers file".to_string()),
-                definitions: Vec::new(),
-                references: Vec::new(),
-                hover: None,
-            };
+            return (
+                LspPositionResult {
+                    state: LspServerState::Stopped,
+                    error: Some("no language target covers file".to_string()),
+                    definitions: Vec::new(),
+                    references: Vec::new(),
+                    hover: None,
+                },
+                false,
+            );
         };
         let key = Self::key_for(&canonical, &target);
         let session = match self.session_for_key(&key) {
@@ -1086,13 +1171,16 @@ impl LspManager {
                 if retryable {
                     self.ensure_target_started(&canonical, target, false);
                 }
-                return LspPositionResult {
-                    state: status.state,
-                    error: status.error,
-                    definitions: Vec::new(),
-                    references: Vec::new(),
-                    hover: None,
-                };
+                return (
+                    LspPositionResult {
+                        state: status.state,
+                        error: status.error,
+                        definitions: Vec::new(),
+                        references: Vec::new(),
+                        hover: None,
+                    },
+                    false,
+                );
             }
             None => {
                 // Start lazily and fall back immediately for this request.
@@ -1114,29 +1202,38 @@ impl LspManager {
                 } else {
                     LspServerState::Stopped
                 };
-                return LspPositionResult {
-                    state: status_state,
-                    error,
-                    definitions: Vec::new(),
-                    references: Vec::new(),
-                    hover: None,
-                };
+                return (
+                    LspPositionResult {
+                        state: status_state,
+                        error,
+                        definitions: Vec::new(),
+                        references: Vec::new(),
+                        hover: None,
+                    },
+                    false,
+                );
             }
         };
         if let Err(err) = session.ensure_document(file).await {
-            return LspPositionResult {
-                state: session.state(),
-                error: Some(format!("{err:#}")),
-                definitions: Vec::new(),
-                references: Vec::new(),
-                hover: None,
-            };
+            return (
+                LspPositionResult {
+                    state: session.state(),
+                    error: Some(format!("{err:#}")),
+                    definitions: Vec::new(),
+                    references: Vec::new(),
+                    hover: None,
+                },
+                false,
+            );
         }
         let abs = canonical.join(file);
         let uri = path_to_uri(&abs);
+        let utf8_positions = session.position_encoding();
+        let (request_line, request_character) =
+            request_position(&canonical, file, line, column, utf8_positions);
         let position = json!({
-            "line": line.saturating_sub(1),
-            "character": column,
+            "line": request_line,
+            "character": request_character,
         });
         let text_doc = json!({ "uri": uri });
         let definitions_params = json!({
@@ -1158,22 +1255,76 @@ impl LspManager {
                 session.request("textDocument/references", references_params, timeout),
                 session.request("textDocument/hover", hover_params, timeout),
             );
-            let definitions = def
+            let mut definitions = def
                 .map(|value| locations_from_value(&canonical, &value))
                 .unwrap_or_default();
-            let references = refs
+            let mut references = refs
                 .map(|value| locations_from_value(&canonical, &value))
                 .unwrap_or_default();
+            if normalize_to_utf16 && utf8_positions {
+                normalize_locations_to_utf16(&canonical, &mut definitions);
+                normalize_locations_to_utf16(&canonical, &mut references);
+            }
             let hover = hover.ok().and_then(|value| hover_text(&value));
-            LspPositionResult {
+            let result = LspPositionResult {
                 state: LspServerState::Ready,
                 error: None,
                 definitions,
                 references,
                 hover,
-            }
+            };
+            let encoding_utf8 = !normalize_to_utf16 && utf8_positions;
+            (result, encoding_utf8)
         };
         fut.await
+    }
+
+    /// Returns already-published diagnostics for one file in `repo`.
+    ///
+    /// This is a strictly non-blocking, read-only lookup over in-memory session state: it never
+    /// sends an RPC and never starts a language server.
+    pub fn diagnostics_for_file(&self, repo: &Path, rel_path: &str) -> Vec<LspDiagnostic> {
+        let canonical = Self::canonical_repo(repo);
+        let has_repo_session = self
+            .sessions
+            .lock()
+            .map(|map| map.keys().any(|key| key.repo_root == canonical))
+            .unwrap_or(false);
+        if !has_repo_session {
+            return Vec::new();
+        }
+        let Some(target) = Self::target_for_file(&canonical, rel_path) else {
+            return Vec::new();
+        };
+        let key = Self::key_for(&canonical, &target);
+        let Some(session) = self.session_for_key(&key) else {
+            return Vec::new();
+        };
+        let mut out = session.diagnostics_for_file(rel_path);
+        out.sort_by(|a, b| {
+            a.range
+                .start_line
+                .cmp(&b.range.start_line)
+                .then_with(|| a.range.start_character.cmp(&b.range.start_character))
+                .then_with(|| a.severity.cmp(&b.severity))
+                .then_with(|| a.message.cmp(&b.message))
+        });
+        out.dedup_by(|a, b| {
+            a.range == b.range && a.message == b.message && a.severity == b.severity
+        });
+        out
+    }
+
+    /// Error-severity diagnostics already published for one file (no RPCs / no lazy startup).
+    pub fn error_diagnostics_for_file(
+        &self,
+        repo: &Path,
+        rel_path: &str,
+    ) -> Vec<LspDiagnostic> {
+        self.diagnostics_for_file(repo, rel_path)
+            .into_iter()
+            .filter(|diag| diag.severity == 1)
+            .collect()
     }
 
     /// Collects published diagnostics across all active sessions for `repo`.
@@ -1214,17 +1365,16 @@ impl LspManager {
     ) -> Vec<LspDiagnostic> {
         self.ensure_worker();
         let canonical = Self::canonical_repo(repo);
-        let candidates: Vec<String> = candidate_files
-            .iter()
-            .filter(|path| LanguageId::from_path(path).is_some())
-            .cloned()
-            .collect();
+        let candidates: Vec<String> = candidate_files.to_vec();
         let mut opened_sessions: Vec<Arc<LspSession>> = Vec::new();
         let mut opened_any = false;
         if !candidates.is_empty() {
             let targets = discover_index_targets(&canonical);
             for target in targets {
-                if target.pack_id != "typescript" {
+                let Some(adapter) = adapter_for_pack(&target.pack_id) else {
+                    continue;
+                };
+                if !adapter.temporary_open_candidate_callers() {
                     continue;
                 }
                 let key = Self::key_for(&canonical, &target);
@@ -1239,12 +1389,12 @@ impl LspManager {
                     let belongs = target.root.is_empty()
                         || path == &target.root
                         || path.starts_with(&format!("{}/", target.root));
-                    if !belongs || session.is_open(path) {
+                    if !belongs || !adapter.supports_path(path) || session.is_open(path) {
                         continue;
                     }
                     if session.ensure_document(path).await.is_ok() {
                         if let Ok(mut temp) = session.inner.temp_open_docs.lock() {
-                            temp.insert(path.clone());
+                            temp.insert(path.clone(), Instant::now());
                         }
                         session_opened = true;
                         opened_any = true;
@@ -1335,6 +1485,27 @@ impl LspManager {
         for session in ready_fallback {
             session.set_state(LspServerState::Ready, None, None, None);
         }
+        // Close temporary diagnostics documents that were left open because a request was
+        // in flight during their initial cleanup pass.
+        let stale_temp: Vec<(Arc<LspSession>, String)> = {
+            let Ok(map) = self.sessions.lock() else {
+                return;
+            };
+            map.values()
+                .filter(|session| session.inner.in_flight.load(Ordering::Relaxed) == 0)
+                .flat_map(|session| {
+                    session
+                        .stale_temp_docs(Duration::from_secs(1))
+                        .into_iter()
+                        .map(move |path| (Arc::clone(session), path))
+                })
+                .collect()
+        };
+        for (session, path) in stale_temp {
+            tokio::spawn(async move {
+                session.did_close(&path).await;
+            });
+        }
         // Retry crashed sessions and failed starts once their backoff has elapsed.
         let mut retry_targets: Vec<(PathBuf, IndexTarget)> = Vec::new();
         if let Ok(map) = self.sessions.lock() {
@@ -1342,7 +1513,7 @@ impl LspManager {
                 if session.state() == LspServerState::Error
                     && let Ok(state) = session.inner.state.lock()
                     && state.next_retry_at.is_some_and(|retry| Instant::now() >= retry)
-                    && let Some(pack_id) = static_pack_id(&key.pack_id)
+                    && let Some(pack_id) = known_pack_id(&key.pack_id)
                 {
                     retry_targets.push((
                         key.repo_root.clone(),
@@ -1357,7 +1528,7 @@ impl LspManager {
         if let Ok(failed) = self.failed.lock() {
             for (key, fail) in failed.iter() {
                 if Instant::now() >= fail.next_retry_at
-                    && let Some(pack_id) = static_pack_id(&key.pack_id)
+                    && let Some(pack_id) = known_pack_id(&key.pack_id)
                 {
                     retry_targets.push((
                         key.repo_root.clone(),
@@ -1472,7 +1643,7 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
                     }
                 }
                 if state == LspServerState::Error
-                    && let Some(pack_id) = static_pack_id(&target.pack_id)
+                    && let Some(pack_id) = known_pack_id(&target.pack_id)
                 {
                     manager.ensure_target_started(
                         &repo,
@@ -1509,15 +1680,6 @@ struct TargetInfo {
     repo: PathBuf,
 }
 
-fn static_pack_id(id: &str) -> Option<&'static str> {
-    match id {
-        "typescript" => Some("typescript"),
-        "rust" => Some("rust"),
-        "go" => Some("go"),
-        _ => None,
-    }
-}
-
 impl TargetInfo {
     fn contains(&self, path: &str) -> bool {
         let in_root = if self.root.is_empty() {
@@ -1530,18 +1692,7 @@ impl TargetInfo {
 }
 
 fn target_supports_path(pack_id: &str, path: &str) -> bool {
-    match pack_id {
-        "typescript" => matches!(
-            LanguageId::from_path(path),
-            Some(LanguageId::TypeScript | LanguageId::Tsx)
-        ),
-        "rust" => matches!(LanguageId::from_path(path), Some(LanguageId::Rust)),
-        "go" => Path::new(path)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext == "go"),
-        _ => true,
-    }
+    adapter_for_pack(pack_id).is_some_and(|adapter| adapter.supports_path(path))
 }
 
 async fn start_session(
@@ -1574,14 +1725,14 @@ async fn start_session(
     let stdin = child.stdin.take().ok_or_else(|| anyhow!("language server stdin unavailable"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("language server stdout unavailable"))?;
     let stderr = child.stderr.take();
+    let adapter = adapter_for_pack(&spec.pack_id)
+        .ok_or_else(|| anyhow!("no adapter registered for language pack '{}'", spec.pack_id))?;
     let pending = Arc::new(Mutex::new(HashMap::new()));
     let connection = RpcConnection::new(stdin, Arc::clone(&pending));
     let now = now_millis();
-    let fallback_ready_after = if matches!(spec.pack_id, "rust" | "go") {
-        Some(Instant::now() + Duration::from_secs(2))
-    } else {
-        None
-    };
+    let fallback_ready_after = adapter
+        .fallback_ready_delay()
+        .map(|delay| Instant::now() + delay);
     let initial_state = LspServerState::Starting;
     let inner = Arc::new(SessionInner {
         key: key.clone(),
@@ -1603,7 +1754,7 @@ async fn start_session(
         connection,
         capabilities: Mutex::new(LspCapabilities::default()),
         open_docs: Mutex::new(HashMap::new()),
-        temp_open_docs: Mutex::new(HashSet::new()),
+        temp_open_docs: Mutex::new(HashMap::new()),
         doc_sync_lock: tokio::sync::Mutex::new(()),
         child: Mutex::new(Some(child)),
         pid: AtomicU32::new(pid),
@@ -1699,7 +1850,7 @@ async fn start_session(
         .and_then(|name| name.to_str())
         .unwrap_or("workspace")
         .to_string();
-    let init_params = json!({
+    let mut init_params = json!({
         "processId": std::process::id(),
         "clientInfo": { "name": "topo-code", "version": env!("CARGO_PKG_VERSION") },
         "rootUri": root_uri,
@@ -1732,6 +1883,9 @@ async fn start_session(
             "window": { "workDoneProgress": true }
         }
     });
+    if let Some(options) = adapter.initialization_options(&repo, &target_abs) {
+        init_params["initializationOptions"] = options;
+    }
     let init_rx = session
         .inner
         .connection
@@ -1763,7 +1917,7 @@ async fn start_session(
         .await
         .context("sending initialized")?;
 
-    let initial = if matches!(spec.pack_id, "rust" | "go") {
+    let initial = if adapter.indexes_on_start() {
         LspServerState::Indexing
     } else {
         LspServerState::Ready
@@ -1776,7 +1930,8 @@ async fn start_session(
     if initial == LspServerState::Indexing
         && let Ok(mut state) = session.inner.state.lock()
     {
-        state.fallback_ready_after = Some(Instant::now() + Duration::from_secs(2));
+        state.fallback_ready_after =
+            Some(Instant::now() + adapter.fallback_ready_delay().unwrap_or(Duration::from_secs(2)));
     }
     session.set_state(initial, None, message, None);
     Ok(Arc::new(session))
@@ -2038,6 +2193,57 @@ fn status_event_for_inner(inner: &Arc<SessionInner>, state: &SessionInternalStat
             state.state,
             LspServerState::Ready | LspServerState::Stopped | LspServerState::Error
         ),
+    }
+}
+
+/// Converts the 1-based HTTP line and UTF-16 column into the session's negotiated LSP
+/// position encoding. Clients always speak UTF-16 character offsets, matching the LSP default.
+fn request_position(
+    repo: &Path,
+    file: &str,
+    line: usize,
+    column: usize,
+    utf8: bool,
+) -> (u32, u32) {
+    let lsp_line = line.saturating_sub(1) as u32;
+    let lsp_character = column as u32;
+    if !utf8 {
+        return (lsp_line, lsp_character);
+    }
+    let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
+        return (lsp_line, lsp_character);
+    };
+    let byte = lsp_position_to_byte(&source, lsp_line, lsp_character, false);
+    byte_to_lsp_position(&source, byte, true)
+}
+
+/// Rewrites LSP UTF-8 ranges into UTF-16 character offsets for the public API and tree-sitter
+/// symbol mapping.
+fn normalize_locations_to_utf16(repo: &Path, locations: &mut [LspLocation]) {
+    for location in locations {
+        let Ok(source) = std::fs::read_to_string(repo.join(&location.file)) else {
+            continue;
+        };
+        let start_byte = lsp_position_to_byte(
+            &source,
+            location.range.start_line,
+            location.range.start_character,
+            true,
+        );
+        let end_byte = lsp_position_to_byte(
+            &source,
+            location.range.end_line,
+            location.range.end_character,
+            true,
+        );
+        let (start_line, start_character) = byte_to_lsp_position(&source, start_byte, false);
+        let (end_line, end_character) = byte_to_lsp_position(&source, end_byte, false);
+        location.range = LspRange {
+            start_line,
+            start_character,
+            end_line,
+            end_character,
+        };
     }
 }
 

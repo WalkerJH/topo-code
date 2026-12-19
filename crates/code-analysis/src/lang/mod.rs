@@ -304,6 +304,8 @@ pub struct ExtractedSymbol {
     pub owner_name: Option<String>,
     pub visibility: Visibility,
     pub span: SourceSpan,
+    /// Source span of the declaration's identifier/name node (not the whole symbol body).
+    pub name_span: SourceSpan,
     pub signature_text: String,
     pub body_span: Option<SourceSpan>,
     pub normalized_ast_hash: u64,
@@ -485,6 +487,7 @@ fn extract_symbols(
 
         let visibility = adapter.detect_visibility(node, source, exported);
         let span = node_to_span(path, node);
+        let name_span = node_to_span(path, name_n);
         let body_span = body_node.map(|b| node_to_span(path, b));
 
         let signature_text = match body_node {
@@ -513,6 +516,7 @@ fn extract_symbols(
             owner_name,
             visibility,
             span,
+            name_span,
             signature_text,
             body_span,
             normalized_ast_hash,

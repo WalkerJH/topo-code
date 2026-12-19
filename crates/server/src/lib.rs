@@ -22,7 +22,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use analysis_cache::lsp::{
     LspManager, LspServerState, LspSemanticOutcome, LspSemanticRequest, build_semantic_request,
-    map_position_result,
+    map_position_result_with_encoding,
 };
 use change_model::SystemDelta;
 use tower_http::cors::CorsLayer;
@@ -95,33 +95,115 @@ pub fn run_http_server(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBu
     rt.block_on(serve_async(repo, port, dist_dir))
 }
 
+const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Handle to an embedded server task. Dropping it without calling [`shutdown`](Self::shutdown)
+/// detaches the task; consumers should explicitly shut down to reap language servers.
+pub struct ServerHandle {
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    join: tokio::task::JoinHandle<Result<()>>,
+    lsp: Arc<LspManager>,
+}
+
+impl ServerHandle {
+    pub async fn shutdown(mut self) -> Result<()> {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let mut join = self.join;
+        let result = match tokio::time::timeout(SERVER_SHUTDOWN_TIMEOUT, &mut join).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => Err(anyhow::anyhow!("server task join error: {err}")),
+            Err(_) => {
+                join.abort();
+                let _ = join.await;
+                Ok(())
+            }
+        };
+        self.lsp.shutdown_all().await;
+        result
+    }
+}
+
 /// Binds the HTTP + SSE server (pass `port = 0` for an ephemeral port) and spawns it
-/// on the current Tokio runtime, returning the bound port and server task handle.
+/// on the current Tokio runtime, returning the bound port and a graceful shutdown handle.
 pub async fn spawn_server(
     repo: Option<PathBuf>,
     port: u16,
     dist_dir: Option<PathBuf>,
-) -> Result<(u16, tokio::task::JoinHandle<Result<()>>)> {
-    let (listener, bound_port, app) = prepare_server(repo, port, dist_dir).await?;
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await?;
+) -> Result<(u16, ServerHandle)> {
+    let (listener, bound_port, app, state) = prepare_server(repo, port, dist_dir).await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let lsp = state.lsp.clone();
+    let join = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await?;
         Ok(())
     });
-    Ok((bound_port, handle))
+    Ok((
+        bound_port,
+        ServerHandle {
+            shutdown_tx: Some(shutdown_tx),
+            join,
+            lsp,
+        },
+    ))
 }
 
 async fn serve_async(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBuf>) -> Result<()> {
-    let (listener, bound_port, app) = prepare_server(repo, port, dist_dir).await?;
+    let (listener, bound_port, app, state) = prepare_server(repo, port, dist_dir).await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let mut join = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
     eprintln!("topo-code server listening on http://127.0.0.1:{bound_port}");
-    axum::serve(listener, app).await?;
-    Ok(())
+    shutdown_signal().await;
+    let _ = shutdown_tx.send(());
+    let result = match tokio::time::timeout(SERVER_SHUTDOWN_TIMEOUT, &mut join).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => Err(anyhow::anyhow!("server task join error: {err}")),
+        Err(_) => {
+            join.abort();
+            let _ = join.await;
+            Ok(())
+        }
+    };
+    state.lsp.shutdown_all().await;
+    result
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 async fn prepare_server(
     repo: Option<PathBuf>,
     port: u16,
     dist_dir: Option<PathBuf>,
-) -> Result<(tokio::net::TcpListener, u16, Router)> {
+) -> Result<(tokio::net::TcpListener, u16, Router, Arc<AppState>)> {
     code_analysis::init_thread_pool(None);
     let canonical_repo = match repo {
         Some(repo) => Some(repo_git::canonical_git_repo(&repo)?),
@@ -260,7 +342,7 @@ async fn prepare_server(
             delete(handle_agent_search_providers_delete),
         )
         .route("/api/agent/models", get(handle_agent_models))
-        .with_state(state);
+        .with_state(state.clone());
 
     if let Some(dist) = dist_dir {
         let index_html = dist.join("index.html");
@@ -273,7 +355,7 @@ async fn prepare_server(
         .await
         .map_err(|e| anyhow::anyhow!("failed to bind {addr}: {e}"))?;
     let bound_port = listener.local_addr()?.port();
-    Ok((listener, bound_port, app))
+    Ok((listener, bound_port, app, state))
 }
 
 async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf> {
@@ -1278,6 +1360,9 @@ async fn handle_delta(
             "`base`/`head` parameters are not supported; deltas always compare the working snapshot to current HEAD"
         ));
     }
+    // A delta view is a semantic request too: lazily wake sessions after idle shutdown or
+    // when a pack becomes available while the repo is already active.
+    state.lsp.ensure_repo_semantic_started(&repo);
 
     let state_bg = state.clone();
     let repo_for_bg = repo.clone();
@@ -1333,7 +1418,7 @@ async fn handle_delta(
                     tokio::spawn(async move {
                         let outcome = state_c
                             .lsp
-                            .semantic_enrichment(&repo_c, &request, Duration::from_millis(250))
+                            .semantic_enrichment(&repo_c, &request, Duration::from_millis(1_000))
                             .await;
                         let useful = outcome.note.is_none()
                             && (outcome.state == LspServerState::Ready
@@ -2294,9 +2379,9 @@ async fn handle_semantic_position(
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_millis(1_500));
-    let result = state
+    let (result, utf8_positions) = state
         .lsp
-        .position(&repo, &file, line, column, timeout)
+        .position_with_encoding(&repo, &file, line, column, timeout)
         .await;
     let snapshot = state
         .index_cache
@@ -2304,7 +2389,15 @@ async fn handle_semantic_position(
         .ok()
         .and_then(|cache| cache.semantic_snapshot(&repo))
         .unwrap_or_default();
-    let value = map_position_result(&repo, &file, line, column, result, &snapshot);
+    let value = map_position_result_with_encoding(
+        &repo,
+        &file,
+        line,
+        column,
+        result,
+        &snapshot,
+        utf8_positions,
+    );
     serialize_json(&value)
 }
 
@@ -2693,6 +2786,13 @@ mod tests {
         assert!(phases.contains(&"ready".to_string()), "{phases:?}");
         assert!(state.active.lock().unwrap().ready);
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn embedded_server_shutdown_completes_gracefully() {
+        let (port, handle) = spawn_server(None, 0, None).await.unwrap();
+        assert!(port > 0);
+        handle.shutdown().await.unwrap();
     }
 
     #[tokio::test]

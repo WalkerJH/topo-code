@@ -126,6 +126,60 @@ fn semantic_upgrade_preserves_tree_sitter_edge_change_and_kind() {
 }
 
 #[test]
+fn removed_edges_stay_tree_sitter_approximate() {
+    let from = "sym:src/a.ts:caller".to_string();
+    let to = "sym:src/b.ts:callee".to_string();
+    let mut edges = vec![EdgeDelta {
+        from: from.clone(),
+        to: to.clone(),
+        kind: EdgeKind::Calls,
+        change: EdgeChange::Removed,
+        resolution: Resolution::Approximate,
+    }];
+    let resolved_from = "sym:src/a.ts:other".to_string();
+    let resolved_to = "sym:src/b.ts:gone".to_string();
+    let resolution = SemanticResolution {
+        edges: vec![
+            EdgeDelta {
+                from: from.clone(),
+                to: to.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::Added,
+                resolution: Resolution::Exact,
+            },
+            EdgeDelta {
+                from: resolved_from.clone(),
+                to: resolved_to.clone(),
+                kind: EdgeKind::Calls,
+                change: EdgeChange::Removed,
+                resolution: Resolution::Exact,
+            },
+        ],
+        exact_keys: HashSet::from([(from.clone(), to.clone(), EdgeKind::Calls)]),
+        language_keys: BTreeSet::new(),
+    };
+    let nodes = HashSet::from([
+        from.as_str(),
+        to.as_str(),
+        resolved_from.as_str(),
+        resolved_to.as_str(),
+    ]);
+    apply_semantic_resolution_to_edges(&resolution, &mut edges, &nodes);
+    let removed = edges
+        .iter()
+        .find(|edge| edge.from == from && edge.to == to && edge.change == EdgeChange::Removed)
+        .expect("tree-sitter Removed edge must be preserved");
+    assert_eq!(removed.resolution, Resolution::Approximate);
+    assert!(
+        !edges.iter().any(|edge| {
+            edge.from == resolved_from && edge.to == resolved_to
+        }),
+        "semantic Removed edges must not be synthesized: {:?}",
+        edges
+    );
+}
+
+#[test]
 fn semantic_resolution_preserves_conservation_of_diff() {
     let repo = temp_repo("conservation");
     std::fs::write(repo.join("src/billing.ts"), BILLING_TS).unwrap();

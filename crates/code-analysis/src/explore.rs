@@ -855,6 +855,13 @@ mod tests {
                 start_byte: 0,
                 end_byte: 0,
             },
+            name_span: SourceSpan {
+                file: file.to_string(),
+                start_line: start,
+                end_line: start,
+                start_byte: 0,
+                end_byte: 0,
+            },
             signature_text: format!("pub fn {name}()"),
             body_span: None,
             normalized_ast_hash: 0,

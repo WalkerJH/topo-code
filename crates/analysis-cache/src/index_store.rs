@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Bump whenever `IndexedFile`, tree-sitter grammars, extraction queries, or persisted
 /// snapshot metadata shapes change.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 5;
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 6;
 
 pub fn default_index_cache_path() -> PathBuf {
     if let Ok(p) = std::env::var("TOPO_CODE_INDEX_CACHE_PATH")

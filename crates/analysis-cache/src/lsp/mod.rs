@@ -1,3 +1,4 @@
+mod adapters;
 mod manager;
 mod protocol;
 pub mod semantic;
@@ -11,4 +12,5 @@ pub use protocol::{
 pub use semantic::{
     CachedFileSemantic, LspSemanticOutcome, LspSemanticRequest, SemanticIndexSnapshot,
     SymbolSpan, build_semantic_request, diagnostics_to_model, map_position_result,
+    map_position_result_with_encoding,
 };

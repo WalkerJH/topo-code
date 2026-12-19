@@ -44,12 +44,15 @@ pub fn apply_semantic_resolution_to_edges(
     edges: &mut Vec<EdgeDelta>,
     node_ids: &HashSet<&str>,
 ) {
-    // Exact triples from semantic evidence whose endpoints exist in the delta.
+    // Exact triples from semantic evidence whose endpoints exist in the delta. Removed edges
+    // stay owned by tree-sitter and are never synthesized or upgraded from head-only LSP data.
     let mut semantic_edges: Vec<EdgeDelta> = resolution
         .edges
         .iter()
         .filter(|edge| {
-            node_ids.contains(edge.from.as_str()) && node_ids.contains(edge.to.as_str())
+            edge.change != EdgeChange::Removed
+                && node_ids.contains(edge.from.as_str())
+                && node_ids.contains(edge.to.as_str())
         })
         .cloned()
         .collect();
@@ -60,6 +63,13 @@ pub fn apply_semantic_resolution_to_edges(
     let mut seen: HashSet<(String, String, EdgeKind, EdgeChange)> = HashSet::new();
     for mut edge in std::mem::take(edges) {
         let triple = (edge.from.clone(), edge.to.clone(), edge.kind);
+        if edge.change == EdgeChange::Removed {
+            edge.resolution = Resolution::Approximate;
+            if seen.insert((edge.from.clone(), edge.to.clone(), edge.kind, edge.change)) {
+                kept.push(edge);
+            }
+            continue;
+        }
         // Prefer an exact-triple match; otherwise match the same endpoints so tree-sitter's
         // EdgeKind and EdgeChange survive an exact upgrade.
         let matched_idx = semantic_edges
@@ -94,14 +104,16 @@ pub fn apply_semantic_resolution_to_edges(
         }
     }
 
-    // Final safety: never retain approximate duplicates of an exact triple.
+    // Final safety: never retain non-removed approximate duplicates of an exact triple.
+    // Removed edges are explicitly exempt because tree-sitter owns their inclusion.
     let exact_triples: HashSet<(String, String, EdgeKind)> = kept
         .iter()
         .filter(|e| e.resolution == Resolution::Exact)
         .map(|e| (e.from.clone(), e.to.clone(), e.kind))
         .collect();
     kept.retain(|e| {
-        e.resolution == Resolution::Exact
+        e.change == EdgeChange::Removed
+            || e.resolution == Resolution::Exact
             || !exact_triples.contains(&(e.from.clone(), e.to.clone(), e.kind))
     });
 

@@ -648,21 +648,32 @@ pub(super) async fn tool_grep(
         Some(annotated) => annotated,
         None => SearchReport::unannotated(&hits),
     };
+    report.classify_syntax_in_dir(repo);
     if let Some(manager) = lsp {
         if let Some(snapshot) = lsp_snapshot {
             if let Some(note) = manager
                 .annotate_search_report(repo, &mut report, &snapshot, Duration::from_millis(150))
                 .await
             {
-                if enrichment_note.is_none() {
+                let is_coverage = note.contains("unverified");
+                if is_coverage {
+                    match &enrichment_note {
+                        Some(existing) => {
+                            enrichment_note = Some(format!("{existing}\n  ({note})"));
+                        }
+                        None => enrichment_note = Some(format!("  ({note})")),
+                    }
+                } else if enrichment_note.is_none() {
                     enrichment_note = Some(format!("  (unannotated: {note})"));
                 }
             }
-        } else if enrichment_note.is_none() {
-            enrichment_note = Some("  (unannotated: LSP warming up)".to_string());
+        } else {
+            manager.annotate_search_diagnostics(repo, &mut report);
+            if enrichment_note.is_none() {
+                enrichment_note = Some("  (unannotated: LSP warming up)".to_string());
+            }
         }
     }
-    report.classify_syntax_in_dir(repo);
     let mut out = report.render_with_summary(
         pattern,
         truncated,

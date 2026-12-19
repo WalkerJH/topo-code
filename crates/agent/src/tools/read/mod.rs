@@ -2,9 +2,12 @@ use super::path::{reject_agent_hidden, repo_relative_path, resolve_path};
 use super::suggest::{PathMissCaller, path_miss_message};
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+use analysis_cache::lsp::{LspDiagnostic, LspManager};
 
 const READ_DEFAULT_LIMIT: usize = 2000;
 const READ_MAX_LIMIT: usize = 2000;
@@ -16,6 +19,7 @@ const READ_MAX_LINE_CHARS: usize = 2000;
 pub(super) async fn tool_read(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
+    lsp: Option<&Arc<LspManager>>,
     args: &Value,
 ) -> Result<(String, Vec<String>)> {
     let raw_path = args
@@ -36,7 +40,7 @@ pub(super) async fn tool_read(
             Vec::new(),
         ));
     }
-    read_path_target(repo, index_cache, &resolved, path_str, args).await
+    read_path_target(repo, index_cache, lsp, &resolved, path_str, args).await
 }
 
 /// Render a file's indexed top-level definitions as a jump-outline (used when a whole-file
@@ -88,6 +92,7 @@ fn file_symbol_outline(
 async fn read_path_target(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
+    lsp: Option<&Arc<LspManager>>,
     path: &Path,
     raw_display: &str,
     args: &Value,
@@ -153,6 +158,15 @@ async fn read_path_target(
         target_end_idx = lines.len();
     }
 
+    let error_diagnostics: Vec<LspDiagnostic> = lsp
+        .map(|manager| manager.error_diagnostics_for_file(repo, &rel))
+        .unwrap_or_default();
+    let mut diagnostics_by_line: BTreeMap<usize, Vec<&LspDiagnostic>> = BTreeMap::new();
+    for diag in &error_diagnostics {
+        let line = diag.range.start_line as usize + 1;
+        diagnostics_by_line.entry(line).or_default().push(diag);
+    }
+
     let mut body_out = String::new();
     let mut actual_end_idx = start_idx;
     let mut hit_byte_cap = false;
@@ -161,10 +175,16 @@ async fn read_path_target(
         let mut formatted = String::new();
         if line.chars().count() > READ_MAX_LINE_CHARS {
             let truncated: String = line.chars().take(READ_MAX_LINE_CHARS).collect();
-            let _ = writeln!(formatted, "{line_no}: {truncated}... [line truncated]");
+            let _ = write!(formatted, "{line_no}: {truncated}... [line truncated]");
         } else {
-            let _ = writeln!(formatted, "{line_no}: {line}");
+            let _ = write!(formatted, "{line_no}: {line}");
         }
+        if let Some(diags) = diagnostics_by_line.get(&line_no) {
+            for diag in diags {
+                let _ = write!(formatted, "  ^ error: {}", terse_diagnostic(&diag.message));
+            }
+        }
+        formatted.push('\n');
         if idx > 0 && body_out.len() + formatted.len() > READ_MAX_BYTES {
             hit_byte_cap = true;
             break;
@@ -203,7 +223,54 @@ async fn read_path_target(
             hit_byte_cap,
         ));
     }
+
+    if !error_diagnostics.is_empty() {
+        let visible_start = start_idx + 1;
+        let visible_end = actual_end_idx;
+        let outside: Vec<&LspDiagnostic> = error_diagnostics
+            .iter()
+            .filter(|diag| {
+                let line = diag.range.start_line as usize + 1;
+                line < visible_start || line > visible_end
+            })
+            .collect();
+        if !outside.is_empty() {
+            let lines: BTreeSet<usize> = outside
+                .iter()
+                .map(|diag| diag.range.start_line as usize + 1)
+                .collect();
+            let line_list = lines
+                .iter()
+                .map(|line| format!("L{line}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if outside.len() == 1 { "error" } else { "errors" };
+            let _ = writeln!(
+                out,
+                "[{} more {noun} in file: {line_list}]",
+                outside.len()
+            );
+        }
+    }
     Ok((out, Vec::new()))
+}
+
+fn terse_diagnostic(message: &str) -> String {
+    const MAX_CHARS: usize = 180;
+    let mut compact = String::new();
+    for (idx, part) in message.split_whitespace().enumerate() {
+        if idx > 0 {
+            compact.push(' ');
+        }
+        compact.push_str(part);
+    }
+    if compact.chars().count() > MAX_CHARS {
+        let mut truncated: String = compact.chars().take(MAX_CHARS.saturating_sub(3)).collect();
+        truncated.push_str("...");
+        truncated
+    } else {
+        compact
+    }
 }
 
 /// Build a continuation footer that re-states the address so agents can paginate cleanly.

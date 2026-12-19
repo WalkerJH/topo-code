@@ -2,28 +2,7 @@
 
 This document tracks the upcoming work planned for **Topo Code**.
 
-## 1. Persistent LSP Semantic Fidelity
-
-Semantic enrichment is backed by **persistent per-target LSP sessions** (managed by
-`analysis-cache::lsp::LspManager`) with always-on tree-sitter fallback. Language Packs install
-and supervise `rust-analyzer`, `typescript-language-server` (+ `typescript`), and `gopls`; SCIP
-batch indexing and snapshot persistence have been removed. Sessions are lazily started per
-`(repo_root, target_root, pack_id)`, track readiness/progress through LSP `$/progress`, sync files
-from the workspace watcher, expose readiness via `/api/semantic/status`, and degrade immediately
-to tree-sitter when cold, missing, or busy. Remaining work:
-
-- **Go structural vertical slice:** Go LSP sessions (`gopls`) and Language Pack installation are
-  supported, but `code-analysis` does not parse Go yet (`LanguageId`, Tree-sitter query pack,
-  adapter, visibility and owner rules). Add Go structural support so canonical symbol-span mapping
-  and semantic edge/diagnostic enrichment work end-to-end. This depends on the Go coverage in
-  section 2.
-- **LSP protocol parity and golden tests:** Expand fake-server and real-server integration coverage
-  for Rust, TypeScript, and Go covering `definition`/`references`/`hover`, progress state,
-  coalesced `didOpen`/`didChange`/`didSave`/`didClose` bursts, crash restart backoff, idle TTL
-  shutdown, manifest-triggered reloads, and target-wide diagnostics (including open-file-only
-  candidate caller diagnostics for TypeScript).
-
-## 2. 11-Language Coverage & Core Accuracy
+## 1. 11-Language Coverage & Core Accuracy
 
 Current built-in structural support covers TypeScript/TSX and Rust. Expand `code-analysis` to the rest of the v1 target set:
 
@@ -52,7 +31,7 @@ Language coverage is **not blocked on LSP server availability**. Tree-sitter que
   - **Cosmetic normalization & wrapper node kinds:** Language-aware ignorable punctuation and wrapper blocks (`with_statement` in Python, `defer`/`select` in Go, `begin`/`rescue` in Ruby, `try_with_resources_statement` in Java).
 - **Golden test suite (`crates/code-analysis/tests/`):** Verify symbol/visibility extraction, wrapper detection (`EditOp::Wrapped`), full rewrite fallback (`EditOp::BodyRewritten`), cosmetic-only collapsing (`EditOp::CosmeticOnly`), and fallback caller enrichment with strict conservation of diff. Exact semantic resolution is tested through the LSP adapters in section 1.
 
-## 3. Code Editing & Navigation View
+## 2. Code Editing & Navigation View
 
 Add a code editing view to **Topo Code**, opened in place of the diff viewer, allowing users to make manual edits and explore the codebase independently of AI agents as needed.
 
@@ -63,12 +42,12 @@ Add a code editing view to **Topo Code**, opened in place of the diff viewer, al
 - **LSP-backed goto definition & references:** Wire the existing `/api/semantic/position` backend (persistent LSP `definition`/`references`/`hover` with live workspace buffers) into the editor so resolving the token under the cursor jumps to exact definitions and inspects references; degrade gracefully while servers warm up, on missing prerequisites, or when a language's Language Pack is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep unsaved-buffer synchronization through `didChange` as the editor lands.
 - **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through LSP when unambiguous.
 
-## 4. Ecosystem & Post-v1 Extensions
+## 3. Ecosystem Extensions
 
 - **Anti-duplication / Similarity Radar:** Optional embedding-based `similar_to` edges (explicitly tagged with provenance/confidence) surfacing conceptually overlapping existing symbols when new functions are added.
 - **Non-code & Cross-boundary Glue:** First-class adapters for SQL migrations, CSS style definitions, OpenAPI/Protobuf/GraphQL schemas, and Terraform/YAML configs.
 
-## 5. Reftable & Ref-Metadata Parity
+## 4. Reftable & Ref-Metadata Parity
 
 - **Reftable HEAD resolution without `git`:** replace the `git rev-parse`/`symbolic-ref` fallback in `read_head_identity` with direct reftable table parsing (or a vendored reader) so request-boundary checks stop spawning a subprocess. Watch out for reftable write patterns (table appends, `tables.list` rewrite, compaction) and confirm the watcher stays in sync under `git gc` / `git repack` compaction.
 - **Reftable watcher follow-up:** The `reftable/` metadata watcher, request-boundary HEAD fingerprint check, and removal of the UI Refresh button are implemented and covered by server tests for branch switches and commits. Remaining: verify end-to-end that a reftable branch switch updates the delta pane without interaction (especially in the desktop app), and consider a periodic/focus refetch as a belt-and-braces safety net for missed watcher events on exotic platforms.
