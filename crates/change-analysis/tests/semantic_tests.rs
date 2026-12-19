@@ -148,6 +148,7 @@ fn account_doc(content_hash: [u8; 32], with_call: bool) -> ScipStoredDocument {
 fn snapshot(documents: Vec<ScipStoredDocument>) -> ScipSnapshot {
     ScipSnapshot {
         metadata: None,
+        sources: Vec::new(),
         documents,
         external_symbols: Vec::new(),
     }

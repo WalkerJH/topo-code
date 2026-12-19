@@ -1599,6 +1599,7 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
                 tool_name: "test-indexer".to_string(),
                 ..Default::default()
             }),
+            sources: Vec::new(),
             documents: vec![code_analysis::scip::ScipStoredDocument {
                 document: code_analysis::scip::ScipDocument {
                     relative_path: "src/lib.rs".to_string(),

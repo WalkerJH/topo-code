@@ -1,6 +1,9 @@
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
-use code_analysis::scip::{ScipDocument, ScipMetadata, ScipSnapshot, ScipStoredDocument, ScipSymbolInformation};
+use code_analysis::scip::{
+    ScipDocument, ScipMetadata, ScipSnapshot, ScipSourceMetadata, ScipStoredDocument,
+    ScipSymbolInformation,
+};
 use code_analysis::snapshot::FileStamp;
 use repo_git::HeadIdentity;
 use anyhow::{Context, Result};
@@ -13,11 +16,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Bump whenever `IndexedFile`, tree-sitter grammars, extraction queries, or persisted
 /// snapshot metadata shapes change.
 pub(crate) const INDEX_SCHEMA_VERSION: u32 = 5;
-const SCIP_SCHEMA_VERSION: u32 = 1;
+const SCIP_SCHEMA_VERSION: u32 = 2;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredScipHeader {
     metadata: Option<ScipMetadata>,
+    sources: Vec<ScipSourceMetadata>,
     external_symbols: Vec<ScipSymbolInformation>,
 }
 
@@ -468,6 +472,7 @@ impl IndexDiskStore {
     ) -> Result<()> {
         let header = StoredScipHeader {
             metadata: snapshot.metadata.clone(),
+            sources: snapshot.sources.clone(),
             external_symbols: snapshot.external_symbols.clone(),
         };
         let header_payload = postcard::to_allocvec(&header)?;
@@ -566,6 +571,7 @@ impl IndexDiskStore {
         }
         Ok(Some(ScipSnapshot {
             metadata: header.metadata,
+            sources: header.sources,
             documents,
             external_symbols: header.external_symbols,
         }))

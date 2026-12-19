@@ -35,13 +35,21 @@ impl ScipRange {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScipMetadata {
     pub version: i32,
     pub tool_name: String,
     pub tool_version: String,
     pub project_root: String,
     pub text_document_encoding: i32,
+}
+
+/// Provenance for a single language-pack/target SCIP index merged into a workspace snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScipSourceMetadata {
+    pub pack_id: String,
+    pub root: String,
+    pub metadata: Option<ScipMetadata>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -131,6 +139,8 @@ impl ScipStoredDocument {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScipSnapshot {
     pub metadata: Option<ScipMetadata>,
+    #[serde(default)]
+    pub sources: Vec<ScipSourceMetadata>,
     pub documents: Vec<ScipStoredDocument>,
     pub external_symbols: Vec<ScipSymbolInformation>,
 }
@@ -138,6 +148,13 @@ pub struct ScipSnapshot {
 impl ScipSnapshot {
     /// Builds a stored snapshot from a parsed SCIP index, hashing documents from `repo`.
     pub fn from_index(index: ScipIndex, repo: &Path) -> Self {
+        Self::from_index_at(index, repo, "")
+    }
+
+    /// Builds a stored snapshot from a parsed SCIP index produced inside `prefix`
+    /// (relative to `repo`), normalizing all document paths to be repo-relative before hashing.
+    pub fn from_index_at(mut index: ScipIndex, repo: &Path, prefix: &str) -> Self {
+        index.normalize_paths(prefix);
         let documents = index
             .documents
             .into_iter()
@@ -152,8 +169,63 @@ impl ScipSnapshot {
             .collect();
         Self {
             metadata: index.metadata,
+            sources: Vec::new(),
             documents,
             external_symbols: index.external_symbols,
+        }
+    }
+
+    /// Builds a stored snapshot from multiple per-target indexes, retaining per-target metadata
+    /// provenance, deduplicating documents and external symbols, and hashing files from `repo`.
+    pub fn from_target_indexes(
+        target_indexes: Vec<(ScipSourceMetadata, ScipIndex)>,
+        repo: &Path,
+    ) -> Self {
+        let mut sources: Vec<ScipSourceMetadata> = Vec::with_capacity(target_indexes.len());
+        let mut indexes: Vec<ScipIndex> = Vec::with_capacity(target_indexes.len());
+        for (mut source, mut index) in target_indexes {
+            let prefix = if source.root == "." {
+                ""
+            } else {
+                source.root.as_str()
+            };
+            index.normalize_paths(prefix);
+            if source.metadata.is_none() {
+                source.metadata = index.metadata.clone();
+            }
+            sources.push(source);
+            indexes.push(index);
+        }
+        let merged = ScipIndex::merge(indexes);
+        let mut snapshot = Self::from_index(merged, repo);
+        snapshot.sources = sources;
+        snapshot
+    }
+
+    /// Merges `other` into `self`, replacing documents with matching `relative_path`,
+    /// deduplicating `external_symbols`, and updating `sources` keyed by `(pack_id, root)`.
+    pub fn merge_with(self, other: ScipSnapshot) -> ScipSnapshot {
+        let mut docs_by_path: BTreeMap<String, ScipStoredDocument> = BTreeMap::new();
+        for doc in self.documents.into_iter().chain(other.documents) {
+            docs_by_path.insert(doc.document.relative_path.clone(), doc);
+        }
+        let mut external_by_symbol: BTreeMap<String, ScipSymbolInformation> = BTreeMap::new();
+        for ext in self
+            .external_symbols
+            .into_iter()
+            .chain(other.external_symbols)
+        {
+            external_by_symbol.entry(ext.symbol.clone()).or_insert(ext);
+        }
+        let mut sources_by_key: BTreeMap<(String, String), ScipSourceMetadata> = BTreeMap::new();
+        for src in self.sources.into_iter().chain(other.sources) {
+            sources_by_key.insert((src.pack_id.clone(), src.root.clone()), src);
+        }
+        ScipSnapshot {
+            metadata: self.metadata.or(other.metadata),
+            sources: sources_by_key.into_values().collect(),
+            documents: docs_by_path.into_values().collect(),
+            external_symbols: external_by_symbol.into_values().collect(),
         }
     }
 
@@ -169,6 +241,7 @@ impl ScipSnapshot {
         let index = ScipIndex::from_bytes(bytes)?;
         Ok(Self {
             metadata: index.metadata,
+            sources: Vec::new(),
             documents: index
                 .documents
                 .into_iter()
@@ -271,21 +344,48 @@ impl ScipIndex {
         })
     }
 
-    /// Merges multiple per-language SCIP indexes into a single workspace snapshot index.
-    pub fn merge(mut indexes: Vec<ScipIndex>) -> ScipIndex {
-        let mut merged = ScipIndex::default();
-        let mut first = true;
-        for index in indexes.drain(..) {
-            if first {
-                merged.metadata = index.metadata;
-                first = false;
+    /// Normalizes all document `relative_path` values to forward-slash repo-relative paths,
+    /// prefixing `prefix` (e.g. `"services/billing"`) when non-empty. Documents whose normalized
+    /// path escapes the repo root (`..`) are dropped.
+    pub fn normalize_paths(&mut self, prefix: &str) {
+        let clean_prefix = normalize_rel_prefix(prefix);
+        self.documents.retain_mut(|doc| {
+            let combined = if clean_prefix.is_empty() {
+                doc.relative_path.clone()
+            } else {
+                format!("{clean_prefix}/{}", doc.relative_path)
+            };
+            match normalize_repo_rel_path(&combined) {
+                Some(normalized) => {
+                    doc.relative_path = normalized;
+                    true
+                }
+                None => false,
             }
-            merged.documents.extend(index.documents);
-            merged.external_symbols.extend(index.external_symbols);
+        });
+    }
+
+    /// Merges multiple per-language or per-target SCIP indexes into a single workspace index.
+    ///
+    /// Documents are deduplicated by `relative_path` (later indexes override earlier ones) and
+    /// `external_symbols` are deduplicated by `symbol`.
+    pub fn merge(indexes: Vec<ScipIndex>) -> ScipIndex {
+        let mut merged = ScipIndex::default();
+        let mut docs_by_path: BTreeMap<String, ScipDocument> = BTreeMap::new();
+        let mut external_by_symbol: BTreeMap<String, ScipSymbolInformation> = BTreeMap::new();
+        for index in indexes {
+            if merged.metadata.is_none() {
+                merged.metadata = index.metadata;
+            }
+            for doc in index.documents {
+                docs_by_path.insert(doc.relative_path.clone(), doc);
+            }
+            for ext in index.external_symbols {
+                external_by_symbol.entry(ext.symbol.clone()).or_insert(ext);
+            }
         }
-        merged
-            .documents
-            .sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        merged.documents = docs_by_path.into_values().collect();
+        merged.external_symbols = external_by_symbol.into_values().collect();
         merged
     }
 
@@ -685,6 +785,30 @@ fn find_enclosing_symbol(symbols: &[ExtractedSymbol], range: ScipRange) -> Optio
 fn normalize_symbol_name(raw: &str) -> String {
     raw.trim_matches(|c| c == '`' || c == '(' || c == ')' || c == '.')
         .to_string()
+}
+
+fn normalize_rel_prefix(raw: &str) -> String {
+    let s = raw.replace('\\', "/");
+    s.trim_matches('/').trim_start_matches("./").to_string()
+}
+
+fn normalize_repo_rel_path(raw: &str) -> Option<String> {
+    let replaced = raw.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
 }
 
 /// Extracts a human-readable name from a SCIP moniker's final descriptor.
@@ -1157,6 +1281,7 @@ pub fn snapshot_from_index(index: ScipIndex) -> ScipSnapshot {
         .collect();
     ScipSnapshot {
         metadata: index.metadata,
+        sources: Vec::new(),
         documents,
         external_symbols: index.external_symbols,
     }
@@ -1308,5 +1433,195 @@ mod tests {
         let mapped = MappedScipSnapshot::map(&snap, &files);
         assert!(mapped.stale_files.contains("src/lib.rs"));
         assert!(mapped.edges.is_empty());
+    }
+
+    #[test]
+    fn normalizes_subproject_paths_and_drops_escaping_entries() {
+        let mut index = ScipIndex {
+            metadata: None,
+            documents: vec![
+                ScipDocument {
+                    relative_path: "./handlers\\invoice.go".to_string(),
+                    language: "Go".to_string(),
+                    ..Default::default()
+                },
+                ScipDocument {
+                    relative_path: "../../../etc/passwd".to_string(),
+                    language: "Go".to_string(),
+                    ..Default::default()
+                },
+            ],
+            external_symbols: Vec::new(),
+        };
+        index.normalize_paths("services/billing");
+        assert_eq!(index.documents.len(), 1);
+        assert_eq!(
+            index.documents[0].relative_path,
+            "services/billing/handlers/invoice.go"
+        );
+    }
+
+    #[test]
+    fn merge_deduplicates_documents_and_external_symbols() {
+        let idx_a = ScipIndex {
+            metadata: None,
+            documents: vec![ScipDocument {
+                relative_path: "services/api/main.go".to_string(),
+                language: "Go".to_string(),
+                ..Default::default()
+            }],
+            external_symbols: vec![ScipSymbolInformation {
+                symbol: "scip-go gomod std fmt/Println().".to_string(),
+                display_name: Some("Println".to_string()),
+                ..Default::default()
+            }],
+        };
+        let idx_b = ScipIndex {
+            metadata: Some(ScipMetadata {
+                tool_name: "scip-go".to_string(),
+                ..Default::default()
+            }),
+            documents: vec![
+                ScipDocument {
+                    relative_path: "services/api/main.go".to_string(),
+                    language: "Go".to_string(),
+                    position_encoding: 2,
+                    ..Default::default()
+                },
+                ScipDocument {
+                    relative_path: "apps/web/index.ts".to_string(),
+                    language: "TypeScript".to_string(),
+                    ..Default::default()
+                },
+            ],
+            external_symbols: vec![ScipSymbolInformation {
+                symbol: "scip-go gomod std fmt/Println().".to_string(),
+                display_name: Some("Println".to_string()),
+                ..Default::default()
+            }],
+        };
+
+        let merged = ScipIndex::merge(vec![idx_a, idx_b]);
+        assert_eq!(
+            merged.metadata.as_ref().map(|m| m.tool_name.as_str()),
+            Some("scip-go")
+        );
+        assert_eq!(merged.documents.len(), 2);
+        assert_eq!(merged.documents[0].relative_path, "apps/web/index.ts");
+        assert_eq!(merged.documents[1].relative_path, "services/api/main.go");
+        assert_eq!(merged.documents[1].position_encoding, 2);
+        assert_eq!(merged.external_symbols.len(), 1);
+    }
+
+    #[test]
+    fn snapshot_retains_per_target_sources_and_merges_incrementally() {
+        let base_dir = Path::new("/definitely/missing");
+        let rust_idx = ScipIndex {
+            metadata: Some(ScipMetadata {
+                tool_name: "rust-analyzer".to_string(),
+                ..Default::default()
+            }),
+            documents: vec![ScipDocument {
+                relative_path: "src/lib.rs".to_string(),
+                language: "Rust".to_string(),
+                ..Default::default()
+            }],
+            external_symbols: Vec::new(),
+        };
+        let go_idx = ScipIndex {
+            metadata: Some(ScipMetadata {
+                tool_name: "scip-go".to_string(),
+                ..Default::default()
+            }),
+            documents: vec![ScipDocument {
+                relative_path: "main.go".to_string(),
+                language: "Go".to_string(),
+                ..Default::default()
+            }],
+            external_symbols: Vec::new(),
+        };
+        let initial = ScipSnapshot::from_target_indexes(
+            vec![
+                (
+                    ScipSourceMetadata {
+                        pack_id: "rust".to_string(),
+                        root: "backend".to_string(),
+                        metadata: None,
+                    },
+                    rust_idx,
+                ),
+                (
+                    ScipSourceMetadata {
+                        pack_id: "go".to_string(),
+                        root: "services/billing".to_string(),
+                        metadata: None,
+                    },
+                    go_idx,
+                ),
+            ],
+            base_dir,
+        );
+        assert_eq!(initial.sources.len(), 2);
+        assert_eq!(
+            initial.sources[0].metadata.as_ref().map(|m| m.tool_name.as_str()),
+            Some("rust-analyzer")
+        );
+        assert_eq!(
+            initial.sources[1].metadata.as_ref().map(|m| m.tool_name.as_str()),
+            Some("scip-go")
+        );
+        assert_eq!(initial.documents.len(), 2);
+        assert_eq!(initial.documents[0].document.relative_path, "backend/src/lib.rs");
+        assert_eq!(
+            initial.documents[1].document.relative_path,
+            "services/billing/main.go"
+        );
+
+        // Incremental update replacing only the Go target preserves Rust documents and provenance.
+        let go_update = ScipSnapshot::from_target_indexes(
+            vec![(
+                ScipSourceMetadata {
+                    pack_id: "go".to_string(),
+                    root: "services/billing".to_string(),
+                    metadata: None,
+                },
+                ScipIndex {
+                    metadata: Some(ScipMetadata {
+                        tool_name: "scip-go".to_string(),
+                        tool_version: "2.0".to_string(),
+                        ..Default::default()
+                    }),
+                    documents: vec![ScipDocument {
+                        relative_path: "main.go".to_string(),
+                        language: "Go".to_string(),
+                        position_encoding: 2,
+                        ..Default::default()
+                    }],
+                    external_symbols: Vec::new(),
+                },
+            )],
+            base_dir,
+        );
+        let merged = initial.merge_with(go_update);
+        assert_eq!(merged.documents.len(), 2);
+        assert_eq!(merged.sources.len(), 2);
+        let go_src = merged
+            .sources
+            .iter()
+            .find(|s| s.pack_id == "go")
+            .expect("go source");
+        assert_eq!(
+            go_src.metadata.as_ref().map(|m| m.tool_version.as_str()),
+            Some("2.0")
+        );
+        assert_eq!(
+            merged
+                .document("services/billing/main.go")
+                .unwrap()
+                .document
+                .position_encoding,
+            2
+        );
+        assert!(merged.document("backend/src/lib.rs").is_some());
     }
 }

@@ -1,12 +1,12 @@
 use crate::explore::kind_label;
 use crate::index::{IndexedFile, RepoIndex};
 use crate::lang::{
-    ExtractedCall, ExtractedSymbol, ExtractedTypeRef, call_matches_symbol,
+    ExtractedCall, ExtractedSymbol, ExtractedTypeRef, LanguageId, call_matches_symbol,
     type_ref_matches_symbol,
 };
 use crate::scip::{MappedScipSnapshot, ScipOccurrence};
 use code_model::{NodeKind, Visibility};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// One line-level search hit as read from disk by the caller. Byte offsets are relative to the
@@ -81,11 +81,19 @@ pub enum SearchEnrichment {
     },
 }
 
+/// Coarse AST syntax kind for an ambiguous grep match (not a def, ref, or import).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMatchSyntaxKind {
+    Comment,
+    String,
+}
+
 #[derive(Debug, Clone)]
 pub struct AnnotatedSearchHit {
     pub hit: SearchHit,
     pub enrichment: Option<SearchEnrichment>,
     pub has_unresolved_ref: bool,
+    pub syntax_kind: Option<SearchMatchSyntaxKind>,
 }
 
 /// Search hits with optional symbol enrichment. Implements [`SearchReport::render`].
@@ -144,6 +152,7 @@ impl RepoIndex {
                 hit: hit.clone(),
                 enrichment,
                 has_unresolved_ref,
+                syntax_kind: None,
             });
         }
         SearchReport { hits: annotations }
@@ -294,6 +303,30 @@ impl RepoIndex {
             }
             let call_span = (call.byte_offset, call.byte_offset + call.callee.len());
             if !matches_any_range(hit, call_span) {
+                if let Some(qualifier) = call.qualifier.as_deref()
+                    && let Some((q_start, q_end)) =
+                        qualifier_span_before_call(hit, call.byte_offset, qualifier)
+                    && matches_any_range(hit, (q_start, q_end))
+                {
+                    let tref = ExtractedTypeRef {
+                        type_name: qualifier.to_string(),
+                        byte_offset: q_start,
+                        enclosing_symbol: call.enclosing_symbol.clone(),
+                    };
+                    if let Some(target) = self.resolve_type_ref(file, hit, &tref) {
+                        if best
+                            .as_ref()
+                            .is_none_or(|(offset, _, _)| q_start < *offset)
+                        {
+                            let enclosing = local_enclosing_symbol(&file.symbols, q_start)
+                                .filter(|sym| is_scope_kind(sym.kind))
+                                .map(SearchSymbol::from_extracted);
+                            best = Some((q_start, target, enclosing));
+                        }
+                    } else {
+                        saw_unresolved_ref = true;
+                    }
+                }
                 continue;
             }
             let Some(target) = self.resolve_call(file, call) else {
@@ -480,6 +513,31 @@ fn extract_preceding_qualifier(hit: &SearchHit, byte_offset: usize) -> Option<&s
     }
 }
 
+/// Returns the file byte span `(start, end)` of `qualifier` immediately before a `::` or `.`
+/// call separator at `call_byte_offset`, if present on `hit`.
+fn qualifier_span_before_call(
+    hit: &SearchHit,
+    call_byte_offset: usize,
+    qualifier: &str,
+) -> Option<(usize, usize)> {
+    let rel = call_byte_offset.checked_sub(hit.line_byte_start)?;
+    if rel > hit.line_text.len() || !hit.line_text.is_char_boundary(rel) {
+        return None;
+    }
+    let before = hit.line_text[..rel]
+        .strip_suffix("::")
+        .or_else(|| hit.line_text[..rel].strip_suffix('.'))?;
+    let trimmed = before.strip_suffix(qualifier)?;
+    if let Some(prev) = trimmed.as_bytes().last()
+        && is_ident_byte(*prev)
+    {
+        return None;
+    }
+    let q_start = hit.line_byte_start + trimmed.len();
+    let q_end = q_start + qualifier.len();
+    Some((q_start, q_end))
+}
+
 fn local_enclosing_symbol<'a>(
     symbols: &'a [ExtractedSymbol],
     byte_offset: usize,
@@ -503,8 +561,77 @@ impl SearchReport {
                     hit,
                     enrichment: None,
                     has_unresolved_ref: false,
+                    syntax_kind: None,
                 })
                 .collect(),
+        }
+    }
+
+    /// Classifies ambiguous hits (`InScope` or `None` with `!has_unresolved_ref`) as
+    /// `Comment` or `String` by parsing only the matched files that contain such hits.
+    pub fn classify_syntax_in_dir(&mut self, repo_root: &std::path::Path) {
+        self.classify_syntax_with(|rel| std::fs::read(repo_root.join(rel)).ok());
+    }
+
+    /// Classifies ambiguous hits using a caller-supplied source loader (keyed by `hit.path`).
+    pub fn classify_syntax_with<F>(&mut self, mut read_source: F)
+    where
+        F: FnMut(&str) -> Option<Vec<u8>>,
+    {
+        let mut hits_by_path: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, annotated) in self.hits.iter().enumerate() {
+            let needs_classification = !annotated.has_unresolved_ref
+                && matches!(
+                    annotated.enrichment,
+                    None | Some(SearchEnrichment::InScope { .. })
+                )
+                && !annotated.hit.match_ranges.is_empty();
+            if needs_classification && LanguageId::from_path(&annotated.hit.path).is_some() {
+                hits_by_path
+                    .entry(annotated.hit.path.clone())
+                    .or_default()
+                    .push(idx);
+            }
+        }
+
+        let mut parser = tree_sitter::Parser::new();
+        for (path, indices) in hits_by_path {
+            let Some(lang) = LanguageId::from_path(&path) else {
+                continue;
+            };
+            let Some(bytes) = read_source(&path) else {
+                continue;
+            };
+            if parser.set_language(&lang.adapter().ts_language()).is_err() {
+                continue;
+            }
+            let Some(tree) = parser.parse(&bytes, None) else {
+                continue;
+            };
+            let root = tree.root_node();
+            for idx in indices {
+                let ranges = &self.hits[idx].hit.match_ranges;
+                let mut agreed: Option<SearchMatchSyntaxKind> = None;
+                let mut all_match = true;
+                for &(start, end) in ranges {
+                    let kind = classify_byte_range_syntax(root, start, end);
+                    match (agreed, kind) {
+                        (_, None) => {
+                            all_match = false;
+                            break;
+                        }
+                        (None, Some(k)) => agreed = Some(k),
+                        (Some(prev), Some(k)) if prev == k => {}
+                        (Some(_), Some(_)) => {
+                            all_match = false;
+                            break;
+                        }
+                    }
+                }
+                if all_match {
+                    self.hits[idx].syntax_kind = agreed;
+                }
+            }
         }
     }
 
@@ -527,6 +654,8 @@ impl SearchReport {
         truncated: bool,
         total_summary: Option<(usize, usize, bool)>,
     ) -> String {
+        const MAX_LEGEND_DEFS: usize = 3;
+
         if self.hits.is_empty() {
             return String::new();
         }
@@ -534,33 +663,29 @@ impl SearchReport {
         let total = self.hits.len();
         let files: HashSet<&str> = self.hits.iter().map(|h| h.hit.path.as_str()).collect();
 
-        // Collect unique resolved `Ref` target symbols in encounter order. Only summarize one
-        // `def:` in the header when every resolved reference points to that symbol, no `Def` hit
-        // belongs to a different symbol, and no hit had an unresolved call/type reference that
-        // could be confused with it.
-        let mut unique_targets: Vec<&SearchSymbol> = Vec::new();
-        let mut seen_target_ids: HashSet<&str> = HashSet::new();
+        // Collect unique `Ref` target symbols and `Def` symbols in encounter order.
+        // Hoist into a header legend when there is at least one resolved `Ref` and at most
+        // `MAX_LEGEND_DEFS` distinct symbols overall.
+        let mut has_any_ref = false;
+        let mut legend_symbols: Vec<&SearchSymbol> = Vec::new();
+        let mut legend_index_by_id: HashMap<&str, usize> = HashMap::new();
         for annotated in &self.hits {
-            if let Some(SearchEnrichment::Ref { target, .. }) = &annotated.enrichment
-                && seen_target_ids.insert(target.id.as_str())
-            {
-                unique_targets.push(target);
+            let sym = match &annotated.enrichment {
+                Some(SearchEnrichment::Ref { target, .. }) => {
+                    has_any_ref = true;
+                    target
+                }
+                Some(SearchEnrichment::Def { symbol }) => symbol,
+                _ => continue,
+            };
+            if !legend_index_by_id.contains_key(sym.id.as_str()) {
+                let idx = legend_symbols.len() + 1;
+                legend_index_by_id.insert(sym.id.as_str(), idx);
+                legend_symbols.push(sym);
             }
         }
-        let any_unresolved_ref = self.hits.iter().any(|h| h.has_unresolved_ref);
-        let single_legend_target: Option<&SearchSymbol> = if !truncated
-            && unique_targets.len() == 1
-            && !any_unresolved_ref
-            && self.hits.iter().all(|h| {
-                !matches!(
-                    &h.enrichment,
-                    Some(SearchEnrichment::Def { symbol }) if symbol.id != unique_targets[0].id
-                )
-            }) {
-            Some(unique_targets[0])
-        } else {
-            None
-        };
+        let use_legend = has_any_ref && legend_symbols.len() <= MAX_LEGEND_DEFS;
+        let single_legend = use_legend && legend_symbols.len() == 1;
 
         let match_noun = if total == 1 { "match" } else { "matches" };
         let file_noun = if files.len() == 1 { "file" } else { "files" };
@@ -573,7 +698,7 @@ impl SearchReport {
                     "files"
                 };
                 format!(
-                    "grep \"{pattern}\" — first {total} of {total_all}{count_suffix} matches in {total_files}{count_suffix} {total_file_noun} (truncated)"
+                    "grep \"{pattern}\" — first {total} of {total_all}{count_suffix} matches in {total_files}{count_suffix} {total_file_noun}"
                 )
             } else {
                 format!(
@@ -587,34 +712,83 @@ impl SearchReport {
                 files.len()
             )
         };
-        if let Some(target) = single_legend_target {
+        let is_plain_ident = !pattern.is_empty()
+            && pattern
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let has_exact_legend_match = legend_symbols.iter().any(|sym| {
+            let leaf = sym
+                .qualified_name
+                .rsplit(['.', ':'])
+                .next()
+                .unwrap_or(&sym.qualified_name);
+            leaf == pattern || sym.qualified_name == pattern
+        });
+        let legend_qualifier = match (truncated, is_plain_ident && !has_exact_legend_match) {
+            (true, true) => " (substring, from shown hits)",
+            (true, false) => " (from shown hits)",
+            (false, true) => " (substring)",
+            (false, false) => "",
+        };
+
+        if single_legend {
+            let target = legend_symbols[0];
             let _ = write!(
                 header,
-                "\n  def: {} {} ({}:{}-{})",
+                "\n  def{legend_qualifier}: {} {} ({}:{})",
                 kind_label(target.kind, target.subkind.as_deref()),
                 target.qualified_name,
                 target.file,
-                target.start_line,
-                target.end_line
+                format_line_range(target.start_line, target.end_line)
             );
+        } else if use_legend {
+            let _ = write!(header, "\n  defs{legend_qualifier}:");
+            for (i, target) in legend_symbols.iter().enumerate() {
+                let _ = write!(
+                    header,
+                    "\n    #{} {} {} ({}:{})",
+                    i + 1,
+                    kind_label(target.kind, target.subkind.as_deref()),
+                    target.qualified_name,
+                    target.file,
+                    format_line_range(target.start_line, target.end_line)
+                );
+            }
         }
 
         let mut lines: Vec<String> = Vec::with_capacity(self.hits.len());
 
         for annotated in &self.hits {
             let hit = &annotated.hit;
+            let preview_text = preview(hit);
 
-            let mut line = format!("{}:{}: {}", hit.path, hit.line, preview(hit));
+            let mut line = format!("{}:{}: {preview_text}", hit.path, hit.line);
             match &annotated.enrichment {
                 Some(SearchEnrichment::Def { symbol }) => {
-                    let _ = write!(
-                        line,
-                        "  [def {} {} · {}-{}]",
-                        kind_label(symbol.kind, symbol.subkind.as_deref()),
-                        symbol.qualified_name,
-                        symbol.start_line,
-                        symbol.end_line
-                    );
+                    if single_legend {
+                        line.push_str("  │ def");
+                    } else if use_legend
+                        && let Some(idx) = legend_index_by_id.get(symbol.id.as_str())
+                    {
+                        let _ = write!(line, "  │ def #{idx}");
+                    } else {
+                        let range = format_line_range(symbol.start_line, symbol.end_line);
+                        let leaf = symbol
+                            .qualified_name
+                            .rsplit(['.', ':'])
+                            .next()
+                            .unwrap_or(&symbol.qualified_name);
+                        if !leaf.is_empty() && preview_text.contains(leaf) {
+                            let _ = write!(line, "  │ def · {range}");
+                        } else {
+                            let _ = write!(
+                                line,
+                                "  │ def {} {} · {range}",
+                                kind_label(symbol.kind, symbol.subkind.as_deref()),
+                                symbol.qualified_name,
+                            );
+                        }
+                    }
                 }
                 Some(SearchEnrichment::Ref { target, enclosing }) => {
                     let enc_label = enclosing.as_ref().map(|enc| {
@@ -625,15 +799,23 @@ impl SearchReport {
                         )
                     });
 
-                    if single_legend_target.is_some() {
+                    if single_legend {
                         if let Some(enc) = enc_label {
-                            let _ = write!(line, "  [{enc}]");
-                        } else if enclosing.is_none() {
-                            line.push_str("  [ref]");
+                            let _ = write!(line, "  │ ref · {enc}");
+                        } else {
+                            line.push_str("  │ ref");
+                        }
+                    } else if use_legend
+                        && let Some(idx) = legend_index_by_id.get(target.id.as_str())
+                    {
+                        if let Some(enc) = enc_label {
+                            let _ = write!(line, "  │ ref #{idx} · {enc}");
+                        } else {
+                            let _ = write!(line, "  │ ref #{idx}");
                         }
                     } else {
                         let target_loc = if target.file == hit.path {
-                            format!(":{}", target.start_line)
+                            format!("@ :{}", target.start_line)
                         } else {
                             format!("@ {}:{}", target.file, target.start_line)
                         };
@@ -641,33 +823,89 @@ impl SearchReport {
                             Some(enc) => {
                                 let _ = write!(
                                     line,
-                                    "  [→ {} {target_loc} · {enc}]",
+                                    "  │ ref {} {target_loc} · {enc}",
                                     target.qualified_name
                                 );
                             }
                             None => {
-                                let _ = write!(line, "  [→ {} {target_loc}]", target.qualified_name);
+                                let _ =
+                                    write!(line, "  │ ref {} {target_loc}", target.qualified_name);
                             }
                         }
                     }
                 }
                 Some(SearchEnrichment::Import) => {
-                    line.push_str("  [import]");
+                    line.push_str("  │ import");
                 }
                 Some(SearchEnrichment::InScope { enclosing }) => {
-                    let _ = write!(
-                        line,
-                        "  [in {} {}]",
+                    let enc = format!(
+                        "in {} {}",
                         kind_label(enclosing.kind, enclosing.subkind.as_deref()),
                         enclosing.qualified_name
                     );
+                    if let Some(SearchMatchSyntaxKind::Comment) = annotated.syntax_kind {
+                        let _ = write!(line, "  │ comment · {enc}");
+                    } else if let Some(SearchMatchSyntaxKind::String) = annotated.syntax_kind {
+                        let _ = write!(line, "  │ string · {enc}");
+                    } else {
+                        let _ = write!(line, "  │ {enc}");
+                    }
                 }
-                None => {}
+                None => {
+                    if let Some(SearchMatchSyntaxKind::Comment) = annotated.syntax_kind {
+                        line.push_str("  │ comment");
+                    } else if let Some(SearchMatchSyntaxKind::String) = annotated.syntax_kind {
+                        line.push_str("  │ string");
+                    }
+                }
             }
             lines.push(line);
         }
 
         format!("{header}\n\n{}", lines.join("\n"))
+    }
+}
+
+fn classify_byte_range_syntax(
+    root: tree_sitter::Node<'_>,
+    start: usize,
+    end: usize,
+) -> Option<SearchMatchSyntaxKind> {
+    let clamped_end = end.saturating_sub(1).max(start);
+    let mut node = root.descendant_for_byte_range(start, clamped_end)?;
+    loop {
+        let kind = node.kind();
+        if kind == "template_substitution" {
+            return None;
+        }
+        if kind == "comment" || kind.ends_with("_comment") {
+            return Some(SearchMatchSyntaxKind::Comment);
+        }
+        if matches!(
+            kind,
+            "string"
+                | "string_literal"
+                | "raw_string_literal"
+                | "string_fragment"
+                | "string_content"
+                | "template_string"
+                | "char_literal"
+                | "byte_string_literal"
+                | "raw_byte_string_literal"
+                | "c_string_literal"
+                | "raw_c_string_literal"
+        ) {
+            return Some(SearchMatchSyntaxKind::String);
+        }
+        node = node.parent()?;
+    }
+}
+
+fn format_line_range(start_line: usize, end_line: usize) -> String {
+    if start_line == end_line {
+        start_line.to_string()
+    } else {
+        format!("{start_line}-{end_line}")
     }
 }
 
@@ -996,14 +1234,14 @@ mod tests {
         assert!(rendered.starts_with(
             "grep \"compute\" — 5 matches in 3 files\n  def: fn compute (src/api.ts:1-3)\n\n"
         ));
-        assert!(rendered.contains(
-            "src/api.ts:1: export function compute(limit: number): number {  [def fn compute · 1-3]"
-        ));
-        assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';  [import]\n"));
         assert!(
-            rendered.contains("src/caller.ts:3: // compute needs sorted input  [in fn run]\n")
+            rendered.contains("src/api.ts:1: export function compute(limit: number): number {  │ def")
         );
-        assert!(rendered.contains("src/caller.ts:4: return compute(1);  [in fn run]\n"));
+        assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';  │ import\n"));
+        assert!(
+            rendered.contains("src/caller.ts:3: // compute needs sorted input  │ in fn run\n")
+        );
+        assert!(rendered.contains("src/caller.ts:4: return compute(1);  │ ref · in fn run\n"));
         assert!(rendered.contains("docs/design.md:2: compute is a no-op when idle"));
         assert!(!rendered.contains("id=sym:"));
         assert!(!rendered.contains("unknown"));
@@ -1053,13 +1291,20 @@ mod tests {
         assert_eq!(target_of(&report.hits[0].enrichment).file, "src/session.rs");
         assert_eq!(target_of(&report.hits[1].enrichment).file, "src/cache.rs");
         let rendered = report.render("::new");
-        assert!(rendered.starts_with("grep \"::new\" — 2 matches in 1 file\n\n"));
-        assert!(rendered.contains(
-            "src/caller.rs:4: let _a = AgentSession::new();  [→ AgentSession.new @ src/session.rs:3 · in fn make]"
-        ));
-        assert!(rendered.contains(
-            "src/caller.rs:5: let _b = Cache::new();  [→ Cache.new @ src/cache.rs:3 · in fn make]"
-        ));
+        assert!(
+            rendered.starts_with(
+                "grep \"::new\" — 2 matches in 1 file\n  defs:\n    #1 method AgentSession.new (src/session.rs:3)\n    #2 method Cache.new (src/cache.rs:3)\n\n"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/caller.rs:4: let _a = AgentSession::new();  │ ref #1 · in fn make"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/caller.rs:5: let _b = Cache::new();  │ ref #2 · in fn make"),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -1091,7 +1336,7 @@ mod tests {
         assert_eq!(enclosing.qualified_name, "run");
         let rendered = report.render("greet");
         assert!(rendered.contains("def: fn greet (src/api.ts:1-3)"));
-        assert!(rendered.contains("src/caller.ts:4: return greet('x');  [in fn run]"));
+        assert!(rendered.contains("src/caller.ts:4: return greet('x');  │ ref · in fn run"));
     }
 
     #[test]
@@ -1171,7 +1416,7 @@ mod tests {
         assert_eq!(target.qualified_name, "RepoIndexCache");
         let rendered = report.render("RepoIndexCache");
         assert!(rendered.contains("def: struct RepoIndexCache (src/types.rs:1-3)"));
-        assert!(rendered.contains("[in struct Holder]"));
+        assert!(rendered.contains("│ ref · in struct Holder"));
     }
 
     #[test]
@@ -1195,8 +1440,8 @@ mod tests {
         let rendered = report.render_with_truncation("needle", true);
         assert!(rendered.starts_with("grep \"needle\" — first 4 matches in 1 file (truncated)\n\n"));
         assert!(!rendered.contains("unknown"));
-        // `[in fn test_one]` appears consistently on both line 5 and line 6.
-        assert_eq!(rendered.matches("[in fn test_one]").count(), 2);
+        // `│ in fn test_one` appears consistently on both line 5 and line 6.
+        assert_eq!(rendered.matches("│ in fn test_one").count(), 2);
     }
 
     #[test]
@@ -1234,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_hoist_def_when_local_def_differs_from_ref_target() {
+    fn hoists_defs_legend_when_local_def_differs_from_ref_target() {
         let openrouter = "pub fn stream() -> i32 {\n  1\n}\n";
         let provider = "use crate::openrouter;\npub fn stream() -> i32 {\n  openrouter::stream()\n}\n";
         let index = make_index(&[
@@ -1245,16 +1490,21 @@ mod tests {
         // Scoped only to `src/provider.rs`, matching both local `Def` and external `Ref`.
         let hits = lines_matching("src/provider.rs", provider, "stream");
         let rendered = index.annotate_search_hits(&hits).render("stream");
-        assert!(!rendered.contains("\n  def:"), "{rendered}");
-        assert!(rendered.contains("[def fn stream · 2-4]"), "{rendered}");
         assert!(
-            rendered.contains("[→ stream @ src/openrouter.rs:1 · in fn stream]"),
+            rendered.contains(
+                "\n  defs:\n    #1 fn stream (src/provider.rs:2-4)\n    #2 fn stream (src/openrouter.rs:1-3)"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("│ def #1"), "{rendered}");
+        assert!(
+            rendered.contains("│ ref #2 · in fn stream"),
             "{rendered}"
         );
     }
 
     #[test]
-    fn does_not_hoist_def_when_unresolved_calls_are_mixed_with_resolved_refs() {
+    fn hoists_def_and_shows_enclosing_scope_for_unresolved_calls() {
         let provider = "pub struct Kind;\nimpl Kind {\n    pub fn from_str(s: &str) -> Self { let _ = s; Self }\n}\n";
         let caller = "use crate::provider::Kind;\nfn parse() {\n    let _a = Kind::from_str(\"x\");\n}\n";
         let other = "fn parse_other() {\n    let _b = external::from_str(\"y\");\n}\n";
@@ -1267,19 +1517,22 @@ mod tests {
         let mut hits = lines_matching("src/caller.rs", caller, "from_str");
         hits.extend(lines_matching("src/other.rs", other, "from_str"));
         let rendered = index.annotate_search_hits(&hits).render("from_str");
-        assert!(!rendered.contains("\n  def:"), "{rendered}");
         assert!(
-            rendered.contains("[→ Kind.from_str @ src/provider.rs:3 · in fn parse]"),
+            rendered.contains("\n  def: method Kind.from_str (src/provider.rs:3)"),
             "{rendered}"
         );
         assert!(
-            rendered.contains("src/other.rs:2: let _b = external::from_str(\"y\");  [in fn parse_other]"),
+            rendered.contains("│ ref · in fn parse"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/other.rs:2: let _b = external::from_str(\"y\");  │ in fn parse_other"),
             "{rendered}"
         );
     }
 
     #[test]
-    fn does_not_hoist_def_when_truncated() {
+    fn hoists_def_when_truncated_and_collapses_single_line_range() {
         let api = "pub struct Item {}\n";
         let caller = "use crate::api::Item;\nfn use_it(_x: Item) {}\n";
         let index = make_index(&[
@@ -1290,12 +1543,12 @@ mod tests {
         let hits = lines_matching("src/caller.rs", caller, "Item");
         let report = index.annotate_search_hits(&hits);
         let full = report.render_with_truncation("Item", false);
-        assert!(full.contains("\n  def: struct Item (src/api.rs:1-1)"), "{full}");
+        assert!(full.contains("\n  def: struct Item (src/api.rs:1)"), "{full}");
 
         let truncated = report.render_with_truncation("Item", true);
-        assert!(!truncated.contains("\n  def:"), "{truncated}");
+        assert!(truncated.contains("\n  def (from shown hits): struct Item (src/api.rs:1)"), "{truncated}");
         assert!(
-            truncated.contains("[→ Item @ src/api.rs:1 · in fn use_it]"),
+            truncated.contains("│ ref · in fn use_it"),
             "{truncated}"
         );
     }
@@ -1308,7 +1561,7 @@ mod tests {
         let hits = lines_matching("src/flow.ts", src, "MissingType");
         let rendered = index.annotate_search_hits(&hits).render("MissingType");
         assert!(
-            rendered.contains("src/flow.ts:1: export function buildFlow(delta: MissingType): number {  [in fn buildFlow]"),
+            rendered.contains("src/flow.ts:1: export function buildFlow(delta: MissingType): number {  │ in fn buildFlow"),
             "{rendered}"
         );
     }
@@ -1334,6 +1587,7 @@ mod tests {
         let beta_sym = "rust-analyzer cargo app 0.1.0 beta/run().";
         let snap = ScipSnapshot {
             metadata: None,
+            sources: Vec::new(),
             documents: vec![
                 ScipStoredDocument {
                     document: ScipDocument {
@@ -1437,6 +1691,7 @@ mod tests {
 
         let snap = ScipSnapshot {
             metadata: None,
+            sources: Vec::new(),
             documents: vec![ScipStoredDocument {
                 document: ScipDocument {
                     relative_path: "src/caller.rs".to_string(),
@@ -1501,6 +1756,7 @@ mod tests {
 
         let snap = ScipSnapshot {
             metadata: None,
+            sources: Vec::new(),
             documents: vec![ScipStoredDocument {
                 document: ScipDocument {
                     relative_path: "src/caller.rs".to_string(),
@@ -1547,5 +1803,95 @@ mod tests {
             semantic.hits[0].enrichment,
             Some(SearchEnrichment::Ref { ref target, .. }) if target.file == "src/def.rs"
         ));
+    }
+
+    #[test]
+    fn classifies_comments_and_strings_on_ambiguous_hits() {
+        let ts_src = [
+            "// top-level needle",
+            "export function demo(needle: number): string {",
+            "  // inner needle comment",
+            "  const a = \"needle\";",
+            "  const b = `prefix ${needle}`;",
+            "  const c = \"needle\"; // needle",
+            "  return a + b + c;",
+            "}",
+            "",
+        ]
+        .join("\n");
+        let index = make_index(&[("src/demo.ts", LanguageId::TypeScript, &ts_src)]);
+        let mut hits = Vec::new();
+        let mut offset = 0usize;
+        for (idx, chunk) in ts_src.split_inclusive('\n').enumerate() {
+            let line_start = offset;
+            offset += chunk.len();
+            let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+            let match_ranges: Vec<(usize, usize)> = line
+                .match_indices("needle")
+                .map(|(col, m)| (line_start + col, line_start + col + m.len()))
+                .collect();
+            if !match_ranges.is_empty() {
+                hits.push(SearchHit {
+                    path: "src/demo.ts".to_string(),
+                    line: idx + 1,
+                    line_byte_start: line_start,
+                    line_byte_end: offset,
+                    line_text: line.to_string(),
+                    match_ranges,
+                });
+            }
+        }
+        let mut report = index.annotate_search_hits(&hits);
+        report.classify_syntax_with(|path| {
+            (path == "src/demo.ts").then(|| ts_src.as_bytes().to_vec())
+        });
+        let rendered = report.render("needle");
+
+        assert!(
+            rendered.contains("src/demo.ts:1: // top-level needle  │ comment\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/demo.ts:3: // inner needle comment  │ comment · in fn demo\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/demo.ts:4: const a = \"needle\";  │ string · in fn demo\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/demo.ts:5: const b = `prefix ${needle}`;  │ in fn demo\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/demo.ts:6: const c = \"needle\"; // needle  │ in fn demo"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn resolves_qualified_static_call_receiver_and_omits_redundant_def_range_when_hoisted() {
+        let model = "pub struct Report {}\nimpl Report {\n    pub fn empty() -> Self { Self {} }\n}\n";
+        let caller = "use crate::model::Report;\npub fn make() -> Report {\n    Report::empty()\n}\n";
+        let index = make_index(&[
+            ("src/model.rs", LanguageId::Rust, model),
+            ("src/caller.rs", LanguageId::Rust, caller),
+        ]);
+        let mut hits = lines_matching("src/model.rs", model, "Report");
+        hits.extend(lines_matching("src/caller.rs", caller, "Report"));
+        let rendered = index.annotate_search_hits(&hits).render("Report");
+
+        assert!(
+            rendered.contains("\n  def: struct Report (src/model.rs:1)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/model.rs:1: pub struct Report {}  │ def\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("src/caller.rs:3: Report::empty()  │ ref · in fn make"),
+            "{rendered}"
+        );
     }
 }

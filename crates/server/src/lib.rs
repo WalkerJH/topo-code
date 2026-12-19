@@ -76,6 +76,7 @@ struct SemanticRepoState {
     last_error: Option<String>,
     last_indexed_at: Option<i64>,
     indexed_packs: Vec<String>,
+    targets: Vec<analysis_cache::TargetIndexStatus>,
     job_id: u64,
 }
 
@@ -589,6 +590,31 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn changed_worktree_paths(repo: &Path) -> Option<Vec<String>> {
+    let out = Command::new("git")
+        .current_dir(repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        if line.len() <= 3 {
+            continue;
+        }
+        let path_part = line[3..].trim();
+        if let Some((_, new_path)) = path_part.split_once(" -> ") {
+            paths.push(new_path.trim_matches('"').to_string());
+        } else {
+            paths.push(path_part.trim_matches('"').to_string());
+        }
+    }
+    Some(paths)
+}
+
 /// Starts a background SCIP indexing pass for `repo` using installed/ready Language Packs.
 /// Never blocks the delta path: failures are recorded as non-fatal diagnostics and syntax
 /// fidelity remains available.
@@ -623,6 +649,7 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
             semantic.phase = "syntax_only".to_string();
             semantic.last_error = None;
             semantic.indexed_packs.clear();
+            semantic.targets.clear();
             return;
         }
         semantic.phase = "indexing".to_string();
@@ -634,123 +661,147 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
         let state_c = state.clone();
         let repo_c = repo.clone();
         let mut registry = registry_snapshot;
-        let result = tokio::task::spawn_blocking(move || -> Result<(Vec<String>, Option<String>)> {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let root = registry
-                .data_dir()
-                .join("tmp")
-                .join("scip")
-                .join(format!("{stamp}"));
-            let work_out = root.join("work");
-            let results = registry.index_repo(&repo_c, &work_out);
-            let mut indexed_packs = Vec::new();
-            if !results.is_empty() {
-                let indexes = results.into_iter().map(|(id, index)| {
-                    indexed_packs.push(id);
-                    index
-                }).collect();
-                let merged = code_analysis::scip::ScipIndex::merge(indexes);
-                let snapshot =
-                    code_analysis::scip::ScipSnapshot::from_index(merged, &repo_c);
-                let mut cache = state_c
+        let result = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<analysis_cache::TargetIndexStatus>, Option<String>)> {
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let root = registry
+                    .data_dir()
+                    .join("tmp")
+                    .join("scip")
+                    .join(format!("{stamp}"));
+                let work_out = root.join("work");
+                let existing_worktree = state_c
                     .index_cache
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                cache.store_scip_snapshot(&repo_c, "worktree", &snapshot)?;
-                // Populate a base snapshot for HEAD when one is not already stored.
-                if let Ok(identity) = repo_git::read_head_identity(&repo_c)
-                    && let Some(oid) = identity.head_oid
-                {
-                    let commit_key = format!("commit:{oid}");
-                    let already = cache
-                        .load_scip_snapshot(&repo_c, &commit_key)
-                        .ok()
-                        .flatten()
-                        .is_some();
-                    if !already {
-                        let clean = Command::new("git")
-                            .current_dir(&repo_c)
-                            .args(["status", "--porcelain"])
-                            .output()
+                    .ok()
+                    .and_then(|cache| cache.load_scip_snapshot(&repo_c, "worktree").ok().flatten());
+                let all_targets = code_analysis::workspace::discover_index_targets(&repo_c);
+                let (selected_targets, base_for_merge) = if let Some(existing) = existing_worktree {
+                    if let Some(changed) = changed_worktree_paths(&repo_c)
+                        && !changed.is_empty()
+                    {
+                        let filtered =
+                            code_analysis::workspace::filter_targets_for_paths(&all_targets, &changed);
+                        (filtered, Some(existing))
+                    } else {
+                        (all_targets, None)
+                    }
+                } else {
+                    (all_targets, None)
+                };
+                let report = registry.index_targets(&repo_c, &work_out, &selected_targets);
+                let mut indexed_packs_set = std::collections::BTreeSet::new();
+                if let Some(ref existing) = base_for_merge {
+                    for src in &existing.sources {
+                        indexed_packs_set.insert(src.pack_id.clone());
+                    }
+                }
+                if !report.indexes.is_empty() {
+                    for (source, _) in &report.indexes {
+                        indexed_packs_set.insert(source.pack_id.clone());
+                    }
+                    let delta_snapshot =
+                        code_analysis::scip::ScipSnapshot::from_target_indexes(
+                            report.indexes,
+                            &repo_c,
+                        );
+                    let snapshot = match base_for_merge {
+                        Some(existing) => existing.merge_with(delta_snapshot),
+                        None => delta_snapshot,
+                    };
+                    let mut cache = state_c
+                        .index_cache
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                    cache.store_scip_snapshot(&repo_c, "worktree", &snapshot)?;
+                    // Populate a base snapshot for HEAD when one is not already stored.
+                    if let Ok(identity) = repo_git::read_head_identity(&repo_c)
+                        && let Some(oid) = identity.head_oid
+                    {
+                        let commit_key = format!("commit:{oid}");
+                        let already = cache
+                            .load_scip_snapshot(&repo_c, &commit_key)
                             .ok()
-                            .is_some_and(|o| o.status.success() && o.stdout.is_empty());
-                        if clean {
-                            cache.store_scip_snapshot(&repo_c, &commit_key, &snapshot)?;
-                        } else {
-                            let wt_root = registry
-                                .data_dir()
-                                .join("tmp")
-                                .join("semantic-worktrees");
-                            let _ = std::fs::create_dir_all(&wt_root);
-                            let wt_path = wt_root.join(format!("{}-{}", std::process::id(), stamp));
-                            let _ = std::fs::remove_dir_all(&wt_path);
-                            let added = Command::new("git")
+                            .flatten()
+                            .is_some();
+                        if !already {
+                            let clean = Command::new("git")
                                 .current_dir(&repo_c)
-                                .args(["worktree", "add", "--detach"])
-                                .arg(&wt_path)
-                                .arg(&oid)
+                                .args(["status", "--porcelain"])
                                 .output()
                                 .ok()
-                                .is_some_and(|o| o.status.success());
-                            if added {
-                                let base_out = root.join("base");
-                                let base_results =
-                                    registry.index_repo(&wt_path, &base_out);
-                                if !base_results.is_empty() {
-                                    let base_merged =
-                                        code_analysis::scip::ScipIndex::merge(
-                                            base_results
-                                                .into_iter()
-                                                .map(|(_, index)| index)
-                                                .collect(),
-                                        );
-                                    let base_snapshot =
-                                        code_analysis::scip::ScipSnapshot::from_index(
-                                            base_merged, &wt_path,
-                                        );
-                                    cache.store_scip_snapshot(
-                                        &repo_c,
-                                        &commit_key,
-                                        &base_snapshot,
-                                    )?;
-                                }
-                                let _ = Command::new("git")
+                                .is_some_and(|o| o.status.success() && o.stdout.is_empty());
+                            if clean {
+                                cache.store_scip_snapshot(&repo_c, &commit_key, &snapshot)?;
+                            } else {
+                                let wt_root = registry
+                                    .data_dir()
+                                    .join("tmp")
+                                    .join("semantic-worktrees");
+                                let _ = std::fs::create_dir_all(&wt_root);
+                                let wt_path =
+                                    wt_root.join(format!("{}-{}", std::process::id(), stamp));
+                                let _ = std::fs::remove_dir_all(&wt_path);
+                                let added = Command::new("git")
                                     .current_dir(&repo_c)
-                                    .args(["worktree", "remove", "--force"])
+                                    .args(["worktree", "add", "--detach"])
                                     .arg(&wt_path)
-                                    .output();
+                                    .arg(&oid)
+                                    .output()
+                                    .ok()
+                                    .is_some_and(|o| o.status.success());
+                                if added {
+                                    let base_out = root.join("base");
+                                    let base_report = registry.index_repo(&wt_path, &base_out);
+                                    if !base_report.indexes.is_empty() {
+                                        let base_snapshot =
+                                            code_analysis::scip::ScipSnapshot::from_target_indexes(
+                                                base_report.indexes,
+                                                &wt_path,
+                                            );
+                                        cache.store_scip_snapshot(
+                                            &repo_c,
+                                            &commit_key,
+                                            &base_snapshot,
+                                        )?;
+                                    }
+                                    let _ = Command::new("git")
+                                        .current_dir(&repo_c)
+                                        .args(["worktree", "remove", "--force"])
+                                        .arg(&wt_path)
+                                        .output();
+                                }
                             }
                         }
                     }
+                    let _ = std::fs::remove_dir_all(&root);
                 }
-                let _ = std::fs::remove_dir_all(&root);
-            }
-            let packs_info = registry.list(Some(&repo_c));
-            let last_error = packs_info
-                .packs
-                .iter()
-                .flat_map(|pack| pack.diagnostics.iter())
-                .rev()
-                .find(|line| line.starts_with("ERROR:"))
-                .cloned()
-                .or_else(|| {
-                    if indexed_packs.is_empty() {
-                        Some("No semantic index produced; keeping syntax fallback".to_string())
-                    } else {
-                        None
-                    }
-                });
-            Ok((indexed_packs, last_error))
-        })
+                let indexed_packs: Vec<String> = indexed_packs_set.into_iter().collect();
+                let last_error = report
+                    .targets
+                    .iter()
+                    .rev()
+                    .find(|t| t.status == "failed")
+                    .and_then(|t| t.error.clone())
+                    .or_else(|| {
+                        if indexed_packs.is_empty() {
+                            Some("No semantic index produced; keeping syntax fallback".to_string())
+                        } else {
+                            None
+                        }
+                    });
+                Ok((indexed_packs, report.targets, last_error))
+            },
+        )
         .await;
         if !is_current_active(&state, &repo, token) {
             return;
         }
         match result {
-            Ok(Ok((indexed_packs, last_error))) => {
+            Ok(Ok((indexed_packs, targets, last_error))) => {
                 if let Ok(mut semantic) = state.semantic.lock()
                     && semantic.job_id == job_id
                 {
@@ -760,6 +811,7 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
                         "semantic".to_string()
                     };
                     semantic.indexed_packs = indexed_packs;
+                    semantic.targets = targets;
                     semantic.last_error = last_error;
                     semantic.last_indexed_at = Some(now_unix_secs());
                 }

@@ -5,7 +5,8 @@
 //! and degrades cleanly to syntax fidelity when unavailable.
 
 use anyhow::{Context, Result, anyhow, bail};
-use code_analysis::scip::ScipIndex;
+use code_analysis::scip::{ScipIndex, ScipSourceMetadata};
+use code_analysis::workspace::{IndexTarget, discover_index_targets};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,24 @@ pub struct LanguagePackInfo {
     pub indexer_path: Option<String>,
     pub diagnostics: Vec<String>,
     pub can_install: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetIndexStatus {
+    pub pack_id: String,
+    pub root: String,
+    /// `"ready"`, `"failed"`, or `"skipped"`.
+    pub status: String,
+    pub error: Option<String>,
+}
+
+/// Outcome of indexing all discovered targets in a repository.
+#[derive(Debug, Default)]
+pub struct RepoIndexReport {
+    /// Successfully produced indexes paired with their target provenance, with repo-relative paths.
+    pub indexes: Vec<(ScipSourceMetadata, ScipIndex)>,
+    /// Per-target status outcomes for diagnostics and UI reporting.
+    pub targets: Vec<TargetIndexStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,7 +239,9 @@ impl LanguagePackRegistry {
             .prerequisites
             .iter()
             .map(|name| {
-                let path = find_in_path(name).map(|p| p.to_string_lossy().to_string());
+                let path = find_in_path(name)
+                    .filter(|p| is_binary_runnable(name, p))
+                    .map(|p| p.to_string_lossy().to_string());
                 PrerequisiteStatus {
                     name: (*name).to_string(),
                     found: path.is_some(),
@@ -243,12 +264,11 @@ impl LanguagePackRegistry {
             })
             .unwrap_or_default();
         let missing_prereq = prerequisites.iter().any(|p| !p.found);
+        // Pack status reflects installation and prerequisite health, not per-repo target failures.
         let status = if !installed {
             LanguagePackStatus::NotInstalled
         } else if indexer_path.is_none() || missing_prereq {
             LanguagePackStatus::MissingPrerequisite
-        } else if diagnostics.iter().any(|line| line.starts_with("ERROR:")) {
-            LanguagePackStatus::Error
         } else {
             LanguagePackStatus::Ready
         };
@@ -286,7 +306,7 @@ impl LanguagePackRegistry {
         {
             return Some(path);
         }
-        find_in_path(spec.indexer)
+        find_in_path(spec.indexer).filter(|p| is_binary_runnable(spec.indexer, p))
     }
 
     fn read_log(&self, id: &str) -> Option<String> {
@@ -528,6 +548,23 @@ impl LanguagePackRegistry {
     /// indexer logs. Callers should treat any error as non-fatal and fall back to syntax.
     pub fn run_indexer(&mut self, repo: &Path, id: &str, output: &Path) -> Result<ScipIndex> {
         let spec = Self::spec(id).ok_or_else(|| anyhow!("unknown language pack '{id}'"))?;
+        let target = IndexTarget {
+            pack_id: spec.id,
+            root: String::new(),
+        };
+        self.run_indexer_target(repo, &target, output)
+    }
+
+    /// Runs the SCIP indexer for a single discovered `target`, normalizing all emitted document
+    /// paths to be relative to `repo`.
+    pub fn run_indexer_target(
+        &mut self,
+        repo: &Path,
+        target: &IndexTarget,
+        output: &Path,
+    ) -> Result<ScipIndex> {
+        let id = target.pack_id;
+        let spec = Self::spec(id).ok_or_else(|| anyhow!("unknown language pack '{id}'"))?;
         let info = self.inspect(spec, Some(repo));
         if info.status != LanguagePackStatus::Ready {
             bail!(
@@ -543,8 +580,9 @@ impl LanguagePackRegistry {
             std::fs::create_dir_all(parent)?;
         }
         let _ = std::fs::remove_file(output);
+        let work_dir = target.abs_dir(repo);
         let mut cmd = Command::new(&binary);
-        cmd.current_dir(repo);
+        cmd.current_dir(&work_dir);
         match id {
             "typescript" => {
                 cmd.arg("index").arg("--output").arg(output);
@@ -557,7 +595,12 @@ impl LanguagePackRegistry {
             }
             _ => bail!("unsupported language pack '{id}'"),
         }
-        let started = format!("INFO: invoking {} in {}", binary.display(), repo.display());
+        let started = format!(
+            "INFO: invoking {} for target '{}' in {}",
+            binary.display(),
+            target.display_root(),
+            work_dir.display()
+        );
         let out = cmd.output();
         match out {
             Ok(out) => {
@@ -568,45 +611,126 @@ impl LanguagePackRegistry {
                 if !out.status.success() {
                     log.push_str("ERROR: indexer exited with non-zero status\n");
                     self.write_log(id, &log);
-                    bail!("SCIP indexer '{id}' failed: {}", out.status);
+                    bail!(
+                        "SCIP indexer '{id}' failed for target '{}': {}",
+                        target.display_root(),
+                        out.status
+                    );
                 }
                 self.write_log(id, &log);
             }
             Err(err) => {
                 let log = format!("{started}\nERROR: failed to launch indexer: {err}\n");
                 self.write_log(id, &log);
-                bail!("failed to launch SCIP indexer '{id}': {err}");
+                bail!(
+                    "failed to launch SCIP indexer '{id}' for target '{}': {err}",
+                    target.display_root()
+                );
             }
         }
         let bytes = std::fs::read(output)
             .with_context(|| format!("reading SCIP index output {}", output.display()))?;
         if bytes.is_empty() {
-            bail!("SCIP indexer '{id}' produced an empty index");
+            bail!(
+                "SCIP indexer '{id}' produced an empty index for target '{}'",
+                target.display_root()
+            );
         }
-        ScipIndex::from_bytes(&bytes)
+        let mut index = ScipIndex::from_bytes(&bytes)?;
+        index.normalize_paths(&target.root);
+        Ok(index)
     }
 
-    /// Runs all Ready packs that cover languages found in `repo` and returns the parsed indexes.
-    /// Failures are logged and skipped so semantic indexing never blocks the caller.
-    pub fn index_repo(&mut self, repo: &Path, output_dir: &Path) -> Vec<(String, ScipIndex)> {
-        let mut results = Vec::new();
-        for spec in PACK_SPECS {
+    /// Discovers all ecosystem targets in `repo`, runs each Ready pack's targets independently,
+    /// and returns normalized indexes alongside per-target outcomes. Failures are logged and
+    /// skipped so semantic indexing never blocks the caller or invalidates other targets.
+    pub fn index_repo(&mut self, repo: &Path, output_dir: &Path) -> RepoIndexReport {
+        let targets = discover_index_targets(repo);
+        self.index_targets(repo, output_dir, &targets)
+    }
+
+    /// Runs the specified `targets` in `repo`, skipping packs that are not installed/ready.
+    /// Useful for changed-target-only re-indexing in multi-language monorepos.
+    pub fn index_targets(
+        &mut self,
+        repo: &Path,
+        output_dir: &Path,
+        targets: &[IndexTarget],
+    ) -> RepoIndexReport {
+        let mut report = RepoIndexReport::default();
+        for target in targets {
+            let Some(spec) = Self::spec(target.pack_id) else {
+                continue;
+            };
             if !self.is_installed(spec.id) || self.ready_for_language(spec.languages[0]).is_none() {
+                report.targets.push(TargetIndexStatus {
+                    pack_id: target.pack_id.to_string(),
+                    root: target.display_root().to_string(),
+                    status: "skipped".to_string(),
+                    error: None,
+                });
                 continue;
             }
-            if !repo_has_language(repo, spec.languages) {
-                continue;
-            }
-            let output = output_dir.join(format!("{}.scip", spec.id));
-            match self.run_indexer(repo, spec.id, &output) {
-                Ok(index) => results.push((spec.id.to_string(), index)),
+            let output = output_dir
+                .join(target.pack_id)
+                .join(format!("{}.scip", sanitize_target_name(&target.root)));
+            match self.run_indexer_target(repo, target, &output) {
+                Ok(index) => {
+                    let source = ScipSourceMetadata {
+                        pack_id: target.pack_id.to_string(),
+                        root: target.root.clone(),
+                        metadata: index.metadata.clone(),
+                    };
+                    report.indexes.push((source, index));
+                    report.targets.push(TargetIndexStatus {
+                        pack_id: target.pack_id.to_string(),
+                        root: target.display_root().to_string(),
+                        status: "ready".to_string(),
+                        error: None,
+                    });
+                }
                 Err(err) => {
-                    self.append_log(spec.id, &format!("ERROR: {err:#}"));
+                    let msg = format!("{err:#}");
+                    self.append_log(target.pack_id, &format!("ERROR: {msg}"));
+                    report.targets.push(TargetIndexStatus {
+                        pack_id: target.pack_id.to_string(),
+                        root: target.display_root().to_string(),
+                        status: "failed".to_string(),
+                        error: Some(msg),
+                    });
                 }
             }
         }
-        results
+        report
     }
+}
+
+fn sanitize_target_name(root: &str) -> String {
+    if root.is_empty() {
+        return "root".to_string();
+    }
+    root.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn is_binary_runnable(tool: &str, path: &Path) -> bool {
+    if tool != "rust-analyzer" {
+        return true;
+    }
+    // rustup places proxy shims on PATH even when the rust-analyzer component is not installed.
+    Command::new(path)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 pub fn find_in_path(tool: &str) -> Option<PathBuf> {
@@ -629,29 +753,4 @@ pub fn find_in_path(tool: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn repo_has_language(repo: &Path, languages: &[&str]) -> bool {
-    let exts: &[&str] = match languages.first().copied() {
-        Some("typescript") => &["ts", "tsx", "mts", "cts"],
-        Some("rust") => &["rs"],
-        Some("go") => &["go"],
-        _ => return false,
-    };
-    let walker = ignore::WalkBuilder::new(repo)
-        .hidden(true)
-        .git_ignore(true)
-        .build();
-    for entry in walker.flatten() {
-        let path = entry.path();
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && exts.contains(&ext)
-        {
-            return true;
-        }
-    }
-    false
 }

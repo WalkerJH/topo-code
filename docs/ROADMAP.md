@@ -2,37 +2,28 @@
 
 This document tracks the upcoming work planned for **Topo Code**.
 
-## `1`. Progressive Semantic Fidelity (SCIP Foundation)
+## 1. Progressive Semantic Fidelity — Remaining SCIP Work
 
-Establish the shared semantic-resolution layer before expanding language coverage, so per-language resolution logic is not built twice. Upgrade the codebase index from `syntax` to `semantic` fidelity incrementally—feeding agent tools, Code view navigation, and `SystemDelta` `fidelity` alike:
+The shared `SemanticEnricher`, SCIP ingestion and snapshot persistence, position queries, exact-edge enrichment, stale-snapshot degradation, and optional Language Pack distribution/UX are implemented for TypeScript/TSX and Rust. Remaining:
 
-- Define a shared `SemanticEnricher` trait in `change-analysis` that upgrades `EdgeDelta.resolution` from `Approximate` → `Exact` and adds compiler-resolved edges:
-  - Resolved method dispatch (`account.save()` → exact `BillingAccount.save`).
-  - Re-exports, barrel files, and path aliases (`@/utils`).
-  - Type-propagation blast radius (`EdgeKind::ReferencesType`, `EdgeKind::Implements`).
-  - Consume the resolver from both changed-file edge construction (`engine`) and unchanged-caller enrichment (`enrich`), so both paths agree and do not emit duplicate or conflicting approximate/exact edges.
-- Start with a vertical slice for TypeScript/TSX, Rust, and Go via **SCIP** index ingestion (`scip-typescript`, `rust-analyzer scip`, `scip-go`) so compiler-grade resolution works without keeping multiple live IDE servers running. This validates the three distribution patterns (managed npm package, system toolchain binary, and standalone downloaded binary) before adding adapters for remaining languages (`scip-python`, `scip-java` for Java/Kotlin, `scip-clang` for C/C++, `scip-dotnet`, `scip-ruby`).
-- **Language Pack distribution & UX:**
-  - Keep Tree-sitter grammars, query packs, and editor syntax highlighting **built-in** so structural analysis works out of the box with zero setup. Package each SCIP indexer, its invocation adapter, and its prerequisite health checks (e.g., `cargo`, `go`, `node`, `jdk`, or `compile_commands.json`, with optional reuse of system binaries from `$PATH`) as an optional **Language Pack** managed in Topo Code's data directory.
-  - Ship with **no language packs installed** by default. Prompt the user on first launch to pick the languages they work in, and provide a **Settings → Language Packs** view to install, remove, and inspect pack status (`Ready`, `Missing prerequisite`, or indexing diagnostics). Optionally show a non-intrusive banner when opening a repo whose primary language lacks an installed pack.
-- Persist SCIP document occurrences (definitions and references with source ranges) and symbol metadata in the repo index/store, keyed by snapshot/commit with per-document content hashes for staleness. Map SCIP monikers to canonical Topo Code node IDs via definition file/range/name, and filter external/stdlib/dependency symbols. Expose a position-based query API (`file + line/column` → definitions/references) shared by delta enrichment and Topo Code navigation; resolve deltas against both base and head snapshots.
-- Keep semantic indexes fresh in the background after agent edits; use SCIP results only when the indexed document hash/ranges match and degrade back to Tree-sitter `syntax` fidelity (`Approximate` edges) on WIP/uncompilable branches, stale snapshots, missing build prerequisites, or uninstalled/unsupported language packs so agent feedback and UI review are never blocked. Surface a non-blocking fidelity indicator (`Syntax-only` vs. `Semantic`, plus indexer logs on failure) instead of erroring, and keep the syntax resolver as the permanent fallback.
-- Add SCIP golden tests covering moniker-to-node mapping, exact-edge resolution, base/head snapshot changes, stale-snapshot degradation, and position queries while preserving conservation of diff.
+- **Finish the Go vertical slice:** The Go Language Pack and `scip-go` invocation/download path exist, but `code-analysis` does not parse Go yet (`LanguageId`, Tree-sitter query pack, adapter, visibility and owner rules). Add Go structural support so SCIP monikers map to canonical Topo Code node IDs and exact edges/`fidelity` work end-to-end. This depends on the Go coverage in section 2.
+- **Add end-to-end SCIP golden tests:** Current unit and integration tests use synthetic encoded fixtures. Add checked-in `.scip` fixtures or golden tests produced by the real `scip-typescript`, `rust-analyzer scip`, and `scip-go` indexers covering moniker-to-node mapping, exact-edge resolution, base/head snapshot changes, stale-snapshot degradation, position queries, and conservation of diff, including the three Language Pack distribution patterns (managed npm package, system toolchain binary, standalone downloaded binary).
 
 ## 2. 11-Language Coverage & Core Accuracy
 
-Expand `code-analysis` beyond TypeScript/TSX, Rust, and JavaScript/JSX (harden `.mjs` and barrel re-exports) to the remaining 8 v1 target languages:
+Current built-in structural support covers TypeScript/TSX and Rust. Expand `code-analysis` to the rest of the v1 target set:
 
-1. **Python** (`.py`)
-2. **Go** (`.go`)
-3. **Java** (`.java`)
-4. **Kotlin** (`.kt`, `.kts`)
-5. **C** (`.c`, `.h`)
-6. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
-7. **C#** (`.cs`)
-8. **Ruby** (`.rb`)
+1. **JavaScript/JSX** (`.js`, `.jsx`, `.mjs`, `.cjs`) — currently only partially handled by the TypeScript adapter's import/call heuristics; make it first-class in indexing, harden `.mjs`, and cover barrel re-exports conservatively.
+2. **Python** (`.py`)
+3. **Go** (`.go`)
+4. **Java** (`.java`)
+5. **Kotlin** (`.kt`, `.kts`)
+6. **C** (`.c`, `.h`)
+7. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
+8. **C#** (`.cs`)
+9. **Ruby** (`.rb`)
 
-Language coverage is **not blocked on SCIP indexer availability**. Tree-sitter query packs and CodeMirror syntax highlighting ship **built-in** for each language to provide the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by an opt-in SCIP Language Pack.
+Language coverage is **not blocked on SCIP indexer availability**. Tree-sitter query packs and editor syntax highlighting ship **built-in** for each language to provide the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by an opt-in SCIP Language Pack.
 
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**
@@ -55,7 +46,7 @@ Add a code editing view to **Topo Code**, opened in place of the diff viewer, al
 - **File picker & tabs:** Nested file tree on the left respecting `.gitignore` with lazy loading or response caps for large repos; multiple open files in tabs with dirty indicators, per-tab cursor/undo/scroll state, save shortcuts, and close confirmation.
 - **Editor surface:** Integrate a CodeMirror-based editor with syntax highlighting for supported languages, plain-text fallback for unindexed files, binary/large-file guards, and read-only handling where editing is unsafe.
 - **File I/O & conflict safety:** Add repo file-tree, full-file read, and save endpoints to `server` (shared by browser and Tauri) with atomic writes, repo-containment checks, size/binary validation, and optimistic concurrency (hash/mtime) so external or agent edits prompt reload/keep-mine instead of silently clobbering open buffers.
-- **SCIP-backed goto definition & references:** Resolve the token under the cursor in the live buffer against the latest SCIP occurrence snapshot to jump to exact definitions and inspect references; degrade gracefully while reindexing, on missing prerequisites, or when a language's Language Pack is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep live unsaved-buffer LSP resolution as an optional later upgrade.
+- **SCIP-backed goto definition & references:** Wire the existing `/api/semantic/position` backend into the editor so resolving the token under the cursor in the live buffer against the latest SCIP occurrence snapshot jumps to exact definitions and inspects references; degrade gracefully while reindexing, on missing prerequisites, or when a language's Language Pack is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep live unsaved-buffer LSP resolution as an optional later upgrade.
 - **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through SCIP when unambiguous.
 
 ## 4. Ecosystem & Post-v1 Extensions
@@ -66,4 +57,4 @@ Add a code editing view to **Topo Code**, opened in place of the diff viewer, al
 ## 5. Reftable & Ref-Metadata Parity
 
 - **Reftable HEAD resolution without `git`:** replace the `git rev-parse`/`symbolic-ref` fallback in `read_head_identity` with direct reftable table parsing (or a vendored reader) so request-boundary checks stop spawning a subprocess. Watch out for reftable write patterns (table appends, `tables.list` rewrite, compaction) and confirm the watcher stays in sync under `git gc` / `git repack` compaction.
-- **Refresh button removal follow-up:** the UI Refresh button was removed now that the reftable watcher covers HEAD changes; verify end-to-end (reftable branch switch updates the delta pane without interaction) and consider a periodic/focus refetch as a belt-and-braces safety net for missed watcher events on exotic platforms.
+- **Reftable watcher follow-up:** The `reftable/` metadata watcher, request-boundary HEAD fingerprint check, and removal of the UI Refresh button are implemented and covered by server tests for branch switches and commits. Remaining: verify end-to-end that a reftable branch switch updates the delta pane without interaction (especially in the desktop app), and consider a periodic/focus refetch as a belt-and-braces safety net for missed watcher events on exotic platforms.

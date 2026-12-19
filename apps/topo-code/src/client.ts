@@ -743,12 +743,20 @@ export async function removeLanguagePack(
   return res.json();
 }
 
+export interface TargetIndexStatus {
+  pack_id: string;
+  root: string;
+  status: string;
+  error?: string | null;
+}
+
 export interface SemanticRepoState {
   repo?: string | null;
   phase: string;
   last_error?: string | null;
   last_indexed_at?: number | null;
   indexed_packs: string[];
+  targets?: TargetIndexStatus[];
 }
 
 export interface SemanticStatusResponse {

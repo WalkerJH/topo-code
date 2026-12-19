@@ -604,11 +604,23 @@ pub(super) fn tool_grep(
         return Ok(out);
     }
 
+    let mut enrichment_note: Option<String> = None;
     let report: Option<SearchReport> = if cache_warm {
         match index_cache.lock() {
             Ok(mut cache) => {
                 match cache.sync_stale_hit_paths(repo, &hit_hashes, MAX_STALE_HIT_PATHS) {
                     Ok(HitSyncOutcome::Ready { stale_paths }) => {
+                        if !stale_paths.is_empty() {
+                            let noun = if stale_paths.len() == 1 {
+                                "file"
+                            } else {
+                                "files"
+                            };
+                            enrichment_note = Some(format!(
+                                "  (unannotated: {} stale {noun} skipped)",
+                                stale_paths.len()
+                            ));
+                        }
                         let scip = cache.mapped_scip_snapshot(repo);
                         cache.get_cached_index(repo).map(|index| {
                             let stale_set: HashSet<String> = stale_paths.into_iter().collect();
@@ -619,26 +631,44 @@ pub(super) fn tool_grep(
                             )
                         })
                     }
-                    Ok(HitSyncOutcome::NotReady) | Err(_) => None,
+                    Ok(HitSyncOutcome::NotReady) => {
+                        enrichment_note = Some("  (unannotated: index cold)".to_string());
+                        None
+                    }
+                    Err(_) => None,
                 }
             }
             Err(_) => None,
         }
     } else {
+        enrichment_note = Some("  (unannotated: index cold)".to_string());
         None
     };
 
-    let report = report.unwrap_or_else(|| SearchReport::unannotated(&hits));
+    let report = match report {
+        Some(mut annotated) => {
+            annotated.classify_syntax_in_dir(repo);
+            annotated
+        }
+        None => SearchReport::unannotated(&hits),
+    };
     let mut out = report.render_with_summary(
         pattern,
         truncated,
         truncated.then_some((total_matches, total_files, count_capped)),
     );
+    if let Some(note) = enrichment_note {
+        if let Some(pos) = out.find('\n') {
+            out.insert_str(pos, &format!("\n{note}"));
+        } else {
+            out.push('\n');
+            out.push_str(&note);
+        }
+    }
     if truncated {
         let limit_hint = truncation_limit_hint(limit);
-        let count_suffix = if count_capped { "+" } else { "" };
         out.push_str(&format!(
-            "\n\n[truncated: showing first {limit} of {total_matches}{count_suffix} matches (limit reached); narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`{limit_hint}]"
+            "\n\n[truncated: limit reached; narrow with `{{\"path\":\"...\"}}` or `{{\"include\":\"...\"}}`{limit_hint}]"
         ));
     }
     Ok(out)

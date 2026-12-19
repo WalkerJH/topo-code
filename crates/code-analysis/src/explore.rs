@@ -1263,6 +1263,7 @@ pub fn parse() {
         let beta_sym = "rust-analyzer cargo app 0.1.0 beta/run().";
         let snap = ScipSnapshot {
             metadata: None,
+            sources: Vec::new(),
             documents: vec![
                 ScipStoredDocument {
                     document: ScipDocument {

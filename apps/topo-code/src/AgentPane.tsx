@@ -1134,8 +1134,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   aria-label={`Close session ${label}`}
                   title={
                     sess.status === "running"
-                      ? "Stop and close tab (history stays saved)"
-                      : "Close tab (history stays saved)"
+                      ? "Stop and close tab"
+                      : "Close tab"
                   }
                 >
                   <X size={14} aria-hidden="true" />

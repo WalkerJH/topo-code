@@ -292,19 +292,19 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         grep_add.output
     );
     assert!(
-        grep_add.output.contains("src/app.ts:1: import { add } from './math';  [import]"),
+        grep_add.output.contains("src/app.ts:1: import { add } from './math';  │ import"),
         "{}",
         grep_add.output
     );
     assert!(
-        grep_add.output.contains("[def fn add · 2-4]"),
+        grep_add.output.contains("│ def"),
         "{}",
         grep_add.output
     );
     assert!(
         grep_add
             .output
-            .contains("src/app.ts:3: return add(1, 2);  [in fn total]"),
+            .contains("src/app.ts:3: return add(1, 2);  │ ref · in fn total"),
         "{}",
         grep_add.output
     );
@@ -1840,7 +1840,7 @@ async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
     assert!(
         grep_capped
             .output
-            .contains("[truncated: showing first 5 of 12 matches (limit reached);")
+            .contains("[truncated: limit reached;")
     );
 
     // Glob with limit=3 out of 6 matched files SHOULD emit truncation footer
@@ -1897,8 +1897,8 @@ async fn grep_cold_cache_returns_raw_output_and_stays_cold() {
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
     assert!(!res.is_error, "{}", res.output);
-    assert!(!res.output.contains("[def"), "{}", res.output);
-    assert!(!res.output.contains("[ref"), "{}", res.output);
+    assert!(!res.output.contains("│ def"), "{}", res.output);
+    assert!(!res.output.contains("│ ref"), "{}", res.output);
     assert!(
         res.output.contains("src/api.ts:1: export function greet"),
         "{}",
@@ -1964,12 +1964,12 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3: return salute('world');  [in fn run]"),
+            .contains("src/caller.ts:3: return salute('world');  │ ref · in fn run"),
         "{}",
         res.output
     );
     assert!(
-        res.output.contains("[def fn salute · 1-3]"),
+        res.output.contains("│ def"),
         "{}",
         res.output
     );
@@ -2015,13 +2015,13 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
         res.output
     );
     assert!(
-        res.output.contains("[def fn greet · 1-3]"),
+        res.output.contains("│ def"),
         "{}",
         res.output
     );
     assert!(
         res.output
-            .contains("src/caller.ts:3: return greet('world');  [in fn run]"),
+            .contains("src/caller.ts:3: return greet('world');  │ ref · in fn run"),
         "{}",
         res.output
     );
@@ -2049,7 +2049,7 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
         res_all.output
     );
     assert!(
-        res_all.output.contains("src/api.ts:1: export function greet(name: string): string {  [def fn greet · 1-3]"),
+        res_all.output.contains("src/api.ts:1: export function greet(name: string): string {  │ def"),
         "{}",
         res_all.output
     );
@@ -2081,13 +2081,18 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     assert!(!res.is_error, "{}", res.output);
     assert!(
         res.output
-            .contains("grep \"needle\" — first 4 of 10 matches in 1 file (truncated)"),
+            .contains("grep \"needle\" — first 4 of 10 matches in 1 file"),
+        "{}",
+        res.output
+    );
+    assert!(
+        !res.output.contains("1 file (truncated)"),
         "{}",
         res.output
     );
     assert!(
         res.output.contains(
-            "[truncated: showing first 4 of 10 matches (limit reached); narrow with `{\"path\":\"...\"}` or `{\"include\":\"...\"}`, or increase `{\"limit\":8}`]"
+            "[truncated: limit reached; narrow with `{\"path\":\"...\"}` or `{\"include\":\"...\"}`, or increase `{\"limit\":8}`]"
         ),
         "{}",
         res.output
@@ -2495,7 +2500,7 @@ async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
     assert!(
         res_2000
             .output
-            .contains("[truncated: showing first 2000 of 2005 matches (limit reached);"),
+            .contains("[truncated: limit reached;"),
         "{}",
         res_2000.output
     );
@@ -2583,13 +2588,18 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
     assert!(!one.is_error, "{}", one.output);
     assert!(
         one.output
-            .contains("grep \"pub fn\" — first 1 of 2 matches in 2 files (truncated)"),
+            .contains("grep \"pub fn\" — first 1 of 2 matches in 2 files"),
+        "{}",
+        one.output
+    );
+    assert!(
+        !one.output.contains("2 files (truncated)"),
         "{}",
         one.output
     );
     assert!(
         one.output
-            .contains("[truncated: showing first 1 of 2 matches (limit reached);"),
+            .contains("[truncated: limit reached;"),
         "{}",
         one.output
     );
