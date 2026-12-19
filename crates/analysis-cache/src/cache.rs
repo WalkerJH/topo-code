@@ -4,25 +4,32 @@ use anyhow::Result;
 use change_model::{NodeDelta, SystemDelta};
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
+use code_analysis::scip::{MappedScipSnapshot, ScipFileSymbols};
 use code_analysis::snapshot::{FileStamp, SnapshotState};
 use code_analysis::{IndexBatchStatus, IndexRefreshStats, RepoIndex};
 use repo_git::HeadIdentity;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Default)]
 struct CachedRepo {
     snapshot: SnapshotState,
     delta: RepoDeltaCache,
+    /// Lazy cached mapped SCIP snapshot for the working index.
+    /// `None` = not yet loaded, `Some(None)` = checked and absent, `Some(Some(_))` = ready.
+    mapped_scip: Option<Option<Arc<MappedScipSnapshot>>>,
 }
 
 impl CachedRepo {
     fn mark_delta_paths(&mut self, paths: impl IntoIterator<Item = String>) {
         self.delta.mark_paths(paths);
+        self.mapped_scip = None;
     }
 
     fn invalidate_delta_full(&mut self) {
         self.delta.invalidate_full();
+        self.mapped_scip = None;
     }
 }
 
@@ -117,6 +124,7 @@ impl RepoIndexCache {
                     CachedRepo {
                         snapshot,
                         delta: RepoDeltaCache::default(),
+                        mapped_scip: None,
                     },
                 );
                 complete
@@ -596,6 +604,45 @@ impl RepoIndexCache {
         Ok(())
     }
 
+    /// Returns a lazily cached [`MappedScipSnapshot`] for the current working index, if a SCIP
+    /// snapshot (`worktree` or `HEAD`) is stored for `repo` and the working index is warm.
+    pub fn mapped_scip_snapshot(&mut self, repo: &Path) -> Option<Arc<MappedScipSnapshot>> {
+        let key = cache_key(repo);
+        {
+            let entry = self.repos.get(&key)?;
+            if !entry.snapshot.is_warm() {
+                return None;
+            }
+            if let Some(cached) = &entry.mapped_scip {
+                return cached.clone();
+            }
+        }
+
+        let (_, raw_scip) = self.load_semantic_snapshots(repo, "HEAD", None);
+        let mapped = raw_scip.map(|snapshot| {
+            let entry = self.repos.get(&key).expect("warm repo checked above");
+            let index = entry.snapshot.index();
+            let hashes = entry.snapshot.hashes();
+            let mut files: HashMap<String, ScipFileSymbols> =
+                HashMap::with_capacity(index.files.len());
+            for file in &index.files {
+                files.insert(
+                    file.path.clone(),
+                    ScipFileSymbols {
+                        symbols: file.symbols.clone(),
+                        content_hash: hashes.get(&file.path).copied(),
+                    },
+                );
+            }
+            Arc::new(MappedScipSnapshot::map(&snapshot, &files))
+        });
+
+        if let Some(entry) = self.repos.get_mut(&key) {
+            entry.mapped_scip = Some(mapped.clone());
+        }
+        mapped
+    }
+
     /// Persists a SCIP snapshot for `repo` keyed by snapshot/commit.
     pub fn store_scip_snapshot(
         &mut self,
@@ -603,10 +650,14 @@ impl RepoIndexCache {
         snapshot_key: &str,
         snapshot: &code_analysis::scip::ScipSnapshot,
     ) -> Result<()> {
+        let key_path = cache_key(repo);
+        if let Some(entry) = self.repos.get_mut(&key_path) {
+            entry.mapped_scip = None;
+        }
         let Some(store) = self.disk.as_mut() else {
             return Ok(());
         };
-        let key = cache_key(repo).to_string_lossy().to_string();
+        let key = key_path.to_string_lossy().to_string();
         store.save_scip_snapshot(&key, snapshot_key, snapshot)
     }
 

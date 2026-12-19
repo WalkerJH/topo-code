@@ -4,6 +4,7 @@ use crate::lang::{
     ExtractedCall, ExtractedSymbol, ExtractedTypeRef, call_matches_symbol,
     type_ref_matches_symbol,
 };
+use crate::scip::{MappedScipSnapshot, ScipOccurrence};
 use code_model::{NodeKind, Visibility};
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -97,7 +98,7 @@ impl RepoIndex {
     /// Enriches search hits against this index when a hit line starts a definition or contains a
     /// resolved reference. Other hits are left unenriched.
     pub fn annotate_search_hits(&self, hits: &[SearchHit]) -> SearchReport {
-        self.annotate_with_stale(hits, &HashSet::new())
+        self.annotate_search_hits_with_semantic(hits, &HashSet::new(), None)
     }
 
     /// Same as [`Self::annotate_search_hits`], but leaves the given repo-relative paths
@@ -108,15 +109,34 @@ impl RepoIndex {
         hits: &[SearchHit],
         stale_paths: &HashSet<String>,
     ) -> SearchReport {
-        let stale: HashSet<&str> = stale_paths.iter().map(String::as_str).collect();
-        self.annotate_with_stale(hits, &stale)
+        self.annotate_search_hits_with_semantic(hits, stale_paths, None)
     }
 
-    fn annotate_with_stale(&self, hits: &[SearchHit], stale: &HashSet<&str>) -> SearchReport {
+    /// Same as [`Self::annotate_search_hits_with_stale`], but uses a mapped SCIP snapshot to
+    /// resolve hits in fresh documents with compiler-grade precision. Files absent from or stale
+    /// in `scip` fall back to tree-sitter enrichment.
+    pub fn annotate_search_hits_with_semantic(
+        &self,
+        hits: &[SearchHit],
+        stale_paths: &HashSet<String>,
+        scip: Option<&MappedScipSnapshot>,
+    ) -> SearchReport {
+        let stale: HashSet<&str> = stale_paths.iter().map(String::as_str).collect();
+        self.annotate_with_stale_and_scip(hits, &stale, scip)
+    }
+
+    fn annotate_with_stale_and_scip(
+        &self,
+        hits: &[SearchHit],
+        stale: &HashSet<&str>,
+        scip: Option<&MappedScipSnapshot>,
+    ) -> SearchReport {
         let mut annotations = Vec::with_capacity(hits.len());
         for hit in hits {
             let (enrichment, has_unresolved_ref) = if stale.contains(hit.path.as_str()) {
                 (None, false)
+            } else if let Some(scip_map) = scip {
+                self.enrich_search_hit_with_scip(hit, scip_map)
             } else {
                 self.enrich_search_hit(hit)
             };
@@ -127,6 +147,118 @@ impl RepoIndex {
             });
         }
         SearchReport { hits: annotations }
+    }
+
+    fn enrich_search_hit_with_scip(
+        &self,
+        hit: &SearchHit,
+        scip: &MappedScipSnapshot,
+    ) -> (Option<SearchEnrichment>, bool) {
+        let Some(file) = self.indexed_file_by_path(&hit.path) else {
+            return (None, false);
+        };
+        if scip.stale_files.contains(&hit.path) {
+            return self.enrich_search_hit(hit);
+        }
+        let Some(occurrences) = scip.occurrences_by_file.get(&hit.path) else {
+            return self.enrich_search_hit(hit);
+        };
+
+        let line0 = hit.line.saturating_sub(1) as u32;
+        let col_ranges = match_col_ranges(hit);
+
+        let mut scip_def: Option<SearchSymbol> = None;
+        let mut scip_ref: Option<(u32, SearchSymbol, Option<SearchSymbol>)> = None;
+        let mut saw_scip_import = false;
+        let mut saw_scip_non_workspace = false;
+
+        for occ in occurrences {
+            if occ.symbol.is_empty() || !occ_overlaps_line_match(occ, line0, &col_ranges) {
+                continue;
+            }
+            if let Some(mapped) = scip.symbols_by_moniker.get(&occ.symbol)
+                && let Some((_, sym)) = self.symbol_by_canonical_id(&mapped.canonical_id)
+            {
+                if occ.is_definition() {
+                    if scip_def.is_none() {
+                        scip_def = Some(SearchSymbol::from_extracted(sym));
+                    }
+                    continue;
+                }
+                if occ.is_import() {
+                    saw_scip_import = true;
+                    continue;
+                }
+                if scip_ref
+                    .as_ref()
+                    .is_none_or(|(col, _, _)| occ.range.start_character < *col)
+                {
+                    let ref_byte = char_col_to_byte(hit, occ.range.start_character);
+                    let enclosing = local_enclosing_symbol(&file.symbols, ref_byte)
+                        .filter(|s| is_scope_kind(s.kind))
+                        .map(SearchSymbol::from_extracted);
+                    scip_ref = Some((
+                        occ.range.start_character,
+                        SearchSymbol::from_extracted(sym),
+                        enclosing,
+                    ));
+                }
+            } else {
+                // Non-empty SCIP symbol not mapped to a workspace node (external/stdlib/local).
+                saw_scip_non_workspace = true;
+            }
+        }
+
+        if let Some(symbol) = scip_def {
+            return (Some(SearchEnrichment::Def { symbol }), false);
+        }
+        // Preserve tree-sitter header definitions when matching a declaration keyword/line that
+        // didn't directly overlap the SCIP identifier range.
+        if let Some(sym) = file.symbols.iter().find(|sym| {
+            sym.span.start_byte >= hit.line_byte_start
+                && sym.span.start_byte < hit.line_byte_end
+                && matches_any_range(hit, declaration_header_span(sym, hit))
+        }) {
+            return (
+                Some(SearchEnrichment::Def {
+                    symbol: SearchSymbol::from_extracted(sym),
+                }),
+                false,
+            );
+        }
+        if let Some((_, target, enclosing)) = scip_ref {
+            return (Some(SearchEnrichment::Ref { target, enclosing }), false);
+        }
+        if saw_scip_import {
+            return (Some(SearchEnrichment::Import), false);
+        }
+        if saw_scip_non_workspace {
+            if file.imports.iter().any(|imp| {
+                imp.span.start_byte < hit.line_byte_end
+                    && imp.span.end_byte > hit.line_byte_start
+                    && matches_any_range(hit, (imp.span.start_byte, imp.span.end_byte))
+            }) {
+                return (Some(SearchEnrichment::Import), false);
+            }
+            let probe_byte = hit
+                .match_ranges
+                .first()
+                .map(|&(start, _)| start)
+                .unwrap_or(hit.line_byte_start);
+            if let Some(sym) = local_enclosing_symbol(&file.symbols, probe_byte)
+                && is_scope_kind(sym.kind)
+            {
+                return (
+                    Some(SearchEnrichment::InScope {
+                        enclosing: SearchSymbol::from_extracted(sym),
+                    }),
+                    false,
+                );
+            }
+            return (None, false);
+        }
+
+        self.enrich_search_hit(hit)
     }
 
     fn indexed_file_by_path(&self, path: &str) -> Option<&IndexedFile> {
@@ -548,6 +680,66 @@ fn matches_any_range(hit: &SearchHit, span: (usize, usize)) -> bool {
         return true;
     }
     hit.match_ranges.iter().any(|&range| spans_overlap(range, span))
+}
+
+fn byte_to_char_col(text: &str, byte_offset: usize) -> u32 {
+    let clamped = byte_offset.min(text.len());
+    text.char_indices()
+        .take_while(|&(idx, _)| idx < clamped)
+        .count() as u32
+}
+
+fn char_col_to_byte(hit: &SearchHit, char_col: u32) -> usize {
+    let rel = hit
+        .line_text
+        .char_indices()
+        .nth(char_col as usize)
+        .map(|(idx, _)| idx)
+        .unwrap_or(hit.line_text.len());
+    hit.line_byte_start + rel
+}
+
+fn match_col_ranges(hit: &SearchHit) -> Vec<(u32, u32)> {
+    hit.match_ranges
+        .iter()
+        .filter_map(|&(start, end)| {
+            if end <= hit.line_byte_start || start >= hit.line_byte_end {
+                return None;
+            }
+            let rel_start = start.saturating_sub(hit.line_byte_start);
+            let rel_end = end.saturating_sub(hit.line_byte_start);
+            Some((
+                byte_to_char_col(&hit.line_text, rel_start),
+                byte_to_char_col(&hit.line_text, rel_end),
+            ))
+        })
+        .collect()
+}
+
+fn occ_overlaps_line_match(occ: &ScipOccurrence, line0: u32, col_ranges: &[(u32, u32)]) -> bool {
+    if occ.range.start_line > line0 || occ.range.end_line < line0 {
+        return false;
+    }
+    if col_ranges.is_empty() {
+        return true;
+    }
+    let occ_start = if occ.range.start_line == line0 {
+        occ.range.start_character
+    } else {
+        0
+    };
+    let occ_end = if occ.range.end_line == line0 {
+        occ.range.end_character
+    } else {
+        u32::MAX
+    };
+    col_ranges.iter().any(|&(cs, ce)| {
+        if ce <= cs {
+            occ_start <= cs && cs < occ_end
+        } else {
+            occ_start < ce && cs < occ_end
+        }
+    })
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -1119,5 +1311,241 @@ mod tests {
             rendered.contains("src/flow.ts:1: export function buildFlow(delta: MissingType): number {  [in fn buildFlow]"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn scip_disambiguates_same_named_calls_and_enables_hoisting() {
+        use crate::boundary::ContentHash;
+        use crate::scip::{
+            MappedScipSnapshot, ScipDocument, ScipFileSymbols, ScipOccurrence, ScipRange,
+            ScipSnapshot, ScipStoredDocument, ScipSymbolInformation,
+        };
+        use std::collections::HashMap;
+
+        let alpha = "pub fn run() -> i32 {\n    1\n}\n";
+        let beta = "pub fn run() -> i32 {\n    2\n}\n";
+        let caller = "fn main() {\n    let _a = run();\n}\n";
+        let index = make_index(&[
+            ("src/alpha.rs", LanguageId::Rust, alpha),
+            ("src/beta.rs", LanguageId::Rust, beta),
+            ("src/caller.rs", LanguageId::Rust, caller),
+        ]);
+
+        let beta_sym = "rust-analyzer cargo app 0.1.0 beta/run().";
+        let snap = ScipSnapshot {
+            metadata: None,
+            documents: vec![
+                ScipStoredDocument {
+                    document: ScipDocument {
+                        relative_path: "src/beta.rs".to_string(),
+                        language: "rust".to_string(),
+                        occurrences: vec![ScipOccurrence {
+                            range: ScipRange {
+                                start_line: 0,
+                                start_character: 7,
+                                end_line: 0,
+                                end_character: 10,
+                            },
+                            symbol: beta_sym.to_string(),
+                            symbol_roles: 0x1,
+                            syntax_kind: 0,
+                            enclosing_range: None,
+                        }],
+                        symbols: vec![ScipSymbolInformation {
+                            symbol: beta_sym.to_string(),
+                            display_name: Some("run".to_string()),
+                            ..Default::default()
+                        }],
+                        position_encoding: 0,
+                    },
+                    content_hash: ContentHash::hash_bytes(beta.as_bytes()).0,
+                },
+                ScipStoredDocument {
+                    document: ScipDocument {
+                        relative_path: "src/caller.rs".to_string(),
+                        language: "rust".to_string(),
+                        occurrences: vec![ScipOccurrence {
+                            range: ScipRange {
+                                start_line: 1,
+                                start_character: 13,
+                                end_line: 1,
+                                end_character: 16,
+                            },
+                            symbol: beta_sym.to_string(),
+                            symbol_roles: 0,
+                            syntax_kind: 0,
+                            enclosing_range: None,
+                        }],
+                        symbols: Vec::new(),
+                        position_encoding: 0,
+                    },
+                    content_hash: ContentHash::hash_bytes(caller.as_bytes()).0,
+                },
+            ],
+            external_symbols: Vec::new(),
+        };
+
+        let mut files = HashMap::new();
+        for (path, src) in [
+            ("src/alpha.rs", alpha),
+            ("src/beta.rs", beta),
+            ("src/caller.rs", caller),
+        ] {
+            let f = index.indexed_file_by_path(path).unwrap();
+            files.insert(
+                path.to_string(),
+                ScipFileSymbols {
+                    symbols: f.symbols.clone(),
+                    content_hash: Some(ContentHash::hash_bytes(src.as_bytes())),
+                },
+            );
+        }
+        let mapped = MappedScipSnapshot::map(&snap, &files);
+
+        // Without SCIP, unqualified `run()` is ambiguous.
+        let hits = lines_matching("src/caller.rs", caller, "run");
+        let plain = index.annotate_search_hits(&hits);
+        assert!(plain.hits[0].has_unresolved_ref);
+
+        // With SCIP, `run()` resolves precisely to `src/beta.rs:1` and clears unresolved flag.
+        let semantic =
+            index.annotate_search_hits_with_semantic(&hits, &HashSet::new(), Some(&mapped));
+        assert!(!semantic.hits[0].has_unresolved_ref);
+        assert!(matches!(
+            semantic.hits[0].enrichment,
+            Some(SearchEnrichment::Ref { ref target, .. }) if target.file == "src/beta.rs"
+        ));
+        let rendered = semantic.render("run");
+        assert!(rendered.contains("src/beta.rs:1"), "{rendered}");
+    }
+
+    #[test]
+    fn scip_non_workspace_symbol_suppresses_heuristic_ref_match() {
+        use crate::boundary::ContentHash;
+        use crate::scip::{
+            MappedScipSnapshot, ScipDocument, ScipFileSymbols, ScipOccurrence, ScipRange,
+            ScipSnapshot, ScipStoredDocument,
+        };
+        use std::collections::HashMap;
+
+        let local_def = "pub fn parse() -> i32 {\n    1\n}\n";
+        let caller = "fn main() {\n    let _a = parse();\n}\n";
+        let index = make_index(&[
+            ("src/local.rs", LanguageId::Rust, local_def),
+            ("src/caller.rs", LanguageId::Rust, caller),
+        ]);
+
+        let snap = ScipSnapshot {
+            metadata: None,
+            documents: vec![ScipStoredDocument {
+                document: ScipDocument {
+                    relative_path: "src/caller.rs".to_string(),
+                    language: "rust".to_string(),
+                    occurrences: vec![ScipOccurrence {
+                        range: ScipRange {
+                            start_line: 1,
+                            start_character: 13,
+                            end_line: 1,
+                            end_character: 18,
+                        },
+                        symbol: "rust-analyzer cargo ext 1.0.0 parse().".to_string(),
+                        symbol_roles: 0,
+                        syntax_kind: 0,
+                        enclosing_range: None,
+                    }],
+                    symbols: Vec::new(),
+                    position_encoding: 0,
+                },
+                content_hash: ContentHash::hash_bytes(caller.as_bytes()).0,
+            }],
+            external_symbols: Vec::new(),
+        };
+        let mut files = HashMap::new();
+        for (path, src) in [("src/local.rs", local_def), ("src/caller.rs", caller)] {
+            let f = index.indexed_file_by_path(path).unwrap();
+            files.insert(
+                path.to_string(),
+                ScipFileSymbols {
+                    symbols: f.symbols.clone(),
+                    content_hash: Some(ContentHash::hash_bytes(src.as_bytes())),
+                },
+            );
+        }
+        let mapped = MappedScipSnapshot::map(&snap, &files);
+
+        let hits = lines_matching("src/caller.rs", caller, "parse");
+        let semantic =
+            index.annotate_search_hits_with_semantic(&hits, &HashSet::new(), Some(&mapped));
+        assert!(!semantic.hits[0].has_unresolved_ref);
+        assert!(matches!(
+            semantic.hits[0].enrichment,
+            Some(SearchEnrichment::InScope { ref enclosing }) if enclosing.qualified_name == "main"
+        ));
+    }
+
+    #[test]
+    fn scip_stale_file_falls_back_to_tree_sitter() {
+        use crate::boundary::ContentHash;
+        use crate::scip::{
+            MappedScipSnapshot, ScipDocument, ScipFileSymbols, ScipOccurrence, ScipRange,
+            ScipSnapshot, ScipStoredDocument,
+        };
+        use std::collections::HashMap;
+
+        let def = "pub fn unique_target() -> i32 {\n    1\n}\n";
+        let caller = "use crate::def::unique_target;\nfn main() {\n    let _a = unique_target();\n}\n";
+        let index = make_index(&[
+            ("src/def.rs", LanguageId::Rust, def),
+            ("src/caller.rs", LanguageId::Rust, caller),
+        ]);
+
+        let snap = ScipSnapshot {
+            metadata: None,
+            documents: vec![ScipStoredDocument {
+                document: ScipDocument {
+                    relative_path: "src/caller.rs".to_string(),
+                    language: "rust".to_string(),
+                    occurrences: vec![ScipOccurrence {
+                        range: ScipRange {
+                            start_line: 1,
+                            start_character: 13,
+                            end_line: 1,
+                            end_character: 26,
+                        },
+                        symbol: "rust-analyzer cargo ext 1.0.0 unique_target().".to_string(),
+                        symbol_roles: 0,
+                        syntax_kind: 0,
+                        enclosing_range: None,
+                    }],
+                    symbols: Vec::new(),
+                    position_encoding: 0,
+                },
+                // Mismatched hash marks document stale.
+                content_hash: [0xAB; 32],
+            }],
+            external_symbols: Vec::new(),
+        };
+        let mut files = HashMap::new();
+        for (path, src) in [("src/def.rs", def), ("src/caller.rs", caller)] {
+            let f = index.indexed_file_by_path(path).unwrap();
+            files.insert(
+                path.to_string(),
+                ScipFileSymbols {
+                    symbols: f.symbols.clone(),
+                    content_hash: Some(ContentHash::hash_bytes(src.as_bytes())),
+                },
+            );
+        }
+        let mapped = MappedScipSnapshot::map(&snap, &files);
+        assert!(mapped.stale_files.contains("src/caller.rs"));
+
+        let hits = lines_matching("src/caller.rs", caller, "unique_target");
+        let call_hit = vec![hits[1].clone()];
+        let semantic =
+            index.annotate_search_hits_with_semantic(&call_hit, &HashSet::new(), Some(&mapped));
+        assert!(matches!(
+            semantic.hits[0].enrichment,
+            Some(SearchEnrichment::Ref { ref target, .. }) if target.file == "src/def.rs"
+        ));
     }
 }

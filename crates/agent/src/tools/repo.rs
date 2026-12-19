@@ -57,8 +57,9 @@ pub(super) fn tool_repo_outline(
         .lock()
         .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
     cache.reconcile_for_snapshot_read(repo)?;
+    let scip = cache.mapped_scip_snapshot(repo);
     let index = cache
         .get_cached_index(repo)
         .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
-    Ok(index.repo_outline_with_options(max_syms, max_lines, package))
+    Ok(index.repo_outline_with_semantic(max_syms, max_lines, package, scip.as_deref()))
 }

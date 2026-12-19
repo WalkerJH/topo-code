@@ -609,9 +609,14 @@ pub(super) fn tool_grep(
             Ok(mut cache) => {
                 match cache.sync_stale_hit_paths(repo, &hit_hashes, MAX_STALE_HIT_PATHS) {
                     Ok(HitSyncOutcome::Ready { stale_paths }) => {
+                        let scip = cache.mapped_scip_snapshot(repo);
                         cache.get_cached_index(repo).map(|index| {
                             let stale_set: HashSet<String> = stale_paths.into_iter().collect();
-                            index.annotate_search_hits_with_stale(&hits, &stale_set)
+                            index.annotate_search_hits_with_semantic(
+                                &hits,
+                                &stale_set,
+                                scip.as_deref(),
+                            )
                         })
                     }
                     Ok(HitSyncOutcome::NotReady) | Err(_) => None,
