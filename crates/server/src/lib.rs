@@ -224,6 +224,10 @@ async fn prepare_server(
             get(handle_agent_settings_get).put(handle_agent_settings_put),
         )
         .route(
+            "/api/agent/recent-models",
+            get(handle_agent_recent_models_get).post(handle_agent_recent_models_post),
+        )
+        .route(
             "/api/agent/model-providers",
             get(handle_agent_model_providers_list).post(handle_agent_model_providers_upsert),
         )
@@ -1803,6 +1807,63 @@ async fn handle_agent_settings_put(
         .ok()
         .flatten();
     json_ok(json!({ "summary_model": summary_model }).to_string())
+}
+
+fn validate_recent_models_scenario(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(anyhow::anyhow!("invalid model selection scenario"));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct RecentModelsQuery {
+    scenario: String,
+}
+
+async fn handle_agent_recent_models_get(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RecentModelsQuery>,
+) -> Response {
+    let scenario = match validate_recent_models_scenario(&query.scenario) {
+        Ok(s) => s,
+        Err(e) => return json_err(e),
+    };
+    let models = state
+        .agent
+        .store()
+        .and_then(|s| s.get_recent_models(&scenario).ok())
+        .unwrap_or_default();
+    json_ok(json!({ "scenario": scenario, "models": models }).to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordRecentModelRequest {
+    scenario: String,
+    model: String,
+}
+
+async fn handle_agent_recent_models_post(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RecordRecentModelRequest>,
+) -> Response {
+    let scenario = match validate_recent_models_scenario(&req.scenario) {
+        Ok(s) => s,
+        Err(e) => return json_err(e),
+    };
+    let Some(store) = state.agent.store() else {
+        return json_err(anyhow::anyhow!("agent store is not available"));
+    };
+    match store.record_recent_model(&scenario, &req.model) {
+        Ok(models) => json_ok(json!({ "scenario": scenario, "models": models }).to_string()),
+        Err(e) => json_err(e),
+    }
 }
 
 async fn handle_agent_model_providers_list(State(state): State<Arc<AppState>>) -> Response {

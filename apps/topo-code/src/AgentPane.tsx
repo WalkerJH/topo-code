@@ -875,7 +875,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     await closeSessionTab(sessionId);
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.SubmitEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
     if (!trimmed || submitting || isRunning) return;
@@ -1501,6 +1501,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         <div className={styles.composerFooter}>
           <div className={styles.composerPickers}>
             <ModelSelect
+              scenario="chat"
               value={model}
               onChange={(next) => setModel(next)}
               models={models}

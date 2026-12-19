@@ -8,13 +8,18 @@ import {
   Popover,
   type PopoverPlacement,
 } from "@topo-code/ui";
-import type { ModelInfo } from "./client";
+import {
+  fetchRecentModels,
+  recordRecentModel,
+  type ModelInfo,
+} from "./client";
 import styles from "./ModelSelect.module.css";
 
 export interface ModelSelectProps {
   value: string;
   onChange: (nextModel: string) => void;
   models: ModelInfo[];
+  scenario?: string;
   modelsLoading?: boolean;
   modelsError?: string | null;
   onRefresh?: () => void;
@@ -31,6 +36,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
   value,
   onChange,
   models,
+  scenario,
   modelsLoading = false,
   modelsError = null,
   onRefresh,
@@ -45,8 +51,27 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [toolsOnly, setToolsOnly] = useState(defaultToolsOnly);
+  const [recentModels, setRecentModels] = useState<string[]>([]);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!scenario) {
+      setRecentModels([]);
+      return;
+    }
+    let cancelled = false;
+    fetchRecentModels(scenario)
+      .then((list) => {
+        if (!cancelled) setRecentModels(list);
+      })
+      .catch(() => {
+        // Non-fatal: fall back to default model ordering.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scenario]);
 
   useEffect(() => {
     if (!open) return;
@@ -67,16 +92,38 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
     };
   }, [open]);
 
+  const recentOrder = useMemo(() => {
+    const map = new Map<string, number>();
+    recentModels.forEach((id, idx) => {
+      if (!map.has(id)) map.set(id, idx);
+    });
+    return map;
+  }, [recentModels]);
+
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return models.filter((m) => {
+    const matches = models.filter((m) => {
       if (toolsOnly && !m.supports_tools) return false;
       if (!q) return true;
       return (
         m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
       );
     });
-  }, [models, query, toolsOnly]);
+    if (recentOrder.size === 0) return matches;
+    const recent: ModelInfo[] = [];
+    const rest: ModelInfo[] = [];
+    for (const m of matches) {
+      if (recentOrder.has(m.id)) {
+        recent.push(m);
+      } else {
+        rest.push(m);
+      }
+    }
+    recent.sort(
+      (a, b) => (recentOrder.get(a.id) ?? 0) - (recentOrder.get(b.id) ?? 0),
+    );
+    return [...recent, ...rest];
+  }, [models, query, toolsOnly, recentOrder]);
 
   const visibleModels = useMemo(
     () => filteredModels.slice(0, 60),
@@ -101,6 +148,18 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
     onChange(nextValue);
     setOpen(false);
     setQuery("");
+    const trimmed = nextValue.trim();
+    if (scenario && trimmed) {
+      setRecentModels((prev) => [
+        trimmed,
+        ...prev.filter((id) => id !== trimmed),
+      ]);
+      recordRecentModel(scenario, trimmed)
+        .then((list) => setRecentModels(list))
+        .catch(() => {
+          // Non-fatal: keep optimistic order.
+        });
+    }
   };
 
   const displayLabel = value || (allowEmpty ? emptyLabel : "");

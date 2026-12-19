@@ -450,6 +450,29 @@ export async function updateAgentSettings(
   return (await res.json()) as AgentSettings;
 }
 
+export async function fetchRecentModels(scenario: string): Promise<string[]> {
+  const res = await apiFetch(
+    `/api/agent/recent-models?scenario=${encodeURIComponent(scenario)}`,
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { scenario: string; models: string[] };
+  return data.models ?? [];
+}
+
+export async function recordRecentModel(
+  scenario: string,
+  model: string,
+): Promise<string[]> {
+  const res = await apiFetch("/api/agent/recent-models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scenario, model }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { scenario: string; models: string[] };
+  return data.models ?? [];
+}
+
 export async function sendAgentPrompt(
   req: AgentPromptRequest,
 ): Promise<SessionSnapshot> {

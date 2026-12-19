@@ -514,21 +514,14 @@ impl LanguagePackRegistry {
         }
         let program = self.resolve_server(spec)?;
         let mut args = Vec::new();
-        let mut env = Vec::new();
-        match spec.id {
-            "typescript" => {
-                args.push("--stdio".to_string());
-                // Prefer a repository-local TypeScript installation when present.
-                if let Some(repo) = repo
-                    && let Some(tsserver) = find_local_typescript(repo)
-                {
-                    args.push("--tsserver-path".to_string());
-                    args.push(tsserver.to_string_lossy().to_string());
-                }
-            }
-            _ => {}
+        let env = Vec::new();
+        if spec.id == "typescript" {
+            // typescript-language-server v6 removed the --tsserver-path CLI flag. It discovers the
+            // workspace TypeScript installation from node_modules (walking up from the workspace
+            // root) and falls back to the TypeScript packaged with the language pack.
+            args.push("--stdio".to_string());
         }
-        let _ = &mut env;
+        let _ = repo;
         Some(LspServerSpec {
             pack_id: spec.id,
             language_keys: spec.languages.iter().map(|key| normalize_language_key(key)).collect(),
@@ -554,18 +547,6 @@ impl LanguagePackRegistry {
         repo: &Path,
         target: &IndexTarget,
     ) -> Option<LspServerSpec> {
-        if target.pack_id == "typescript"
-            && let Some(spec) = self.server_spec_for_language("ts", Some(repo))
-        {
-            let target_dir = target.abs_dir(repo);
-            if let Some(tsserver) = find_local_typescript(&target_dir) {
-                let mut args = vec!["--stdio".to_string()];
-                args.push("--tsserver-path".to_string());
-                args.push(tsserver.to_string_lossy().to_string());
-                return Some(LspServerSpec { args, ..spec });
-            }
-            return Some(spec);
-        }
         let language = match target.pack_id {
             "rust" => "rust",
             "go" => "go",
@@ -583,15 +564,6 @@ fn normalize_language_key(key: &str) -> &str {
         "go" | "golang" => "go",
         _ => key,
     }
-}
-
-fn find_local_typescript(root: &Path) -> Option<PathBuf> {
-    let candidate = root
-        .join("node_modules")
-        .join("typescript")
-        .join("lib")
-        .join("tsserver.js");
-    candidate.is_file().then_some(candidate)
 }
 
 fn is_binary_runnable(tool: &str, path: &Path) -> bool {

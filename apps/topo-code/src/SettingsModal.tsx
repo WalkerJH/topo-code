@@ -388,7 +388,7 @@ export function SettingsModal({
     setShowModelForm(true);
   };
 
-  const handleSaveModelProvider = async (e: React.FormEvent) => {
+  const handleSaveModelProvider = async (e: React.SubmitEvent) => {
     e.preventDefault();
     if (!modelName.trim()) {
       setModelError("Name is required.");
@@ -510,7 +510,7 @@ export function SettingsModal({
     void loadSearchModels(sp.id, sp.provider);
   };
 
-  const handleSaveSearchProvider = async (e: React.FormEvent) => {
+  const handleSaveSearchProvider = async (e: React.SubmitEvent) => {
     e.preventDefault();
     if (!searchName.trim()) {
       setSearchError("Name is required.");
@@ -814,6 +814,7 @@ export function SettingsModal({
                 {searchProviderType === "openrouter" && (
                   <Field label="Search Model (optional)">
                     <ModelSelect
+                      scenario="search"
                       value={searchModel}
                       onChange={(next) => setSearchModel(next)}
                       models={searchModels}
@@ -862,6 +863,7 @@ export function SettingsModal({
 
             <Field label="Summary model">
               <ModelSelect
+                scenario="summary"
                 value={summaryModel}
                 onChange={(next) => {
                   void handleSummaryModelChange(next);

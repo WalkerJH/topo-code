@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const SETTING_SUMMARY_MODEL: &str = "summary_model";
+pub const SETTING_RECENT_MODELS_PREFIX: &str = "recent_models:";
+pub const MAX_RECENT_MODELS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct PersistedSessionSummary {
@@ -1135,6 +1137,39 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    pub fn get_recent_models(&self, scenario: &str) -> Result<Vec<String>> {
+        let key = format!("{SETTING_RECENT_MODELS_PREFIX}{}", scenario.trim());
+        let Some(raw) = self.get_setting(&key)? else {
+            return Ok(Vec::new());
+        };
+        let parsed: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        Ok(parsed
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .take(MAX_RECENT_MODELS)
+            .collect())
+    }
+
+    pub fn record_recent_model(&self, scenario: &str, model_id: &str) -> Result<Vec<String>> {
+        let scenario = scenario.trim();
+        if scenario.is_empty() {
+            return Ok(Vec::new());
+        }
+        let model_id = model_id.trim();
+        let mut recent = self.get_recent_models(scenario)?;
+        if model_id.is_empty() {
+            return Ok(recent);
+        }
+        recent.retain(|id| id != model_id);
+        recent.insert(0, model_id.to_string());
+        recent.truncate(MAX_RECENT_MODELS);
+        let key = format!("{SETTING_RECENT_MODELS_PREFIX}{scenario}");
+        let encoded = serde_json::to_string(&recent)?;
+        self.set_setting(&key, Some(&encoded))?;
+        Ok(recent)
     }
 
     /// Persists session metadata and appends only `messages[persisted_message_count..]`

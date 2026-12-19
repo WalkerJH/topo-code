@@ -2616,3 +2616,57 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
 
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn recent_models_persist_per_scenario_most_recent_first() {
+    let dir = std::env::temp_dir().join(format!("topo_recent_models_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("test.db");
+
+    {
+        let store = Store::open(&db_path).unwrap();
+        assert!(store.get_recent_models("chat").unwrap().is_empty());
+        assert!(store.get_recent_models("summary").unwrap().is_empty());
+
+        store.record_recent_model("chat", "model-a").unwrap();
+        store.record_recent_model("chat", "model-b").unwrap();
+        store.record_recent_model("chat", "model-a").unwrap(); // moves to front
+        store.record_recent_model("chat", "   ").unwrap(); // ignored
+        store.record_recent_model("summary", "model-c").unwrap();
+
+        assert_eq!(
+            store.get_recent_models("chat").unwrap(),
+            vec!["model-a".to_string(), "model-b".to_string()]
+        );
+        assert_eq!(
+            store.get_recent_models("summary").unwrap(),
+            vec!["model-c".to_string()]
+        );
+
+        // Cap enforcement
+        for i in 0..(agent::store::MAX_RECENT_MODELS + 5) {
+            store
+                .record_recent_model("search", &format!("search-{i}"))
+                .unwrap();
+        }
+        let search_recent = store.get_recent_models("search").unwrap();
+        assert_eq!(search_recent.len(), agent::store::MAX_RECENT_MODELS);
+        assert_eq!(
+            search_recent[0],
+            format!("search-{}", agent::store::MAX_RECENT_MODELS + 4)
+        );
+    }
+
+    // Reopen to verify persistence across restarts
+    let store = Store::open(&db_path).unwrap();
+    assert_eq!(
+        store.get_recent_models("chat").unwrap(),
+        vec!["model-a".to_string(), "model-b".to_string()]
+    );
+    assert_eq!(
+        store.get_recent_models("summary").unwrap(),
+        vec!["model-c".to_string()]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
