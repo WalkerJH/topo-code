@@ -736,8 +736,8 @@ export const App: React.FC = () => {
           }}
         >
           <span>
-            Semantic indexing is not available for {missingPackLanguages.join(", ")}
-            {" "}— using Tree-sitter syntax fidelity.
+            Deeper indexing isn&apos;t set up for {missingPackLanguages.join(", ")}.
+            {" "}Using basic analysis.
           </span>
           <Button variant="link" onClick={() => setShowSettingsModal(true)}>
             Open Language Packs
@@ -894,8 +894,8 @@ export const App: React.FC = () => {
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.85 }}>
-              Install optional Language Packs for compiler-grade semantic resolution.
-              Tree-sitter structural analysis works out of the box for every repository.
+              Pick the languages you use for deeper code analysis.
+              Basic navigation works out of the box.
             </p>
             {packSetupError && <ErrorBanner variant="text">{packSetupError}</ErrorBanner>}
             {packSetupPacks.map((pack) => (

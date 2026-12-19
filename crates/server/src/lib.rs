@@ -603,7 +603,7 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
                 elapsed(),
                 true,
             );
-            spawn_semantic_index(state.clone(), repo.clone(), token);
+            spawn_semantic_index(state.clone(), repo.clone(), token, None);
         }
         let _ = repo_label;
     });
@@ -674,7 +674,12 @@ fn emit_semantic_progress(
 /// Starts a background SCIP indexing pass for `repo` using installed/ready Language Packs.
 /// Never blocks the delta path: failures are recorded as non-fatal diagnostics and syntax
 /// fidelity remains available.
-fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
+fn spawn_semantic_index(
+    state: Arc<AppState>,
+    repo: PathBuf,
+    token: u64,
+    changed_paths: Option<Vec<String>>,
+) {
     if !is_current_active(&state, &repo, token) {
         return;
     }
@@ -758,7 +763,10 @@ fn spawn_semantic_index(state: Arc<AppState>, repo: PathBuf, token: u64) {
                     .and_then(|cache| cache.load_scip_snapshot(&repo_c, "worktree").ok().flatten());
                 let all_targets = code_analysis::workspace::discover_index_targets(&repo_c);
                 let (selected_targets, base_for_merge) = if let Some(existing) = existing_worktree {
-                    if let Some(changed) = changed_worktree_paths(&repo_c)
+                    let changed = changed_paths
+                        .filter(|p| !p.is_empty())
+                        .or_else(|| changed_worktree_paths(&repo_c));
+                    if let Some(changed) = changed
                         && !changed.is_empty()
                     {
                         let filtered =
@@ -1273,7 +1281,7 @@ fn spawn_repo_watcher(
                         cache.delta = None;
                     }
                     let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
-                    spawn_semantic_index(state.clone(), repo.clone(), token);
+                    spawn_semantic_index(state.clone(), repo.clone(), token, None);
                 }
                 continue;
             }
@@ -1338,6 +1346,7 @@ fn spawn_repo_watcher(
             let state_c = state.clone();
             let repo_c = repo.clone();
             let paths: Vec<String> = relevant.into_iter().collect();
+            let paths_for_semantic = paths.clone();
             let sync_res = tokio::task::spawn_blocking(move || -> Result<()> {
                 let mut cache = state_c
                     .index_cache
@@ -1356,7 +1365,12 @@ fn spawn_repo_watcher(
                     cache.delta = None;
                 }
                 let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
-                spawn_semantic_index(state.clone(), repo.clone(), token);
+                spawn_semantic_index(
+                    state.clone(),
+                    repo.clone(),
+                    token,
+                    Some(paths_for_semantic),
+                );
             }
         }
     });
@@ -2300,7 +2314,7 @@ fn trigger_semantic_for_active(state: &Arc<AppState>) {
         Err(_) => return,
     };
     if let Some(repo) = repo {
-        spawn_semantic_index(state.clone(), repo, token);
+        spawn_semantic_index(state.clone(), repo, token, None);
     }
 }
 
