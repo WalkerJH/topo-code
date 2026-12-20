@@ -10,7 +10,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use analysis_cache::{HitSyncOutcome, RepoIndexCache};
 use code_analysis::search::{SearchHit, SearchReport};
@@ -266,7 +265,7 @@ fn skipped_gitignored_hint() -> &'static str {
     "\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
 }
 
-pub(super) async fn tool_grep(
+pub(super) fn tool_grep(
     repo: &Path,
     index_cache: &Mutex<RepoIndexCache>,
     lsp: Option<&Arc<analysis_cache::lsp::LspManager>>,
@@ -607,7 +606,6 @@ pub(super) async fn tool_grep(
     }
 
     let mut enrichment_note: Option<String> = None;
-    let mut lsp_snapshot: Option<analysis_cache::lsp::SemanticIndexSnapshot> = None;
     let report: Option<SearchReport> = if cache_warm {
         match index_cache.lock() {
             Ok(mut cache) => {
@@ -624,7 +622,6 @@ pub(super) async fn tool_grep(
                                 stale_paths.len()
                             ));
                         }
-                        lsp_snapshot = cache.semantic_snapshot(repo);
                         cache.get_cached_index(repo).map(|index| {
                             let stale_set: HashSet<String> = stale_paths.into_iter().collect();
                             index.annotate_search_hits_with_stale(&hits, &stale_set)
@@ -650,29 +647,7 @@ pub(super) async fn tool_grep(
     };
     report.classify_syntax_in_dir(repo);
     if let Some(manager) = lsp {
-        if let Some(snapshot) = lsp_snapshot {
-            if let Some(note) = manager
-                .annotate_search_report(repo, &mut report, &snapshot, Duration::from_millis(150))
-                .await
-            {
-                let is_coverage = note.contains("unverified");
-                if is_coverage {
-                    match &enrichment_note {
-                        Some(existing) => {
-                            enrichment_note = Some(format!("{existing}\n  ({note})"));
-                        }
-                        None => enrichment_note = Some(format!("  ({note})")),
-                    }
-                } else if enrichment_note.is_none() {
-                    enrichment_note = Some(format!("  (unannotated: {note})"));
-                }
-            }
-        } else {
-            manager.annotate_search_diagnostics(repo, &mut report);
-            if enrichment_note.is_none() {
-                enrichment_note = Some("  (unannotated: LSP warming up)".to_string());
-            }
-        }
+        manager.annotate_search_diagnostics(repo, &mut report);
     }
     let mut out = report.render_with_summary(
         pattern,

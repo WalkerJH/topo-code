@@ -489,7 +489,7 @@ async fn fake_lsp_temp_open_collects_and_closes_candidate_diagnostics() {
 }
 
 #[tokio::test]
-async fn fake_lsp_semantic_resolution_and_grep_annotation_work() {
+async fn fake_lsp_semantic_resolution_works() {
     let root = std::env::temp_dir().join(format!("topo_lsp_sem2_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
@@ -541,121 +541,6 @@ async fn fake_lsp_semantic_resolution_and_grep_annotation_work() {
     };
     let _ = delta;
 
-    // Grep annotation via LSP definition.
-    let return_line_start = caller.find("  return").unwrap();
-    let return_greet = caller[return_line_start..].find("greet").unwrap() + return_line_start;
-    let hits = vec![code_analysis::search::SearchHit {
-        path: "src/caller.ts".to_string(),
-        line: 3,
-        line_byte_start: return_line_start,
-        line_byte_end: caller.find("}\n").unwrap() - 1,
-        line_text: "  return greet();".to_string(),
-        match_ranges: vec![(return_greet, return_greet + 5)],
-    }];
-    let mut report = code_analysis::search::SearchReport::unannotated(&hits);
-    let snapshot = cache.semantic_snapshot(&repo).unwrap();
-    let note = manager.annotate_search_report(&repo, &mut report, &snapshot, Duration::from_millis(1000)).await;
-    assert!(note.is_none(), "note={note:?}");
-    assert!(matches!(report.hits[0].enrichment, Some(code_analysis::search::SearchEnrichment::Ref { .. })), "{:?}", report.hits[0].enrichment);
-
-    // Hits already resolved by tree-sitter should not issue LSP definition requests.
-    let definition_requests_before = std::fs::read_to_string(repo.join("fake_lsp.log"))
-        .unwrap_or_default()
-        .matches("\"method\": \"textDocument/definition\"")
-        .count();
-    report.hits[0].enrichment = Some(code_analysis::search::SearchEnrichment::Import);
-    report.hits[0].has_unresolved_ref = false;
-    let note = manager.annotate_search_report(&repo, &mut report, &snapshot, Duration::from_millis(1000)).await;
-    assert!(note.is_none(), "note={note:?}");
-    let definition_requests_after = std::fs::read_to_string(repo.join("fake_lsp.log"))
-        .unwrap_or_default()
-        .matches("\"method\": \"textDocument/definition\"")
-        .count();
-    assert_eq!(
-        definition_requests_before, definition_requests_after,
-        "tree-sitter-resolved hits should skip LSP definition requests"
-    );
-
-    manager.shutdown_all().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[tokio::test]
-async fn fake_lsp_grep_references_inversion_and_budget_coverage() {
-    use code_analysis::search::{SearchEnrichment, SearchHit, SearchReport};
-    let root = std::env::temp_dir().join(format!("topo_lsp_grep_refs_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    let data = root.join("data");
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    let api = "export function greet() { return 1; }\n";
-    let caller = "import { greet } from './api';\nexport function run() {\n  return greet();\n}\n";
-    std::fs::write(repo.join("src/api.ts"), api).unwrap();
-    std::fs::write(repo.join("src/caller.ts"), caller).unwrap();
-    let bin = data.join("language-packs/typescript/node_modules/.bin/typescript-language-server");
-    write_fake_server(&bin);
-    std::fs::create_dir_all(data.join("language-packs")).unwrap();
-    std::fs::write(data.join("language-packs/state.json"), r#"{"initialized":true,"installed":{"typescript":true}}"#).unwrap();
-    let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
-    let manager = LspManager::new(registry);
-    manager.ensure_repo_started(&repo);
-    for _ in 0..100 {
-        if manager.is_ready_for_repo(&repo) { break; }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(manager.is_ready_for_repo(&repo));
-    let mut cache = analysis_cache::RepoIndexCache::new();
-    cache.get_or_refresh(&repo).unwrap();
-    let snapshot = cache.semantic_snapshot(&repo).unwrap();
-    let api_greet = api.find("greet").unwrap();
-    let call_start = caller.find("  return").unwrap();
-    let call_greet = caller[call_start..].find("greet").unwrap() + call_start;
-    let hits = vec![
-        SearchHit {
-            path: "src/api.ts".to_string(),
-            line: 1,
-            line_byte_start: 0,
-            line_byte_end: api.len(),
-            line_text: api.trim_end().to_string(),
-            match_ranges: vec![(api_greet, api_greet + 5)],
-        },
-        SearchHit {
-            path: "src/caller.ts".to_string(),
-            line: 3,
-            line_byte_start: call_start,
-            line_byte_end: caller.find("}\n").unwrap(),
-            line_text: "  return greet();".to_string(),
-            match_ranges: vec![(call_greet, call_greet + 5)],
-        },
-    ];
-    let mut report = SearchReport::unannotated(&hits);
-    let def_symbol = snapshot
-        .symbol_by_id("sym:src/api.ts:greet")
-        .expect("symbol")
-        .search_symbol();
-    report.hits[0].enrichment = Some(SearchEnrichment::Def { symbol: def_symbol });
-    report.hits[1].has_unresolved_ref = true;
-    let note = manager
-        .annotate_search_report(&repo, &mut report, &snapshot, Duration::from_millis(1000))
-        .await;
-    assert!(note.is_none(), "note={note:?}");
-    match &report.hits[1].enrichment {
-        Some(SearchEnrichment::Ref { target, .. }) => assert_eq!(target.qualified_name, "greet"),
-        other => panic!("expected ref, got {other:?}"),
-    }
-    let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
-    assert!(log.contains("textDocument/references"), "{log}");
-    assert!(!log.contains("\"method\": \"textDocument/definition\""), "{log}");
-
-    // Zero budget with an unresolved hit reports explicit partial coverage.
-    report.hits[1].enrichment = None;
-    report.hits[1].has_unresolved_ref = true;
-    let note = manager
-        .annotate_search_report(&repo, &mut report, &snapshot, Duration::ZERO)
-        .await;
-    let note = note.expect("coverage note");
-    assert!(note.contains("unverified: LSP budget"), "note={note}");
-    assert!(note.contains("exact"), "note={note}");
     manager.shutdown_all().await;
     let _ = std::fs::remove_dir_all(&root);
 }

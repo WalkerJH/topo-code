@@ -86,7 +86,7 @@ pub async fn execute_tool_with_context(
             record_touched_files(ctx, &res);
             res
         }
-        "grep" => wrap(tool_grep(ctx.repo, ctx.index_cache, ctx.lsp, &args).await, false),
+        "grep" => wrap(tool_grep(ctx.repo, ctx.index_cache, ctx.lsp, &args), false),
         "glob" => wrap(tool_glob(ctx.repo, &args), false),
         "shell" => wrap(tool_shell(ctx.repo, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),

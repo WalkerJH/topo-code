@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { CircleAlert, CircleCheck, Loader2 } from "lucide-react";
 import styles from "./App.module.css";
 import {
   Button,
@@ -40,8 +41,10 @@ import {
   stopAgent,
   subscribeServerEvents,
   type AgentEvent,
-  type IndexProgressEvent,
+  type HealthStatus,
   type LanguagePackInfo,
+  type LspServerState,
+  type LspTargetStatus,
   type SemanticProgressEvent,
 } from "./client";
 
@@ -161,101 +164,230 @@ function semanticPackLabel(packId?: string | null): string | null {
   }
 }
 
-interface WorkspaceIndexStatusProps {
-  indexProgress: IndexProgressEvent | null;
-  semanticProgress: SemanticProgressEvent | null;
-  fidelityLabel: string | null;
-  fidelityTitle: string;
+type HeaderStatus = "loading" | "ready" | "error";
+
+interface CodeMapHeaderState {
+  status: HeaderStatus;
+  done: number;
+  total: number;
+  elapsedMs: number;
+  error?: string | null;
 }
 
-const WorkspaceIndexStatus: React.FC<WorkspaceIndexStatusProps> = ({
-  indexProgress,
-  semanticProgress,
-  fidelityLabel,
-  fidelityTitle,
+interface LspHeaderItem {
+  packId: string;
+  label: string;
+  status: HeaderStatus;
+  title: string;
+}
+
+const INITIAL_CODE_MAP_STATE: CodeMapHeaderState = {
+  status: "loading",
+  done: 0,
+  total: 0,
+  elapsedMs: 0,
+  error: null,
+};
+
+function lspTargetKey(packId: string, root: string): string {
+  return `${packId}\u0000${root}`;
+}
+
+function codeMapStateFromHealth(health: HealthStatus): CodeMapHeaderState {
+  const warmup = health.warmup;
+  const done = warmup?.done ?? 0;
+  const total = warmup?.total ?? 0;
+  const elapsedMs = warmup?.elapsed_ms ?? 0;
+  if (health.phase === "error" || health.error) {
+    return {
+      status: "error",
+      done,
+      total,
+      elapsedMs,
+      error: health.error ?? null,
+    };
+  }
+  if (health.ready) {
+    return { status: "ready", done, total, elapsedMs };
+  }
+  return { status: "loading", done, total, elapsedMs };
+}
+
+function lspHeaderTitle(
+  label: string,
+  status: HeaderStatus,
+  active: LspTargetStatus[],
+  errors: LspTargetStatus[],
+  loading: LspTargetStatus[],
+): string {
+  const rootLabels = (targets: LspTargetStatus[]) =>
+    targets
+      .map((target) => target.root)
+      .filter((root) => root && root !== ".");
+  if (status === "error") {
+    const failed = errors.find((target) => target.error || target.message);
+    const detail = failed?.error ?? failed?.message;
+    return detail
+      ? `${label} language server error: ${detail}`
+      : `${label} language server error`;
+  }
+  if (status === "loading") {
+    const indexing = loading.some((target) => target.state === "indexing");
+    const roots = rootLabels(loading);
+    const where = roots.length > 0 ? ` in ${roots.join(", ")}` : "";
+    const progressTarget = loading.find(
+      (target) => target.progress?.title || target.progress?.message || target.message,
+    );
+    const progressText =
+      progressTarget?.progress?.title ??
+      progressTarget?.progress?.message ??
+      progressTarget?.message;
+    const percentage = loading.find(
+      (target) => typeof target.progress?.percentage === "number",
+    )?.progress?.percentage;
+    const parts = [
+      `${indexing ? "Indexing" : "Starting"} ${label}${where}`,
+      progressText,
+      typeof percentage === "number" ? `${percentage}%` : null,
+    ].filter(Boolean);
+    return parts.join(" · ");
+  }
+  const roots = rootLabels(active);
+  const where = roots.length > 0 ? ` (${roots.join(", ")})` : "";
+  return `${label} language server ready${where}`;
+}
+
+function buildLspHeaderItems(
+  packs: LanguagePackInfo[],
+  targets: Record<string, LspTargetStatus>,
+): LspHeaderItem[] {
+  const targetsByPack = new Map<string, LspTargetStatus[]>();
+  for (const target of Object.values(targets)) {
+    const list = targetsByPack.get(target.pack_id);
+    if (list) {
+      list.push(target);
+    } else {
+      targetsByPack.set(target.pack_id, [target]);
+    }
+  }
+
+  const items: LspHeaderItem[] = [];
+  for (const pack of packs) {
+    if (!pack.installed || pack.status !== "ready") continue;
+    const packTargets = targetsByPack.get(pack.id);
+    if (!packTargets) continue;
+    const active = packTargets.filter((target) => target.state !== "stopped");
+    if (active.length === 0) continue;
+
+    const errors = active.filter((target) => target.state === "error");
+    const loading = active.filter(
+      (target) => target.state === "starting" || target.state === "indexing",
+    );
+    let status: HeaderStatus;
+    if (errors.length > 0) {
+      status = "error";
+    } else if (loading.length > 0) {
+      status = "loading";
+    } else if (active.some((target) => target.state === "ready")) {
+      status = "ready";
+    } else {
+      continue;
+    }
+    const label = semanticPackLabel(pack.id) ?? pack.name;
+    items.push({
+      packId: pack.id,
+      label,
+      status,
+      title: lspHeaderTitle(label, status, active, errors, loading),
+    });
+  }
+  return items;
+}
+
+interface HeaderStatusItemProps {
+  status: HeaderStatus;
+  label: string;
+  detail?: string;
+  title: string;
+}
+
+const HeaderStatusItem: React.FC<HeaderStatusItemProps> = ({
+  status,
+  label,
+  detail,
+  title,
 }) => {
-  const semanticActive = semanticProgress !== null && !semanticProgress.finished;
-  const hasStructuralProgress = indexProgress !== null && indexProgress.total > 0;
-  const showStructural =
-    hasStructuralProgress && (!semanticActive || !indexProgress.finished);
+  const statusClass =
+    status === "ready"
+      ? styles.statusReady
+      : status === "error"
+        ? styles.statusError
+        : styles.statusLoading;
+  return (
+    <span
+      className={`${styles.statusItem} ${statusClass}`}
+      title={title}
+      aria-label={title}
+    >
+      {status === "loading" ? (
+        <Loader2
+          size={13}
+          className={styles.statusSpinner}
+          aria-hidden="true"
+        />
+      ) : status === "ready" ? (
+        <CircleCheck size={13} aria-hidden="true" />
+      ) : (
+        <CircleAlert size={13} aria-hidden="true" />
+      )}
+      <span className={styles.statusLabel}>{label}</span>
+      {detail && <span className={styles.statusDetail}>{detail}</span>}
+    </span>
+  );
+};
 
-  const structuralNode =
-    showStructural && indexProgress
-      ? (() => {
-          const pct = Math.min(
-            100,
-            Math.round((indexProgress.done / indexProgress.total) * 100),
-          );
-          const secs = (indexProgress.elapsed_ms / 1000).toFixed(1);
-          return (
-            <span
-              className={`${styles.structuralStatus} ${indexProgress.finished ? styles.structuralStatusFinished : styles.structuralStatusActive}`}
-              title={`${indexProgress.done.toLocaleString()} / ${indexProgress.total.toLocaleString()} files (${secs}s)`}
-            >
-              <span>
-                {indexProgress.finished
-                  ? `Mapped ${indexProgress.total.toLocaleString()} files in ${secs}s`
-                  : `Mapping repo · ${pct}%`}
-              </span>
-              {!indexProgress.finished && (
-                <span className={styles.progressTrack}>
-                  <span
-                    className={styles.progressFill}
-                    style={{ width: `${pct}%` }}
-                  />
-                </span>
-              )}
-            </span>
-          );
-        })()
-      : null;
+interface WorkspaceStatusProps {
+  codeMap: CodeMapHeaderState;
+  lspItems: LspHeaderItem[];
+}
 
-  const semanticNode =
-    semanticActive && semanticProgress
-      ? (() => {
-          const pack = semanticPackLabel(semanticProgress.pack_id);
-          const hasTargets = semanticProgress.total > 0;
-          const current = Math.max(1, semanticProgress.current);
-          const count = hasTargets ? ` (${current}/${semanticProgress.total})` : "";
-          const label = pack
-            ? `Semantic indexing · ${pack}${count}…`
-            : "Semantic indexing…";
-          const secs = (semanticProgress.elapsed_ms / 1000).toFixed(1);
-          const title = [
-            pack
-              ? `Indexing ${pack}${semanticProgress.root ? ` in ${semanticProgress.root}` : ""}`
-              : "Preparing semantic index",
-            hasTargets
-              ? `${Math.max(0, current - 1)} / ${semanticProgress.total} targets complete`
-              : null,
-            `${secs}s`,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          return (
-            <span className={styles.semanticStatus} title={title}>
-              <span className={styles.semanticDot} aria-hidden="true" />
-              <span>{label}</span>
-            </span>
-          );
-        })()
-      : null;
+const WorkspaceStatus: React.FC<WorkspaceStatusProps> = ({
+  codeMap,
+  lspItems,
+}) => {
+  const secs = (codeMap.elapsedMs / 1000).toFixed(1);
+  const pct =
+    codeMap.total > 0
+      ? Math.min(100, Math.round((codeMap.done / codeMap.total) * 100))
+      : 0;
+  const codeMapDetail = codeMap.status === "loading" ? `${pct}%` : undefined;
+  const codeMapTitle =
+    codeMap.status === "error"
+      ? `Code map indexing failed${codeMap.error ? `: ${codeMap.error}` : ""}`
+      : codeMap.status === "ready"
+        ? codeMap.total > 0
+          ? `Mapped ${codeMap.total.toLocaleString()} files in ${secs}s`
+          : "Code map ready"
+        : codeMap.total > 0
+          ? `${codeMap.done.toLocaleString()} / ${codeMap.total.toLocaleString()} files (${secs}s)`
+          : "Mapping repository…";
 
   return (
-    <span className={styles.indexStatus}>
-      {structuralNode ?? semanticNode}
-      {fidelityLabel && (
-        <span
-          className={`${styles.fidelityBadge} ${
-            fidelityLabel === "Syntax-only"
-              ? styles.fidelitySyntax
-              : styles.fidelitySemantic
-          }`}
-          title={fidelityTitle}
-        >
-          {fidelityLabel}
-        </span>
-      )}
+    <span className={styles.statusItems}>
+      <HeaderStatusItem
+        status={codeMap.status}
+        label="Code Map"
+        detail={codeMapDetail}
+        title={codeMapTitle}
+      />
+      {lspItems.map((item) => (
+        <HeaderStatusItem
+          key={item.packId}
+          status={item.status}
+          label={item.label}
+          title={item.title}
+        />
+      ))}
     </span>
   );
 };
@@ -278,10 +410,10 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [snapshotReady, setSnapshotReady] = useState(false);
   const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(null);
-  const [indexProgress, setIndexProgress] = useState<IndexProgressEvent | null>(null);
-  const progressClearTimerRef = useRef<number | null>(null);
-  const [semanticProgress, setSemanticProgress] =
-    useState<SemanticProgressEvent | null>(null);
+  const [codeMapState, setCodeMapState] = useState<CodeMapHeaderState>(
+    INITIAL_CODE_MAP_STATE,
+  );
+  const [lspTargets, setLspTargets] = useState<Record<string, LspTargetStatus>>({});
   const [error, setError] = useState<string | null>(null);
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
@@ -358,7 +490,6 @@ export const App: React.FC = () => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
-    setIndexProgress(null);
     setHasVisitedModule(false);
     setScrollTargets({ flow: null, module: null });
     setScrollResetSignal((s) => s + 1);
@@ -427,13 +558,20 @@ export const App: React.FC = () => {
         const initialRepo = h.active_repo || h.repo || h.default_repo || null;
         if (cancelled || !initialRepo) return;
         setRepo(initialRepo);
-        while (!cancelled && h.ready === false) {
+        setCodeMapState(codeMapStateFromHealth(h));
+        while (!cancelled && h.ready === false && h.phase !== "error") {
           await new Promise((resolve) => window.setTimeout(resolve, 100));
           h = await fetchHealth();
+          if (!cancelled) setCodeMapState(codeMapStateFromHealth(h));
         }
         if (!cancelled) {
-          setSnapshotReady(true);
-          await loadDelta(initialRepo);
+          if (h.phase === "error") {
+            setError(h.error ?? "Snapshot warmup failed");
+            setSnapshotReady(false);
+          } else {
+            setSnapshotReady(true);
+            await loadDelta(initialRepo);
+          }
         }
       } catch (e) {
         if (!cancelled) {
@@ -452,7 +590,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!repo) return;
-    setSemanticProgress(null);
+    setLspTargets({});
     return subscribeServerEvents(
       () => {
         refreshDelta(repo);
@@ -463,20 +601,55 @@ export const App: React.FC = () => {
         }
       },
       (prog) => {
-        if (progressClearTimerRef.current !== null) {
-          window.clearTimeout(progressClearTimerRef.current);
-          progressClearTimerRef.current = null;
-        }
-        setIndexProgress(prog);
-        if (prog.finished) {
-          progressClearTimerRef.current = window.setTimeout(() => {
-            setIndexProgress(null);
-            progressClearTimerRef.current = null;
-          }, 5000);
+        if (prog.repo && prog.repo !== repo) return;
+        if (prog.phase === "error") {
+          setCodeMapState({
+            status: "error",
+            done: prog.done,
+            total: prog.total,
+            elapsedMs: prog.elapsed_ms,
+            error: null,
+          });
+        } else if (prog.finished) {
+          setCodeMapState({
+            status: "ready",
+            done: prog.done,
+            total: prog.total,
+            elapsedMs: prog.elapsed_ms,
+          });
+        } else {
+          setCodeMapState({
+            status: "loading",
+            done: prog.done,
+            total: prog.total,
+            elapsedMs: prog.elapsed_ms,
+          });
         }
       },
-      (prog) => {
-        setSemanticProgress(prog.finished ? null : prog);
+      (prog: SemanticProgressEvent) => {
+        if (!prog.pack_id) return;
+        if (prog.repo && prog.repo !== repo) return;
+        const root = prog.root ?? ".";
+        const state = prog.state ?? (prog.phase as LspServerState | undefined);
+        if (!state) return;
+        setLspTargets((prev) => {
+          const key = lspTargetKey(prog.pack_id!, root);
+          const previous = prev[key];
+          return {
+            ...prev,
+            [key]: {
+              pack_id: prog.pack_id!,
+              root,
+              state,
+              phase: state,
+              error: prog.error ?? null,
+              message: prog.message ?? null,
+              progress: prog.progress ?? null,
+              pid: previous?.pid ?? null,
+              restart_count: previous?.restart_count ?? 0,
+            },
+          };
+        });
       },
     );
   }, [repo, refreshDelta]);
@@ -488,27 +661,11 @@ export const App: React.FC = () => {
       try {
         const res = await fetchSemanticStatus(repo);
         if (cancelled) return;
-        const activeTarget = res.targets.find(
-          (target) => target.state === "starting" || target.state === "indexing",
-        );
-        if (!activeTarget) return;
-        setSemanticProgress((prev) => {
-          if (prev && prev.repo === repo && !prev.finished) return prev;
-          return {
-            repo,
-            phase: activeTarget.state,
-            pack_id: activeTarget.pack_id,
-            root: activeTarget.root,
-            current: 1,
-            total: res.targets.length,
-            elapsed_ms: 0,
-            finished: false,
-            state: activeTarget.state,
-            message: activeTarget.message ?? activeTarget.progress?.message ?? null,
-            error: activeTarget.error ?? null,
-            progress: activeTarget.progress ?? null,
-          };
-        });
+        const next: Record<string, LspTargetStatus> = {};
+        for (const target of res.targets) {
+          next[lspTargetKey(target.pack_id, target.root)] = target;
+        }
+        setLspTargets(next);
       } catch {
         // Semantic status is optional; keep syntax-only fallback.
       }
@@ -588,14 +745,24 @@ export const App: React.FC = () => {
       setSnapshotReady(false);
       setError(null);
       setNeighborhood(null);
+      setCodeMapState(INITIAL_CODE_MAP_STATE);
+      setLspTargets({});
       try {
         const loaded = await loadRepo(nextRepo);
         const canonical = loaded.repo;
         setRepo(canonical);
         let health = await fetchHealth();
-        while (health.ready === false) {
+        setCodeMapState(codeMapStateFromHealth(health));
+        while (health.ready === false && health.phase !== "error") {
           await new Promise((resolve) => window.setTimeout(resolve, 100));
           health = await fetchHealth();
+          setCodeMapState(codeMapStateFromHealth(health));
+        }
+        if (health.phase === "error") {
+          setError(health.error ?? "Snapshot warmup failed");
+          setSnapshotReady(false);
+          setLoading(false);
+          return;
         }
         setSnapshotReady(true);
         await loadDelta(canonical);
@@ -640,15 +807,10 @@ export const App: React.FC = () => {
 
   const activeMode = hasVisitedModule ? mode : deferredMode;
   const showModule = hasVisitedModule || deferredMode === "module";
-  const fidelityValues = Object.values(delta?.fidelity ?? {});
-  const semanticFidelityLabel =
-    fidelityValues.length === 0
-      ? null
-      : fidelityValues.every((value) => value === "semantic")
-        ? "Semantic"
-        : fidelityValues.some((value) => value === "semantic")
-          ? "Semantic (partial)"
-          : "Syntax-only";
+  const lspHeaderItems = useMemo(
+    () => buildLspHeaderItems(languagePacks, lspTargets),
+    [languagePacks, lspTargets],
+  );
   const packCoversLanguage = (pack: LanguagePackInfo, langKey: string) =>
     pack.languages.some((lang) => {
       const normalized = lang.toLowerCase();
@@ -698,14 +860,7 @@ export const App: React.FC = () => {
       <header className={styles.topbar}>
         <div className={styles.brand}>
           <strong>Topo Code</strong>
-          <WorkspaceIndexStatus
-            indexProgress={indexProgress}
-            semanticProgress={semanticProgress}
-            fidelityLabel={semanticFidelityLabel}
-            fidelityTitle={Object.entries(delta?.fidelity ?? {})
-              .map(([lang, fidelity]) => `${lang}: ${fidelity}`)
-              .join(", ")}
-          />
+          <WorkspaceStatus codeMap={codeMapState} lspItems={lspHeaderItems} />
         </div>
 
         <div className={styles.controls}>

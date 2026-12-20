@@ -33,6 +33,7 @@ export interface HealthStatus {
   ready?: boolean;
   phase?: string;
   error?: string | null;
+  warmup?: IndexProgressEvent | null;
 }
 
 export async function fetchHealth(): Promise<HealthStatus> {
