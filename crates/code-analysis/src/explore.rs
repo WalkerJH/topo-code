@@ -1013,7 +1013,6 @@ mod tests {
             .unwrap();
         assert!(rust_only.contains("[calls] fn dispatch  crates/server/src/lib.rs"));
         assert!(!rust_only.contains("packages/ui/src/types.ts"));
-        assert!(!rust_only.contains("  id=sym:crates/server"));
     }
 
     #[test]

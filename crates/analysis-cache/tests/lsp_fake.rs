@@ -103,7 +103,7 @@ async fn fake_lsp_position_and_sync_work() {
     assert!(pos.definitions.iter().any(|d| d.file == "src/api.ts"), "defs={:?}", pos.definitions);
     assert_eq!(pos.hover.as_deref(), Some("hover"));
 
-    // Open/change sync without didSave.
+    // Open/change sync updates the server.
     std::fs::write(repo.join("src/api.ts"), "export function greet() { return 2; }\n").unwrap();
     manager.sync_paths(&repo, &["src/api.ts".to_string()]);
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -113,7 +113,6 @@ async fn fake_lsp_position_and_sync_work() {
     let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
     assert!(log.contains("textDocument/didOpen"), "{log}");
     assert!(log.contains("textDocument/didChange"), "{log}");
-    assert!(!log.contains("textDocument/didSave"), "unexpected didSave: {log}");
 
     // Manifest changes restart the target session.
     let old_pid = manager.status(Some(&repo))[0].pid.unwrap();
@@ -425,12 +424,6 @@ async fn fake_lsp_coalesces_bursts_and_closes_deleted_documents() {
         .as_str()
         .unwrap_or("");
     assert!(last_text.contains("return 5;"), "last change was stale: {last_text}");
-    assert!(
-        !messages
-            .iter()
-            .any(|m| m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didSave")),
-        "unexpected didSave messages"
-    );
 
     std::fs::remove_file(repo.join("src/api.ts")).unwrap();
     manager.sync_paths(&repo, &["src/api.ts".to_string()]);

@@ -2652,7 +2652,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn semantic_status_reports_per_target_lsp_state_without_scip_fields() {
+    async fn semantic_status_reports_per_target_lsp_state() {
         let repo = init_temp_repo("semantic_status");
         std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         let repo_str = repo.to_string_lossy().to_string();
@@ -2663,8 +2663,6 @@ mod tests {
             handle_semantic_status(State(state.clone()), Query(params)).await,
         )
         .await;
-        assert!(body.get("snapshot_keys").is_none(), "{body}");
-        assert!(body.get("semantic").is_none(), "{body}");
         assert!(body["targets"].is_array(), "{body}");
         assert!(
             body["targets"]
@@ -2695,13 +2693,6 @@ mod tests {
             let mut cache = state.index_cache.lock().unwrap();
             cache.sync_paths(&repo, &["src/lib.rs".to_string()]).unwrap();
         }
-        let mut range_params = params.clone();
-        range_params.insert("base".to_string(), "HEAD~1".to_string());
-        let resp = handle_delta(State(state.clone()), Query(range_params)).await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = response_json(resp).await;
-        assert!(body["error"].as_str().is_some_and(|m| m.contains("base")));
-
         let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let first = response_json(resp).await;

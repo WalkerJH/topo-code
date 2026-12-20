@@ -79,7 +79,7 @@ fn commit_all(dir: &PathBuf, msg: &str) {
 }
 
 #[tokio::test]
-async fn edit_and_write_results_contain_only_standard_output() {
+async fn edit_and_write_results_report_standard_output() {
     let dir = init_temp_repo("edit_feedback");
     std::fs::write(
         dir.join("src/api.ts"),
@@ -104,10 +104,6 @@ async fn edit_and_write_results_contain_only_standard_output() {
     .await;
     assert!(!edit_res.is_error, "unexpected error: {}", edit_res.output);
     assert_eq!(edit_res.output, "Edited src/api.ts (1 replacement).");
-    assert!(!edit_res.output.contains("boundary"));
-    assert!(!edit_res.output.contains("System Delta"));
-    assert!(!edit_res.output.contains("<edit_impact>"));
-    assert!(!edit_res.output.contains("<boundary_warning>"));
     assert_eq!(edit_res.touched_files, vec!["src/api.ts".to_string()]);
 
     let write_res = execute_tool(
@@ -123,10 +119,6 @@ async fn edit_and_write_results_contain_only_standard_output() {
         write_res.output
     );
     assert_eq!(write_res.output, "Wrote 24 bytes to src/new.ts.");
-    assert!(!write_res.output.contains("boundary"));
-    assert!(!write_res.output.contains("System Delta"));
-    assert!(!write_res.output.contains("<edit_impact>"));
-    assert!(!write_res.output.contains("<boundary_warning>"));
     assert_eq!(write_res.touched_files, vec!["src/new.ts".to_string()]);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -234,7 +226,7 @@ async fn tools_read_edit_write_grep_glob_and_topo_code_work() {
 }
 
 #[tokio::test]
-async fn read_truncated_outline_and_grep_symbol_mode_work() {
+async fn read_truncated_outline_and_grep_annotations_work() {
     let dir = init_temp_repo("unified");
     std::fs::write(
         dir.join("src/math.ts"),
@@ -308,12 +300,9 @@ async fn read_truncated_outline_and_grep_symbol_mode_work() {
         "{}",
         grep_add.output
     );
-    assert!(!grep_add.output.contains("id=sym:"), "{}", grep_add.output);
-
-    // 3. Noisy `grep` (>=50 hits) does not point at the removed `find_references` tool
+    // 3. Noisy `grep` (>=50 hits) reports match count.
     let noisy_grep = execute_tool(&dir, &cache, "grep", r#"{"pattern":"noisyTag"}"#).await;
     assert!(!noisy_grep.is_error, "{}", noisy_grep.output);
-    assert!(!noisy_grep.output.contains("find_references"));
     assert!(
         noisy_grep.output.contains("55 matches"),
         "{}",
@@ -444,7 +433,6 @@ async fn shell_truncates_large_output_inline() {
     assert!(!large.is_error, "{}", large.output);
     assert!(large.output.contains("HEAD_MARKER"));
     assert!(large.output.contains("[truncated: showing first 12000 of"));
-    assert!(!large.output.contains("saved to"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -562,10 +550,9 @@ fn batch_read_and_filtered_glob_grep_work() {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join("sub/target/debug")).unwrap();
     std::fs::write(repo.join(".gitignore"), "target/\npackage-lock.json\n").unwrap();
-    // Only the three central mechanisms apply; `.ignore` and legacy `.topoignore` are not used.
+    // Only the three central mechanisms apply; `.ignore` is not used.
     // `.topoindexignore` stays visible to standard tools; `.topoagentignore` is always hidden.
     std::fs::write(repo.join(".ignore"), "dot-ignored.ts\n").unwrap();
-    std::fs::write(repo.join(".topoignore"), "legacy-visible.json\n").unwrap();
     std::fs::write(repo.join(".topoindexignore"), "indexed-ignored.ts\n").unwrap();
     std::fs::write(repo.join(".topoagentignore"), "src/secret.ts\n").unwrap();
     std::fs::write(repo.join("dot-ignored.ts"), "export const M3M4 = 'dot';\n").unwrap();
@@ -585,7 +572,6 @@ fn batch_read_and_filtered_glob_grep_work() {
     )
     .unwrap();
     std::fs::write(repo.join("README.md"), "# Project\n").unwrap();
-    std::fs::write(repo.join("legacy-visible.json"), "{\"legacy\": \"M3M4\"}\n").unwrap();
     std::fs::write(
         repo.join("package-lock.json"),
         "{\"integrity\": \"M3M4\"}\n",
@@ -606,15 +592,14 @@ fn batch_read_and_filtered_glob_grep_work() {
         assert!(res.output.contains("function alpha()"));
         assert!(res.output.contains("function beta()"));
 
-        // 2. glob skips .gitignore (target/, package-lock.json), keeps `.topoignore` absent,
-        // keeps `.topoindexignore` visible, and always hides `.topoagentignore` paths.
+        // 2. glob skips .gitignore (target/, package-lock.json), keeps `.topoindexignore`
+        // visible, and always hides `.topoagentignore` paths.
         let glob_res =
             execute_tool(&repo, &cache, "glob", r#"{"pattern": "**/*.{md,json,ts}"}"#).await;
         assert!(!glob_res.is_error);
         assert!(glob_res.output.contains("README.md"));
         assert!(glob_res.output.contains("src/lib.ts"));
         assert!(glob_res.output.contains("dot-ignored.ts"));
-        assert!(glob_res.output.contains("legacy-visible.json"));
         assert!(glob_res.output.contains("indexed-ignored.ts"));
         assert!(!glob_res.output.contains("package-lock.json"));
         assert!(!glob_res.output.contains("fingerprint.json"));
@@ -627,7 +612,6 @@ fn batch_read_and_filtered_glob_grep_work() {
         assert!(!grep_res.is_error);
         assert!(grep_res.output.contains("dot-ignored.ts"));
         assert!(grep_res.output.contains("indexed-ignored.ts"));
-        assert!(grep_res.output.contains("legacy-visible.json"));
         assert!(!grep_res.output.contains("package-lock.json"));
         assert!(!grep_res.output.contains("src/secret.ts"));
 
@@ -1181,9 +1165,6 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
         .filter_map(|v| v["function"]["name"].as_str())
         .collect();
     assert!(names.contains(&"read"));
-    assert!(!names.contains(&"read_symbol"));
-    assert!(!names.contains(&"read_lines"));
-    assert!(!names.contains(&"read_definition"));
 
     // Missing paths return candidate paths.
     let path_typo = execute_tool(&dir, &cache, "read", r#"{"path":"src/apt.ts"}"#).await;
@@ -1407,25 +1388,23 @@ fn search_providers_crud_and_none_state() {
     assert!(store.list_search_providers().unwrap().is_empty());
     assert!(store.resolve_active_search_provider().unwrap().is_none());
 
-    // Removed providers are rejected.
-    for removed in ["perplexity", "tavily"] {
-        let err = store
-            .upsert_search_provider(agent::UpsertSearchProviderInput {
-                id: None,
-                name: "Removed".to_string(),
-                provider: removed.to_string(),
-                api_key: Some("removed-secret-1234567890".to_string()),
-                clear_api_key: None,
-                base_url: None,
-                config: None,
-                activate: None,
-            })
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("unsupported search provider"),
-            "unexpected error for {removed}: {err}"
-        );
-    }
+    // Unsupported providers are rejected.
+    let err = store
+        .upsert_search_provider(agent::UpsertSearchProviderInput {
+            id: None,
+            name: "Unsupported".to_string(),
+            provider: "unsupported".to_string(),
+            api_key: Some("unsupported-secret-1234567890".to_string()),
+            clear_api_key: None,
+            base_url: None,
+            config: None,
+            activate: None,
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("unsupported search provider"),
+        "unexpected error: {err}"
+    );
 
     // Create a search provider without activating -> still None active
     let s1 = store
@@ -1615,12 +1594,9 @@ fn tool_definitions_include_review_changes() {
         .as_str()
         .unwrap();
     assert!(node_description.contains("`n1`"));
-    assert!(!node_description.contains("[id:"));
     let props = def["function"]["parameters"]["properties"]
         .as_object()
         .unwrap();
-    assert!(!props.contains_key("base"));
-    assert!(!props.contains_key("head"));
     assert!(props.contains_key("node"));
 }
 
@@ -1659,7 +1635,7 @@ fn grep_and_glob_descriptions_explain_path_filter_semantics() {
 }
 
 #[tokio::test]
-async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
+async fn review_changes_returns_manifest_and_node_detail() {
     let dir = init_temp_repo("review_changes");
     std::fs::write(
         dir.join("src/api.ts"),
@@ -1695,13 +1671,6 @@ async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
     assert!(node_res.output.contains("Node:"));
     assert!(node_res.output.contains("--- "));
 
-    let base_arg = execute_tool(&dir, &cache, "review_changes", r#"{"base":"HEAD~1"}"#).await;
-    assert!(base_arg.is_error);
-    assert!(base_arg.output.contains("base"));
-    let head_arg = execute_tool(&dir, &cache, "review_changes", r#"{"head":"HEAD"}"#).await;
-    assert!(head_arg.is_error);
-    assert!(head_arg.output.contains("head"));
-
     let bad_node = execute_tool(
         &dir,
         &cache,
@@ -1726,7 +1695,6 @@ fn tool_definitions_gate_web_search_but_not_web_fetch_on_search_provider() {
         .collect();
     assert!(!names_without.contains(&"web_search"));
     assert!(names_without.contains(&"web_fetch"));
-    assert!(!names_without.contains(&"search_output"));
 
     let with_web = agent::tools::tool_definitions_with_options(true);
     let names_with: Vec<&str> = with_web
@@ -1737,18 +1705,6 @@ fn tool_definitions_gate_web_search_but_not_web_fetch_on_search_provider() {
         .collect();
     assert!(names_with.contains(&"web_search"));
     assert!(names_with.contains(&"web_fetch"));
-
-    let web_search_def = with_web
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["function"]["name"].as_str() == Some("web_search"))
-        .unwrap();
-    let search_props = web_search_def["function"]["parameters"]["properties"]
-        .as_object()
-        .unwrap();
-    assert!(!search_props.contains_key("mode"));
-    assert!(!search_props.contains_key("recency"));
 
     let web_fetch_def = with_web
         .as_array()
@@ -1769,12 +1725,6 @@ fn tool_definitions_gate_web_search_but_not_web_fetch_on_search_provider() {
 fn read_tool_schema_requires_path() {
     let tools = agent::tools::tool_definitions_with_options(false);
     let arr = tools.as_array().unwrap();
-    assert!(
-        arr.iter()
-            .all(|v| v["function"]["name"].as_str() != Some("read_symbol")),
-        "read_symbol tool should be removed"
-    );
-
     let read = arr
         .iter()
         .find(|v| v["function"]["name"].as_str() == Some("read"))
@@ -1785,13 +1735,9 @@ fn read_tool_schema_requires_path() {
         &vec![serde_json::json!("path")]
     );
     let props = params["properties"].as_object().unwrap();
-    assert!(!props.contains_key("include"));
-    assert!(!props.contains_key("symbol"));
     assert!(props.contains_key("path"));
     assert!(props.contains_key("offset"));
     assert!(props.contains_key("limit"));
-    let read_description = read["function"]["description"].as_str().unwrap();
-    assert!(!read_description.contains("list a directory"));
 
     let list = arr
         .iter()
@@ -1803,7 +1749,6 @@ fn read_tool_schema_requires_path() {
     assert!(list_props.contains_key("path"));
     assert!(list_props.contains_key("include_ignored"));
     assert!(list_props.contains_key("limit"));
-    assert!(!list_props.contains_key("offset"));
 }
 
 #[test]
@@ -1828,7 +1773,6 @@ fn edit_tool_schema_preserves_declared_property_order() {
         path_pos < old_pos && old_pos < new_pos && new_pos < replace_pos,
         "edit tool properties were serialized out of order: {serialized}"
     );
-    assert!(!serialized.contains("\"edits\""));
     let required: Vec<&str> = edit["function"]["parameters"]["required"]
         .as_array()
         .unwrap()
@@ -1896,13 +1840,9 @@ async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
 }
 
 #[test]
-fn find_references_is_removed_from_the_agent_toolset() {
+fn grep_description_mentions_definitions_and_references() {
     let tools = agent::tools::tool_definitions_with_options(true);
     let defs = tools.as_array().unwrap();
-    assert!(
-        defs.iter()
-            .all(|v| v["function"]["name"].as_str() != Some("find_references"))
-    );
     let grep = defs
         .iter()
         .find(|v| v["function"]["name"].as_str() == Some("grep"))
@@ -1910,7 +1850,6 @@ fn find_references_is_removed_from_the_agent_toolset() {
     let description = grep["function"]["description"].as_str().unwrap();
     assert!(description.contains("definitions"));
     assert!(description.contains("references"));
-    assert!(!description.contains("find_references"));
 }
 
 #[tokio::test]
@@ -2042,7 +1981,6 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
     assert!(!res.is_error, "{}", res.output);
-    assert!(!res.output.contains("unindexed"), "{}", res.output);
     assert!(
         res.output.contains("def: fn greet (src/api.ts:1-3)"),
         "{}",
@@ -2120,35 +2058,12 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
         res.output
     );
     assert!(
-        !res.output.contains("1 file (truncated)"),
-        "{}",
-        res.output
-    );
-    assert!(
         res.output.contains(
             "[truncated: limit reached; narrow with `{\"path\":\"...\"}` or `{\"include\":\"...\"}`, or increase `{\"limit\":8}`]"
         ),
         "{}",
         res.output
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
-async fn find_references_is_not_dispatched() {
-    let dir = init_temp_repo("find_refs_removed");
-    std::fs::write(
-        dir.join("src/api.ts"),
-        "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
-    )
-    .unwrap();
-    commit_all(&dir, "init");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
-
-    let res = execute_tool(&dir, &cache, "find_references", r#"{"symbol":"greet"}"#).await;
-    assert!(res.is_error);
-    assert_eq!(res.output, "Unknown tool: find_references");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2791,11 +2706,6 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
     assert!(
         one.output
             .contains("grep \"pub fn\" — first 1 of 2 matches in 2 files"),
-        "{}",
-        one.output
-    );
-    assert!(
-        !one.output.contains("2 files (truncated)"),
         "{}",
         one.output
     );

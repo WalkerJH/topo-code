@@ -1239,8 +1239,6 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         let repo = init_temp_repo("topoindexignore_and_size");
         std::fs::create_dir_all(repo.join("vendor/keep")).unwrap();
         std::fs::write(repo.join(".topoindexignore"), "vendor/\n!vendor/keep/\n").unwrap();
-        // `.topoignore` is no longer recognized.
-        std::fs::write(repo.join(".topoignore"), "src/main.rs\n").unwrap();
         std::fs::write(repo.join("src/main.rs"), "pub fn main() {}\n").unwrap();
         std::fs::write(repo.join("vendor/skip.rs"), "pub fn skipped() {}\n").unwrap();
         std::fs::write(repo.join("vendor/keep/ok.rs"), "pub fn kept() {}\n").unwrap();

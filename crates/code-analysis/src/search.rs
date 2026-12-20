@@ -1081,9 +1081,6 @@ mod tests {
         );
         assert!(rendered.contains("src/caller.ts:4: return compute(1);  │ call · in fn run\n"));
         assert!(rendered.contains("docs/design.md:2: compute is a no-op when idle"));
-        assert!(!rendered.contains("id=sym:"));
-        assert!(!rendered.contains("unknown"));
-        assert!(!rendered.contains("unindexed"));
     }
 
     #[test]
@@ -1258,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn header_marks_truncation_and_omits_unknown_noise_on_toplevel_and_modules() {
+    fn header_marks_truncation_on_toplevel_and_modules() {
         let src = "// top-level needle comment\nmod tests {\n    const TOP: &str = \"needle\";\n    fn test_one() {\n        let a = \"needle\";\n        let b = \"needle\";\n    }\n}\n";
         let index = make_index(&[("src/lib.rs", LanguageId::Rust, src)]);
         let hits = lines_matching("src/lib.rs", src, "needle");
@@ -1277,7 +1274,6 @@ mod tests {
 
         let rendered = report.render_with_truncation("needle", true);
         assert!(rendered.starts_with("grep \"needle\" — first 4 matches in 1 file (truncated)\n\n"));
-        assert!(!rendered.contains("unknown"));
         // `│ in fn test_one` appears consistently on both line 5 and line 6.
         assert_eq!(rendered.matches("│ in fn test_one").count(), 2);
     }

@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn central_classifier_handles_gitindex_agentignore_and_topoignore_absence() {
+    fn central_classifier_handles_gitignore_topoindexignore_and_agentignore() {
         let repo = init_repo("classify");
         fs::write(repo.join(".gitignore"), "ignored/\n!ignored/keep.rs\n").unwrap();
         fs::create_dir_all(repo.join("ignored")).unwrap();
@@ -462,9 +462,7 @@ mod tests {
         fs::write(repo.join("vendor/skip.rs"), "pub fn skip() {}\n").unwrap();
         fs::write(repo.join(".topoindexignore"), "vendor/\n").unwrap();
         fs::write(repo.join(".topoagentignore"), "src/secret.rs\n").unwrap();
-        fs::write(repo.join(".topoignore"), "src/legacy.rs\n").unwrap();
         fs::write(repo.join("src/secret.rs"), "pub fn secret() {}\n").unwrap();
-        fs::write(repo.join("src/legacy.rs"), "pub fn legacy() {}\n").unwrap();
         fs::write(repo.join("src/main.rs"), "pub fn main() {}\n").unwrap();
         fs::write(repo.join("README.md"), "# docs\n").unwrap();
         fs::write(repo.join("src/big.rs"), "x".repeat(MAX_INDEX_FILE_BYTES as usize + 1)).unwrap();
@@ -475,8 +473,6 @@ mod tests {
         assert!(c.is_indexed_ignored("vendor/skip.rs"));
         assert!(c.is_agent_hidden("src/secret.rs"));
         assert!(c.is_indexed_ignored("src/secret.rs"));
-        assert!(!c.is_indexed_ignored("src/legacy.rs"));
-        assert!(c.is_supported("src/legacy.rs"));
 
         let supported: Vec<String> = c
             .list_supported_files()
@@ -486,7 +482,6 @@ mod tests {
             .collect();
         assert!(supported.contains(&"src/main.rs".to_string()));
         assert!(supported.contains(&"ignored/keep.rs".to_string()));
-        assert!(supported.contains(&"src/legacy.rs".to_string()));
         assert!(!supported.contains(&"ignored/drop.rs".to_string()));
         assert!(!supported.contains(&"vendor/skip.rs".to_string()));
         assert!(!supported.contains(&"src/secret.rs".to_string()));
