@@ -577,7 +577,7 @@ export const App: React.FC = () => {
     (async () => {
       try {
         let h = await fetchHealth();
-        const initialRepo = h.active_repo || h.repo || h.default_repo || null;
+        const initialRepo = h.repo ?? null;
         if (cancelled || !initialRepo) return;
         setRepo(initialRepo);
         setCodeMapState(codeMapStateFromHealth(h));

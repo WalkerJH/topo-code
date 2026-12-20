@@ -32,8 +32,6 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
 
 export interface HealthStatus {
   status?: string;
-  default_repo?: string | null;
-  active_repo?: string | null;
   repo?: string | null;
   ready?: boolean;
   phase?: string;
@@ -178,10 +176,10 @@ export type AgentStatus =
 
 export interface TokenUsage {
   prompt_tokens: number;
-  cached_tokens?: number;
+  cached_tokens: number;
   completion_tokens: number;
   total_tokens: number;
-  context_tokens?: number;
+  context_tokens: number;
   cost_usd: number;
 }
 
@@ -621,13 +619,11 @@ export async function deleteSearchProvider(id: string): Promise<boolean> {
 }
 
 export async function fetchAgentModels(opts?: {
-  provider?: string;
   profileId?: string;
   searchProviderId?: string;
   refresh?: boolean;
 }): Promise<ModelsResponse> {
   const params = new URLSearchParams();
-  if (opts?.provider) params.set("provider", opts.provider);
   if (opts?.profileId) params.set("model_provider_id", opts.profileId);
   if (opts?.searchProviderId)
     params.set("search_provider_id", opts.searchProviderId);
@@ -750,11 +746,11 @@ export interface LanguagePackInfo {
   languages: string[];
   description: string;
   distribution: string;
-  indexer: string;
+  server: string;
   installed: boolean;
   status: LanguagePackStatus;
   prerequisites: PrerequisiteStatus[];
-  indexer_path?: string | null;
+  server_path?: string | null;
   diagnostics: string[];
   can_install: boolean;
 }

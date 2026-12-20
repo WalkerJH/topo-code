@@ -6,17 +6,11 @@ use std::path::PathBuf;
 pub struct AgentConfig {
     pub repo: PathBuf,
     pub model: String,
-    #[serde(default)]
     pub model_provider_id: Option<String>,
-    #[serde(default)]
     pub api_key: Option<String>,
-    #[serde(default)]
     pub base_url: Option<String>,
-    #[serde(default)]
     pub max_turns: Option<usize>,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
-    #[serde(default)]
     pub client_send_at_ms: Option<i64>,
 }
 
@@ -55,13 +49,11 @@ impl AgentConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
     pub prompt_tokens: u64,
-    #[serde(default)]
     pub cached_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
     /// Tokens occupying the model's context window after the latest request
     /// (not cumulative across the session).
-    #[serde(default)]
     pub context_tokens: u64,
     pub cost_usd: f64,
 }
@@ -109,9 +101,9 @@ pub struct ChatMessage {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_details: Option<Vec<Value>>,
 }
 
@@ -274,11 +266,9 @@ pub struct PromptTimings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub session_id: String,
-    #[serde(default)]
     pub summary: Option<String>,
     pub status: AgentStatus,
     pub model: String,
-    #[serde(default)]
     pub reasoning_effort: Option<String>,
     pub messages: Vec<ChatMessage>,
     pub usage: TokenUsage,
@@ -309,15 +299,10 @@ pub struct ModelPricing {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelReasoning {
-    #[serde(default)]
     pub supported_efforts: Option<Vec<String>>,
-    #[serde(default)]
     pub default_effort: Option<String>,
-    #[serde(default)]
     pub default_enabled: Option<bool>,
-    #[serde(default)]
     pub mandatory: Option<bool>,
-    #[serde(default)]
     pub supports_max_tokens: Option<bool>,
 }
 
@@ -329,6 +314,5 @@ pub struct ModelInfo {
     pub context_length: Option<u32>,
     pub supports_tools: bool,
     pub pricing: Option<ModelPricing>,
-    #[serde(default)]
     pub reasoning: Option<ModelReasoning>,
 }

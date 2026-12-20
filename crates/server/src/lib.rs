@@ -214,10 +214,6 @@ async fn prepare_server(
     let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
     let language_packs_registry = analysis_cache::LanguagePackRegistry::open_default();
-    let data_dir = language_packs_registry.data_dir().to_path_buf();
-    for legacy in [data_dir.join("tmp").join("scip"), data_dir.join("tmp").join("semantic-worktrees")] {
-        let _ = std::fs::remove_dir_all(legacy);
-    }
     let language_packs = Arc::new(Mutex::new(language_packs_registry));
     let lsp = LspManager::new(language_packs.clone());
     let agent = Arc::new(agent::AgentRuntime::new(index_cache.clone()).with_lsp(lsp.clone()));
@@ -1215,19 +1211,11 @@ fn active_status_json(state: &AppState) -> serde_json::Value {
     let repo_json = repo.map(|p| p.to_string_lossy().to_string());
     json!({
         "repo": repo_json,
-        "active_repo": repo_json.clone(),
         "ready": ready,
         "phase": phase,
         "error": error,
         "working_generation": generation,
         "warmup": progress,
-        "readiness": {
-            "repo": repo_json.clone(),
-            "ready": ready,
-            "phase": phase,
-            "error": error,
-            "working_generation": generation,
-        }
     })
 }
 
@@ -1308,12 +1296,8 @@ fn require_ready_repo(state: &AppState, requested: &Path) -> Result<PathBuf, Res
 
 async fn handle_health(State(state): State<Arc<AppState>>) -> Response {
     let mut status = active_status_json(&state);
-    let active_repo = status.get("repo").cloned();
     if let Some(obj) = status.as_object_mut() {
         obj.insert("status".to_string(), json!("ok"));
-        if let Some(repo) = active_repo {
-            obj.insert("default_repo".to_string(), repo);
-        }
     }
     json_ok(status.to_string())
 }
@@ -1755,30 +1739,20 @@ async fn handle_events(
 
 #[derive(Debug, Deserialize)]
 struct AgentPromptRequest {
-    #[serde(default)]
     session_id: Option<String>,
-    #[serde(default)]
     repo: Option<String>,
-    #[serde(default)]
     model: Option<String>,
-    #[serde(default)]
     model_provider_id: Option<String>,
     prompt: String,
-    #[serde(default)]
     api_key: Option<String>,
-    #[serde(default)]
     base_url: Option<String>,
-    #[serde(default)]
     max_turns: Option<usize>,
-    #[serde(default)]
     reasoning_effort: Option<String>,
-    #[serde(default)]
     client_send_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct SessionTargetRequest {
-    #[serde(default)]
     session_id: Option<String>,
 }
 
@@ -1838,40 +1812,27 @@ async fn handle_agent_prompt(
     }
 }
 
-fn parse_optional_session_id(
-    params: &HashMap<String, String>,
-    body: Option<&axum::body::Bytes>,
-) -> Option<String> {
-    if let Some(id) = params
-        .get("session_id")
-        .map(|s| s.trim())
+fn parse_optional_session_id(body: &axum::body::Bytes) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    let parsed = serde_json::from_slice::<SessionTargetRequest>(body).ok()?;
+    parsed
+        .session_id
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        return Some(id.to_string());
-    }
-    if let Some(bytes) = body
-        && !bytes.is_empty()
-        && let Ok(parsed) = serde_json::from_slice::<SessionTargetRequest>(bytes)
-    {
-        return parsed
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-    }
-    None
+        .map(ToOwned::to_owned)
 }
 
 async fn handle_agent_stop(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(resp) = require_ready_active(&state) {
         return resp;
     }
-    let session_id = parse_optional_session_id(&params, Some(&body));
+    let session_id = parse_optional_session_id(&body);
     let stopped = match session_id.as_deref() {
         Some(id) => state.agent.stop(id),
         None => state.agent.stop_all() > 0,
@@ -1881,13 +1842,12 @@ async fn handle_agent_stop(
 
 async fn handle_agent_reset(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(resp) = require_ready_active(&state) {
         return resp;
     }
-    let session_id = parse_optional_session_id(&params, Some(&body));
+    let session_id = parse_optional_session_id(&body);
     match session_id.as_deref() {
         Some(id) => state.agent.close_session(id),
         None => state.agent.reset(),
@@ -1897,7 +1857,6 @@ async fn handle_agent_reset(
 
 #[derive(Debug, Deserialize)]
 struct SessionsQuery {
-    #[serde(default)]
     repo: Option<String>,
 }
 
@@ -1958,7 +1917,6 @@ async fn handle_agent_settings_get(State(state): State<Arc<AppState>>) -> Respon
 
 #[derive(Debug, Deserialize)]
 struct UpdateAgentSettingsRequest {
-    #[serde(default)]
     summary_model: Option<String>,
 }
 
@@ -2183,13 +2141,8 @@ async fn handle_agent_search_providers_delete(
 
 #[derive(Debug, Deserialize)]
 struct AgentModelsQuery {
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
     model_provider_id: Option<String>,
-    #[serde(default)]
     search_provider_id: Option<String>,
-    #[serde(default)]
     refresh: Option<bool>,
 }
 
@@ -2224,13 +2177,7 @@ async fn handle_agent_models(
         ),
     };
 
-    let provider_str = query
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&resolved_provider);
-    let provider_kind = match agent::provider::ProviderKind::from_str(provider_str) {
+    let provider_kind = match agent::provider::ProviderKind::from_str(&resolved_provider) {
         Ok(k) => k,
         Err(e) => return json_err(e),
     };
@@ -2681,7 +2628,6 @@ mod tests {
         assert_eq!(health.status(), StatusCode::OK);
         let body = response_json(health).await;
         assert!(body["repo"].is_null());
-        assert!(body["active_repo"].is_null());
         assert_eq!(body["ready"], false);
         assert_eq!(body["phase"], "idle");
 
@@ -2765,8 +2711,8 @@ mod tests {
         assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
 
         for resp in [
-            handle_agent_stop(State(state.clone()), Query(HashMap::new()), axum::body::Bytes::new()).await,
-            handle_agent_reset(State(state.clone()), Query(HashMap::new()), axum::body::Bytes::new()).await,
+            handle_agent_stop(State(state.clone()), axum::body::Bytes::new()).await,
+            handle_agent_reset(State(state.clone()), axum::body::Bytes::new()).await,
             handle_agent_session_load(State(state.clone()), AxumPath("s".to_string())).await,
             handle_agent_session_delete(State(state.clone()), AxumPath("s".to_string())).await,
         ] {
@@ -2780,7 +2726,7 @@ mod tests {
         let health_body = response_json(health).await;
         assert_eq!(health_body["ready"], false);
         assert_eq!(health_body["phase"], "manifest_verification");
-        assert_eq!(health_body["active_repo"], repo_str);
+        assert_eq!(health_body["repo"], repo_str);
 
         let settings = handle_agent_settings_get(State(state.clone())).await;
         assert_eq!(settings.status(), StatusCode::OK);

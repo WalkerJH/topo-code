@@ -468,11 +468,7 @@ export function SettingsModal({
     setSearchModelsLoading(true);
     setSearchModelsError(null);
     try {
-      const res = await fetchAgentModels({
-        searchProviderId,
-        provider: "openrouter",
-        refresh,
-      });
+      const res = await fetchAgentModels({ searchProviderId, refresh });
       setSearchModels(res.models);
     } catch (err) {
       setSearchModelsError(err instanceof Error ? err.message : String(err));
@@ -962,8 +958,8 @@ export function SettingsModal({
                         }}
                       >
                         <div>
-                          Language server: {pack.indexer}
-                          {pack.indexer_path ? ` (${pack.indexer_path})` : ""} · {pack.distribution}
+                          Language server: {pack.server}
+                          {pack.server_path ? ` (${pack.server_path})` : ""} · {pack.distribution}
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                           {pack.prerequisites.map((prereq) => (

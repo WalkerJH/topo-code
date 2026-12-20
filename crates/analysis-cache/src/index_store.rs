@@ -9,10 +9,6 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Bump whenever `IndexedFile`, tree-sitter grammars, extraction queries, or persisted
-/// snapshot metadata shapes change.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 7;
-
 pub fn default_index_cache_path() -> PathBuf {
     if let Ok(p) = std::env::var("TOPO_CODE_INDEX_CACHE_PATH")
         && !p.trim().is_empty()
@@ -82,7 +78,6 @@ impl IndexDiskStore {
             PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS cached_repos (
                 repo_key TEXT PRIMARY KEY,
-                schema_version INTEGER NOT NULL,
                 complete INTEGER NOT NULL DEFAULT 0,
                 last_accessed_at INTEGER NOT NULL
             );
@@ -92,13 +87,12 @@ impl IndexDiskStore {
                 mtime_secs INTEGER NOT NULL,
                 mtime_nanos INTEGER NOT NULL,
                 file_len INTEGER NOT NULL,
-                content_hash BLOB,
+                content_hash BLOB NOT NULL,
                 payload BLOB,
                 PRIMARY KEY (repo_key, rel_path)
             );
             CREATE TABLE IF NOT EXISTS working_manifest_meta (
                 repo_key TEXT PRIMARY KEY,
-                schema_version INTEGER NOT NULL,
                 complete INTEGER NOT NULL,
                 generation INTEGER NOT NULL
             );
@@ -110,7 +104,6 @@ impl IndexDiskStore {
             );
             CREATE TABLE IF NOT EXISTS repo_head_state (
                 repo_key TEXT PRIMARY KEY,
-                schema_version INTEGER NOT NULL,
                 head_oid TEXT,
                 symbolic_ref TEXT,
                 fingerprint TEXT NOT NULL,
@@ -120,17 +113,6 @@ impl IndexDiskStore {
         )
         .context("failed to initialize index cache schema")?;
 
-        // Migrate pre-manifest databases in place; schema-version checks invalidate stale rows.
-        let _ = conn.execute("ALTER TABLE indexed_files ADD COLUMN content_hash BLOB", []);
-        // Remove retired legacy tables if they exist.
-        let legacy_table = format!("{}_{}", "delta", "cache");
-        let _ = conn.execute(&format!("DROP TABLE IF EXISTS {legacy_table}"), []);
-        // Manifests are now persisted as per-file rows instead of one serialized blob.
-        let _ = conn.execute("DROP TABLE IF EXISTS working_manifests", []);
-        // SCIP snapshot persistence has been replaced by persistent LSP sessions.
-        let _ = conn.execute("DROP TABLE IF EXISTS scip_snapshots", []);
-        let _ = conn.execute("DROP TABLE IF EXISTS scip_documents", []);
-
         Ok(Self {
             path: path.to_path_buf(),
             conn,
@@ -138,23 +120,18 @@ impl IndexDiskStore {
     }
 
     pub fn load_repo(&mut self, repo_key: &str) -> Result<Option<LoadedRepo>> {
-        let meta: Option<(u32, i64)> = self
+        let complete_flag: Option<i64> = self
             .conn
             .query_row(
-                "SELECT schema_version, complete FROM cached_repos WHERE repo_key = ?1",
+                "SELECT complete FROM cached_repos WHERE repo_key = ?1",
                 params![repo_key],
-                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, i64>(1)?)),
+                |row| row.get(0),
             )
             .optional()?;
 
-        let Some((schema_version, complete_flag)) = meta else {
+        let Some(complete_flag) = complete_flag else {
             return Ok(None);
         };
-
-        if schema_version != INDEX_SCHEMA_VERSION {
-            self.delete_repo(repo_key)?;
-            return Ok(None);
-        }
 
         let _ = self.conn.execute(
             "UPDATE cached_repos SET last_accessed_at = ?1 WHERE repo_key = ?2",
@@ -177,7 +154,7 @@ impl IndexDiskStore {
                 row.get::<_, i64>(1)?,
                 row.get::<_, u32>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, Option<Vec<u8>>>(4)?,
+                row.get::<_, Vec<u8>>(4)?,
                 row.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;
@@ -188,31 +165,21 @@ impl IndexDiskStore {
                 modified: decode_system_time(mtime_secs, mtime_nanos),
                 len: file_len.max(0) as u64,
             };
-            let content_hash = hash_bytes.and_then(|bytes| {
-                if bytes.len() == 32 {
-                    let mut arr = [0u8; 32];
-                    arr.copy_from_slice(&bytes);
-                    Some(ContentHash(arr))
-                } else {
-                    None
-                }
-            });
+            let Some(content_hash) = decode_content_hash(&hash_bytes) else {
+                continue;
+            };
             match payload {
                 Some(bytes) => {
                     if let Ok(indexed) = postcard::from_bytes::<IndexedFile>(&bytes) {
                         stamps.insert(rel_path.clone(), stamp);
-                        if let Some(hash) = content_hash {
-                            hashes.insert(rel_path, hash);
-                        }
+                        hashes.insert(rel_path, content_hash);
                         files.push(indexed);
                     }
                 }
                 None => {
                     // Analyzed negative cache entry (parse/decode error or no symbols).
                     stamps.insert(rel_path.clone(), stamp);
-                    if let Some(hash) = content_hash {
-                        hashes.insert(rel_path, hash);
-                    }
+                    hashes.insert(rel_path, content_hash);
                 }
             }
         }
@@ -229,21 +196,18 @@ impl IndexDiskStore {
     }
 
     pub fn load_head_identity(&self, repo_key: &str) -> Result<Option<HeadIdentity>> {
-        let row: Option<(u32, Option<String>, Option<String>, String)> = self
+        let row: Option<(Option<String>, Option<String>, String)> = self
             .conn
             .query_row(
-                "SELECT schema_version, head_oid, symbolic_ref, fingerprint
+                "SELECT head_oid, symbolic_ref, fingerprint
                  FROM repo_head_state WHERE repo_key = ?1",
                 params![repo_key],
-                |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((version, head_oid, symbolic_ref, fingerprint)) = row else {
+        let Some((head_oid, symbolic_ref, fingerprint)) = row else {
             return Ok(None);
         };
-        if version != INDEX_SCHEMA_VERSION {
-            return Ok(None);
-        }
         Ok(Some(HeadIdentity {
             head_oid,
             symbolic_ref,
@@ -254,17 +218,15 @@ impl IndexDiskStore {
     pub fn save_head_identity(&mut self, repo_key: &str, identity: &HeadIdentity) -> Result<()> {
         self.conn.execute(
             "INSERT INTO repo_head_state
-                (repo_key, schema_version, head_oid, symbolic_ref, fingerprint, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                (repo_key, head_oid, symbolic_ref, fingerprint, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(repo_key) DO UPDATE SET
-                schema_version = excluded.schema_version,
                 head_oid = excluded.head_oid,
                 symbolic_ref = excluded.symbolic_ref,
                 fingerprint = excluded.fingerprint,
                 updated_at = excluded.updated_at",
             params![
                 repo_key,
-                INDEX_SCHEMA_VERSION,
                 identity.head_oid,
                 identity.symbolic_ref,
                 identity.fingerprint,
@@ -275,27 +237,18 @@ impl IndexDiskStore {
     }
 
     fn load_manifest(&self, repo_key: &str) -> Result<Option<WorkingManifest>> {
-        let row: Option<(u32, i64, i64)> = self
+        let row: Option<(i64, i64)> = self
             .conn
             .query_row(
-                "SELECT schema_version, complete, generation
+                "SELECT complete, generation
                  FROM working_manifest_meta WHERE repo_key = ?1",
                 params![repo_key],
-                |r| {
-                    Ok((
-                        r.get::<_, u32>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                },
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some((version, complete, generation)) = row else {
+        let Some((complete, generation)) = row else {
             return Ok(None);
         };
-        if version != INDEX_SCHEMA_VERSION {
-            return Ok(None);
-        }
 
         let mut entries = BTreeMap::new();
         let mut stmt = self.conn.prepare(
@@ -307,12 +260,9 @@ impl IndexDiskStore {
         })?;
         for row in rows {
             let (rel_path, bytes) = row?;
-            if bytes.len() != 32 {
-                continue;
+            if let Some(content_hash) = decode_content_hash(&bytes) {
+                entries.insert(rel_path, content_hash);
             }
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&bytes);
-            entries.insert(rel_path, ContentHash(arr));
         }
 
         Ok(Some(WorkingManifest {
@@ -332,30 +282,26 @@ impl IndexDiskStore {
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO cached_repos (repo_key, schema_version, complete, last_accessed_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO cached_repos (repo_key, complete, last_accessed_at)
+             VALUES (?1, ?2, ?3)
              ON CONFLICT(repo_key) DO UPDATE SET
-                schema_version = excluded.schema_version,
                 complete = excluded.complete,
                 last_accessed_at = excluded.last_accessed_at",
             params![
                 repo_key,
-                INDEX_SCHEMA_VERSION,
                 i64::from(patch.complete),
                 now_unix_secs()
             ],
         )?;
         tx.execute(
             "INSERT INTO working_manifest_meta
-                (repo_key, schema_version, complete, generation)
-             VALUES (?1, ?2, ?3, ?4)
+                (repo_key, complete, generation)
+             VALUES (?1, ?2, ?3)
              ON CONFLICT(repo_key) DO UPDATE SET
-                schema_version = excluded.schema_version,
                 complete = excluded.complete,
                 generation = excluded.generation",
             params![
                 repo_key,
-                INDEX_SCHEMA_VERSION,
                 i64::from(patch.manifest_complete),
                 patch.generation as i64,
             ],
@@ -422,10 +368,9 @@ impl IndexDiskStore {
             "SELECT r.repo_key, r.complete, r.last_accessed_at,
                     (SELECT COUNT(*) FROM indexed_files f WHERE f.repo_key = r.repo_key) AS file_count
              FROM cached_repos r
-             WHERE r.schema_version = ?1
              ORDER BY r.last_accessed_at DESC, r.repo_key ASC",
         )?;
-        let rows = stmt.query_map(params![INDEX_SCHEMA_VERSION], |row| {
+        let rows = stmt.query_map([], |row| {
             let repo_key: String = row.get(0)?;
             let complete: i64 = row.get(1)?;
             let last_accessed_at: i64 = row.get(2)?;
@@ -481,6 +426,11 @@ impl IndexDiskStore {
         Ok(())
     }
 
+}
+
+fn decode_content_hash(bytes: &[u8]) -> Option<ContentHash> {
+    let arr: [u8; 32] = bytes.try_into().ok()?;
+    Some(ContentHash(arr))
 }
 
 fn now_unix_secs() -> i64 {

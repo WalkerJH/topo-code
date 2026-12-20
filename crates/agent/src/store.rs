@@ -80,20 +80,13 @@ pub struct ModelProviderView {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpsertModelProviderInput {
-    #[serde(default)]
     pub id: Option<String>,
     pub name: String,
-    #[serde(default)]
     pub provider: Option<String>,
-    #[serde(default)]
     pub api_key: Option<String>,
-    #[serde(default)]
     pub clear_api_key: Option<bool>,
-    #[serde(default)]
     pub base_url: Option<String>,
-    #[serde(default)]
     pub default_model: Option<String>,
-    #[serde(default)]
     pub activate: Option<bool>,
 }
 
@@ -107,11 +100,8 @@ pub struct ResolvedProviderAuth {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SearchProviderConfig {
-    #[serde(default)]
     pub mode: Option<String>,
-    #[serde(default)]
     pub max_results: Option<usize>,
-    #[serde(default)]
     pub model: Option<String>,
 }
 
@@ -131,19 +121,13 @@ pub struct SearchProviderView {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpsertSearchProviderInput {
-    #[serde(default)]
     pub id: Option<String>,
     pub name: String,
     pub provider: String,
-    #[serde(default)]
     pub api_key: Option<String>,
-    #[serde(default)]
     pub clear_api_key: Option<bool>,
-    #[serde(default)]
     pub base_url: Option<String>,
-    #[serde(default)]
     pub config: Option<SearchProviderConfig>,
-    #[serde(default)]
     pub activate: Option<bool>,
 }
 
@@ -373,37 +357,6 @@ impl Store {
             ",
         )
         .context("failed to initialize store schema")?;
-
-        // Migration for databases created before reasoning_effort was persisted.
-        let _ = conn.execute(
-            "ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT",
-            [],
-        );
-
-        // Migration for databases created before the provider reasoning effort default was persisted.
-        let _ = conn.execute(
-            "ALTER TABLE model_providers ADD COLUMN default_reasoning_effort TEXT",
-            [],
-        );
-
-        // Drop the legacy FTS5 output index tables. Large tool outputs are now
-        // stored as plain session-scoped files inspected with `read`/`grep`.
-        conn.execute_batch(
-            "
-            DROP TABLE IF EXISTS output_chunks;
-            DROP TABLE IF EXISTS output_sources;
-            DROP TABLE IF EXISTS output_chunks_porter;
-            DROP TABLE IF EXISTS output_chunks_trigram;
-            ",
-        )
-        .context("failed to remove legacy output store schema")?;
-
-        // Remove search providers that are no longer supported.
-        conn.execute(
-            "DELETE FROM search_providers WHERE provider NOT IN ('exa', 'openrouter', 'tinyfish')",
-            [],
-        )
-        .context("failed to prune unsupported search providers")?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1144,7 +1097,7 @@ impl Store {
         let Some(raw) = self.get_setting(&key)? else {
             return Ok(Vec::new());
         };
-        let parsed: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        let parsed: Vec<String> = serde_json::from_str(&raw)?;
         Ok(parsed
             .into_iter()
             .map(|s| s.trim().to_string())
@@ -1317,9 +1270,8 @@ impl Store {
         let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
         for r in rows {
             let payload = r?;
-            if let Ok(msg) = serde_json::from_str::<ChatMessage>(&payload) {
-                rec.messages.push(msg);
-            }
+            rec.messages
+                .push(serde_json::from_str::<ChatMessage>(&payload)?);
         }
 
         Ok(Some(rec))
@@ -1340,12 +1292,25 @@ impl Store {
     }
 }
 
+fn parse_json_column<T: serde::de::DeserializeOwned>(
+    value: &str,
+    column: usize,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(value).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(err),
+        )
+    })
+}
+
 fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSessionSummary> {
     let status_str: String = row.get(4)?;
     let usage_json: String = row.get(5)?;
 
-    let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
-    let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
+    let status: AgentStatus = parse_json_column(&status_str, 4)?;
+    let usage: TokenUsage = parse_json_column(&usage_json, 5)?;
 
     Ok(PersistedSessionSummary {
         session_id: row.get(0)?,
@@ -1365,9 +1330,9 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
     let usage_json: String = row.get(5)?;
     let timings_json: String = row.get(8)?;
 
-    let status: AgentStatus = serde_json::from_str(&status_str).unwrap_or(AgentStatus::Completed);
-    let usage: TokenUsage = serde_json::from_str(&usage_json).unwrap_or_default();
-    let timings: Vec<PromptTimings> = serde_json::from_str(&timings_json).unwrap_or_default();
+    let status: AgentStatus = parse_json_column(&status_str, 4)?;
+    let usage: TokenUsage = parse_json_column(&usage_json, 5)?;
+    let timings: Vec<PromptTimings> = parse_json_column(&timings_json, 8)?;
 
     Ok(PersistedSessionRecord {
         session_id: row.get(0)?,

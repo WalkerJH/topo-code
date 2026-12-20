@@ -35,12 +35,12 @@ pub struct LanguagePackInfo {
     pub description: String,
     /// Distribution pattern (managed npm package, system toolchain binary, managed Go binary).
     pub distribution: String,
-    /// Language server binary name (kept as `indexer` on the wire for UI compatibility).
-    pub indexer: String,
+    /// Language server binary name.
+    pub server: String,
     pub installed: bool,
     pub status: LanguagePackStatus,
     pub prerequisites: Vec<PrerequisiteStatus>,
-    pub indexer_path: Option<String>,
+    pub server_path: Option<String>,
     pub diagnostics: Vec<String>,
     pub can_install: bool,
 }
@@ -269,11 +269,11 @@ impl LanguagePackRegistry {
             languages: spec.languages.iter().map(|l| (*l).to_string()).collect(),
             description: spec.description.to_string(),
             distribution: spec.distribution.to_string(),
-            indexer: spec.server.to_string(),
+            server: spec.server.to_string(),
             installed,
             status,
             prerequisites,
-            indexer_path: server_path,
+            server_path,
             diagnostics,
             can_install: true,
         }

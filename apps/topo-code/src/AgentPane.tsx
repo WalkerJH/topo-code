@@ -33,6 +33,7 @@ import {
 
 const EMPTY_USAGE: TokenUsage = {
   prompt_tokens: 0,
+  cached_tokens: 0,
   completion_tokens: 0,
   total_tokens: 0,
   context_tokens: 0,
@@ -770,7 +771,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return selectedModelInfo?.context_length ?? 200000;
   }, [selectedModelInfo]);
 
-  const contextTokens = usage.context_tokens ?? 0;
+  const contextTokens = usage.context_tokens;
   const contextRemainingPct = Math.max(
     0,
     Math.min(100, Math.round((1 - contextTokens / contextLength) * 100)),
