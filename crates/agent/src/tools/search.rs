@@ -26,6 +26,7 @@ const MAX_GREP_FILE_BYTES: u64 = 16 * 1024 * 1024;
 struct GlobRule {
     matcher: GlobMatcher,
     match_full_path: bool,
+    repo_anchored: bool,
 }
 
 struct GlobFilter {
@@ -40,7 +41,11 @@ impl GlobFilter {
         }
         let mut rules = Vec::with_capacity(parts.len());
         for part in parts {
-            let trimmed_part = part.trim_start_matches("./");
+            let (repo_anchored, rest) = match part.strip_prefix('/') {
+                Some(rest) => (true, rest.trim_start_matches('/')),
+                None => (false, part),
+            };
+            let trimmed_part = rest.trim_start_matches("./");
             if trimmed_part.is_empty() {
                 anyhow::bail!("invalid glob pattern `{part}`: pattern must not be empty");
             }
@@ -65,6 +70,7 @@ impl GlobFilter {
             rules.push(GlobRule {
                 matcher,
                 match_full_path,
+                repo_anchored,
             });
         }
         Ok(Self { rules })
@@ -72,7 +78,9 @@ impl GlobFilter {
 
     fn is_match(&self, file_name: &str, repo_rel: &str, root_rel: Option<&str>) -> bool {
         self.rules.iter().any(|rule| {
-            if !rule.match_full_path {
+            if rule.repo_anchored {
+                rule.matcher.is_match(repo_rel)
+            } else if !rule.match_full_path {
                 rule.matcher.is_match(file_name)
             } else {
                 rule.matcher.is_match(repo_rel)
@@ -265,6 +273,48 @@ fn skipped_gitignored_hint() -> &'static str {
     "\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
 }
 
+fn path_filter_miss_hint(
+    label: &str,
+    filter: &str,
+    raw_path: Option<&str>,
+    root_is_dir: bool,
+    files_seen: usize,
+    first_candidate: Option<&(String, Option<String>)>,
+) -> Option<String> {
+    if !root_is_dir {
+        let target = raw_path.unwrap_or(".");
+        return Some(format!(
+            "\n\n[path `{target}` was excluded by {label} `{filter}`]"
+        ));
+    }
+    if files_seen == 0 {
+        return None;
+    }
+    let scope = match raw_path {
+        Some(p) => format!("under path `{p}`"),
+        None => "in the repository".to_string(),
+    };
+    let file_noun = if files_seen == 1 { "file" } else { "files" };
+    let slash_rule = if filter.contains('/') {
+        match first_candidate {
+            Some((repo_rel, Some(root_rel))) if root_rel != repo_rel => format!(
+                "; patterns containing `/` match the path-relative path (e.g. `{root_rel}`) or the repo-relative path (e.g. `{repo_rel}`)"
+            ),
+            Some((repo_rel, _)) => {
+                format!("; patterns containing `/` match repo-relative paths (e.g. `{repo_rel}`)")
+            }
+            None => {
+                "; patterns containing `/` match path-relative or repo-relative paths".to_string()
+            }
+        }
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "\n\n[{label} `{filter}` matched 0 of {files_seen} {file_noun} {scope}{slash_rule}]"
+    ))
+}
+
 pub(super) fn tool_grep(
     repo: &Path,
     index_cache: &Mutex<RepoIndexCache>,
@@ -392,6 +442,9 @@ pub(super) fn tool_grep(
 
     let root_is_dir = root.is_dir();
     let skipped_gitignored = Arc::new(AtomicBool::new(false));
+    let mut files_seen = 0usize;
+    let mut files_passing_include = 0usize;
+    let mut first_candidate: Option<(String, Option<String>)> = None;
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut hit_hashes: Vec<(String, ContentHash)> = Vec::new();
     let mut truncated = false;
@@ -434,9 +487,14 @@ pub(super) fn tool_grep(
             } else {
                 None
             };
+            files_seen += 1;
+            if first_candidate.is_none() {
+                first_candidate = Some((rel.clone(), root_rel.clone()));
+            }
             if !filter.is_match(file_name, rel.as_str(), root_rel.as_deref()) {
                 continue;
             }
+            files_passing_include += 1;
         }
         if let Ok(meta) = entry.metadata()
             && meta.len() > MAX_GREP_FILE_BYTES
@@ -599,6 +657,20 @@ pub(super) fn tool_grep(
         } else {
             format!("grep \"{pattern}\" — 0 matches ({})", filters.join(", "))
         };
+        if let Some(inc) = args.get("include").and_then(|v| v.as_str())
+            && files_seen > 0
+            && files_passing_include == 0
+            && let Some(hint) = path_filter_miss_hint(
+                "include",
+                inc,
+                raw_path,
+                root_is_dir,
+                files_seen,
+                first_candidate.as_ref(),
+            )
+        {
+            out.push_str(&hint);
+        }
         if !include_gitignored && skipped_gitignored.load(Ordering::Relaxed) {
             out.push_str(skipped_gitignored_hint());
         }
@@ -742,6 +814,8 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
 
     let root_is_dir = root.is_dir();
     let skipped_gitignored = Arc::new(AtomicBool::new(false));
+    let mut files_seen = 0usize;
+    let mut first_candidate: Option<(String, Option<String>)> = None;
     let collect_cap = limit.max(1000);
     let mut matches: Vec<(usize, String)> = Vec::new();
     let mut hit_collect_cap = false;
@@ -780,6 +854,10 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
         } else {
             None
         };
+        files_seen += 1;
+        if first_candidate.is_none() {
+            first_candidate = Some((rel_str.clone(), root_rel.clone()));
+        }
         if filter.is_match(file_name, rel_str.as_str(), root_rel.as_deref()) {
             if matches.len() >= collect_cap {
                 hit_collect_cap = true;
@@ -796,6 +874,18 @@ pub(super) fn tool_glob(repo: &Path, args: &Value) -> Result<String> {
     let out_paths: Vec<String> = matches.into_iter().map(|(_, p)| p).collect();
     if out_paths.is_empty() {
         let mut out = "No files matched.".to_string();
+        if files_seen > 0
+            && let Some(hint) = path_filter_miss_hint(
+                "pattern",
+                pattern,
+                raw_path,
+                root_is_dir,
+                files_seen,
+                first_candidate.as_ref(),
+            )
+        {
+            out.push_str(&hint);
+        }
         if !include_gitignored && skipped_gitignored.load(Ordering::Relaxed) {
             out.push_str(skipped_gitignored_hint());
         }

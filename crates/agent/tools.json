@@ -73,7 +73,7 @@
         "properties": {
           "pattern": { "type": "string", "description": "Regular expression, or literal text when `literal` is true." },
           "path": { "type": "string", "description": "Directory or file to search, relative to the repository root or absolute; must resolve inside the repository. Defaults to the repository root." },
-          "include": { "type": "string", "description": "Glob filter matched against repo-relative or path-relative paths, or file names (e.g. `*.md`, `crates/**/*.rs`)." },
+          "include": { "type": "string", "description": "Glob filter applied under `path`. A pattern without `/` matches the file name at any depth (e.g. `*.md`). A pattern with `/` matches the path-relative path when `path` is a directory (e.g. `path: \"crates/pkg\"` + `include: \"src/*.rs\"` matches `crates/pkg/src/lib.rs`) or the repo-relative path (e.g. `crates/**/*.rs`). A leading `/` anchors to the repository root; `./` is ignored." },
           "case_sensitive": { "type": "boolean", "default": true, "description": "Whether matching is case-sensitive." },
           "literal": { "type": "boolean", "default": false, "description": "Treat `pattern` as literal text instead of a regular expression." },
           "include_ignored": { "type": "boolean", "default": false, "description": "Also search gitignored files during broad walks (includes build output and dependencies such as `target/` or `node_modules/`). Prefer an explicit `path` for a specific ignored file or directory. Paths in `.topoagentignore` remain hidden." },
@@ -91,7 +91,7 @@
         "type": "object",
         "required": ["pattern"],
         "properties": {
-          "pattern": { "type": "string", "description": "Glob pattern matched against repo-relative or path-relative paths, or file names (e.g. `src/**/*`, `*.rs`)." },
+          "pattern": { "type": "string", "description": "Glob pattern matched against file names when it has no `/` (e.g. `*.rs`), or against path-relative and repo-relative paths when it contains `/` (e.g. `src/**/*.ts`; with `path: \"crates/pkg\"`, `src/*.rs` matches `crates/pkg/src/lib.rs`). `*` does not cross `/`; use `**` to recurse. A leading `/` anchors to the repository root; `./` is ignored." },
           "path": { "type": "string", "description": "Directory or file to search under, relative to the repository root or absolute; must resolve inside the repository. Defaults to the repository root." },
           "include_ignored": { "type": "boolean", "default": false, "description": "Also search gitignored files during broad walks (includes build output and dependencies such as `target/` or `node_modules/`). Prefer an explicit `path` for a specific ignored file or directory. Paths in `.topoagentignore` remain hidden." },
           "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100, "description": "Maximum number of file paths to return." }

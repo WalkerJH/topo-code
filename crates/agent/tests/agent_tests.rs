@@ -1625,6 +1625,40 @@ fn tool_definitions_include_review_changes() {
     assert!(props.contains_key("node"));
 }
 
+#[test]
+fn grep_and_glob_descriptions_explain_path_filter_semantics() {
+    let tools = agent::tools::tool_definitions_with_options(false);
+    let defs = tools.as_array().unwrap();
+    let tool = |name: &str| {
+        defs.iter()
+            .find(|v| v["function"]["name"].as_str() == Some(name))
+            .unwrap()
+    };
+
+    let grep = tool("grep");
+    let include = grep["function"]["parameters"]["properties"]["include"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(include.contains("without `/`"), "{include}");
+    assert!(include.contains("path-relative path"), "{include}");
+    assert!(include.contains("repo-relative path"), "{include}");
+    assert!(
+        include.contains("anchors to the repository root"),
+        "{include}"
+    );
+
+    let glob = tool("glob");
+    let pattern = glob["function"]["parameters"]["properties"]["pattern"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(pattern.contains("has no `/`"), "{pattern}");
+    assert!(pattern.contains("`**`"), "{pattern}");
+    assert!(
+        pattern.contains("anchors to the repository root"),
+        "{pattern}"
+    );
+}
+
 #[tokio::test]
 async fn review_changes_returns_manifest_node_detail_and_rejects_range_args() {
     let dir = init_temp_repo("review_changes");
@@ -2226,6 +2260,174 @@ async fn grep_and_glob_handle_path_relative_globs_literal_separator_and_comma_li
         bare_glob.output.contains("crates/pkg/src/nested/deep.rs"),
         "{}",
         bare_glob.output
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn grep_and_glob_explain_filtered_zero_matches_and_normalize_leading_slash() {
+    let repo = init_temp_repo("grep_filter_diagnostics");
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+
+    std::fs::create_dir_all(repo.join("crates/pkg/src")).unwrap();
+    std::fs::write(repo.join("crates/pkg/src/lib.rs"), "pub fn pkg_fn() {}\n").unwrap();
+    std::fs::write(repo.join("README.md"), "docs\n").unwrap();
+    commit_all(&repo, "init");
+
+    // A slash include scoped too deeply reports that include filtered all files and shows both forms.
+    let mismatched = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pkg_fn","path":"crates/pkg/src","include":"src/*.rs"}"#,
+    )
+    .await;
+    assert!(!mismatched.is_error, "{}", mismatched.output);
+    assert!(
+        mismatched.output.starts_with(
+            "grep \"pkg_fn\" — 0 matches (path: \"crates/pkg/src\", include: \"src/*.rs\")"
+        ),
+        "{}",
+        mismatched.output
+    );
+    assert!(
+        mismatched
+            .output
+            .contains("[include `src/*.rs` matched 0 of 1 file under path `crates/pkg/src`; patterns containing `/` match the path-relative path (e.g. `lib.rs`) or the repo-relative path (e.g. `crates/pkg/src/lib.rs`)]"),
+        "{}",
+        mismatched.output
+    );
+
+    // A bare include that matches no file reports the count without the slash-path rule.
+    let bare_miss = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pkg_fn","path":"crates/pkg/src","include":"*.ts"}"#,
+    )
+    .await;
+    assert!(!bare_miss.is_error, "{}", bare_miss.output);
+    assert!(
+        bare_miss
+            .output
+            .contains("[include `*.ts` matched 0 of 1 file under path `crates/pkg/src`]"),
+        "{}",
+        bare_miss.output
+    );
+    assert!(!bare_miss.output.contains("patterns containing `/`"));
+
+    // An explicit file path excluded by include says so instead of reporting a pattern miss.
+    let excluded = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pkg_fn","path":"crates/pkg/src/lib.rs","include":"*.ts"}"#,
+    )
+    .await;
+    assert!(!excluded.is_error, "{}", excluded.output);
+    assert!(
+        excluded
+            .output
+            .contains("[path `crates/pkg/src/lib.rs` was excluded by include `*.ts`]"),
+        "{}",
+        excluded.output
+    );
+
+    // Repo-wide include misses describe repo-relative matching.
+    let root_miss = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pkg_fn","include":"src/*.rs"}"#,
+    )
+    .await;
+    assert!(!root_miss.is_error, "{}", root_miss.output);
+    assert!(
+        root_miss
+            .output
+            .contains("matched 0 of 2 files in the repository; patterns containing `/` match repo-relative paths (e.g. `"),
+        "{}",
+        root_miss.output
+    );
+
+    // A leading `/` anchors include patterns to the repository root.
+    let anchored = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pkg_fn","path":"crates/pkg","include":"/crates/pkg/src/*.rs"}"#,
+    )
+    .await;
+    assert!(!anchored.is_error, "{}", anchored.output);
+    assert!(
+        anchored.output.contains("crates/pkg/src/lib.rs:1:"),
+        "{}",
+        anchored.output
+    );
+    let path_relative_not_anchored = execute_tool(
+        &repo,
+        &cache,
+        "grep",
+        r#"{"pattern":"pkg_fn","path":"crates/pkg","include":"/src/*.rs"}"#,
+    )
+    .await;
+    assert!(
+        !path_relative_not_anchored.is_error,
+        "{}",
+        path_relative_not_anchored.output
+    );
+    assert!(
+        path_relative_not_anchored
+            .output
+            .contains("include `/src/*.rs` matched 0 of 1 file under path `crates/pkg`"),
+        "{}",
+        path_relative_not_anchored.output
+    );
+
+    // `glob` gets the same diagnostics and leading-slash anchoring.
+    let glob_miss = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        r#"{"pattern":"src/*.rs","path":"crates/pkg/src"}"#,
+    )
+    .await;
+    assert!(!glob_miss.is_error, "{}", glob_miss.output);
+    assert!(
+        glob_miss
+            .output
+            .contains("[pattern `src/*.rs` matched 0 of 1 file under path `crates/pkg/src`; patterns containing `/` match the path-relative path (e.g. `lib.rs`) or the repo-relative path (e.g. `crates/pkg/src/lib.rs`)]"),
+        "{}",
+        glob_miss.output
+    );
+    let glob_excluded = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        r#"{"pattern":"*.ts","path":"crates/pkg/src/lib.rs"}"#,
+    )
+    .await;
+    assert!(!glob_excluded.is_error, "{}", glob_excluded.output);
+    assert!(
+        glob_excluded
+            .output
+            .contains("[path `crates/pkg/src/lib.rs` was excluded by pattern `*.ts`]"),
+        "{}",
+        glob_excluded.output
+    );
+    let anchored_glob = execute_tool(
+        &repo,
+        &cache,
+        "glob",
+        r#"{"pattern":"/crates/pkg/src/*.rs","path":"crates/pkg"}"#,
+    )
+    .await;
+    assert!(!anchored_glob.is_error, "{}", anchored_glob.output);
+    assert!(
+        anchored_glob.output.contains("crates/pkg/src/lib.rs"),
+        "{}",
+        anchored_glob.output
     );
 
     let _ = std::fs::remove_dir_all(&repo);
