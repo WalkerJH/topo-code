@@ -1,17 +1,17 @@
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
-use code_analysis::snapshot::FileStamp;
+use code_analysis::snapshot::{FileStamp, ManifestPatch};
 use repo_git::HeadIdentity;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Bump whenever `IndexedFile`, tree-sitter grammars, extraction queries, or persisted
 /// snapshot metadata shapes change.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 6;
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 7;
 
 pub fn default_index_cache_path() -> PathBuf {
     if let Ok(p) = std::env::var("TOPO_CODE_INDEX_CACHE_PATH")
@@ -96,12 +96,17 @@ impl IndexDiskStore {
                 payload BLOB,
                 PRIMARY KEY (repo_key, rel_path)
             );
-            CREATE TABLE IF NOT EXISTS working_manifests (
+            CREATE TABLE IF NOT EXISTS working_manifest_meta (
                 repo_key TEXT PRIMARY KEY,
                 schema_version INTEGER NOT NULL,
                 complete INTEGER NOT NULL,
-                generation INTEGER NOT NULL,
-                payload BLOB NOT NULL
+                generation INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS working_manifest_entries (
+                repo_key TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                content_hash BLOB NOT NULL,
+                PRIMARY KEY (repo_key, rel_path)
             );
             CREATE TABLE IF NOT EXISTS repo_head_state (
                 repo_key TEXT PRIMARY KEY,
@@ -120,6 +125,8 @@ impl IndexDiskStore {
         // Remove retired legacy tables if they exist.
         let legacy_table = format!("{}_{}", "delta", "cache");
         let _ = conn.execute(&format!("DROP TABLE IF EXISTS {legacy_table}"), []);
+        // Manifests are now persisted as per-file rows instead of one serialized blob.
+        let _ = conn.execute("DROP TABLE IF EXISTS working_manifests", []);
         // SCIP snapshot persistence has been replaced by persistent LSP sessions.
         let _ = conn.execute("DROP TABLE IF EXISTS scip_snapshots", []);
         let _ = conn.execute("DROP TABLE IF EXISTS scip_documents", []);
@@ -268,37 +275,61 @@ impl IndexDiskStore {
     }
 
     fn load_manifest(&self, repo_key: &str) -> Result<Option<WorkingManifest>> {
-        let row: Option<(u32, Vec<u8>)> = self
+        let row: Option<(u32, i64, i64)> = self
             .conn
             .query_row(
-                "SELECT schema_version, payload FROM working_manifests WHERE repo_key = ?1",
+                "SELECT schema_version, complete, generation
+                 FROM working_manifest_meta WHERE repo_key = ?1",
                 params![repo_key],
-                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, u32>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((version, payload)) = row else {
+        let Some((version, complete, generation)) = row else {
             return Ok(None);
         };
         if version != INDEX_SCHEMA_VERSION {
             return Ok(None);
         }
-        match postcard::from_bytes::<WorkingManifest>(&payload) {
-            Ok(manifest) => Ok(Some(manifest)),
-            Err(_) => Ok(None),
+
+        let mut entries = BTreeMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, content_hash
+             FROM working_manifest_entries WHERE repo_key = ?1",
+        )?;
+        let rows = stmt.query_map(params![repo_key], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (rel_path, bytes) = row?;
+            if bytes.len() != 32 {
+                continue;
+            }
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&bytes);
+            entries.insert(rel_path, ContentHash(arr));
         }
+
+        Ok(Some(WorkingManifest {
+            entries,
+            complete: complete != 0,
+            generation: generation.max(0) as u64,
+        }))
     }
 
-    /// Atomically persists the working manifest (path -> content hash, completeness, generation),
-    /// indexed-file extraction rows (including content hashes), deletions, and index completeness.
+    /// Atomically persists the working manifest patch (path -> content hash, completeness,
+    /// generation), indexed-file extraction rows (including content hashes), and deletions.
     pub fn apply_state(
         &mut self,
         repo_key: &str,
-        manifest: &WorkingManifest,
+        patch: &ManifestPatch<'_>,
         upsert_items: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-        delete_paths: &[String],
-        index_complete: bool,
     ) -> Result<()> {
-        let manifest_payload = postcard::to_allocvec(manifest)?;
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO cached_repos (repo_key, schema_version, complete, last_accessed_at)
@@ -310,33 +341,51 @@ impl IndexDiskStore {
             params![
                 repo_key,
                 INDEX_SCHEMA_VERSION,
-                i64::from(index_complete),
+                i64::from(patch.complete),
                 now_unix_secs()
             ],
         )?;
         tx.execute(
-            "INSERT INTO working_manifests (repo_key, schema_version, complete, generation, payload)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO working_manifest_meta
+                (repo_key, schema_version, complete, generation)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(repo_key) DO UPDATE SET
                 schema_version = excluded.schema_version,
                 complete = excluded.complete,
-                generation = excluded.generation,
-                payload = excluded.payload",
+                generation = excluded.generation",
             params![
                 repo_key,
                 INDEX_SCHEMA_VERSION,
-                i64::from(manifest.complete),
-                manifest.generation as i64,
-                manifest_payload
+                i64::from(patch.manifest_complete),
+                patch.generation as i64,
             ],
         )?;
 
-        if !delete_paths.is_empty() {
-            let mut stmt = tx.prepare(
+        if !patch.deletes.is_empty() {
+            let mut indexed_stmt = tx.prepare(
                 "DELETE FROM indexed_files WHERE repo_key = ?1 AND rel_path = ?2",
             )?;
-            for rel_path in delete_paths {
-                stmt.execute(params![repo_key, rel_path])?;
+            let mut manifest_stmt = tx.prepare(
+                "DELETE FROM working_manifest_entries WHERE repo_key = ?1 AND rel_path = ?2",
+            )?;
+            for rel_path in patch.deletes {
+                indexed_stmt.execute(params![repo_key, rel_path])?;
+                manifest_stmt.execute(params![repo_key, rel_path])?;
+            }
+        }
+
+        if !patch.upserts.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO working_manifest_entries
+                    (repo_key, rel_path, content_hash)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (rel_path, content_hash) in patch.upserts {
+                stmt.execute(params![
+                    repo_key,
+                    rel_path,
+                    content_hash.0.as_slice(),
+                ])?;
             }
         }
 
@@ -406,7 +455,11 @@ impl IndexDiskStore {
             params![repo_key],
         )?;
         tx.execute(
-            "DELETE FROM working_manifests WHERE repo_key = ?1",
+            "DELETE FROM working_manifest_entries WHERE repo_key = ?1",
+            params![repo_key],
+        )?;
+        tx.execute(
+            "DELETE FROM working_manifest_meta WHERE repo_key = ?1",
             params![repo_key],
         )?;
         tx.execute(
@@ -421,7 +474,8 @@ impl IndexDiskStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM indexed_files", [])?;
         tx.execute("DELETE FROM cached_repos", [])?;
-        tx.execute("DELETE FROM working_manifests", [])?;
+        tx.execute("DELETE FROM working_manifest_entries", [])?;
+        tx.execute("DELETE FROM working_manifest_meta", [])?;
         tx.execute("DELETE FROM repo_head_state", [])?;
         tx.commit()?;
         Ok(())

@@ -4,7 +4,7 @@ use anyhow::Result;
 use change_model::{NodeDelta, SystemDelta};
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
-use code_analysis::snapshot::{FileStamp, SnapshotState};
+use code_analysis::snapshot::{FileStamp, ManifestPatch, SnapshotState};
 use code_analysis::{IndexBatchStatus, IndexRefreshStats, RepoIndex};
 use repo_git::HeadIdentity;
 use std::collections::{BTreeSet, HashMap};
@@ -180,12 +180,10 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.entry(key).or_default();
-        let mut persist = |manifest: &WorkingManifest,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-                           deletes: &[String],
-                           complete: bool| {
+        let mut persist = |patch: &ManifestPatch<'_>,
+                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
             match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, manifest, upserts, deletes, complete),
+                Some(store) => store.apply_state(&key_str, patch, upserts),
                 None => Ok(()),
             }
         };
@@ -223,12 +221,10 @@ impl RepoIndexCache {
         let stats = {
             let disk = &mut self.disk;
             let entry = self.repos.entry(key.clone()).or_default();
-            let mut persist = |manifest: &WorkingManifest,
-                               upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-                               deletes: &[String],
-                               complete: bool| {
+            let mut persist = |patch: &ManifestPatch<'_>,
+                               upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
                 match disk.as_mut() {
-                    Some(store) => store.apply_state(&key_str, manifest, upserts, deletes, complete),
+                    Some(store) => store.apply_state(&key_str, patch, upserts),
                     None => Ok(()),
                 }
             };
@@ -275,12 +271,10 @@ impl RepoIndexCache {
         let entry = self.repos.get_mut(&key).expect("checked warm repo exists");
         let structural = paths.iter().any(|path| code_analysis::is_structural_path(path));
         let generation_before = entry.snapshot.manifest().generation;
-        let mut persist = |manifest: &WorkingManifest,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-                           deletes: &[String],
-                           complete: bool| {
+        let mut persist = |patch: &ManifestPatch<'_>,
+                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
             match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, manifest, upserts, deletes, complete),
+                Some(store) => store.apply_state(&key_str, patch, upserts),
                 None => Ok(()),
             }
         };
@@ -442,12 +436,10 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.get_mut(&key).expect("checked repo exists");
-        let mut persist = |manifest: &WorkingManifest,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-                           deletes: &[String],
-                           complete: bool| {
+        let mut persist = |patch: &ManifestPatch<'_>,
+                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
             match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, manifest, upserts, deletes, complete),
+                Some(store) => store.apply_state(&key_str, patch, upserts),
                 None => Ok(()),
             }
         };
@@ -496,12 +488,10 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.entry(key).or_default();
-        let mut persist = |manifest: &WorkingManifest,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-                           deletes: &[String],
-                           complete: bool| {
+        let mut persist = |patch: &ManifestPatch<'_>,
+                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
             match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, manifest, upserts, deletes, complete),
+                Some(store) => store.apply_state(&key_str, patch, upserts),
                 None => Ok(()),
             }
         };

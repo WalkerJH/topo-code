@@ -1150,7 +1150,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   : "Browse prior sessions for this repository"
               }
             >
-              Sessions{runningCount > 0 ? ` (${runningCount})` : ""} <Chevron />
+              Sessions <Chevron />
             </button>
 
             {sessionsOpen && (

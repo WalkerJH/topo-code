@@ -7,16 +7,23 @@ use crate::parsed::{ParsedOutcome, ParsedStateCache, parse_outcome_uncached};
 use crate::workspace::discover_package_roots;
 use anyhow::Result;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+/// Incremental manifest and file-row changes to persist for one snapshot update.
+pub struct ManifestPatch<'a> {
+    pub complete: bool,
+    pub manifest_complete: bool,
+    pub generation: u64,
+    pub upserts: &'a [(String, ContentHash)],
+    pub deletes: &'a [String],
+}
+
 /// Persists a snapshot state update for one repository. Implemented by analysis-cache.
 pub type PersistFn<'a> = dyn FnMut(
-        &WorkingManifest,
+        &ManifestPatch<'_>,
         &[(String, FileStamp, ContentHash, Option<IndexedFile>)],
-        &[String],
-        bool,
     ) -> Result<()>
     + 'a;
 
@@ -232,12 +239,12 @@ impl SnapshotState {
         let classifier = FileClassifier::new(repo);
         let supported = classifier.list_supported_files()?;
         let verify_all = self.full_hash_verify;
-        let old_manifest = self.manifest.clone();
+        let manifest_was_complete = self.manifest.complete;
 
-        let mut new_entries: BTreeMap<String, ContentHash> = BTreeMap::new();
         let mut present: HashSet<String> = HashSet::with_capacity(supported.len());
         let mut reused_files = 0usize;
         let mut to_parse: Vec<PendingFile> = Vec::new();
+        let mut manifest_upserts: Vec<(String, ContentHash)> = Vec::new();
 
         for (rel, lang) in supported {
             let full = repo.join(&rel);
@@ -254,14 +261,13 @@ impl SnapshotState {
                 continue;
             }
             let stamp = FileStamp::from_metadata(&meta);
-            let prev_hash = old_manifest.entries.get(&rel).copied();
+            let prev_hash = self.manifest.entries.get(&rel).copied();
             let stamp_matches = self.stamps.get(&rel).is_some_and(|prev| prev.matches(&stamp));
             let analyzed_matches_prev = prev_hash.is_some()
                 && self.analyzed_hashes.get(&rel).copied() == prev_hash;
 
             if !verify_all && stamp_matches && analyzed_matches_prev {
-                present.insert(rel.clone());
-                new_entries.insert(rel, prev_hash.expect("checked above"));
+                present.insert(rel);
                 reused_files += 1;
                 continue;
             }
@@ -277,7 +283,9 @@ impl SnapshotState {
             };
             let hash = ContentHash::hash_bytes(&bytes);
             present.insert(rel.clone());
-            new_entries.insert(rel.clone(), hash);
+            if prev_hash != Some(hash) {
+                manifest_upserts.push((rel.clone(), hash));
+            }
             self.stamps.insert(rel.clone(), stamp);
             if self.analyzed_hashes.get(&rel).copied() == Some(hash) {
                 reused_files += 1;
@@ -303,6 +311,9 @@ impl SnapshotState {
             .filter(|p| !present.contains(p))
             .collect();
         let removed_files = removed_paths.len();
+        let manifest_removed = removed_paths
+            .iter()
+            .any(|path| self.manifest.entries.contains_key(path));
 
         if !removed_paths.is_empty() {
             self.index.lookup.take();
@@ -314,13 +325,16 @@ impl SnapshotState {
         }
 
         let manifest_changed =
-            old_manifest.entries != new_entries || !old_manifest.complete;
-        let generation = old_manifest.generation + u64::from(manifest_changed);
-        self.manifest = WorkingManifest {
-            entries: new_entries,
-            complete: true,
-            generation,
-        };
+            !manifest_upserts.is_empty() || manifest_removed || !manifest_was_complete;
+        let generation = self.manifest.generation + u64::from(manifest_changed);
+        for (path, hash) in &manifest_upserts {
+            self.manifest.entries.insert(path.clone(), *hash);
+        }
+        for path in &removed_paths {
+            self.manifest.entries.remove(path);
+        }
+        self.manifest.generation = generation;
+        self.manifest.complete = true;
         self.full_hash_verify = false;
 
         if to_parse.is_empty() {
@@ -340,7 +354,14 @@ impl SnapshotState {
             self.complete = false;
         }
 
-        persist(&self.manifest, &[], &removed_paths, self.complete)?;
+        let patch = ManifestPatch {
+            complete: self.complete,
+            manifest_complete: self.manifest.complete,
+            generation,
+            upserts: &manifest_upserts,
+            deletes: &removed_paths,
+        };
+        persist(&patch, &[])?;
 
         self.last_scan_wall = Some(SystemTime::now());
         Ok(IndexRefreshStats {
@@ -377,10 +398,9 @@ impl SnapshotState {
         let parse_opts = ParseOptions {
             compute_diff_fingerprints: false,
         };
-        let old_manifest = self.manifest.clone();
-        let mut new_entries = old_manifest.entries.clone();
         let mut stats = IndexRefreshStats::default();
-        let mut changed = false;
+        let mut manifest_changed = false;
+        let mut manifest_upserts: Vec<(String, ContentHash)> = Vec::new();
         let mut package_roots_dirty = false;
         let mut to_upsert: Vec<(String, FileStamp, ContentHash, Option<IndexedFile>)> = Vec::new();
         let mut to_delete: Vec<String> = Vec::new();
@@ -389,7 +409,7 @@ impl SnapshotState {
             let full_path = repo.join(&rel);
             let supported = classifier.is_supported(&rel);
             if !supported {
-                let had_manifest = new_entries.remove(&rel).is_some();
+                let had_manifest = self.manifest.entries.contains_key(&rel);
                 let had_stamp = self.stamps.remove(&rel).is_some();
                 let had_analysis = self.analyzed_hashes.remove(&rel).is_some();
                 let existing_pos = self
@@ -404,7 +424,7 @@ impl SnapshotState {
                 }
                 if had_manifest || had_stamp || had_analysis || existing_pos.is_some() {
                     stats.removed_files += 1;
-                    changed = true;
+                    manifest_changed |= had_manifest;
                     to_delete.push(rel);
                 }
                 continue;
@@ -414,7 +434,7 @@ impl SnapshotState {
             let meta = match std::fs::metadata(&full_path) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    new_entries.remove(&rel);
+                    let had_manifest = self.manifest.entries.contains_key(&rel);
                     let had_stamp = self.stamps.remove(&rel).is_some();
                     let had_analysis = self.analyzed_hashes.remove(&rel).is_some();
                     let existing_pos = self
@@ -427,9 +447,9 @@ impl SnapshotState {
                         self.index.lookup.take();
                         package_roots_dirty = true;
                     }
-                    if had_stamp || had_analysis || existing_pos.is_some() {
+                    if had_manifest || had_stamp || had_analysis || existing_pos.is_some() {
                         stats.removed_files += 1;
-                        changed = true;
+                        manifest_changed |= had_manifest;
                         to_delete.push(rel);
                     }
                     continue;
@@ -451,8 +471,9 @@ impl SnapshotState {
                 }
             };
             let hash = ContentHash::hash_bytes(&bytes);
-            if new_entries.insert(rel.clone(), hash) != Some(hash) {
-                changed = true;
+            if self.manifest.entries.get(&rel).copied() != Some(hash) {
+                manifest_changed = true;
+                manifest_upserts.push((rel.clone(), hash));
             }
             self.stamps.insert(rel.clone(), stamp);
             let existing_pos = self
@@ -499,20 +520,23 @@ impl SnapshotState {
             to_upsert.push((rel, stamp, hash, stored_indexed));
         }
 
-        let manifest_changed = old_manifest.entries != new_entries;
-        if changed
-            || manifest_changed
+        let was_complete = self.manifest.complete;
+        let generation = self.manifest.generation
+            + u64::from(manifest_changed || !was_complete);
+        if manifest_changed
             || !to_upsert.is_empty()
             || !to_delete.is_empty()
-            || !self.manifest.complete
+            || !was_complete
         {
-            let generation = old_manifest.generation + u64::from(manifest_changed || !old_manifest.complete);
-            self.manifest = WorkingManifest {
-                entries: new_entries,
-                complete: true,
-                generation,
-            };
-            if !to_delete.is_empty() || !to_upsert.is_empty() || package_roots_dirty {
+            for (path, hash) in &manifest_upserts {
+                self.manifest.entries.insert(path.clone(), *hash);
+            }
+            for path in &to_delete {
+                self.manifest.entries.remove(path);
+            }
+            self.manifest.complete = true;
+            self.manifest.generation = generation;
+            if package_roots_dirty {
                 self.index.files.sort_by(|a, b| a.path.cmp(&b.path));
                 if self.complete {
                     self.index.package_roots = discover_package_roots(
@@ -521,7 +545,14 @@ impl SnapshotState {
                     );
                 }
             }
-            persist(&self.manifest, &to_upsert, &to_delete, self.complete)?;
+            let patch = ManifestPatch {
+                complete: self.complete,
+                manifest_complete: self.manifest.complete,
+                generation,
+                upserts: &manifest_upserts,
+                deletes: &to_delete,
+            };
+            persist(&patch, &to_upsert)?;
         }
         self.last_scan_wall = Some(SystemTime::now());
         Ok(stats)
@@ -634,7 +665,18 @@ impl SnapshotState {
             self.pending_done = 0;
         }
 
-        persist(&self.manifest, &parsed_results, &[], self.complete)?;
+        let manifest_upserts: Vec<(String, ContentHash)> = parsed_results
+            .iter()
+            .map(|(path, _, hash, _)| (path.clone(), *hash))
+            .collect();
+        let patch = ManifestPatch {
+            complete: self.complete,
+            manifest_complete: self.manifest.complete,
+            generation: self.manifest.generation,
+            upserts: &manifest_upserts,
+            deletes: &[],
+        };
+        persist(&patch, &parsed_results)?;
 
         Ok(IndexBatchStatus {
             has_more,

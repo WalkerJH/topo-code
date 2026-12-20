@@ -507,6 +507,7 @@ pub struct LspManager {
     sync_started: AtomicBool,
     supervisor_started: AtomicBool,
     pending_sync: Mutex<HashMap<PathBuf, BTreeSet<String>>>,
+    targets: Mutex<HashMap<PathBuf, Vec<IndexTarget>>>,
 }
 
 impl LspManager {
@@ -524,6 +525,7 @@ impl LspManager {
             sync_started: AtomicBool::new(false),
             supervisor_started: AtomicBool::new(false),
             pending_sync: Mutex::new(HashMap::new()),
+            targets: Mutex::new(HashMap::new()),
         })
     }
 
@@ -570,8 +572,29 @@ impl LspManager {
         }
     }
 
-    pub(super) fn target_for_file(repo: &Path, rel_path: &str) -> Option<IndexTarget> {
-        let targets = discover_index_targets(repo);
+    fn cached_targets(&self, repo: &Path) -> Vec<IndexTarget> {
+        let canonical = Self::canonical_repo(repo);
+        if let Ok(cache) = self.targets.lock()
+            && let Some(targets) = cache.get(&canonical)
+        {
+            return targets.clone();
+        }
+        let targets = discover_index_targets(&canonical);
+        if let Ok(mut cache) = self.targets.lock() {
+            cache.insert(canonical, targets.clone());
+        }
+        targets
+    }
+
+    fn invalidate_targets(&self, repo: &Path) {
+        let canonical = Self::canonical_repo(repo);
+        if let Ok(mut cache) = self.targets.lock() {
+            cache.remove(&canonical);
+        }
+    }
+
+    pub(super) fn target_for_file(&self, repo: &Path, rel_path: &str) -> Option<IndexTarget> {
+        let targets = self.cached_targets(repo);
         let mut matched = filter_targets_for_paths(&targets, &[rel_path.to_string()]);
         matched.sort_by(|a, b| b.root.len().cmp(&a.root.len()));
         if let Some(target) = matched.into_iter().next() {
@@ -589,7 +612,7 @@ impl LspManager {
     pub fn ensure_repo_started(self: &Arc<Self>, repo: &Path) {
         self.ensure_worker();
         let canonical = Self::canonical_repo(repo);
-        let targets = discover_index_targets(&canonical);
+        let targets = self.cached_targets(&canonical);
         for target in targets {
             self.ensure_target_started(&canonical, target, false);
         }
@@ -620,6 +643,7 @@ impl LspManager {
     pub fn refresh_repo(self: &Arc<Self>, repo: &Path) {
         self.ensure_worker();
         let canonical = Self::canonical_repo(repo);
+        self.invalidate_targets(&canonical);
         let old_sessions: Vec<Arc<LspSession>> = self
             .sessions
             .lock()
@@ -657,6 +681,7 @@ impl LspManager {
     /// Stops sessions for one repository (used on repo switch).
     pub fn stop_repo(self: &Arc<Self>, repo: &Path) {
         let canonical = Self::canonical_repo(repo);
+        self.invalidate_targets(&canonical);
         let sessions: Vec<Arc<LspSession>> = {
             let mut map = match self.sessions.lock() {
                 Ok(map) => map,
@@ -947,7 +972,7 @@ impl LspManager {
             }
         }
         if let Some(repo) = &repo_canon {
-            let targets = discover_index_targets(repo);
+            let targets = self.cached_targets(repo);
             for target in targets {
                 let root = target.display_root().to_string();
                 if out
@@ -1007,7 +1032,7 @@ impl LspManager {
 
     fn ready_session_for_file(&self, repo: &Path, rel_path: &str) -> Option<Arc<LspSession>> {
         let canonical = Self::canonical_repo(repo);
-        let target = Self::target_for_file(&canonical, rel_path)?;
+        let target = self.target_for_file(&canonical, rel_path)?;
         let key = Self::key_for(&canonical, &target);
         let session = self.session_for_key(&key)?;
         session.is_ready().then_some(session)
@@ -1110,7 +1135,7 @@ impl LspManager {
     ) -> (LspPositionResult, bool) {
         self.ensure_worker();
         let canonical = Self::canonical_repo(repo);
-        let Some(target) = Self::target_for_file(&canonical, file) else {
+        let Some(target) = self.target_for_file(&canonical, file) else {
             return (
                 LspPositionResult {
                     state: LspServerState::Stopped,
@@ -1256,7 +1281,7 @@ impl LspManager {
         if !has_repo_session {
             return Vec::new();
         }
-        let Some(target) = Self::target_for_file(&canonical, rel_path) else {
+        let Some(target) = self.target_for_file(&canonical, rel_path) else {
             return Vec::new();
         };
         let key = Self::key_for(&canonical, &target);
@@ -1457,9 +1482,15 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
         };
         for (repo, paths) in pending {
             let paths: Vec<String> = paths.into_iter().collect();
+            let structural_changed = paths
+                .iter()
+                .any(|p| code_analysis::is_structural_path(p));
+            if structural_changed {
+                manager.invalidate_targets(&repo);
+            }
             let manifest_changed = paths.iter().any(|p| LspManager::is_manifest_change(p));
             if manifest_changed {
-                let targets = discover_index_targets(&repo);
+                let targets = manager.cached_targets(&repo);
                 for target in targets {
                     let key = LspManager::key_for(&repo, &target);
                     let old = manager.sessions.lock().ok().and_then(|mut map| map.remove(&key));
