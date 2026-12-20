@@ -359,22 +359,6 @@ impl RepoIndexCache {
             .compute_snapshot_delta(&mut entry.snapshot, repo, base_ref, head_ref)
     }
 
-    /// Snapshots the cached working index symbols/calls for lock-free semantic queries.
-    pub fn semantic_snapshot(
-        &self,
-        repo: &Path,
-    ) -> Option<crate::lsp::semantic::SemanticIndexSnapshot> {
-        let key = cache_key(repo);
-        let entry = self.repos.get(&key)?;
-        if !entry.snapshot.is_warm() {
-            return None;
-        }
-        Some(crate::lsp::semantic::SemanticIndexSnapshot::from_repo_index(
-            repo,
-            entry.snapshot.index(),
-        ))
-    }
-
     /// Materializes lazy structural/text diff projections for all changed nodes in `delta`,
     /// using content-hash-keyed parsed state and projection caches.
     pub fn materialize_delta_projections(

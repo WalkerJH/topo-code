@@ -119,7 +119,6 @@ impl Default for SessionInternalState {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LspCapabilities {
-    pub call_hierarchy: bool,
     pub utf8_positions: bool,
 }
 
@@ -139,7 +138,6 @@ struct SessionInner {
     connection: RpcConnection,
     capabilities: Mutex<LspCapabilities>,
     open_docs: Mutex<HashMap<String, DocumentState>>,
-    temp_open_docs: Mutex<HashMap<String, Instant>>,
     doc_sync_lock: tokio::sync::Mutex<()>,
     child: Mutex<Option<tokio::process::Child>>,
     pid: AtomicU32,
@@ -157,10 +155,6 @@ impl LspSession {
         self.inner.last_used_ms.store(now_millis(), Ordering::Relaxed);
     }
 
-    pub fn key(&self) -> &SessionKey {
-        &self.inner.key
-    }
-
     pub fn state(&self) -> LspServerState {
         self.inner
             .state
@@ -171,14 +165,6 @@ impl LspSession {
 
     pub fn is_ready(&self) -> bool {
         matches!(self.state(), LspServerState::Ready | LspServerState::Idle)
-    }
-
-    pub fn supports_call_hierarchy(&self) -> bool {
-        self.inner
-            .capabilities
-            .lock()
-            .map(|c| c.call_hierarchy)
-            .unwrap_or(false)
     }
 
     pub fn position_encoding(&self) -> bool {
@@ -341,9 +327,6 @@ impl LspSession {
                     )
                     .await?;
                 }
-                if let Ok(mut temp) = self.inner.temp_open_docs.lock() {
-                    temp.remove(rel_path);
-                }
                 if let Ok(mut diags) = self.inner.diagnostics.lock() {
                     diags.remove(rel_path);
                 }
@@ -427,38 +410,6 @@ impl LspSession {
         }
     }
 
-    pub(crate) async fn did_close(&self, rel_path: &str) {
-        let removed = self
-            .inner
-            .open_docs
-            .lock()
-            .map(|mut open| open.remove(rel_path).is_some())
-            .unwrap_or(false);
-        if removed {
-            let uri = path_to_uri(&self.inner.repo.join(rel_path));
-            let _ = self
-                .notify(
-                    "textDocument/didClose",
-                    json!({ "textDocument": { "uri": uri } }),
-                )
-                .await;
-            if let Ok(mut temp) = self.inner.temp_open_docs.lock() {
-                temp.remove(rel_path);
-            }
-            if let Ok(mut diags) = self.inner.diagnostics.lock() {
-                diags.remove(rel_path);
-            }
-        }
-    }
-
-    fn is_open(&self, rel_path: &str) -> bool {
-        self.inner
-            .open_docs
-            .lock()
-            .map(|open| open.contains_key(rel_path))
-            .unwrap_or(false)
-    }
-
     async fn shutdown(&self) {
         {
             if let Ok(mut state) = self.inner.state.lock() {
@@ -485,9 +436,6 @@ impl LspSession {
         self.inner.connection.fail_all("language server shut down");
         if let Ok(mut open) = self.inner.open_docs.lock() {
             open.clear();
-        }
-        if let Ok(mut temp) = self.inner.temp_open_docs.lock() {
-            temp.clear();
         }
         if let Ok(mut diags) = self.inner.diagnostics.lock() {
             diags.clear();
@@ -529,30 +477,6 @@ impl LspSession {
             .unwrap_or_default()
     }
 
-    fn temp_docs(&self) -> Vec<String> {
-        self.inner
-            .temp_open_docs
-            .lock()
-            .map(|map| map.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// Returns temporary documents that have been open at least `min_age` and are not part of
-    /// an in-flight request, so the supervisor can close them if the delayed cleanup skipped
-    /// them because another request was running.
-    fn stale_temp_docs(&self, min_age: Duration) -> Vec<String> {
-        let now = Instant::now();
-        self.inner
-            .temp_open_docs
-            .lock()
-            .map(|map| {
-                map.iter()
-                    .filter(|(_, opened_at)| now.saturating_duration_since(**opened_at) >= min_age)
-                    .map(|(path, _)| path.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
 }
 
 impl Drop for LspSession {
@@ -582,7 +506,6 @@ pub struct LspManager {
     sync_rx: Mutex<Option<mpsc::UnboundedReceiver<SyncMsg>>>,
     sync_started: AtomicBool,
     supervisor_started: AtomicBool,
-    pub(crate) file_cache: Mutex<HashMap<(String, String, String), crate::lsp::semantic::CachedFileSemantic>>,
     pending_sync: Mutex<HashMap<PathBuf, BTreeSet<String>>>,
 }
 
@@ -600,7 +523,6 @@ impl LspManager {
             sync_rx: Mutex::new(Some(sync_rx)),
             sync_started: AtomicBool::new(false),
             supervisor_started: AtomicBool::new(false),
-            file_cache: Mutex::new(HashMap::new()),
             pending_sync: Mutex::new(HashMap::new()),
         })
     }
@@ -1062,12 +984,6 @@ impl LspManager {
         }
         self.ensure_worker();
         let canonical = Self::canonical_repo(repo);
-        if let Ok(mut cache) = self.file_cache.lock() {
-            cache.retain(|(path, _, _), _| {
-                let prefix = format!("{}/", canonical.to_string_lossy());
-                !path.starts_with(&prefix)
-            });
-        }
         let _ = self.sync_tx.send(SyncMsg::Paths {
             repo: canonical,
             paths: paths.to_vec(),
@@ -1152,13 +1068,6 @@ impl LspManager {
             return (LspServerState::Error, Some(fail.error.clone()));
         }
         (LspServerState::Stopped, None)
-    }
-
-    pub(super) fn spawn_start_for_file(self: &Arc<Self>, repo: &Path, rel_path: &str) {
-        let canonical = Self::canonical_repo(repo);
-        if let Some(target) = Self::target_for_file(&canonical, rel_path) {
-            self.ensure_target_started(&canonical, target, false);
-        }
     }
 
     /// Position query with immediate fallback while the server is warming up.
@@ -1409,87 +1318,7 @@ impl LspManager {
         out
     }
 
-    /// Temporarily opens candidate caller files in open-file-only servers (TypeScript) so
-    /// their compiler diagnostics are published, waits briefly, then closes them when idle.
-    pub async fn collect_diagnostics_with_temp_open(
-        self: &Arc<Self>,
-        repo: &Path,
-        candidate_files: &[String],
-        wait: Duration,
-    ) -> Vec<LspDiagnostic> {
-        self.ensure_worker();
-        let canonical = Self::canonical_repo(repo);
-        let candidates: Vec<String> = candidate_files.to_vec();
-        let mut opened_sessions: Vec<Arc<LspSession>> = Vec::new();
-        let mut opened_any = false;
-        if !candidates.is_empty() {
-            let targets = discover_index_targets(&canonical);
-            for target in targets {
-                let Some(adapter) = adapter_for_pack(&target.pack_id) else {
-                    continue;
-                };
-                if !adapter.temporary_open_candidate_callers() {
-                    continue;
-                }
-                let key = Self::key_for(&canonical, &target);
-                let Some(session) = self.session_for_key(&key) else {
-                    continue;
-                };
-                if !session.is_ready() {
-                    continue;
-                }
-                let mut session_opened = false;
-                for path in &candidates {
-                    let belongs = target.root.is_empty()
-                        || path == &target.root
-                        || path.starts_with(&format!("{}/", target.root));
-                    if !belongs || !adapter.supports_path(path) || session.is_open(path) {
-                        continue;
-                    }
-                    if session.ensure_document(path).await.is_ok() {
-                        if let Ok(mut temp) = session.inner.temp_open_docs.lock() {
-                            temp.insert(path.clone(), Instant::now());
-                        }
-                        session_opened = true;
-                        opened_any = true;
-                    }
-                }
-                if session_opened {
-                    opened_sessions.push(Arc::clone(&session));
-                }
-            }
-        }
-        if opened_any && !wait.is_zero() {
-            tokio::time::sleep(wait.min(Duration::from_millis(300))).await;
-        }
-        let diagnostics = self.diagnostics_for_repo(&canonical);
-        if !opened_sessions.is_empty() {
-            let weak_sessions: Vec<Weak<LspSession>> = opened_sessions
-                .iter()
-                .map(Arc::downgrade)
-                .collect();
-            let delay_ms = std::env::var("TOPO_CODE_LSP_TEMP_OPEN_MS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(500);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                for weak in weak_sessions {
-                    let Some(session) = weak.upgrade() else {
-                        continue;
-                    };
-                    for path in session.temp_docs() {
-                        if session.inner.in_flight.load(Ordering::Relaxed) == 0 {
-                            session.did_close(&path).await;
-                        }
-                    }
-                }
-            });
-        }
-        diagnostics
-    }
-
-    /// Closes temporary documents on idle/error sessions; also shuts down idle sessions.
+    /// Shuts down idle sessions and retries failed starts after their backoff.
     fn run_supervisor_pass(self: &Arc<Self>) {
         let ttl_ms = std::env::var("TOPO_CODE_LSP_IDLE_TTL_MS")
             .ok()
@@ -1538,27 +1367,6 @@ impl LspManager {
         };
         for session in ready_fallback {
             session.set_state(LspServerState::Ready, None, None, None);
-        }
-        // Close temporary diagnostics documents that were left open because a request was
-        // in flight during their initial cleanup pass.
-        let stale_temp: Vec<(Arc<LspSession>, String)> = {
-            let Ok(map) = self.sessions.lock() else {
-                return;
-            };
-            map.values()
-                .filter(|session| session.inner.in_flight.load(Ordering::Relaxed) == 0)
-                .flat_map(|session| {
-                    session
-                        .stale_temp_docs(Duration::from_secs(1))
-                        .into_iter()
-                        .map(move |path| (Arc::clone(session), path))
-                })
-                .collect()
-        };
-        for (session, path) in stale_temp {
-            tokio::spawn(async move {
-                session.did_close(&path).await;
-            });
         }
         // Retry crashed sessions and failed starts once their backoff has elapsed.
         let mut retry_targets: Vec<(PathBuf, IndexTarget)> = Vec::new();
@@ -1813,7 +1621,6 @@ async fn start_session(
         connection,
         capabilities: Mutex::new(LspCapabilities::default()),
         open_docs: Mutex::new(HashMap::new()),
-        temp_open_docs: Mutex::new(HashMap::new()),
         doc_sync_lock: tokio::sync::Mutex::new(()),
         child: Mutex::new(Some(child)),
         pid: AtomicU32::new(pid),
@@ -1959,15 +1766,11 @@ async fn start_session(
         Err(_) => bail!("initialize timed out"),
     };
     let capabilities = init_value.get("capabilities");
-    let call_hierarchy = capabilities
-        .and_then(|c| c.get("callHierarchyProvider"))
-        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
     let utf8_positions = capabilities
         .and_then(|c| c.get("positionEncoding"))
         .and_then(|v| v.as_str())
         .is_some_and(|enc| enc.eq_ignore_ascii_case("utf-8"));
     if let Ok(mut caps) = session.inner.capabilities.lock() {
-        caps.call_hierarchy = call_hierarchy;
         caps.utf8_positions = utf8_positions;
     }
     session

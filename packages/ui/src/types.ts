@@ -94,6 +94,23 @@ export interface NeighborhoodResponse {
   target?: NodeDelta;
 }
 
+export interface SemanticRange {
+  start_line: number;
+  start_character: number;
+  end_line: number;
+  end_character: number;
+}
+
+export interface SemanticLocation {
+  file: string;
+  range: SemanticRange;
+  symbol: string;
+  display_name?: string | null;
+  canonical_id?: string | null;
+  line: number;
+  column: number;
+}
+
 export function nodeFile(node: NodeDelta): string {
   return node.after_span?.file ?? node.before_span?.file ?? "";
 }

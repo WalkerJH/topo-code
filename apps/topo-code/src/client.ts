@@ -1,4 +1,9 @@
-import type { NeighborhoodResponse, SystemDelta } from "@topo-code/ui";
+import type {
+  NeighborhoodResponse,
+  SemanticLocation,
+  SemanticRange,
+  SystemDelta,
+} from "@topo-code/ui";
 
 declare global {
   interface Window {
@@ -100,11 +105,17 @@ export async function pickRepoFolder(initial?: string): Promise<string | null> {
   return trimmed ? trimmed : null;
 }
 
-export async function fetchDelta(repo: string): Promise<SystemDelta> {
+export interface DeltaResponse {
+  delta: SystemDelta;
+  version: string;
+}
+
+export async function fetchDelta(repo: string): Promise<DeltaResponse> {
   const q = new URLSearchParams({ repo });
   const res = await apiFetch(`/api/delta?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
-  return res.json();
+  const delta = (await res.json()) as SystemDelta;
+  return { delta, version: res.headers.get("x-delta-version") ?? "" };
 }
 
 export async function fetchNeighborhood(
@@ -835,21 +846,6 @@ export async function fetchSemanticStatus(
   const res = await apiFetch(`/api/semantic/status${qs}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
-}
-
-export interface SemanticRange {
-  start_line: number;
-  start_character: number;
-  end_line: number;
-  end_character: number;
-}
-
-export interface SemanticLocation {
-  file: string;
-  range: SemanticRange;
-  symbol: string;
-  display_name?: string | null;
-  canonical_id?: string | null;
 }
 
 export interface SemanticPositionResponse {

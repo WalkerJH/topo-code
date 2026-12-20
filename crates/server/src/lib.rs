@@ -12,7 +12,7 @@ use notify::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -21,8 +21,9 @@ use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use analysis_cache::lsp::{
-    LspManager, LspServerState, LspSemanticOutcome, LspSemanticRequest, build_semantic_request,
-    map_position_result_with_encoding,
+    LspManager, LspServerState, NodeSemanticDetail, NodeSymbolSite,
+    map_position_result_with_index, node_semantic_detail_from_result, node_symbol_position,
+    unavailable_node_semantic_detail,
 };
 use change_model::SystemDelta;
 use tower_http::cors::CorsLayer;
@@ -78,8 +79,7 @@ struct AppState {
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     language_packs: Arc<Mutex<analysis_cache::LanguagePackRegistry>>,
     lsp: Arc<LspManager>,
-    semantic_cache: Arc<Mutex<HashMap<String, LspSemanticOutcome>>>,
-    semantic_in_flight: Arc<Mutex<HashSet<String>>>,
+    semantic_details: Arc<Mutex<HashMap<String, NodeSemanticDetail>>>,
     agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
@@ -229,8 +229,7 @@ async fn prepare_server(
         progress_tx,
         language_packs,
         lsp,
-        semantic_cache: Arc::new(Mutex::new(HashMap::new())),
-        semantic_in_flight: Arc::new(Mutex::new(HashSet::new())),
+        semantic_details: Arc::new(Mutex::new(HashMap::new())),
         agent,
         active: Mutex::new(ActiveRepo {
             repo: canonical_repo.clone(),
@@ -251,8 +250,6 @@ async fn prepare_server(
         }),
         model_cache: Arc::new(Mutex::new(HashMap::new())),
     });
-
-    spawn_lsp_status_bridge(&state);
 
     if let Some(repo) = &canonical_repo {
         activate_repo(state.clone(), repo).await?;
@@ -284,6 +281,7 @@ async fn prepare_server(
         )
         .route("/api/semantic/status", get(handle_semantic_status))
         .route("/api/semantic/position", get(handle_semantic_position))
+        .route("/api/semantic/node", get(handle_node_semantic_detail))
         .route("/api/events", get(handle_events))
         .route("/api/agent/state", get(handle_agent_state))
         .route("/api/agent/prompt", post(handle_agent_prompt))
@@ -375,11 +373,8 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
     {
         state.lsp.stop_repo(previous);
     }
-    if let Ok(mut cache) = state.semantic_cache.lock() {
+    if let Ok(mut cache) = state.semantic_details.lock() {
         cache.clear();
-    }
-    if let Ok(mut in_flight) = state.semantic_in_flight.lock() {
-        in_flight.clear();
     }
     let token = {
         let mut active = state
@@ -677,32 +672,6 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
     });
 }
 
-
-fn spawn_lsp_status_bridge(state: &Arc<AppState>) {
-    let weak = Arc::downgrade(state);
-    let mut rx = state.lsp.subscribe_status();
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(event) => {
-                    let Some(state) = weak.upgrade() else {
-                        return;
-                    };
-                    if matches!(event.state, LspServerState::Ready | LspServerState::Idle) {
-                        if let Ok(mut cache) = state.semantic_cache.lock() {
-                            cache.clear();
-                        }
-                        let _ = state.events_tx.send(DeltaUpdatedPayload {
-                            repo: event.repo.clone(),
-                        });
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return,
-            }
-        }
-    });
-}
 
 #[derive(Debug, Deserialize)]
 struct RepoLoadRequest {
@@ -1024,7 +993,7 @@ fn spawn_repo_watcher(
                         cache.key = None;
                         cache.delta = None;
                     }
-                    if let Ok(mut cache) = state.semantic_cache.lock() {
+                    if let Ok(mut cache) = state.semantic_details.lock() {
                         cache.clear();
                     }
                     state.lsp.ensure_repo_started(&repo);
@@ -1093,17 +1062,23 @@ fn spawn_repo_watcher(
             let state_c = state.clone();
             let repo_c = repo.clone();
             let paths: Vec<String> = relevant.into_iter().collect();
+            let has_structural = paths
+                .iter()
+                .any(|path| code_analysis::is_structural_path(path));
             let paths_for_semantic = paths.clone();
-            let sync_res = tokio::task::spawn_blocking(move || -> Result<()> {
-                let mut cache = state_c
-                    .index_cache
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-                cache.sync_paths(&repo_c, &paths)?;
-                Ok(())
-            })
+            let sync_res = tokio::task::spawn_blocking(
+                move || -> Result<code_analysis::IndexRefreshStats> {
+                    let mut cache = state_c
+                        .index_cache
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                    cache.sync_paths(&repo_c, &paths)
+                },
+            )
             .await;
-            if matches!(sync_res, Ok(Ok(()))) {
+            if let Ok(Ok(stats)) = sync_res
+                && (has_structural || stats.parsed_files > 0 || stats.removed_files > 0)
+            {
                 if !is_current_active(&state, &repo, token) {
                     return;
                 }
@@ -1111,7 +1086,7 @@ fn spawn_repo_watcher(
                     cache.key = None;
                     cache.delta = None;
                 }
-                if let Ok(mut cache) = state.semantic_cache.lock() {
+                if let Ok(mut cache) = state.semantic_details.lock() {
                     cache.clear();
                 }
                 state.lsp.sync_paths(&repo, &paths_for_semantic);
@@ -1360,92 +1335,37 @@ async fn handle_delta(
             "`base`/`head` parameters are not supported; deltas always compare the working snapshot to current HEAD"
         ));
     }
-    // A delta view is a semantic request too: lazily wake sessions after idle shutdown or
-    // when a pack becomes available while the repo is already active.
-    state.lsp.ensure_repo_semantic_started(&repo);
-
+    let version = delta_version_key(&state, &repo);
     let state_bg = state.clone();
     let repo_for_bg = repo.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>, Option<LspSemanticRequest>)> {
+    let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let mut delta = get_worktree_delta(&state_bg, &repo_for_bg)?;
         state_bg
             .index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
             .materialize_delta_projections(&repo_for_bg, &mut delta)?;
-        let key = semantic_cache_key(&state_bg, &repo_for_bg);
-        let cached = state_bg
-            .semantic_cache
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(&key).cloned());
-        if let Some(outcome) = &cached {
-            outcome.apply_to_delta(&mut delta);
-        }
-        let request = if cached.is_none() && state_bg.lsp.is_ready_for_repo(&repo_for_bg) {
-            state_bg
-                .index_cache
-                .lock()
-                .ok()
-                .and_then(|cache| {
-                    cache.get_cached_index(&repo_for_bg).map(|index| {
-                        build_semantic_request(&repo_for_bg, index, &delta)
-                    })
-                })
-        } else {
-            None
-        };
-        let body = serde_json::to_string(&delta)?;
-        Ok((body, Some(key), request))
+        Ok(serde_json::to_string(&delta)?)
     })
     .await
     .map_err(|e| anyhow::anyhow!("task join error: {e}"))
     .and_then(|r| r);
 
     match res {
-        Ok((body, key, request)) => {
-            if let (Some(key), Some(request)) = (key, request) {
-                let ready = state.lsp.is_ready_for_repo(&repo);
-                let should_spawn = ready
-                    && state
-                        .semantic_in_flight
-                        .lock()
-                        .map(|mut set| set.insert(key.clone()))
-                        .unwrap_or(false);
-                if should_spawn {
-                    let state_c = state.clone();
-                    let repo_c = repo.clone();
-                    tokio::spawn(async move {
-                        let outcome = state_c
-                            .lsp
-                            .semantic_enrichment(&repo_c, &request, Duration::from_millis(1_000))
-                            .await;
-                        let useful = outcome.note.is_none()
-                            && (outcome.state == LspServerState::Ready
-                                || !outcome.resolution.edges.is_empty()
-                                || !outcome.resolution.language_keys.is_empty()
-                                || !outcome.diagnostics.is_empty());
-                        if useful {
-                            if let Ok(mut cache) = state_c.semantic_cache.lock() {
-                                cache.insert(key.clone(), outcome);
-                            }
-                            let _ = state_c.events_tx.send(DeltaUpdatedPayload {
-                                repo: repo_c.to_string_lossy().to_string(),
-                            });
-                        }
-                        if let Ok(mut set) = state_c.semantic_in_flight.lock() {
-                            set.remove(&key);
-                        }
-                    });
-                }
-            }
-            json_ok(body)
-        }
+        Ok(body) => json_ok_with_version(body, &version),
         Err(e) => json_err(e),
     }
 }
 
-fn semantic_cache_key(state: &AppState, repo: &Path) -> String {
+fn json_ok_with_version(body: String, version: &str) -> Response {
+    let mut response = json_ok(body);
+    if let Ok(value) = axum::http::HeaderValue::from_str(version) {
+        response.headers_mut().insert("x-delta-version", value);
+    }
+    response
+}
+
+fn delta_version_key(state: &AppState, repo: &Path) -> String {
     let canonical = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let head = state
         .active
@@ -1460,6 +1380,173 @@ fn semantic_cache_key(state: &AppState, repo: &Path) -> String {
         .and_then(|cache| cache.working_generation(repo))
         .unwrap_or(0);
     format!("{}|{}|{}", canonical.to_string_lossy(), head, generation)
+}
+
+struct PreparedNodeDetail {
+    node_id: String,
+    file: String,
+    file_hash: Option<String>,
+    site: Option<NodeSymbolSite>,
+}
+
+async fn handle_node_semantic_detail(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
+    let repo = match require_ready_repo(&state, &requested) {
+        Ok(repo) => repo,
+        Err(resp) => return resp,
+    };
+    let Some(node_id) = params
+        .get("node_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return json_err(anyhow::anyhow!("missing node_id"));
+    };
+    let version = delta_version_key(&state, &repo);
+    if let Some(requested_version) = params.get("version").filter(|s| !s.is_empty())
+        && requested_version != &version
+    {
+        return serialize_json(&json!({
+            "stale": true,
+            "delta_version": version,
+            "node_id": node_id,
+        }));
+    }
+
+    let cache_key = format!("{version}|{node_id}");
+    if let Some(detail) = state
+        .semantic_details
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&cache_key).cloned())
+    {
+        return serialize_semantic_detail(detail, &version);
+    }
+
+    let state_c = state.clone();
+    let repo_c = repo.clone();
+    let node_c = node_id.clone();
+    let prep = tokio::task::spawn_blocking(move || -> Result<PreparedNodeDetail> {
+        let delta = get_worktree_delta(&state_c, &repo_c)?;
+        let node = change_analysis::find_node(&delta, &node_c)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("node '{node_c}' not found in delta"))?;
+        let file = node
+            .after_span
+            .as_ref()
+            .or(node.before_span.as_ref())
+            .map(|span| span.file.clone())
+            .unwrap_or_default();
+        let cache = state_c
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let file_hash = cache
+            .working_manifest(&repo_c)
+            .and_then(|manifest| manifest.get(&file))
+            .map(|hash| hash.to_hex());
+        let site = cache
+            .get_cached_index(&repo_c)
+            .and_then(|index| node_symbol_position(&repo_c, index, &node.id));
+        Ok(PreparedNodeDetail {
+            node_id: node.id,
+            file,
+            file_hash,
+            site,
+        })
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+    .and_then(|r| r);
+
+    let prep = match prep {
+        Ok(prep) => prep,
+        Err(e) => return json_err(e),
+    };
+
+    let Some(site) = prep.site else {
+        let detail = unavailable_node_semantic_detail(
+            &state.lsp,
+            &repo,
+            &prep.node_id,
+            &prep.file,
+            prep.file_hash,
+            "symbol is not present in the working index",
+        );
+        return serialize_semantic_detail(detail, &version);
+    };
+
+    state.lsp.ensure_repo_semantic_started(&repo);
+    let timeout = std::env::var("TOPO_CODE_LSP_DETAIL_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_millis(1_500));
+    let (result, utf8) = state
+        .lsp
+        .position_with_encoding(&repo, &site.file, site.line, site.column, timeout)
+        .await;
+    let diagnostics = state.lsp.diagnostics_for_file(&repo, &site.file);
+
+    let state_c = state.clone();
+    let repo_c = repo.clone();
+    let node_c = prep.node_id.clone();
+    let file_c = prep.file.clone();
+    let hash_c = prep.file_hash.clone();
+    let detail = tokio::task::spawn_blocking(move || -> Result<NodeSemanticDetail> {
+        let cache = state_c
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let index = cache
+            .get_cached_index(&repo_c)
+            .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
+        Ok(node_semantic_detail_from_result(
+            &repo_c,
+            index,
+            &node_c,
+            &file_c,
+            hash_c,
+            result,
+            utf8,
+            &diagnostics,
+        ))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+    .and_then(|r| r);
+
+    let detail = match detail {
+        Ok(detail) => detail,
+        Err(e) => return json_err(e),
+    };
+    if matches!(detail.state, LspServerState::Ready | LspServerState::Idle)
+        && let Ok(mut cache) = state.semantic_details.lock()
+    {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(cache_key, detail.clone());
+    }
+    serialize_semantic_detail(detail, &version)
+}
+
+fn serialize_semantic_detail(detail: NodeSemanticDetail, version: &str) -> Response {
+    let mut value = match serde_json::to_value(&detail) {
+        Ok(value) => value,
+        Err(e) => return json_err(anyhow::anyhow!("response serialization failed: {e}")),
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("delta_version".to_string(), json!(version));
+        obj.insert("stale".to_string(), json!(false));
+    }
+    serialize_json(&value)
 }
 
 async fn handle_neighborhood(
@@ -2208,11 +2295,8 @@ fn normalize_pack_id(value: &str) -> Option<&'static str> {
 }
 
 fn refresh_lsp_for_active(state: &Arc<AppState>) {
-    if let Ok(mut cache) = state.semantic_cache.lock() {
+    if let Ok(mut cache) = state.semantic_details.lock() {
         cache.clear();
-    }
-    if let Ok(mut in_flight) = state.semantic_in_flight.lock() {
-        in_flight.clear();
     }
     let repo = match state.active.lock() {
         Ok(active) => active.repo.clone(),
@@ -2384,22 +2468,32 @@ async fn handle_semantic_position(
         .lsp
         .position_with_encoding(&repo, &file, line, column, timeout)
         .await;
-    let snapshot = state
-        .index_cache
-        .lock()
-        .ok()
-        .and_then(|cache| cache.semantic_snapshot(&repo))
-        .unwrap_or_default();
-    let value = map_position_result_with_encoding(
-        &repo,
-        &file,
-        line,
-        column,
-        result,
-        &snapshot,
-        utf8_positions,
-    );
-    serialize_json(&value)
+    let repo_c = repo.clone();
+    let mapped = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let cache = state
+            .index_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+        let index = cache
+            .get_cached_index(&repo_c)
+            .ok_or_else(|| anyhow::anyhow!("working snapshot index is not ready"))?;
+        Ok(map_position_result_with_index(
+            &repo_c,
+            &file,
+            line,
+            column,
+            result,
+            utf8_positions,
+            index,
+        ))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+    .and_then(|r| r);
+    match mapped {
+        Ok(value) => serialize_json(&value),
+        Err(e) => json_err(e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -2537,8 +2631,7 @@ mod tests {
             progress_tx,
             language_packs,
             lsp,
-            semantic_cache: Arc::new(Mutex::new(HashMap::new())),
-            semantic_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            semantic_details: Arc::new(Mutex::new(HashMap::new())),
             agent,
             active: Mutex::new(ActiveRepo {
                 repo,
@@ -2819,6 +2912,85 @@ mod tests {
                 .any(|t| t["pack_id"] == "rust" && t["state"] == "stopped"),
             "{body}"
         );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn semantic_node_detail_is_lazy_and_leaves_structural_groups_unchanged() {
+        let repo = init_temp_repo("semantic_detail");
+        let repo_str = repo.to_string_lossy().to_string();
+        let state = warm_ready_state(&repo);
+        std::fs::write(repo.join("src/lib.rs"), "pub fn hello_v2() { hello(); }\n").unwrap();
+        {
+            let mut cache = state.index_cache.lock().unwrap();
+            cache
+                .sync_paths(&repo, &["src/lib.rs".to_string()])
+                .unwrap();
+        }
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo_str.clone());
+
+        let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let version = resp
+            .headers()
+            .get("x-delta-version")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(!version.is_empty());
+        let before = response_json(resp).await;
+        let node_id = before["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "changed")
+            .and_then(|n| n["id"].as_str())
+            .expect("changed node id")
+            .to_string();
+        let clusters_before = before["clusters"].clone();
+        let node_ids_before: Vec<&str> = before["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+
+        // Request lazy LSP detail for one node (no language server is installed in this test).
+        let mut detail_params = params.clone();
+        detail_params.insert("node_id".to_string(), node_id.clone());
+        detail_params.insert("version".to_string(), version.clone());
+        let resp = handle_node_semantic_detail(State(state.clone()), Query(detail_params.clone())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let detail = response_json(resp).await;
+        assert_eq!(detail["node_id"], node_id);
+        assert_eq!(detail["delta_version"], version);
+        assert_eq!(detail["stale"], false);
+        assert!(detail["definitions"].is_array());
+        assert!(detail["references"].is_array());
+
+        // A mismatched structural version is rejected as stale instead of leaking old detail.
+        let mut stale_params = detail_params;
+        stale_params.insert("version".to_string(), "stale-version".to_string());
+        let resp = handle_node_semantic_detail(State(state.clone()), Query(stale_params)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let stale = response_json(resp).await;
+        assert_eq!(stale["stale"], true);
+        assert_eq!(stale["delta_version"], version);
+
+        // Loading semantic detail must not mutate the structural delta or recompute groups.
+        let resp = handle_delta(State(state.clone()), Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let after = response_json(resp).await;
+        assert_eq!(after["clusters"], clusters_before);
+        let node_ids_after: Vec<&str> = after["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        assert_eq!(node_ids_after, node_ids_before);
+
         let _ = std::fs::remove_dir_all(&repo);
     }
 

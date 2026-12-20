@@ -1,207 +1,63 @@
-use super::adapters::adapter_for_pack;
-use super::manager::{LspManager, LspPositionResult, LspServerState, LspSession, SessionKey};
+//! Lightweight mapping between LSP position results and Topo Code nodes.
+//!
+//! LSP is used as an on-demand query source. Semantic results are returned as a
+//! per-node detail payload and never mutate the structural `SystemDelta`.
+
+use super::manager::{LspManager, LspPositionResult, LspServerState};
 use super::protocol::{LspDiagnostic, LspLocation, lsp_position_to_byte};
-use change_analysis::{
-    SemanticResolution, apply_semantic_resolution, finalize_delta_facts,
-    unchanged_candidate_files,
-};
-use change_model::{
-    Diagnostic, DiagnosticSeverity, EdgeChange, EdgeDelta, EdgeKind, NodeDelta, NodeKind, NodeRole,
-    RecommendedView, Resolution, SourceSpan, SystemDelta, Visibility,
-};
-use code_analysis::boundary::ContentHash;
-use code_analysis::index::RepoIndex;
+use change_model::{Diagnostic, DiagnosticSeverity, Fidelity};
+use code_analysis::index::{IndexedFile, RepoIndex};
+use code_analysis::lang::ExtractedSymbol;
 use code_analysis::search::{SearchDiagnostic, SearchReport};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone)]
-pub struct SymbolSpan {
-    pub id: String,
-    pub name: String,
-    pub qualified_name: String,
-    pub kind: NodeKind,
-    pub subkind: Option<String>,
-    pub visibility: Visibility,
-    pub file: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticRange {
     pub start_line: usize,
+    pub start_character: usize,
     pub end_line: usize,
-    pub start_byte: usize,
-    pub end_byte: usize,
-    /// File-relative byte span of the declaration identifier itself.
-    pub name_start_byte: usize,
-    pub name_end_byte: usize,
-    pub signature_text: String,
+    pub end_character: usize,
 }
 
-impl SymbolSpan {
-    pub fn source_span(&self) -> SourceSpan {
-        SourceSpan {
-            file: self.file.clone(),
-            start_line: self.start_line,
-            end_line: self.end_line,
-            start_byte: self.start_byte,
-            end_byte: self.end_byte,
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticLocation {
+    pub file: String,
+    pub range: SemanticRange,
+    pub symbol: String,
+    pub display_name: Option<String>,
+    pub canonical_id: Option<String>,
+    pub line: usize,
+    pub column: usize,
 }
 
-#[derive(Debug, Clone)]
-pub struct CallSite {
-    pub callee: String,
-    pub qualifier: Option<String>,
-    pub byte_offset: usize,
-    pub enclosing_symbol: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeSemanticDetail {
+    pub node_id: String,
+    pub file: String,
+    pub state: LspServerState,
+    pub fidelity: Fidelity,
+    pub definitions: Vec<SemanticLocation>,
+    pub references: Vec<SemanticLocation>,
+    pub hover: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub note: Option<String>,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_hash: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct TypeRefSite {
-    pub type_name: String,
-    pub byte_offset: usize,
-    pub enclosing_symbol: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSymbolSite {
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct FileSemanticIndex {
-    pub symbols: Vec<SymbolSpan>,
-    pub calls: Vec<CallSite>,
-    pub type_refs: Vec<TypeRefSite>,
-    pub import_spans: Vec<(usize, usize)>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct SemanticIndexSnapshot {
-    pub repo_root: std::path::PathBuf,
-    pub files: HashMap<String, FileSemanticIndex>,
-}
-
-impl SemanticIndexSnapshot {
-    pub fn from_repo_index(repo: &Path, index: &RepoIndex) -> Self {
-        let mut files = HashMap::new();
-        for file in &index.files {
-            let symbols = file
-                .symbols
-                .iter()
-                .map(|sym| SymbolSpan {
-                    id: sym.canonical_id(),
-                    name: sym.name.clone(),
-                    qualified_name: sym.qualified_name.clone(),
-                    kind: sym.kind,
-                    subkind: sym.subkind.clone(),
-                    visibility: sym.visibility,
-                    file: sym.file.clone(),
-                    start_line: sym.span.start_line,
-                    end_line: sym.span.end_line,
-                    start_byte: sym.span.start_byte,
-                    end_byte: sym.span.end_byte,
-                    name_start_byte: sym.name_span.start_byte,
-                    name_end_byte: sym.name_span.end_byte,
-                    signature_text: sym.signature_text.clone(),
-                })
-                .collect();
-            let calls = file
-                .calls
-                .iter()
-                .map(|call| CallSite {
-                    callee: call.callee.clone(),
-                    qualifier: call.qualifier.clone(),
-                    byte_offset: call.byte_offset,
-                    enclosing_symbol: call.enclosing_symbol.clone(),
-                })
-                .collect();
-            let type_refs = file
-                .type_refs
-                .iter()
-                .map(|tref| TypeRefSite {
-                    type_name: tref.type_name.clone(),
-                    byte_offset: tref.byte_offset,
-                    enclosing_symbol: tref.enclosing_symbol.clone(),
-                })
-                .collect();
-            let import_spans = file
-                .imports
-                .iter()
-                .map(|imp| (imp.span.start_byte, imp.span.end_byte))
-                .collect();
-            files.insert(
-                file.path.clone(),
-                FileSemanticIndex {
-                    symbols,
-                    calls,
-                    type_refs,
-                    import_spans,
-                },
-            );
-        }
-        Self {
-            repo_root: repo.to_path_buf(),
-            files,
-        }
-    }
-
-    pub fn symbol_by_id(&self, id: &str) -> Option<&SymbolSpan> {
-        self.files
-            .values()
-            .flat_map(|file| file.symbols.iter())
-            .find(|sym| sym.id == id)
-    }
-
-    pub fn symbol_at_byte(&self, file: &str, byte: usize) -> Option<&SymbolSpan> {
-        let file_idx = self.files.get(file)?;
-        let mut candidates: Vec<&SymbolSpan> = file_idx
-            .symbols
-            .iter()
-            .filter(|sym| sym.start_byte <= byte && byte < sym.end_byte.max(sym.start_byte + 1))
-            .collect();
-        candidates.sort_by_key(|sym| sym.end_byte.saturating_sub(sym.start_byte));
-        candidates.first().copied()
-    }
-
-    pub fn symbol_covering_line(&self, file: &str, line_1based: usize) -> Option<&SymbolSpan> {
-        let file_idx = self.files.get(file)?;
-        let mut candidates: Vec<&SymbolSpan> = file_idx
-            .symbols
-            .iter()
-            .filter(|sym| sym.start_line <= line_1based && line_1based <= sym.end_line)
-            .collect();
-        candidates.sort_by_key(|sym| sym.end_line.saturating_sub(sym.start_line));
-        candidates.first().copied()
-    }
-
-    pub fn symbol_at_lsp_location(
-        &self,
-        location: &LspLocation,
-        utf8: bool,
-        sources: &mut HashMap<String, Option<String>>,
-    ) -> Option<&SymbolSpan> {
-        let source = load_source(sources, &self.repo_root, &location.file)?;
-        let byte = lsp_position_to_byte(
-            &source,
-            location.range.start_line,
-            location.range.start_character,
-            utf8,
-        );
-        if let Some(sym) = self.symbol_at_byte(&location.file, byte) {
-            return Some(sym);
-        }
-        self.symbol_covering_line(&location.file, location.range.start_line as usize + 1)
-    }
-}
-
-fn load_source(
-    sources: &mut HashMap<String, Option<String>>,
-    repo: &Path,
-    file: &str,
-) -> Option<String> {
-    let abs = repo.join(file);
-    let key = abs.to_string_lossy().to_string();
-    if !sources.contains_key(&key) {
-        let content = std::fs::read_to_string(&abs).ok();
-        sources.insert(key.clone(), content);
-    }
-    sources.get(&key).and_then(|s| s.clone())
+pub(crate) fn byte_to_lsp_position(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
+    source_line_and_char(source, byte, utf8)
 }
 
 fn source_line_and_char(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
@@ -221,41 +77,41 @@ fn source_line_and_char(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
     (line, character)
 }
 
-pub(crate) fn byte_to_lsp_position(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
-    source_line_and_char(source, byte, utf8)
-}
-
-fn change_model_range(range: super::protocol::LspRange) -> (usize, usize, usize, usize) {
-    (
-        range.start_line as usize + 1,
-        range.start_character as usize,
-        range.end_line as usize + 1,
-        range.end_character as usize,
-    )
-}
-
-fn change_severity(severity: u8) -> DiagnosticSeverity {
-    match severity {
-        2 => DiagnosticSeverity::Warning,
-        3 => DiagnosticSeverity::Information,
-        4 => DiagnosticSeverity::Hint,
-        _ => DiagnosticSeverity::Error,
-    }
+/// Resolves a node id to the declaration-name position of its symbol in the working index.
+pub fn node_symbol_position(
+    repo: &Path,
+    index: &RepoIndex,
+    node_id: &str,
+) -> Option<NodeSymbolSite> {
+    let (file, symbol) = index.symbol_by_canonical_id(node_id)?;
+    let source = std::fs::read_to_string(repo.join(&file.path)).ok()?;
+    let byte = symbol.name_span.start_byte.min(source.len());
+    let (line, column) = source_line_and_char(&source, byte, false);
+    Some(NodeSymbolSite {
+        file: file.path.clone(),
+        line: line as usize + 1,
+        column: column as usize,
+    })
 }
 
 pub fn diagnostics_to_model(diagnostics: &[LspDiagnostic]) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = diagnostics
         .iter()
         .map(|diag| {
-            let (start_line, start_column, end_line, end_column) =
-                change_model_range(diag.range);
+            let start_line = diag.range.start_line as usize + 1;
+            let end_line = diag.range.end_line as usize + 1;
             Diagnostic {
                 file: diag.file.clone(),
                 start_line,
-                start_column,
+                start_column: diag.range.start_character as usize,
                 end_line,
-                end_column,
-                severity: change_severity(diag.severity),
+                end_column: diag.range.end_character as usize,
+                severity: match diag.severity {
+                    2 => DiagnosticSeverity::Warning,
+                    3 => DiagnosticSeverity::Information,
+                    4 => DiagnosticSeverity::Hint,
+                    _ => DiagnosticSeverity::Error,
+                },
                 message: diag.message.clone(),
                 source: diag.source.clone(),
                 code: diag.code.clone(),
@@ -273,816 +129,156 @@ pub fn diagnostics_to_model(diagnostics: &[LspDiagnostic]) -> Vec<Diagnostic> {
     out
 }
 
-#[derive(Debug, Clone)]
-pub struct ChangedSymbolSite {
-    pub id: String,
-    pub name: String,
-    pub file: String,
-    /// File-relative byte offset of the symbol declaration name.
-    pub byte_offset: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct OutgoingSite {
-    pub file: String,
-    pub byte_offset: usize,
-    pub from_id: String,
-    pub kind: EdgeKind,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct LspSemanticRequest {
-    pub changed_files: HashSet<String>,
-    pub changed_symbols: Vec<ChangedSymbolSite>,
-    pub outgoing_sites: Vec<OutgoingSite>,
-    pub candidate_caller_files: Vec<String>,
-    pub file_hashes: HashMap<String, String>,
-    pub snapshot: SemanticIndexSnapshot,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CachedFileSemantic {
-    pub edges: Vec<EdgeDelta>,
-    pub language_keys: BTreeSet<String>,
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-#[derive(Debug, Clone)]
-pub struct LspSemanticOutcome {
-    pub resolution: SemanticResolution,
-    pub context_nodes: Vec<NodeDelta>,
-    pub diagnostics: Vec<Diagnostic>,
-    pub state: LspServerState,
-    pub note: Option<String>,
-}
-
-impl LspSemanticOutcome {
-    pub fn apply_to_delta(&self, delta: &mut SystemDelta) {
-        let mut existing: HashSet<String> =
-            delta.nodes.iter().map(|node| node.id.clone()).collect();
-        let mut next_ctx = delta
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                node.handle
-                    .strip_prefix("ctx")
-                    .and_then(|rest| rest.parse::<usize>().ok())
-            })
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let mut context_nodes: Vec<NodeDelta> = Vec::new();
-        for node in &self.context_nodes {
-            if existing.insert(node.id.clone()) {
-                let mut node = node.clone();
-                node.handle = format!("ctx{next_ctx}");
-                next_ctx += 1;
-                context_nodes.push(node);
-            }
-        }
-        delta.nodes.extend(context_nodes);
-        apply_semantic_resolution(&self.resolution, delta);
-        if !self.diagnostics.is_empty() {
-            let mut merged = delta.diagnostics.clone();
-            for diag in &self.diagnostics {
-                if !merged.contains(diag) {
-                    merged.push(diag.clone());
-                }
-            }
-            merged.sort_by(|a, b| {
-                a.file
-                    .cmp(&b.file)
-                    .then_with(|| a.start_line.cmp(&b.start_line))
-                    .then_with(|| a.start_column.cmp(&b.start_column))
-                    .then_with(|| a.message.cmp(&b.message))
-            });
-            merged.dedup();
-            delta.diagnostics = merged;
-        }
-        finalize_delta_facts(delta);
-    }
-}
-
-/// Snapshots only the small query inputs required for semantic enrichment from the locked index.
-pub fn build_semantic_request(
-    repo: &Path,
-    index: &RepoIndex,
-    delta: &SystemDelta,
-) -> LspSemanticRequest {
-    let snapshot = SemanticIndexSnapshot::from_repo_index(repo, index);
-    let mut changed_ids: HashSet<String> = HashSet::new();
-    let mut changed_files: HashSet<String> = HashSet::new();
-    for node in &delta.nodes {
-        if node.role != NodeRole::Changed {
-            continue;
-        }
-        changed_ids.insert(node.id.clone());
-        if let Some(span) = &node.after_span {
-            changed_files.insert(span.file.clone());
-        }
-        if let Some(span) = &node.before_span {
-            changed_files.insert(span.file.clone());
-        }
-    }
-    for file in &delta.files {
-        changed_files.insert(file.file.clone());
-    }
-    for hunk in &delta.unmapped_hunks {
-        changed_files.insert(hunk.file.clone());
-    }
-
-    let mut sources: HashMap<String, Option<String>> = HashMap::new();
-    let mut changed_symbols = Vec::new();
-    for node in &delta.nodes {
-        if node.role != NodeRole::Changed {
-            continue;
-        }
-        let Some(span) = node.after_span.as_ref().or(node.before_span.as_ref()) else {
-            continue;
-        };
-        let file = span.file.clone();
-        let Some(source) = load_source(&mut sources, repo, &file) else {
-            continue;
-        };
-        let symbol = snapshot.symbol_by_id(&node.id);
-        let byte_offset = if let Some(sym) = symbol {
-            // Prefer the tree-sitter declaration-name identifier span; scanning the whole
-            // symbol slice for the name can hit a docstring/comment or the symbol body.
-            let name_start = sym.name_start_byte.min(source.len());
-            let name_end = sym.name_end_byte.min(source.len());
-            if name_start < name_end {
-                name_start
-            } else {
-                sym.start_byte.min(source.len())
-            }
-        } else {
-            span.start_byte.min(source.len())
-        };
-        changed_symbols.push(ChangedSymbolSite {
-            id: node.id.clone(),
-            name: node.name.clone(),
-            file,
-            byte_offset,
-        });
-    }
-
-    let mut outgoing_sites = Vec::new();
-    for file in &changed_files {
-        let Some(file_idx) = snapshot.files.get(file) else {
-            continue;
-        };
-        for call in &file_idx.calls {
-            let Some(from_id) = call.enclosing_symbol.as_ref() else {
-                continue;
-            };
-            if !changed_ids.contains(from_id) {
-                continue;
-            }
-            outgoing_sites.push(OutgoingSite {
-                file: file.clone(),
-                byte_offset: call.byte_offset,
-                from_id: from_id.clone(),
-                kind: EdgeKind::Calls,
-            });
-        }
-        for tref in &file_idx.type_refs {
-            let Some(from_id) = tref.enclosing_symbol.as_ref() else {
-                continue;
-            };
-            if !changed_ids.contains(from_id) {
-                continue;
-            }
-            outgoing_sites.push(OutgoingSite {
-                file: file.clone(),
-                byte_offset: tref.byte_offset,
-                from_id: from_id.clone(),
-                kind: EdgeKind::ReferencesType,
-            });
-        }
-    }
-
-    let candidate_caller_files: Vec<String> =
-        unchanged_candidate_files(index, delta).into_iter().collect();
-
-    let mut file_hashes = HashMap::new();
-    for file in &changed_files {
-        if let Some(source) = load_source(&mut sources, repo, file) {
-            file_hashes.insert(
-                file.clone(),
-                ContentHash::hash_bytes(source.as_bytes()).to_hex(),
-            );
-        }
-    }
-
-    LspSemanticRequest {
-        changed_files,
-        changed_symbols,
-        outgoing_sites,
-        candidate_caller_files,
-        file_hashes,
-        snapshot,
-    }
-}
-
-fn symbol_to_context_node(sym: &SymbolSpan) -> NodeDelta {
-    NodeDelta {
-        handle: String::new(),
-        id: sym.id.clone(),
-        kind: sym.kind,
-        subkind: sym.subkind.clone(),
-        name: sym.name.clone(),
-        qualified_name: sym.qualified_name.clone(),
-        visibility: sym.visibility,
-        role: NodeRole::Context,
-        ops: Vec::new(),
-        signals: Vec::new(),
-        related_symbols: Vec::new(),
-        cross_refs: Vec::new(),
-        preservation_ratio: None,
-        fragmentation: None,
-        recommended_view: RecommendedView::Collapsed,
-        before_span: Some(sym.source_span()),
-        after_span: Some(sym.source_span()),
-        structural_hunks: None,
-        text_diff: None,
-    }
-}
-
-fn pack_language_key(pack_id: &str) -> Option<&'static str> {
-    adapter_for_pack(pack_id).map(|adapter| adapter.language_key())
-}
-
-/// Maps a byte offset in `file` to an LSP position using the session's position encoding.
-fn position_for_byte(
-    repo: &Path,
-    file: &str,
-    byte: usize,
-    utf8: bool,
-    sources: &mut HashMap<String, Option<String>>,
-) -> Option<(u32, u32)> {
-    let source = load_source(sources, repo, file)?;
-    Some(byte_to_lsp_position(&source, byte, utf8))
-}
-
-fn classify_reference_kind(
-    snapshot: &SemanticIndexSnapshot,
+fn symbol_at_location<'a>(
+    file: &'a IndexedFile,
+    source: &str,
     location: &LspLocation,
-    target: Option<&SymbolSpan>,
-    repo: &Path,
     utf8: bool,
-    sources: &mut HashMap<String, Option<String>>,
-) -> EdgeKind {
-    let Some(source) = load_source(sources, repo, &location.file) else {
-        return target
-            .filter(|sym| matches!(sym.kind, NodeKind::Type | NodeKind::Class))
-            .map(|_| EdgeKind::ReferencesType)
-            .unwrap_or(EdgeKind::Calls);
-    };
+) -> Option<&'a ExtractedSymbol> {
     let byte = lsp_position_to_byte(
-        &source,
+        source,
         location.range.start_line,
         location.range.start_character,
         utf8,
     );
-    if let Some(file_idx) = snapshot.files.get(&location.file) {
-        if file_idx.calls.iter().any(|call| {
-            byte >= call.byte_offset
-                && byte <= call.byte_offset + call.callee.len() + call.qualifier.as_deref().map(|q| q.len() + 2).unwrap_or(0)
-        }) {
-            return EdgeKind::Calls;
-        }
-        if file_idx
-            .import_spans
-            .iter()
-            .any(|&(start, end)| start <= byte && byte <= end)
-        {
-            return EdgeKind::Imports;
-        }
-    }
-    let line = source_line_at_byte(&source, byte);
-    let trimmed = line.trim_start();
-    let is_impl_site = line.contains("implements")
-        || line.contains("extends")
-        || trimmed.starts_with("impl ")
-        || trimmed.starts_with("impl<");
-    if is_impl_site
-        && target.is_some_and(|sym| matches!(sym.kind, NodeKind::Type | NodeKind::Class | NodeKind::Macro))
-    {
-        return EdgeKind::Implements;
-    }
-    if let Some(file_idx) = snapshot.files.get(&location.file)
-        && file_idx.type_refs.iter().any(|tref| {
-            byte >= tref.byte_offset && byte <= tref.byte_offset + tref.type_name.len()
+    let line = location.range.start_line as usize + 1;
+    let mut candidates: Vec<&ExtractedSymbol> = file
+        .symbols
+        .iter()
+        .filter(|sym| {
+            sym.span.start_byte <= byte && byte < sym.span.end_byte.max(sym.span.start_byte + 1)
         })
-    {
-        return EdgeKind::ReferencesType;
+        .collect();
+    candidates.sort_by_key(|sym| sym.span.end_byte.saturating_sub(sym.span.start_byte));
+    candidates.first().copied().or_else(|| {
+        file.symbols
+            .iter()
+            .filter(|sym| sym.span.start_line <= line && line <= sym.span.end_line)
+            .min_by_key(|sym| sym.span.end_line.saturating_sub(sym.span.start_line))
+    })
+}
+
+fn map_locations(
+    repo: &Path,
+    index: &RepoIndex,
+    locations: &[LspLocation],
+    utf8: bool,
+) -> Vec<SemanticLocation> {
+    if locations.is_empty() {
+        return Vec::new();
     }
-    target
-        .filter(|sym| matches!(sym.kind, NodeKind::Type | NodeKind::Class))
-        .map(|_| EdgeKind::ReferencesType)
-        .unwrap_or(EdgeKind::Calls)
+    let files: HashMap<&str, &IndexedFile> = index
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let unique_files: HashSet<&str> = locations.iter().map(|loc| loc.file.as_str()).collect();
+    let sources: HashMap<&str, String> = unique_files
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(repo.join(file)).ok().map(|text| (file, text)))
+        .collect();
+
+    locations
+        .iter()
+        .map(|loc| {
+            let symbol = files
+                .get(loc.file.as_str())
+                .zip(sources.get(loc.file.as_str()))
+                .and_then(|(file, source)| symbol_at_location(file, source, loc, utf8));
+            SemanticLocation {
+                file: loc.file.clone(),
+                range: SemanticRange {
+                    start_line: loc.range.start_line as usize,
+                    start_character: loc.range.start_character as usize,
+                    end_line: loc.range.end_line as usize,
+                    end_character: loc.range.end_character as usize,
+                },
+                symbol: symbol
+                    .map(|sym| sym.qualified_name.clone())
+                    .unwrap_or_default(),
+                display_name: symbol.map(|sym| sym.name.clone()),
+                canonical_id: symbol.map(|sym| sym.canonical_id()),
+                line: loc.range.start_line as usize + 1,
+                column: loc.range.start_character as usize,
+            }
+        })
+        .collect()
 }
 
-fn source_line_at_byte(source: &str, byte: usize) -> &str {
-    let clamped = byte.min(source.len());
-    let start = source[..clamped].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
-    let end = source[clamped..]
-        .find('\n')
-        .map(|idx| clamped + idx)
-        .unwrap_or(source.len());
-    &source[start..end]
+pub fn node_semantic_detail_from_result(
+    repo: &Path,
+    index: &RepoIndex,
+    node_id: &str,
+    file: &str,
+    file_hash: Option<String>,
+    result: LspPositionResult,
+    utf8: bool,
+    diagnostics: &[LspDiagnostic],
+) -> NodeSemanticDetail {
+    let definitions = map_locations(repo, index, &result.definitions, utf8);
+    let references = map_locations(repo, index, &result.references, utf8);
+    let ready = matches!(result.state, LspServerState::Ready | LspServerState::Idle);
+    let note = if ready {
+        None
+    } else {
+        match result.state {
+            LspServerState::Stopped => {
+                Some("Language server is not available; showing syntax-only details".to_string())
+            }
+            LspServerState::Starting | LspServerState::Indexing => {
+                Some("Language server is starting; showing syntax-only details".to_string())
+            }
+            LspServerState::Error => None,
+            LspServerState::Ready | LspServerState::Idle => None,
+        }
+    };
+    NodeSemanticDetail {
+        node_id: node_id.to_string(),
+        file: file.to_string(),
+        state: result.state,
+        fidelity: if ready {
+            Fidelity::Semantic
+        } else {
+            Fidelity::Syntax
+        },
+        definitions,
+        references,
+        hover: result.hover,
+        diagnostics: diagnostics_to_model(diagnostics),
+        note,
+        error: result.error,
+        file_hash,
+    }
 }
 
-fn references_params(repo: &Path, file: &str, position: (u32, u32), include_declaration: bool) -> serde_json::Value {
-    let uri = super::protocol::path_to_uri(&repo.join(file));
-    json!({
-        "textDocument": { "uri": uri },
-        "position": { "line": position.0, "character": position.1 },
-        "context": { "includeDeclaration": include_declaration },
-    })
-}
-
-fn definition_params(repo: &Path, file: &str, position: (u32, u32)) -> serde_json::Value {
-    let uri = super::protocol::path_to_uri(&repo.join(file));
-    json!({
-        "textDocument": { "uri": uri },
-        "position": { "line": position.0, "character": position.1 },
-    })
+/// Builds a fallback detail payload when the node's symbol is not present in the working index
+/// (for example, the symbol was deleted).
+pub fn unavailable_node_semantic_detail(
+    manager: &LspManager,
+    repo: &Path,
+    node_id: &str,
+    file: &str,
+    file_hash: Option<String>,
+    note: &str,
+) -> NodeSemanticDetail {
+    let (state, error) = manager.repo_readiness(repo);
+    NodeSemanticDetail {
+        node_id: node_id.to_string(),
+        file: file.to_string(),
+        state,
+        fidelity: Fidelity::Syntax,
+        definitions: Vec::new(),
+        references: Vec::new(),
+        hover: None,
+        diagnostics: diagnostics_to_model(&manager.diagnostics_for_file(repo, file)),
+        note: Some(note.to_string()),
+        error,
+        file_hash,
+    }
 }
 
 impl LspManager {
-    fn ready_session_for_key(&self, key: &SessionKey) -> Option<std::sync::Arc<super::manager::LspSession>> {
-        self.session_for_key(key).filter(|session| session.is_ready())
-    }
-
-    fn session_for_request_file(
-        &self,
-        repo: &Path,
-        file: &str,
-    ) -> Option<std::sync::Arc<super::manager::LspSession>> {
-        let canonical = Self::canonical_repo(repo);
-        let target = Self::target_for_file(&canonical, file)?;
-        let key = Self::key_for(&canonical, &target);
-        self.ready_session_for_key(&key)
-    }
-
-    /// Builds an LSP-backed semantic resolution and target-wide diagnostics for `request`.
-    /// Never blocks on a cold server: if no session is ready it triggers a lazy start and
-    /// returns an empty/fallback outcome immediately.
-    pub async fn semantic_enrichment(
-        self: &std::sync::Arc<Self>,
-        repo: &Path,
-        request: &LspSemanticRequest,
-        timeout: Duration,
-    ) -> LspSemanticOutcome {
-        self.ensure_worker();
-        let canonical = Self::canonical_repo(repo);
-        let deadline = Instant::now() + timeout;
-        let mut ready_by_file: HashMap<String, Option<std::sync::Arc<super::manager::LspSession>>> =
-            HashMap::new();
-        let mut any_ready = false;
-        for file in &request.changed_files {
-            let session = self.session_for_request_file(&canonical, file);
-            if session.is_some() {
-                any_ready = true;
-            } else {
-                self.spawn_start_for_file(&canonical, file);
-            }
-            ready_by_file.insert(file.clone(), session);
-        }
-        if !any_ready {
-            let (state, error) = self.repo_readiness(&canonical);
-            let diagnostics = diagnostics_to_model(&self.diagnostics_for_repo(&canonical));
-            let note = match state {
-                LspServerState::Stopped => Some("LSP not configured; using tree-sitter".to_string()),
-                LspServerState::Error => {
-                    Some(format!(
-                        "LSP error{}; using tree-sitter",
-                        error.map(|e| format!(": {e}")).unwrap_or_default()
-                    ))
-                }
-                _ => Some("LSP warming up; using tree-sitter".to_string()),
-            };
-            return LspSemanticOutcome {
-                resolution: SemanticResolution::default(),
-                context_nodes: Vec::new(),
-                diagnostics,
-                state,
-                note,
-            };
-        }
-
-        let mut resolution = SemanticResolution::default();
-        let mut edges_by_file: HashMap<String, Vec<EdgeDelta>> = HashMap::new();
-        let mut language_keys_by_file: HashMap<String, BTreeSet<String>> = HashMap::new();
-        let mut context_nodes: HashMap<String, NodeDelta> = HashMap::new();
-        let mut sources: HashMap<String, Option<String>> = HashMap::new();
-        let mut queried_langs: BTreeSet<String> = BTreeSet::new();
-        let mut truncated = false;
-
-        // Reuse per-changed-file semantic results when content hashes match.
-        let mut cache_hits: HashSet<String> = HashSet::new();
-        let mut cacheable_files = 0usize;
-        let mut all_cached = true;
-        for file in &request.changed_files {
-            let Some(hash) = request.file_hashes.get(file) else {
-                all_cached = false;
-                continue;
-            };
-            let Some(session) = ready_by_file.get(file).and_then(|s| s.as_ref()) else {
-                all_cached = false;
-                continue;
-            };
-            cacheable_files += 1;
-            let pack_id = session.key().pack_id.clone();
-            let cache_key = (
-                format!("{}/{}", canonical.to_string_lossy(), file),
-                hash.clone(),
-                pack_id,
-            );
-            let cached = self
-                .file_cache
-                .lock()
-                .ok()
-                .and_then(|cache| cache.get(&cache_key).cloned());
-            if let Some(cached) = cached {
-                cache_hits.insert(file.clone());
-                edges_by_file
-                    .entry(file.clone())
-                    .or_default()
-                    .extend(cached.edges.clone());
-                resolution.exact_keys.extend(cached.edges.iter().map(|e| {
-                    (e.from.clone(), e.to.clone(), e.kind)
-                }));
-                resolution.edges.extend(cached.edges);
-                if !cached.language_keys.is_empty() {
-                    let entry = language_keys_by_file.entry(file.clone()).or_default();
-                    entry.extend(cached.language_keys.iter().cloned());
-                    queried_langs.extend(cached.language_keys);
-                }
-            } else {
-                all_cached = false;
-            }
-        }
-
-        let changed_ids: HashSet<String> = request
-            .changed_symbols
-            .iter()
-            .map(|site| site.id.clone())
-            .collect();
-        let mut per_file_new_edges: HashMap<String, Vec<EdgeDelta>> = HashMap::new();
-        let mut per_file_lang: HashMap<String, BTreeSet<String>> = HashMap::new();
-        let mut synced_documents: HashMap<String, bool> = HashMap::new();
-
-        // Incoming references for changed symbols.
-        for site in &request.changed_symbols {
-            if cache_hits.contains(&site.file) {
-                continue;
-            }
-            if Instant::now() >= deadline {
-                truncated = true;
-                break;
-            }
-            let Some(session) = ready_by_file.get(&site.file).and_then(|s| s.as_ref()) else {
-                continue;
-            };
-            if !ensure_document_once(session, &site.file, &mut synced_documents).await {
-                continue;
-            }
-            let utf8 = session.position_encoding();
-            let Some(position) =
-                position_for_byte(&canonical, &site.file, site.byte_offset, utf8, &mut sources)
-            else {
-                continue;
-            };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                truncated = true;
-                break;
-            }
-            let params = references_params(&canonical, &site.file, position, false);
-            let responded;
-            let location_values = match session
-                .request("textDocument/references", params, remaining)
-                .await
-            {
-                Ok(value) => {
-                    responded = true;
-                    super::protocol::locations_from_value(&canonical, &value)
-                }
-                Err(_) => {
-                    responded = false;
-                    if Instant::now() >= deadline {
-                        truncated = true;
-                    }
-                    Vec::new()
-                }
-            };
-
-            let mut call_hierarchy_hits: Vec<LspLocation> = Vec::new();
-            if session.supports_call_hierarchy()
-                && Instant::now() < deadline
-                && !location_values.is_empty()
-            {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let uri = super::protocol::path_to_uri(&canonical.join(&site.file));
-                let params = json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": position.0, "character": position.1 },
-                });
-                if let Ok(prepared) = session
-                    .request("textDocument/prepareCallHierarchy", params, remaining)
-                    .await
-                    && let Some(first) = prepared.as_array().and_then(|a| a.first()).cloned()
-                {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if !remaining.is_zero()
-                        && let Ok(calls) = session
-                            .request(
-                                "callHierarchy/incomingCalls",
-                                json!({ "item": first }),
-                                remaining,
-                            )
-                            .await
-                        && let Some(items) = calls.as_array()
-                    {
-                        for item in items {
-                            if let Some(from) = item.get("from")
-                                && let Some(location) =
-                                    super::protocol::value_to_location(&canonical, from)
-                            {
-                                call_hierarchy_hits.push(location);
-                            }
-                        }
-                    }
-                }
-            }
-
-            let target_symbol = request.snapshot.symbol_by_id(&site.id);
-            let mut seen_callers: HashSet<(String, EdgeKind)> = HashSet::new();
-            for location in call_hierarchy_hits
-                .iter()
-                .map(|loc| (loc, Some(EdgeKind::Calls)))
-                .chain(location_values.iter().map(|loc| (loc, None)))
-            {
-                let (location, forced_kind) = location;
-                let caller_kind = forced_kind.unwrap_or_else(|| {
-                    classify_reference_kind(
-                        &request.snapshot,
-                        location,
-                        target_symbol,
-                        &canonical,
-                        utf8,
-                        &mut sources,
-                    )
-                });
-                let caller = request
-                    .snapshot
-                    .symbol_at_lsp_location(location, utf8, &mut sources)
-                    .cloned();
-                let Some(caller) = caller else {
-                    continue;
-                };
-                if caller.id == site.id {
-                    continue;
-                }
-                if !seen_callers.insert((caller.id.clone(), caller_kind)) {
-                    continue;
-                }
-                let change = if request.changed_files.contains(&caller.file) {
-                    if changed_ids.contains(&caller.id) {
-                        EdgeChange::Added
-                    } else {
-                        EdgeChange::UnchangedImpacted
-                    }
-                } else {
-                    EdgeChange::UnchangedImpacted
-                };
-                let edge = EdgeDelta {
-                    from: caller.id.clone(),
-                    to: site.id.clone(),
-                    kind: caller_kind,
-                    change,
-                    resolution: Resolution::Exact,
-                };
-                per_file_new_edges
-                    .entry(site.file.clone())
-                    .or_default()
-                    .push(edge.clone());
-                if let Some(key) = pack_language_key(&session.key().pack_id) {
-                    per_file_lang
-                        .entry(site.file.clone())
-                        .or_default()
-                        .insert(key.to_string());
-                }
-                if !changed_ids.contains(&caller.id) {
-                    context_nodes
-                        .entry(caller.id.clone())
-                        .or_insert_with(|| symbol_to_context_node(&caller));
-                }
-            }
-            if responded
-                && let Some(key) = pack_language_key(&session.key().pack_id)
-            {
-                per_file_lang
-                    .entry(site.file.clone())
-                    .or_default()
-                    .insert(key.to_string());
-                queried_langs.insert(key.to_string());
-            }
-        }
-
-        // Outgoing call/type-reference edges from changed symbols via definition queries.
-        for site in &request.outgoing_sites {
-            if Instant::now() >= deadline {
-                truncated = true;
-                break;
-            }
-            if cache_hits.contains(&site.file) {
-                continue;
-            }
-            let Some(session) = ready_by_file.get(&site.file).and_then(|s| s.as_ref()) else {
-                continue;
-            };
-            if !ensure_document_once(session, &site.file, &mut synced_documents).await {
-                continue;
-            }
-            let utf8 = session.position_encoding();
-            let Some(position) =
-                position_for_byte(&canonical, &site.file, site.byte_offset, utf8, &mut sources)
-            else {
-                continue;
-            };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                truncated = true;
-                break;
-            }
-            let params = definition_params(&canonical, &site.file, position);
-            let value = match session
-                .request("textDocument/definition", params, remaining)
-                .await
-            {
-                Ok(value) => value,
-                Err(_) => {
-                    if Instant::now() >= deadline {
-                        truncated = true;
-                    }
-                    continue;
-                }
-            };
-            let responded = true;
-            for location in super::protocol::locations_from_value(&canonical, &value) {
-                let target = request
-                    .snapshot
-                    .symbol_at_lsp_location(&location, utf8, &mut sources)
-                    .cloned();
-                let Some(target) = target else {
-                    continue;
-                };
-                if target.id == site.from_id {
-                    continue;
-                }
-                let change = if changed_ids.contains(&site.from_id) {
-                    EdgeChange::Added
-                } else {
-                    EdgeChange::UnchangedImpacted
-                };
-                if !changed_ids.contains(&target.id) {
-                    context_nodes
-                        .entry(target.id.clone())
-                        .or_insert_with(|| symbol_to_context_node(&target));
-                }
-                let edge = EdgeDelta {
-                    from: site.from_id.clone(),
-                    to: target.id.clone(),
-                    kind: site.kind,
-                    change,
-                    resolution: Resolution::Exact,
-                };
-                per_file_new_edges
-                    .entry(site.file.clone())
-                    .or_default()
-                    .push(edge);
-                if let Some(key) = pack_language_key(&session.key().pack_id) {
-                    per_file_lang
-                        .entry(site.file.clone())
-                        .or_default()
-                        .insert(key.to_string());
-                }
-            }
-            if responded
-                && let Some(key) = pack_language_key(&session.key().pack_id)
-            {
-                per_file_lang
-                    .entry(site.file.clone())
-                    .or_default()
-                    .insert(key.to_string());
-                queried_langs.insert(key.to_string());
-            }
-        }
-
-        // Merge new per-file edges into the global resolution.
-        for (file, mut edges) in per_file_new_edges {
-            let mut seen_triples = HashSet::new();
-            edges.retain(|edge| {
-                seen_triples.insert((edge.from.clone(), edge.to.clone(), edge.kind))
-            });
-            let langs = per_file_lang.remove(&file).unwrap_or_default();
-            for edge in &edges {
-                resolution
-                    .exact_keys
-                    .insert((edge.from.clone(), edge.to.clone(), edge.kind));
-            }
-            resolution.edges.extend(edges.iter().cloned());
-            let entry = edges_by_file.entry(file.clone()).or_default();
-            entry.extend(edges.clone());
-            let lang_entry = language_keys_by_file.entry(file.clone()).or_default();
-            lang_entry.extend(langs.iter().cloned());
-        }
-        for lang in &queried_langs {
-            resolution.language_keys.insert(lang.clone());
-        }
-
-        // Diagnostics across the full target/workspace plus open-file-only candidate callers.
-        // Previously these repo-wide diagnostics were cloned into every cached file entry;
-        // reuse live session push state instead so cache entries stay small and fresh.
-        let diagnostics = if all_cached && cacheable_files > 0 {
-            diagnostics_to_model(&self.diagnostics_for_repo(&canonical))
-        } else {
-            let mut raw_diagnostics = self.diagnostics_for_repo(&canonical);
-            let candidate_wait = deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(120));
-            if !request.candidate_caller_files.is_empty() {
-                let temp_diags = self
-                    .collect_diagnostics_with_temp_open(
-                        &canonical,
-                        &request.candidate_caller_files,
-                        candidate_wait,
-                    )
-                    .await;
-                raw_diagnostics.extend(temp_diags);
-            }
-            diagnostics_to_model(&raw_diagnostics)
-        };
-
-        // Persist per-changed-file semantic results keyed by (path, content_hash, pack_id).
-        // Never cache a result produced after the latency deadline cut work short.
-        if !truncated && Instant::now() < deadline {
-            for file in &request.changed_files {
-                let Some(hash) = request.file_hashes.get(file) else {
-                    continue;
-                };
-                let Some(session) = ready_by_file.get(file).and_then(|s| s.as_ref()) else {
-                    continue;
-                };
-                let pack_id = session.key().pack_id.clone();
-                let edges = edges_by_file.get(file).cloned().unwrap_or_default();
-                let langs = language_keys_by_file
-                    .get(file)
-                    .cloned()
-                    .unwrap_or_default();
-                let key = (
-                    format!("{}/{}", canonical.to_string_lossy(), file),
-                    hash.clone(),
-                    pack_id,
-                );
-                if let Ok(mut cache) = self.file_cache.lock() {
-                    cache.insert(
-                        key,
-                        CachedFileSemantic {
-                            edges,
-                            language_keys: langs,
-                            diagnostics: Vec::new(),
-                        },
-                    );
-                }
-            }
-        }
-        let context_nodes: Vec<NodeDelta> = context_nodes.into_values().collect();
-        let state = if resolution.language_keys.is_empty() && resolution.edges.is_empty() {
-            self.repo_readiness(&canonical).0
-        } else {
-            LspServerState::Ready
-        };
-        let note = if resolution.language_keys.is_empty() && Instant::now() >= deadline {
-            Some("LSP timed out; using tree-sitter".to_string())
-        } else if all_cached && cacheable_files == 0 && !request.changed_files.is_empty() {
-            Some("LSP warming up; using tree-sitter".to_string())
-        } else {
-            None
-        };
-        LspSemanticOutcome {
-            resolution,
-            context_nodes,
-            diagnostics,
-            state,
-            note,
-        }
-    }
-
-    /// Stamps already-pushed error diagnostics onto matching search hits (Tier 0: 0 RPCs).
+    /// Stamps already-published error diagnostics onto matching search hits (no LSP RPCs).
     pub fn annotate_search_diagnostics(&self, repo: &Path, report: &mut SearchReport) {
         if report.hits.is_empty() {
             return;
@@ -1093,19 +289,22 @@ impl LspManager {
             if by_path.contains_key(path) {
                 continue;
             }
-            let mut entries = Vec::new();
-            for diag in self.error_diagnostics_for_file(repo, path) {
-                let start_line = diag.range.start_line as usize + 1;
-                let end_line = (diag.range.end_line as usize + 1).max(start_line);
-                entries.push((
-                    start_line,
-                    end_line,
-                    SearchDiagnostic {
-                        severity: diag.severity,
-                        message: diag.message,
-                    },
-                ));
-            }
+            let entries = self
+                .error_diagnostics_for_file(repo, path)
+                .into_iter()
+                .map(|diag| {
+                    let start_line = diag.range.start_line as usize + 1;
+                    let end_line = (diag.range.end_line as usize + 1).max(start_line);
+                    (
+                        start_line,
+                        end_line,
+                        SearchDiagnostic {
+                            severity: diag.severity,
+                            message: diag.message,
+                        },
+                    )
+                })
+                .collect();
             by_path.insert(path.clone(), entries);
         }
         for annotated in &mut report.hits {
@@ -1113,97 +312,37 @@ impl LspManager {
                 continue;
             };
             for (start, end, diag) in entries {
-                if *start <= annotated.hit.line && annotated.hit.line <= *end {
-                    if !annotated
-                        .diagnostics
-                        .iter()
-                        .any(|existing| existing.message == diag.message && existing.severity == diag.severity)
-                    {
-                        annotated.diagnostics.push(diag.clone());
-                    }
+                if *start <= annotated.hit.line
+                    && annotated.hit.line <= *end
+                    && !annotated.diagnostics.iter().any(|existing| {
+                        existing.message == diag.message && existing.severity == diag.severity
+                    })
+                {
+                    annotated.diagnostics.push(diag.clone());
                 }
             }
         }
     }
 }
 
-/// Ensures each document is synchronized at most once per semantic request, avoiding repeated
-/// full-file reads/hashes when many symbols or search hits share a file.
-async fn ensure_document_once(
-    session: &LspSession,
-    file: &str,
-    synced: &mut HashMap<String, bool>,
-) -> bool {
-    if let Some(ok) = synced.get(file) {
-        return *ok;
-    }
-    let ok = session.ensure_document(file).await.is_ok();
-    synced.insert(file.to_string(), ok);
-    ok
-}
-
-/// Maps a raw LSP position result onto the public response shape with canonical node IDs.
-pub fn map_position_result(
+pub fn map_position_result_with_index(
     repo: &Path,
     file: &str,
     line: usize,
     column: usize,
-    result: LspPositionResult,
-    snapshot: &SemanticIndexSnapshot,
-) -> serde_json::Value {
-    map_position_result_with_encoding(repo, file, line, column, result, snapshot, false)
-}
-
-/// Same as [`map_position_result`], interpreting result ranges using the session's negotiated
-/// position encoding (`true` = UTF-8 offsets, `false` = UTF-16).
-pub fn map_position_result_with_encoding(
-    _repo: &Path,
-    file: &str,
-    line: usize,
-    column: usize,
     mut result: LspPositionResult,
-    snapshot: &SemanticIndexSnapshot,
     utf8: bool,
+    index: &RepoIndex,
 ) -> serde_json::Value {
-    let mut sources: HashMap<String, Option<String>> = HashMap::new();
-    let mapped = |locations: &mut Vec<LspLocation>, snapshot: &SemanticIndexSnapshot, sources: &mut HashMap<String, Option<String>>| {
-        locations
-            .iter()
-            .map(|loc| {
-                let sym = snapshot
-                    .symbol_at_lsp_location(loc, utf8, sources)
-                    .cloned();
-                let (start_line, start_character, end_line, end_character) = change_model_range(loc.range);
-                json!({
-                    "file": loc.file,
-                    "range": {
-                        "start_line": start_line.saturating_sub(1),
-                        "start_character": start_character,
-                        "end_line": end_line.saturating_sub(1),
-                        "end_character": end_character,
-                    },
-                    "symbol": sym.as_ref().map(|s| s.qualified_name.clone()).unwrap_or_default(),
-                    "display_name": sym.as_ref().map(|s| s.name.clone()),
-                    "canonical_id": sym.as_ref().map(|s| s.id.clone()),
-                    "line": loc.range.start_line as usize + 1,
-                    "column": loc.range.start_character as usize,
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-    let definitions = mapped(&mut result.definitions, snapshot, &mut sources);
-    let references = mapped(&mut result.references, snapshot, &mut sources);
-    let fidelity = if result.state == LspServerState::Ready {
-        "semantic"
-    } else {
-        "syntax"
-    };
+    let definitions = map_locations(repo, index, &std::mem::take(&mut result.definitions), utf8);
+    let references = map_locations(repo, index, &std::mem::take(&mut result.references), utf8);
+    let ready = matches!(result.state, LspServerState::Ready | LspServerState::Idle);
     json!({
         "file": file,
         "line": line,
         "column": column,
         "state": result.state,
-        "fidelity": fidelity,
+        "fidelity": if ready { "semantic" } else { "syntax" },
         "definitions": definitions,
         "references": references,
         "hover": result.hover,

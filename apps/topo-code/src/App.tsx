@@ -516,7 +516,7 @@ export const App: React.FC = () => {
     setScrollTargets({ flow: null, module: null });
     setScrollResetSignal((s) => s + 1);
     try {
-      const d = await fetchDelta(targetRepo);
+      const { delta: d } = await fetchDelta(targetRepo);
       setDelta(d);
       const firstChanged = d.nodes.find((n) => n.role === "changed");
       if (firstChanged) {
@@ -543,7 +543,7 @@ export const App: React.FC = () => {
     }
     refreshInFlightRef.current = true;
     try {
-      const d = await fetchDelta(targetRepo);
+      const { delta: d } = await fetchDelta(targetRepo);
       setDelta(d);
       setError(null);
       setSelection((prev) => {

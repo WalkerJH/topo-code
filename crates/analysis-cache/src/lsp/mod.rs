@@ -10,7 +10,7 @@ pub use protocol::{
     LspDiagnostic, LspLocation, LspProgress, LspRange, path_to_uri, uri_to_path,
 };
 pub use semantic::{
-    CachedFileSemantic, LspSemanticOutcome, LspSemanticRequest, SemanticIndexSnapshot,
-    SymbolSpan, build_semantic_request, diagnostics_to_model, map_position_result,
-    map_position_result_with_encoding,
+    NodeSemanticDetail, NodeSymbolSite, SemanticLocation, SemanticRange,
+    diagnostics_to_model, map_position_result_with_index, node_semantic_detail_from_result,
+    node_symbol_position, unavailable_node_semantic_detail,
 };

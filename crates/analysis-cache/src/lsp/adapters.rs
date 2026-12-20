@@ -11,8 +11,6 @@ use std::time::Duration;
 
 pub(crate) trait LspPackAdapter: Send + Sync {
     fn pack_id(&self) -> &'static str;
-    /// Topo Code tree-sitter language key (`ts`, `rust`, `go`).
-    fn language_key(&self) -> &'static str;
     fn supports_path(&self, path: &str) -> bool;
     /// LSP `languageId` for `textDocument/didOpen`.
     fn language_id_for_path(&self, path: &str) -> Option<&'static str>;
@@ -26,11 +24,6 @@ pub(crate) trait LspPackAdapter: Send + Sync {
     fn fallback_ready_delay(&self) -> Option<Duration> {
         None
     }
-    /// Servers that only publish diagnostics for open documents require candidates to be
-    /// temporarily opened and then closed.
-    fn temporary_open_candidate_callers(&self) -> bool {
-        false
-    }
     /// Optional `initializationOptions` merged into the `initialize` request.
     fn initialization_options(&self, _repo: &Path, _target: &Path) -> Option<Value> {
         None
@@ -41,10 +34,6 @@ struct RustPackAdapter;
 
 impl LspPackAdapter for RustPackAdapter {
     fn pack_id(&self) -> &'static str {
-        "rust"
-    }
-
-    fn language_key(&self) -> &'static str {
         "rust"
     }
 
@@ -72,10 +61,6 @@ impl LspPackAdapter for TypeScriptPackAdapter {
         "typescript"
     }
 
-    fn language_key(&self) -> &'static str {
-        "ts"
-    }
-
     fn supports_path(&self, path: &str) -> bool {
         matches!(
             LanguageId::from_path(path),
@@ -90,20 +75,12 @@ impl LspPackAdapter for TypeScriptPackAdapter {
             _ => None,
         }
     }
-
-    fn temporary_open_candidate_callers(&self) -> bool {
-        true
-    }
 }
 
 struct GoPackAdapter;
 
 impl LspPackAdapter for GoPackAdapter {
     fn pack_id(&self) -> &'static str {
-        "go"
-    }
-
-    fn language_key(&self) -> &'static str {
         "go"
     }
 

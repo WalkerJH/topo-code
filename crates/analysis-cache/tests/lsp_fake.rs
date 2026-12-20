@@ -1,5 +1,7 @@
 use analysis_cache::LanguagePackRegistry;
-use analysis_cache::lsp::{LspManager, LspServerState, build_semantic_request};
+use analysis_cache::lsp::{
+    LspManager, LspServerState, node_semantic_detail_from_result, node_symbol_position,
+};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -449,55 +451,6 @@ async fn fake_lsp_coalesces_bursts_and_closes_deleted_documents() {
 }
 
 #[tokio::test]
-async fn fake_lsp_temp_open_collects_and_closes_candidate_diagnostics() {
-    let root = std::env::temp_dir().join(format!("topo_lsp_temp_open_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    let data = root.join("data");
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    std::fs::write(repo.join("src/api.ts"), "export const api = 1;\n").unwrap();
-    std::fs::write(repo.join("src/caller.ts"), "export const BROKEN = 1;\n").unwrap();
-    let bin = data.join("language-packs/typescript/node_modules/.bin/typescript-language-server");
-    write_fake_server(&bin);
-    std::fs::create_dir_all(data.join("language-packs")).unwrap();
-    std::fs::write(data.join("language-packs/state.json"), r#"{"initialized":true,"installed":{"typescript":true}}"#).unwrap();
-
-    let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
-    let manager = LspManager::new(registry);
-    manager.ensure_repo_started(&repo);
-    for _ in 0..100 {
-        if manager.is_ready_for_repo(&repo) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(manager.is_ready_for_repo(&repo));
-
-    let diagnostics = manager
-        .collect_diagnostics_with_temp_open(
-            &repo,
-            &["src/caller.ts".to_string()],
-            Duration::from_millis(120),
-        )
-        .await;
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diag| diag.file == "src/caller.ts" && diag.message == "broken syntax"),
-        "diagnostics={diagnostics:?}"
-    );
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert!(
-        manager.diagnostics_for_repo(&repo).is_empty(),
-        "temporary diagnostics should be cleared after closing candidate files"
-    );
-    let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
-    assert!(log.contains("textDocument/didClose"), "expected didClose for temp candidate");
-    manager.shutdown_all().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[tokio::test]
 async fn fake_lsp_semantic_resolution_works() {
     let root = std::env::temp_dir().join(format!("topo_lsp_sem2_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -539,22 +492,44 @@ async fn fake_lsp_semantic_resolution_works() {
     cache.get_or_refresh(&repo).unwrap();
     std::fs::write(repo.join("src/api.ts"), api_v2).unwrap();
     cache.sync_paths(&repo, &["src/api.ts".to_string()]).unwrap();
-    let delta = {
-        let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        let request = {
-            let index = cache.get_cached_index(&repo).unwrap();
-            build_semantic_request(&repo, index, &delta)
-        };
-        let outcome = manager.semantic_enrichment(&repo, &request, Duration::from_millis(1000)).await;
-        let mut delta = delta;
-        outcome.apply_to_delta(&mut delta);
-        assert!(outcome.resolution.edges.iter().any(|e| e.from == "sym:src/caller.ts:run" && e.to == "sym:src/api.ts:greet" && e.kind == change_model::EdgeKind::Calls), "edges={:?}", outcome.resolution.edges);
-        assert_eq!(outcome.resolution.language_keys.contains("ts"), true);
-        assert!(delta.nodes.iter().any(|n| n.id == "sym:src/caller.ts:run" && n.role == change_model::NodeRole::Context));
-        assert!(delta.edges.iter().any(|e| e.from == "sym:src/caller.ts:run" && e.to == "sym:src/api.ts:greet" && e.resolution == change_model::Resolution::Exact));
-        delta
-    };
-    let _ = delta;
+    let index = cache.get_cached_index(&repo).unwrap();
+    let site = node_symbol_position(&repo, index, "sym:src/api.ts:greet").unwrap();
+    let (result, utf8) = manager
+        .position_with_encoding(
+            &repo,
+            &site.file,
+            site.line,
+            site.column,
+            Duration::from_millis(1000),
+        )
+        .await;
+    let detail = node_semantic_detail_from_result(
+        &repo,
+        index,
+        "sym:src/api.ts:greet",
+        &site.file,
+        None,
+        result,
+        utf8,
+        &[],
+    );
+    assert_eq!(detail.state, LspServerState::Ready);
+    assert!(
+        detail
+            .references
+            .iter()
+            .any(|loc| loc.canonical_id.as_deref() == Some("sym:src/caller.ts:run")),
+        "references={:?}",
+        detail.references
+    );
+    assert!(
+        detail
+            .definitions
+            .iter()
+            .any(|loc| loc.file == "src/api.ts"),
+        "definitions={:?}",
+        detail.definitions
+    );
 
     manager.shutdown_all().await;
     let _ = std::fs::remove_dir_all(&root);
