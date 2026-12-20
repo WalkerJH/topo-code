@@ -1579,8 +1579,15 @@ async fn handle_agent_state(
         .get("session_id")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
-    let session = state.agent.snapshot(target_id);
-    let sessions = state.agent.snapshots();
+    let (session, sessions) = if let Some(id) = target_id {
+        let snap = state.agent.snapshot(Some(id));
+        let list = snap.iter().cloned().collect::<Vec<_>>();
+        (snap, list)
+    } else {
+        let list = state.agent.snapshots();
+        let active = list.first().cloned();
+        (active, list)
+    };
     let running_session_ids = state.agent.running_session_ids();
     serialize_json(&json!({
         "session": session,

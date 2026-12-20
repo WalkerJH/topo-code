@@ -31,6 +31,9 @@ import {
   type TokenUsage,
 } from "./client";
 
+const MAX_CACHED_IDLE_SESSIONS = 6;
+const MAX_RETAINED_PROMPT_TIMINGS = 32;
+
 const EMPTY_USAGE: TokenUsage = {
   prompt_tokens: 0,
   cached_tokens: 0,
@@ -190,9 +193,13 @@ function createEmptySessionView(sessionId: string, model = ""): SessionViewState
 }
 
 function finalizeActiveReasoning(timeline: TimelineItem[]): TimelineItem[] {
-  return timeline.map((item) =>
-    item.kind === "reasoning" && item.active ? { ...item, active: false } : item,
-  );
+  const lastIdx = timeline.length - 1;
+  if (lastIdx < 0) return timeline;
+  const last = timeline[lastIdx];
+  if (last.kind !== "reasoning" || !last.active) return timeline;
+  const copy = timeline.slice();
+  copy[lastIdx] = { ...last, active: false };
+  return copy;
 }
 
 function applyEventToSession(
@@ -272,21 +279,29 @@ function applyEventToSession(
           },
         ],
       };
-    case "tool_call_completed":
-      return {
-        ...prev,
-        timeline: prev.timeline.map((item) =>
-          item.kind === "tool" && item.id === ev.id
-            ? {
-                ...item,
-                output: ev.output,
-                isError: ev.is_error,
-                durationMs: ev.duration_ms,
-                running: false,
-              }
-            : item,
-        ),
+    case "tool_call_completed": {
+      const timeline = prev.timeline;
+      let idx = -1;
+      for (let i = timeline.length - 1; i >= 0; i--) {
+        const item = timeline[i];
+        if (item.kind === "tool" && item.id === ev.id) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx === -1) return prev;
+      const existing = timeline[idx];
+      if (existing.kind !== "tool") return prev;
+      const copy = timeline.slice();
+      copy[idx] = {
+        ...existing,
+        output: ev.output,
+        isError: ev.is_error,
+        durationMs: ev.duration_ms,
+        running: false,
       };
+      return { ...prev, timeline: copy };
+    }
     case "usage_updated":
       return {
         ...prev,
@@ -301,7 +316,14 @@ function applyEventToSession(
         copy[idx] = ev.timings;
         return { ...prev, promptTimings: copy };
       }
-      return { ...prev, promptTimings: [...prev.promptTimings, ev.timings] };
+      const next = [...prev.promptTimings, ev.timings];
+      return {
+        ...prev,
+        promptTimings:
+          next.length > MAX_RETAINED_PROMPT_TIMINGS
+            ? next.slice(next.length - MAX_RETAINED_PROMPT_TIMINGS)
+            : next,
+      };
     }
     case "turn_completed":
       return {
@@ -353,6 +375,48 @@ interface AgentPaneProps {
   }) => Promise<SessionSnapshot>;
   onStop: (sessionId?: string) => Promise<void>;
   onReset: (sessionId?: string) => Promise<void>;
+}
+
+function collectSessionItemIds(session: SessionViewState): string[] {
+  const ids: string[] = [];
+  for (const item of session.timeline) {
+    ids.push(item.id);
+  }
+  return ids;
+}
+
+function findIdleSessionsToEvict(
+  sessionsById: Record<string, SessionViewState>,
+  keepId: string | null,
+  lastAccessed: Map<string, number>,
+): string[] {
+  const idle: Array<{ id: string; touched: number }> = [];
+  for (const [id, sess] of Object.entries(sessionsById)) {
+    if (id === keepId || sess.status === "running") continue;
+    idle.push({ id, touched: lastAccessed.get(id) ?? 0 });
+  }
+  if (idle.length <= MAX_CACHED_IDLE_SESSIONS) return [];
+  idle.sort((a, b) => a.touched - b.touched || a.id.localeCompare(b.id));
+  return idle.slice(0, idle.length - MAX_CACHED_IDLE_SESSIONS).map((e) => e.id);
+}
+
+function pruneRecordKeys(
+  prev: Record<string, boolean>,
+  idsToRemove: Set<string>,
+): Record<string, boolean> {
+  let changed = false;
+  for (const id of idsToRemove) {
+    if (id in prev) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return prev;
+  const next = { ...prev };
+  for (const id of idsToRemove) {
+    delete next[id];
+  }
+  return next;
 }
 
 export const AgentPane: React.FC<AgentPaneProps> = ({
@@ -420,6 +484,28 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [liveTurnMs, setLiveTurnMs] = useState(0);
 
   const liveEventSessionIdsRef = useRef<Set<string>>(new Set());
+  const lastAccessedRef = useRef<Map<string, number>>(new Map());
+  const accessSeqRef = useRef(0);
+
+  const touchSession = (id: string) => {
+    accessSeqRef.current += 1;
+    lastAccessedRef.current.set(id, accessSeqRef.current);
+  };
+
+  const cleanupSessionUiState = (
+    sessionIds: string[],
+    itemIds: string[],
+  ) => {
+    for (const id of sessionIds) {
+      lastAccessedRef.current.delete(id);
+      liveEventSessionIdsRef.current.delete(id);
+    }
+    if (itemIds.length > 0) {
+      const idSet = new Set(itemIds);
+      setExpandedTools((prev) => pruneRecordKeys(prev, idSet));
+      setExpandedRuns((prev) => pruneRecordKeys(prev, idSet));
+    }
+  };
 
   const activeSession = activeSessionId
     ? sessionsById[activeSessionId] ?? null
@@ -615,7 +701,45 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   useEffect(() => {
     setMoreMenuOpen(false);
+    if (activeSessionId) {
+      touchSession(activeSessionId);
+    }
   }, [activeSessionId]);
+
+  // Bound in-memory idle sessions in the UI; running sessions and the active tab are never evicted.
+  useEffect(() => {
+    const evictedIds = findIdleSessionsToEvict(
+      sessionsById,
+      activeSessionId,
+      lastAccessedRef.current,
+    );
+    if (evictedIds.length === 0) return;
+    const evictedSet = new Set(evictedIds);
+    const evictedItemIds: string[] = [];
+    for (const id of evictedIds) {
+      const sess = sessionsById[id];
+      if (sess) {
+        evictedItemIds.push(...collectSessionItemIds(sess));
+      }
+    }
+    cleanupSessionUiState(evictedIds, evictedItemIds);
+    setSessionsById((prev) => {
+      let changed = false;
+      const next: Record<string, SessionViewState> = {};
+      for (const [id, sess] of Object.entries(prev)) {
+        if (evictedSet.has(id) && id !== activeSessionId && sess.status !== "running") {
+          changed = true;
+        } else {
+          next[id] = sess;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setSessionOrder((prev) => {
+      const next = prev.filter((id) => !evictedSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [sessionsById, activeSessionId]);
 
   // Subscribe to SSE agent events and route each event strictly by ev.session_id
   useEffect(() => {
@@ -623,6 +747,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       const sid = ev.session_id;
       if (!sid) return;
       liveEventSessionIdsRef.current.add(sid);
+      touchSession(sid);
 
       setSessionsById((prev) => {
         const base = prev[sid] ?? createEmptySessionView(sid);
@@ -833,6 +958,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       // Ignore if session wasn't in server memory.
     }
     const nextOrder = sessionOrder.filter((id) => id !== sessionId);
+    cleanupSessionUiState(
+      [sessionId],
+      closing ? collectSessionItemIds(closing) : [],
+    );
     setSessionsById((prev) => {
       const next = { ...prev };
       delete next[sessionId];
@@ -878,7 +1007,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             lastError: null,
             turnStartedAt: null,
             timeline: [
-              ...existing.timeline,
+              ...finalizeActiveReasoning(existing.timeline),
               { kind: "user", id: userMsgId, text: trimmed },
             ],
           },
@@ -1020,6 +1149,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     try {
       await deleteAgentSession(sessionId);
       const nextOrder = sessionOrder.filter((id) => id !== sessionId);
+      const deleting = sessionsById[sessionId];
+      cleanupSessionUiState(
+        [sessionId],
+        deleting ? collectSessionItemIds(deleting) : [],
+      );
       setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
       setSessionsById((prev) => {
         if (!prev[sessionId]) return prev;

@@ -174,62 +174,145 @@ fn needs_explicit_cache_control(model: &str) -> bool {
     m.starts_with("anthropic/") || m.starts_with("google/") || m.starts_with("qwen/")
 }
 
-fn wrap_text_with_cache_control(msg: &mut Value) {
-    let Some(obj) = msg.as_object_mut() else {
-        return;
-    };
-    if let Some(text) = obj
-        .get("content")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        && !text.is_empty()
-    {
-        obj.insert(
-            "content".to_string(),
-            json!([{
-                "type": "text",
-                "text": text,
-                "cache_control": { "type": "ephemeral" }
-            }]),
-        );
-    }
+#[derive(serde::Serialize)]
+struct CacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
-fn apply_explicit_cache_control(
+#[derive(serde::Serialize)]
+struct CachedTextBlock<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: &'a str,
+    cache_control: CacheControl,
+}
+
+#[derive(serde::Serialize)]
+struct CachedChatMessage<'a> {
+    role: &'a str,
+    content: [CachedTextBlock<'a>; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<&'a [ToolCall]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_details: Option<&'a [Value]>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum OutgoingMessage<'a> {
+    Plain(&'a ChatMessage),
+    Cached(CachedChatMessage<'a>),
+}
+
+#[derive(serde::Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ChatCompletionRequest<'a> {
+    model: &'a str,
+    messages: Vec<OutgoingMessage<'a>>,
+    tools: &'a Value,
+    stream: bool,
+    stream_options: StreamOptions,
+    verbosity: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+}
+
+fn cached_message_if_text(msg: &ChatMessage) -> Option<CachedChatMessage<'_>> {
+    let text = msg.content.as_deref().filter(|s| !s.is_empty())?;
+    Some(CachedChatMessage {
+        role: &msg.role,
+        content: [CachedTextBlock {
+            kind: "text",
+            text,
+            cache_control: CacheControl { kind: "ephemeral" },
+        }],
+        tool_calls: msg.tool_calls.as_deref(),
+        tool_call_id: msg.tool_call_id.as_deref(),
+        reasoning: msg.reasoning.as_deref(),
+        reasoning_details: msg.reasoning_details.as_deref(),
+    })
+}
+
+/// Serializes the outgoing chat completion request body directly from borrowed messages,
+/// avoiding both cloning `ChatMessage` values and building a full `serde_json::Value` DOM.
+pub fn build_chat_request_body(
+    base_url: &str,
     model: &str,
     messages: &[ChatMessage],
     tools: &Value,
-) -> (Value, Value) {
-    let mut msgs_val = serde_json::to_value(messages).unwrap_or_else(|_| json!([]));
-    if let Some(arr) = msgs_val.as_array_mut() {
-        // 1. Mark system prompt breakpoint
-        if let Some(first) = arr.first_mut()
-            && first.get("role").and_then(|r| r.as_str()) == Some("system")
+    reasoning_effort: Option<&str>,
+) -> Result<Vec<u8>> {
+    let explicit_cache = is_openrouter_url(base_url) && needs_explicit_cache_control(model);
+    let system_idx = if explicit_cache {
+        messages
+            .first()
+            .filter(|m| m.role == "system")
+            .map(|_| 0usize)
+    } else {
+        None
+    };
+    let last_user_or_tool_idx = if explicit_cache {
+        messages
+            .iter()
+            .rposition(|m| m.role == "user" || m.role == "tool")
+    } else {
+        None
+    };
+
+    let mut outgoing = Vec::with_capacity(messages.len());
+    for (idx, msg) in messages.iter().enumerate() {
+        let mark_cached = system_idx == Some(idx) || last_user_or_tool_idx == Some(idx);
+        if mark_cached
+            && let Some(cached) = cached_message_if_text(msg)
         {
-            wrap_text_with_cache_control(first);
-        }
-        // 2. Mark latest user or tool message breakpoint
-        if let Some(last) = arr.iter_mut().rev().find(|m| {
-            matches!(
-                m.get("role").and_then(|r| r.as_str()),
-                Some("user") | Some("tool")
-            )
-        }) {
-            wrap_text_with_cache_control(last);
+            outgoing.push(OutgoingMessage::Cached(cached));
+        } else {
+            outgoing.push(OutgoingMessage::Plain(msg));
         }
     }
 
-    let mut tools_val = tools.clone();
-    // 3. Mark last tool definition (skip for Qwen/Alibaba which ignores tool-level cache_control)
-    if !model.to_ascii_lowercase().starts_with("qwen/")
-        && let Some(arr) = tools_val.as_array_mut()
-        && let Some(last_tool) = arr.last_mut()
-        && let Some(obj) = last_tool.as_object_mut()
+    let effort = reasoning_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
+
+    let tools_owned;
+    let tools_ref = if explicit_cache
+        && !model.to_ascii_lowercase().starts_with("qwen/")
     {
-        obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
-    }
+        let mut t = tools.clone();
+        if let Some(arr) = t.as_array_mut()
+            && let Some(last_tool) = arr.last_mut()
+            && let Some(obj) = last_tool.as_object_mut()
+        {
+            obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        }
+        tools_owned = t;
+        &tools_owned
+    } else {
+        tools
+    };
 
-    (msgs_val, tools_val)
+    let req = ChatCompletionRequest {
+        model,
+        messages: outgoing,
+        tools: tools_ref,
+        stream: true,
+        stream_options: StreamOptions {
+            include_usage: true,
+        },
+        verbosity: "low",
+        reasoning_effort: effort,
+    };
+    serde_json::to_vec(&req).context("failed to serialize OpenRouter chat request")
 }
 
 const LLM_REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -256,15 +339,13 @@ where
     F: FnMut(&str),
     R: FnMut(&str),
 {
-    stream_chat_completion_with_timeout(
+    let body = build_chat_request_body(base_url, model, messages, tools, reasoning_effort)?;
+    stream_chat_completion_with_body_and_timeout(
         LLM_REQUEST_TIMEOUT,
         client,
         base_url,
         api_key,
-        model,
-        messages,
-        tools,
-        reasoning_effort,
+        body,
         cancel_rx,
         on_text_delta,
         on_reasoning_delta,
@@ -272,6 +353,33 @@ where
     .await
 }
 
+pub async fn stream_chat_completion_with_body<F, R>(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    body: Vec<u8>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: F,
+    on_reasoning_delta: R,
+) -> Result<CompletionResult>
+where
+    F: FnMut(&str),
+    R: FnMut(&str),
+{
+    stream_chat_completion_with_body_and_timeout(
+        LLM_REQUEST_TIMEOUT,
+        client,
+        base_url,
+        api_key,
+        body,
+        cancel_rx,
+        on_text_delta,
+        on_reasoning_delta,
+    )
+    .await
+}
+
+#[cfg(test)]
 async fn stream_chat_completion_with_timeout<F, R>(
     timeout: Duration,
     client: &reqwest::Client,
@@ -289,16 +397,41 @@ where
     F: FnMut(&str),
     R: FnMut(&str),
 {
+    let body = build_chat_request_body(base_url, model, messages, tools, reasoning_effort)?;
+    stream_chat_completion_with_body_and_timeout(
+        timeout,
+        client,
+        base_url,
+        api_key,
+        body,
+        cancel_rx,
+        on_text_delta,
+        on_reasoning_delta,
+    )
+    .await
+}
+
+async fn stream_chat_completion_with_body_and_timeout<F, R>(
+    timeout: Duration,
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    body: Vec<u8>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: F,
+    on_reasoning_delta: R,
+) -> Result<CompletionResult>
+where
+    F: FnMut(&str),
+    R: FnMut(&str),
+{
     tokio::time::timeout(
         timeout,
         stream_chat_completion_inner(
             client,
             base_url,
             api_key,
-            model,
-            messages,
-            tools,
-            reasoning_effort,
+            body,
             cancel_rx,
             on_text_delta,
             on_reasoning_delta,
@@ -312,10 +445,7 @@ async fn stream_chat_completion_inner<F, R>(
     client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
-    model: &str,
-    messages: &[ChatMessage],
-    tools: &Value,
-    reasoning_effort: Option<&str>,
+    body: Vec<u8>,
     cancel_rx: &mut watch::Receiver<bool>,
     mut on_text_delta: F,
     mut on_reasoning_delta: R,
@@ -325,31 +455,6 @@ where
     R: FnMut(&str),
 {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let is_or = is_openrouter_url(base_url);
-    let (msgs_val, tools_val) = if is_or && needs_explicit_cache_control(model) {
-        apply_explicit_cache_control(model, messages, tools)
-    } else {
-        (
-            serde_json::to_value(messages).unwrap_or_else(|_| json!([])),
-            tools.clone(),
-        )
-    };
-
-    let mut body = json!({
-        "model": model,
-        "messages": msgs_val,
-        "tools": tools_val,
-        "stream": true,
-        "stream_options": { "include_usage": true },
-        "verbosity": "low",
-    });
-    if let Some(effort) = reasoning_effort
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-    {
-        body["reasoning_effort"] = json!(effort);
-    }
-
     let request_started = Instant::now();
     let backoffs_ms: [u64; 2] = [500, 1500];
     let mut attempt = 0usize;
@@ -359,9 +464,10 @@ where
             res = client
                 .post(&url)
                 .header("Authorization", format!("Bearer {api_key}"))
+                .header("Content-Type", "application/json")
                 .header("HTTP-Referer", "https://github.com/WalkerJH/topo-code")
                 .header("X-Title", "Topo Code")
-                .json(&body)
+                .body(body.clone())
                 .send() => res,
         };
 

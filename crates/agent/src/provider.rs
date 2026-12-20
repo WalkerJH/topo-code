@@ -35,6 +35,51 @@ pub async fn fetch_models(
     }
 }
 
+pub fn build_chat_request_body(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &Value,
+    reasoning_effort: Option<&str>,
+) -> Result<Vec<u8>> {
+    match provider {
+        ProviderKind::OpenRouter => {
+            openrouter::build_chat_request_body(base_url, model, messages, tools, reasoning_effort)
+        }
+    }
+}
+
+pub async fn stream_chat_completion_with_body<F, R>(
+    provider: ProviderKind,
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    body: Vec<u8>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    on_text_delta: F,
+    on_reasoning_delta: R,
+) -> Result<CompletionResult>
+where
+    F: FnMut(&str),
+    R: FnMut(&str),
+{
+    match provider {
+        ProviderKind::OpenRouter => {
+            openrouter::stream_chat_completion_with_body(
+                client,
+                base_url,
+                api_key,
+                body,
+                cancel_rx,
+                on_text_delta,
+                on_reasoning_delta,
+            )
+            .await
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_chat_completion<F, R>(
     provider: ProviderKind,

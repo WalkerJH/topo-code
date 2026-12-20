@@ -1125,15 +1125,14 @@ impl Store {
         Ok(recent)
     }
 
-    /// Persists session metadata and appends only `messages[persisted_message_count..]`
-    /// to `session_messages`, returning the new persisted message count.
-    pub fn save_session_incremental(
+    /// Persists session metadata and appends `new_messages` starting at SQLite `msg_index =
+    /// start_msg_index`, returning the next `msg_index`.
+    pub fn save_session_append(
         &self,
         meta: &PersistedSessionMeta<'_>,
-        messages: &[ChatMessage],
-        persisted_message_count: usize,
+        new_messages: &[ChatMessage],
+        start_msg_index: usize,
     ) -> Result<usize> {
-        let start = persisted_message_count.min(messages.len());
         let usage_json = serde_json::to_string(meta.usage)?;
         let timings_json = serde_json::to_string(meta.timings)?;
         let status_str = serde_json::to_string(&meta.status)?;
@@ -1187,20 +1186,32 @@ impl Store {
             ],
         )?;
 
-        if start < messages.len() {
+        if !new_messages.is_empty() {
             let mut stmt = tx.prepare(
                 "INSERT OR REPLACE INTO session_messages (session_id, msg_index, payload_json)
                  VALUES (?1, ?2, ?3)",
             )?;
-            for (offset, msg) in messages[start..].iter().enumerate() {
-                let idx = (start + offset) as i64;
+            for (offset, msg) in new_messages.iter().enumerate() {
+                let idx = (start_msg_index + offset) as i64;
                 let payload_json = serde_json::to_string(msg)?;
                 stmt.execute(params![meta.session_id, idx, payload_json])?;
             }
         }
 
         tx.commit()?;
-        Ok(messages.len())
+        Ok(start_msg_index + new_messages.len())
+    }
+
+    /// Persists session metadata and appends only `messages[persisted_message_count..]`
+    /// to `session_messages`, returning the new persisted message count.
+    pub fn save_session_incremental(
+        &self,
+        meta: &PersistedSessionMeta<'_>,
+        messages: &[ChatMessage],
+        persisted_message_count: usize,
+    ) -> Result<usize> {
+        let start = persisted_message_count.min(messages.len());
+        self.save_session_append(meta, &messages[start..], start)
     }
 
     pub fn update_session_summary(&self, session_id: &str, summary: &str) -> Result<()> {

@@ -1,4 +1,6 @@
-use crate::provider::{ProviderKind, complete_short_text, stream_chat_completion};
+use crate::provider::{
+    ProviderKind, build_chat_request_body, complete_short_text, stream_chat_completion_with_body,
+};
 use crate::store::{PersistedSessionMeta, ResolvedSearchProvider, SETTING_SUMMARY_MODEL, Store};
 use crate::tools::{
     ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
@@ -22,6 +24,23 @@ const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
 const MAX_IDLE_SESSIONS: usize = 16;
 /// Maximum number of read-only tool calls from one phase executed concurrently.
 const MAX_CONCURRENT_READ_TOOL_CALLS: usize = 8;
+/// Maximum number of prompt timing entries retained per session.
+const MAX_RETAINED_PROMPT_TIMINGS: usize = 32;
+/// Maximum number of turn timing entries retained per prompt.
+const MAX_RETAINED_TURN_TIMINGS_PER_PROMPT: usize = 64;
+/// Estimated or observed token count at which in-memory context compaction triggers.
+const DEFAULT_CONTEXT_COMPACT_THRESHOLD_TOKENS: usize = 120_000;
+/// Target estimated token budget after compaction.
+const DEFAULT_CONTEXT_TARGET_TOKENS: usize = 60_000;
+/// Number of most recent tool results preserved verbatim during compaction.
+const RECENT_TOOL_RESULTS_TO_KEEP: usize = 8;
+/// Maximum character length kept for older pruned tool results.
+const COMPACTED_TOOL_RESULT_MAX_CHARS: usize = 500;
+/// Minimum number of recent atomic turn groups always kept verbatim.
+const MIN_RECENT_TURN_GROUPS: usize = 2;
+/// Maximum character length for the deterministic compaction summary message.
+const MAX_COMPACTION_SUMMARY_CHARS: usize = 4_000;
+const COMPACTION_MARKER: &str = "[Earlier conversation compacted";
 
 fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
     if tool_calls.len() > MAX_PARALLEL_TOOL_CALLS_PER_TURN {
@@ -91,6 +110,7 @@ pub struct AgentSession {
     pub status: AgentStatus,
     pub messages: Vec<ChatMessage>,
     pub persisted_message_count: usize,
+    unsaved_message_start: usize,
     pub usage: TokenUsage,
     pub turn: usize,
     pub last_error: Option<String>,
@@ -114,6 +134,7 @@ impl AgentSession {
             status: AgentStatus::Idle,
             messages: Vec::new(),
             persisted_message_count: 0,
+            unsaved_message_start: 0,
             usage: TokenUsage::default(),
             turn: 0,
             last_error: None,
@@ -156,12 +177,244 @@ impl AgentSession {
             created_at: self.created_at,
             updated_at: self.updated_at,
         };
-        if let Ok(new_count) =
-            store.save_session_incremental(&meta, &self.messages, self.persisted_message_count)
+        let start = self.unsaved_message_start.min(self.messages.len());
+        if let Ok(next_db_index) =
+            store.save_session_append(&meta, &self.messages[start..], self.persisted_message_count)
         {
-            self.persisted_message_count = new_count;
+            self.persisted_message_count = next_db_index;
+            self.unsaved_message_start = self.messages.len();
         }
     }
+
+    fn push_prompt_timings(
+        &mut self,
+        client_send_at_ms: Option<i64>,
+        server_received_at_ms: i64,
+        auth_resolved_ms: Option<u64>,
+    ) -> usize {
+        let next_idx = self.timings.last().map_or(1, |pt| pt.prompt_index + 1);
+        self.timings.push(PromptTimings {
+            prompt_index: next_idx,
+            client_send_at_ms,
+            server_received_at_ms,
+            auth_resolved_ms,
+            turns: Vec::new(),
+        });
+        if self.timings.len() > MAX_RETAINED_PROMPT_TIMINGS {
+            let excess = self.timings.len() - MAX_RETAINED_PROMPT_TIMINGS;
+            self.timings.drain(..excess);
+        }
+        next_idx
+    }
+
+    fn compact_in_memory(&mut self, store: Option<&Store>) -> bool {
+        let observed = self.usage.context_tokens as usize;
+        if !should_compact_messages(
+            &self.messages,
+            observed,
+            DEFAULT_CONTEXT_COMPACT_THRESHOLD_TOKENS,
+        ) {
+            return false;
+        }
+        // Flush any unpersisted messages first so SQLite keeps the full uncompacted history.
+        if let Some(store) = store {
+            self.persist_to(store);
+        }
+        let changed = compact_messages_with_budget(
+            &mut self.messages,
+            observed,
+            DEFAULT_CONTEXT_COMPACT_THRESHOLD_TOKENS,
+            DEFAULT_CONTEXT_TARGET_TOKENS,
+        );
+        if changed {
+            self.unsaved_message_start = self.messages.len();
+        }
+        changed
+    }
+}
+
+fn estimate_message_tokens(msg: &ChatMessage) -> usize {
+    let mut bytes = 16usize;
+    if let Some(c) = &msg.content {
+        bytes += c.len();
+    }
+    if let Some(r) = &msg.reasoning {
+        bytes += r.len();
+    }
+    if let Some(tcs) = &msg.tool_calls {
+        for tc in tcs {
+            bytes += tc.id.len() + tc.function.name.len() + tc.function.arguments.len() + 16;
+        }
+    }
+    if let Some(details) = &msg.reasoning_details {
+        for v in details {
+            bytes += v.to_string().len();
+        }
+    }
+    bytes.div_ceil(4)
+}
+
+fn estimate_messages_tokens(messages: &[ChatMessage]) -> usize {
+    messages.iter().map(estimate_message_tokens).sum()
+}
+
+fn should_compact_messages(
+    messages: &[ChatMessage],
+    observed_context_tokens: usize,
+    threshold_tokens: usize,
+) -> bool {
+    observed_context_tokens > threshold_tokens
+        || estimate_messages_tokens(messages) > threshold_tokens
+}
+
+fn group_turn_ranges(messages: &[ChatMessage], start: usize) -> Vec<Range<usize>> {
+    let mut groups = Vec::new();
+    let mut i = start;
+    while i < messages.len() {
+        let group_start = i;
+        let has_tool_calls = messages[i].role == "assistant"
+            && messages[i]
+                .tool_calls
+                .as_ref()
+                .is_some_and(|tcs| !tcs.is_empty());
+        i += 1;
+        if has_tool_calls {
+            while i < messages.len() && messages[i].role == "tool" {
+                i += 1;
+            }
+        }
+        groups.push(group_start..i);
+    }
+    groups
+}
+
+fn summarize_dropped_messages(prev_summary: Option<&str>, dropped: &[ChatMessage]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(prev) = prev_summary {
+        for line in prev.lines().skip(1) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_string());
+            }
+        }
+    }
+
+    for msg in dropped {
+        if msg.role == "user"
+            && let Some(content) = msg.content.as_deref()
+        {
+            let snippet = truncate_summary(content, 160);
+            if !snippet.is_empty() {
+                lines.push(format!("- User: {snippet}"));
+            }
+        } else if msg.role == "assistant"
+            && let Some(tcs) = msg.tool_calls.as_ref()
+            && !tcs.is_empty()
+        {
+            let names: Vec<&str> = tcs.iter().map(|tc| tc.function.name.as_str()).collect();
+            lines.push(format!("- Tools: {}", names.join(", ")));
+        }
+    }
+
+    let header = format!("{COMPACTION_MARKER} to bound memory/context; oldest turns summarized]");
+    let mut out = header;
+    for line in lines {
+        if out.chars().count() + 1 + line.chars().count() > MAX_COMPACTION_SUMMARY_CHARS {
+            out.push_str("\n- ... (older items omitted)");
+            break;
+        }
+        out.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+fn compact_messages_with_budget(
+    messages: &mut Vec<ChatMessage>,
+    observed_context_tokens: usize,
+    threshold_tokens: usize,
+    target_tokens: usize,
+) -> bool {
+    if !should_compact_messages(messages, observed_context_tokens, threshold_tokens) {
+        return false;
+    }
+
+    let mut changed = false;
+
+    // Pass 1: prune older large tool outputs while preserving tool_call_id pairing.
+    let mut seen_tools = 0usize;
+    for msg in messages.iter_mut().rev() {
+        if msg.role != "tool" {
+            continue;
+        }
+        seen_tools += 1;
+        if seen_tools <= RECENT_TOOL_RESULTS_TO_KEEP {
+            continue;
+        }
+        if let Some(content) = msg.content.as_ref() {
+            let char_count = content.chars().count();
+            if char_count > COMPACTED_TOOL_RESULT_MAX_CHARS {
+                msg.content = Some(format!("[earlier tool output pruned; {char_count} chars]"));
+                changed = true;
+            }
+        }
+    }
+
+    if estimate_messages_tokens(messages) <= target_tokens {
+        return changed;
+    }
+
+    // Pass 2: drop oldest atomic turn groups and fold them into one bounded summary message.
+    let system_end = usize::from(messages.first().is_some_and(|m| m.role == "system"));
+    let (prev_summary, body_start) = match messages.get(system_end) {
+        Some(msg)
+            if msg.role == "user"
+                && msg
+                    .content
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with(COMPACTION_MARKER)) =>
+        {
+            (msg.content.clone(), system_end + 1)
+        }
+        _ => (None, system_end),
+    };
+
+    let groups = group_turn_ranges(messages, body_start);
+    if groups.len() <= MIN_RECENT_TURN_GROUPS {
+        return changed;
+    }
+
+    let system_tokens = messages[..system_end]
+        .iter()
+        .map(estimate_message_tokens)
+        .sum::<usize>();
+    let mut kept_tokens = system_tokens;
+    let mut keep_from_group = groups.len();
+    for (idx, range) in groups.iter().enumerate().rev() {
+        let group_tokens: usize = messages[range.clone()]
+            .iter()
+            .map(estimate_message_tokens)
+            .sum();
+        let kept_count = groups.len() - idx;
+        if kept_count > MIN_RECENT_TURN_GROUPS && kept_tokens + group_tokens > target_tokens {
+            break;
+        }
+        kept_tokens += group_tokens;
+        keep_from_group = idx;
+    }
+
+    if keep_from_group == 0 {
+        return changed;
+    }
+
+    let drop_end = groups[keep_from_group].start;
+    let summary = summarize_dropped_messages(prev_summary.as_deref(), &messages[body_start..drop_end]);
+    let mut rebuilt = Vec::with_capacity(system_end + 1 + (messages.len() - drop_end));
+    rebuilt.extend(messages[..system_end].iter().cloned());
+    rebuilt.push(ChatMessage::user(summary));
+    rebuilt.extend(messages[drop_end..].iter().cloned());
+    *messages = rebuilt;
+    true
 }
 
 fn truncate_summary(prompt: &str, max_chars: usize) -> String {
@@ -454,6 +707,7 @@ impl AgentRuntime {
             status,
             messages: rec.messages,
             persisted_message_count,
+            unsaved_message_start: persisted_message_count,
             usage: rec.usage,
             turn: rec.turn,
             last_error: rec.last_error,
@@ -576,7 +830,7 @@ impl AgentRuntime {
 
         let fallback_summary = truncate_summary(&prompt, 50);
         let is_new_session;
-        let prompt_idx;
+        let prompt_index;
         let session_arc: Arc<Mutex<AgentSession>>;
         let snapshot: SessionSnapshot;
 
@@ -586,14 +840,11 @@ impl AgentRuntime {
                 let mut sess = AgentSession::with_session_id(new_id.clone(), config.clone());
                 sess.summary = Some(fallback_summary.clone());
                 sess.status = AgentStatus::Running;
-                sess.timings.push(PromptTimings {
-                    prompt_index: 1,
-                    client_send_at_ms: config.client_send_at_ms,
+                prompt_index = sess.push_prompt_timings(
+                    config.client_send_at_ms,
                     server_received_at_ms,
                     auth_resolved_ms,
-                    turns: Vec::new(),
-                });
-                prompt_idx = 0;
+                );
                 self.persist_session(&mut sess);
                 snapshot = sess.snapshot();
                 let arc = Arc::new(Mutex::new(sess));
@@ -638,15 +889,11 @@ impl AgentRuntime {
                             .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
                         map.insert(target_id.to_string(), arc.clone());
                     }
-                    let next_idx = sess.timings.len() + 1;
-                    sess.timings.push(PromptTimings {
-                        prompt_index: next_idx,
-                        client_send_at_ms: config.client_send_at_ms,
+                    prompt_index = sess.push_prompt_timings(
+                        config.client_send_at_ms,
                         server_received_at_ms,
                         auth_resolved_ms,
-                        turns: Vec::new(),
-                    });
-                    prompt_idx = sess.timings.len() - 1;
+                    );
                     self.persist_session(&mut sess);
                     snapshot = sess.snapshot();
                 }
@@ -749,7 +996,7 @@ impl AgentRuntime {
                 api_key,
                 prompt,
                 prompt_started,
-                prompt_idx,
+                prompt_index,
                 &mut cancel_rx,
             )
             .await;
@@ -977,7 +1224,7 @@ async fn run_agent_loop(
 
     if let Ok(mut sess) = session_arc.lock() {
         sess.messages.push(ChatMessage::user(prompt));
-        if let Some(pt) = sess.timings.get(prompt_idx) {
+        if let Some(pt) = sess.timings.iter().find(|p| p.prompt_index == prompt_idx) {
             let _ = events_tx.send(AgentEvent::TimingsUpdated {
                 session_id: session_id.to_string(),
                 timings: pt.clone(),
@@ -1009,12 +1256,21 @@ async fn run_agent_loop(
         let turn_started_at_ms = now_epoch_ms();
         let turn_started_elapsed_ms = prompt_started.elapsed().as_millis() as u64;
 
-        let (turn, messages) = {
+        let (turn, request_body) = {
             let mut sess = session_arc
                 .lock()
                 .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+            sess.compact_in_memory(store.as_deref());
             sess.turn += 1;
-            (sess.turn, sess.messages.clone())
+            let body = build_chat_request_body(
+                provider_kind,
+                &base_url,
+                &model,
+                &sess.messages,
+                &tools,
+                reasoning_effort.as_deref(),
+            )?;
+            (sess.turn, body)
         };
 
         let _ = events_tx.send(AgentEvent::TurnStarted {
@@ -1023,15 +1279,12 @@ async fn run_agent_loop(
         });
 
         let llm_request_sent_ms = Some(turn_started.elapsed().as_millis() as u64);
-        let completion = stream_chat_completion(
+        let completion = stream_chat_completion_with_body(
             provider_kind,
             &http_client,
             &base_url,
             &api_key,
-            &model,
-            &messages,
-            &tools,
-            reasoning_effort.as_deref(),
+            request_body,
             cancel_rx,
             |delta_text| {
                 let _ = events_tx.send(AgentEvent::AssistantDelta {
@@ -1191,13 +1444,20 @@ async fn run_agent_loop(
 fn record_turn_timings(
     session_arc: &Arc<Mutex<AgentSession>>,
     store: &Option<Arc<Store>>,
-    prompt_idx: usize,
+    prompt_index: usize,
     turn_timings: TurnTimings,
 ) -> Option<PromptTimings> {
     if let Ok(mut sess) = session_arc.lock()
-        && let Some(pt) = sess.timings.get_mut(prompt_idx)
+        && let Some(pt) = sess
+            .timings
+            .iter_mut()
+            .find(|p| p.prompt_index == prompt_index)
     {
         pt.turns.push(turn_timings);
+        if pt.turns.len() > MAX_RETAINED_TURN_TIMINGS_PER_PROMPT {
+            let excess = pt.turns.len() - MAX_RETAINED_TURN_TIMINGS_PER_PROMPT;
+            pt.turns.drain(..excess);
+        }
         let cloned = pt.clone();
         sess.updated_at = now_epoch_ms();
         if let Some(store) = store {
@@ -1212,8 +1472,8 @@ fn record_turn_timings(
 mod tests {
     use super::{
         AgentRuntime, AgentSession, MAX_IDLE_SESSIONS, MAX_PARALLEL_TOOL_CALLS_PER_TURN,
-        ToolExecEnv, execute_tool_phase, prune_idle_session_cache, tool_execution_phases,
-        validate_parallel_tool_call_batch,
+        ToolExecEnv, compact_messages_with_budget, execute_tool_phase, prune_idle_session_cache,
+        tool_execution_phases, validate_parallel_tool_call_batch,
     };
     use crate::store::Store;
     use crate::types::{
@@ -1611,6 +1871,183 @@ mod tests {
         assert_eq!(reloaded.messages[0].content.as_deref(), Some("prompt 1"));
 
         drop(runtime);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_prunes_old_tool_outputs_and_preserves_recent_ones() {
+        let mut messages = vec![ChatMessage::system("sys")];
+        for i in 0..12 {
+            let tc = tool_call_with(&format!("call_{i}"), "read", r#"{"path":"a.rs"}"#);
+            messages.push(ChatMessage::assistant(None, Some(vec![tc])));
+            messages.push(ChatMessage::tool_result(
+                format!("call_{i}"),
+                "x".repeat(1200),
+            ));
+        }
+        let changed = compact_messages_with_budget(&mut messages, 10_000, 5_000, 4_000);
+        assert!(changed);
+        // Oldest tool result pruned while keeping tool_call_id.
+        let oldest_tool = messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("call_0"))
+            .unwrap();
+        assert!(
+            oldest_tool
+                .content
+                .as_deref()
+                .unwrap()
+                .starts_with("[earlier tool output pruned; 1200 chars]")
+        );
+        // Recent tool result kept verbatim.
+        let newest_tool = messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("call_11"))
+            .unwrap();
+        assert_eq!(newest_tool.content.as_deref().unwrap().len(), 1200);
+    }
+
+    #[test]
+    fn compaction_drops_oldest_atomic_groups_and_merges_summary() {
+        let mut messages = vec![ChatMessage::system("system prompt")];
+        for i in 0..6 {
+            messages.push(ChatMessage::user(format!("user task {i}")));
+            let tc = tool_call_with(&format!("call_{i}"), "grep", "{}");
+            messages.push(ChatMessage::assistant(None, Some(vec![tc])));
+            messages.push(ChatMessage::tool_result(
+                format!("call_{i}"),
+                format!("result {i} {}", "y".repeat(400)),
+            ));
+        }
+        assert!(compact_messages_with_budget(&mut messages, 50_000, 1_000, 400));
+        assert_eq!(messages[0].role, "system");
+        assert!(
+            messages[1]
+                .content
+                .as_deref()
+                .unwrap()
+                .starts_with(super::COMPACTION_MARKER)
+        );
+        // Ensure no orphaned tool result starts right after the summary.
+        assert_ne!(messages[2].role, "tool");
+
+        // Second compaction merges into the single summary message rather than stacking.
+        messages.push(ChatMessage::user("follow-up task"));
+        messages.push(ChatMessage::assistant(Some("done".to_string()), None));
+        assert!(compact_messages_with_budget(&mut messages, 50_000, 1_000, 300));
+        let summary_count = messages
+            .iter()
+            .filter(|m| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|c| c.starts_with(super::COMPACTION_MARKER))
+            })
+            .count();
+        assert_eq!(summary_count, 1);
+    }
+
+    #[test]
+    fn timings_are_bounded_and_preserve_prompt_index_lookup() {
+        let config = AgentConfig {
+            repo: std::env::temp_dir(),
+            model: "test/model".to_string(),
+            model_provider_id: None,
+            api_key: None,
+            base_url: None,
+            max_turns: None,
+            reasoning_effort: None,
+            client_send_at_ms: None,
+        };
+        let session_arc = Arc::new(Mutex::new(AgentSession::new(config)));
+        let mut last_idx = 0;
+        for i in 0..(super::MAX_RETAINED_PROMPT_TIMINGS + 5) {
+            last_idx = session_arc
+                .lock()
+                .unwrap()
+                .push_prompt_timings(None, i as i64, None);
+        }
+        assert_eq!(last_idx, super::MAX_RETAINED_PROMPT_TIMINGS + 5);
+        assert_eq!(
+            session_arc.lock().unwrap().timings.len(),
+            super::MAX_RETAINED_PROMPT_TIMINGS
+        );
+        for t in 0..(super::MAX_RETAINED_TURN_TIMINGS_PER_PROMPT + 4) {
+            let tt = super::TurnTimings {
+                turn: t + 1,
+                started_at_ms: 0,
+                started_elapsed_ms: 0,
+                llm_request_sent_ms: None,
+                llm_headers_ms: None,
+                first_delta_ms: None,
+                llm_stream_completed_ms: None,
+                tools_ms: None,
+                completed_ms: 1,
+                completed_at_ms: 1,
+            };
+            assert!(super::record_turn_timings(&session_arc, &None, last_idx, tt).is_some());
+        }
+        let guard = session_arc.lock().unwrap();
+        let last_prompt = guard.timings.last().unwrap();
+        assert_eq!(last_prompt.prompt_index, last_idx);
+        assert_eq!(
+            last_prompt.turns.len(),
+            super::MAX_RETAINED_TURN_TIMINGS_PER_PROMPT
+        );
+        assert_eq!(last_prompt.turns.first().unwrap().turn, 5);
+    }
+
+    #[test]
+    fn compact_in_memory_flushes_full_history_to_sqlite_before_compacting() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent_compact_persist_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("store.sqlite")).unwrap();
+        let mut sess = AgentSession::with_session_id(
+            "compact-sess".to_string(),
+            AgentConfig {
+                repo: dir.clone(),
+                model: "test/model".to_string(),
+                model_provider_id: None,
+                api_key: None,
+                base_url: None,
+                max_turns: None,
+                reasoning_effort: None,
+                client_send_at_ms: None,
+            },
+        );
+        sess.messages.push(ChatMessage::system("sys"));
+        for i in 0..10 {
+            let tc = tool_call_with(&format!("c_{i}"), "read", "{}");
+            sess.messages.push(ChatMessage::assistant(None, Some(vec![tc])));
+            sess.messages
+                .push(ChatMessage::tool_result(format!("c_{i}"), "z".repeat(1000)));
+        }
+        // Force observed context above threshold to trigger compaction.
+        sess.usage.context_tokens = (super::DEFAULT_CONTEXT_COMPACT_THRESHOLD_TOKENS + 10) as u64;
+        assert!(sess.compact_in_memory(Some(&store)));
+        let persisted_before = sess.persisted_message_count;
+        assert_eq!(persisted_before, 21);
+
+        // Push a new message after compaction and persist it: it must append at index 21, not be skipped.
+        sess.messages.push(ChatMessage::user("after compaction"));
+        sess.persist_to(&store);
+        assert_eq!(sess.persisted_message_count, 22);
+
+        let loaded = store.load_session("compact-sess").unwrap().unwrap();
+        assert_eq!(loaded.messages.len(), 22);
+        assert_eq!(
+            loaded.messages.last().unwrap().content.as_deref(),
+            Some("after compaction")
+        );
+
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
