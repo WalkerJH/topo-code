@@ -50,7 +50,13 @@ impl LanguageAdapter for RustAdapter {
         None
     }
 
-    fn detect_visibility(&self, node: Node, source: &str, _exported: bool) -> Visibility {
+    fn detect_visibility(
+        &self,
+        node: Node,
+        _name_node: Node,
+        source: &str,
+        _exported: bool,
+    ) -> Visibility {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() == "visibility_modifier" {

@@ -377,7 +377,9 @@ fn extract_preceding_qualifier(hit: &SearchHit, byte_offset: usize) -> Option<&s
     if rel > hit.line_text.len() || !hit.line_text.is_char_boundary(rel) {
         return None;
     }
-    let prefix = hit.line_text[..rel].strip_suffix("::")?;
+    let prefix = hit.line_text[..rel]
+        .strip_suffix("::")
+        .or_else(|| hit.line_text[..rel].strip_suffix('.'))?;
     let bytes = prefix.as_bytes();
     let mut start = bytes.len();
     while start > 0 {
@@ -1489,6 +1491,76 @@ mod tests {
         assert!(
             rendered.contains("src/caller.rs:3: Report::empty()  │ type · in fn make"),
             "{rendered}"
+        );
+    }
+
+    #[test]
+    fn resolves_go_function_method_and_qualified_package_references() {
+        let api = "package billing\n\ntype Invoice struct {\n\tTotal int\n}\n\nfunc NewInvoice() *Invoice {\n\treturn &Invoice{}\n}\n\nfunc (i *Invoice) TotalCents() int {\n\treturn i.Total * 100\n}\n";
+        let caller = "package billing\n\nfunc run() int {\n\tinv := NewInvoice()\n\treturn inv.TotalCents()\n}\n";
+        let index = make_index(&[
+            ("services/billing/api.go", LanguageId::Go, api),
+            ("services/billing/caller.go", LanguageId::Go, caller),
+        ]);
+        let mut hits = lines_matching("services/billing/api.go", api, "NewInvoice");
+        hits.extend(lines_matching("services/billing/caller.go", caller, "NewInvoice"));
+        let mut method_hits = lines_matching("services/billing/api.go", api, "TotalCents");
+        method_hits.extend(lines_matching(
+            "services/billing/caller.go",
+            caller,
+            "TotalCents",
+        ));
+
+        let report = index.annotate_search_hits(&hits);
+        assert_eq!(report.hits.len(), 2);
+        assert!(matches!(
+            report.hits[0].enrichment,
+            Some(SearchEnrichment::Def { .. })
+        ));
+        assert_eq!(
+            target_of(&report.hits[1].enrichment).qualified_name,
+            "NewInvoice"
+        );
+
+        let method_report = index.annotate_search_hits(&method_hits);
+        assert_eq!(
+            target_of(&method_report.hits[1].enrichment).qualified_name,
+            "Invoice.TotalCents"
+        );
+
+        let handlers = "package handlers\n\ntype Handler struct{}\n\nfunc NewHandler() *Handler {\n\treturn &Handler{}\n}\n";
+        let main = "package billing\n\nimport \"example.com/acme/billing/handlers\"\n\nfunc run() {\n\th := handlers.NewHandler()\n\tvar _ handlers.Handler\n\t_ = h\n}\n";
+        let mut index = make_index(&[
+            ("services/billing/handlers/handlers.go", LanguageId::Go, handlers),
+            ("services/billing/main.go", LanguageId::Go, main),
+        ]);
+        index.package_roots = vec!["services/billing".to_string()];
+
+        let call_hits = lines_matching("services/billing/main.go", main, "NewHandler");
+        let call_report = index.annotate_search_hits(&call_hits);
+        assert_eq!(
+            target_of(&call_report.hits[0].enrichment).file,
+            "services/billing/handlers/handlers.go"
+        );
+
+        let type_hits = lines_matching("services/billing/main.go", main, "Handler");
+        let type_target = type_hits
+            .iter()
+            .filter_map(|hit| {
+                let report = index.annotate_search_hits(std::slice::from_ref(hit));
+                match &report.hits[0].enrichment {
+                    Some(SearchEnrichment::Ref { target, kind, .. })
+                        if *kind == SearchRefKind::Type =>
+                    {
+                        Some(target.qualified_name.clone())
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            type_target.contains(&"Handler".to_string()),
+            "expected Handler type reference, got {type_target:?}"
         );
     }
 }

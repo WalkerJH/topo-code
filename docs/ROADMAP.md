@@ -4,17 +4,16 @@ This document tracks the upcoming work planned for **Topo Code**.
 
 ## 1. 11-Language Coverage & Core Accuracy
 
-Current built-in structural support covers TypeScript/TSX and Rust. Expand `code-analysis` to the rest of the v1 target set:
+Current built-in structural support covers TypeScript/TSX, Rust, and Go. Expand `code-analysis` to the rest of the v1 target set:
 
 1. **JavaScript/JSX** (`.js`, `.jsx`, `.mjs`, `.cjs`) — currently only partially handled by the TypeScript adapter's import/call heuristics; make it first-class in indexing, harden `.mjs`, and cover barrel re-exports conservatively.
 2. **Python** (`.py`)
-3. **Go** (`.go`)
-4. **Java** (`.java`)
-5. **Kotlin** (`.kt`, `.kts`)
-6. **C** (`.c`, `.h`)
-7. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
-8. **C#** (`.cs`)
-9. **Ruby** (`.rb`)
+3. **Java** (`.java`)
+4. **Kotlin** (`.kt`, `.kts`)
+5. **C** (`.c`, `.h`)
+6. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
+7. **C#** (`.cs`)
+8. **Ruby** (`.rb`)
 
 Language coverage is **not blocked on LSP server availability**. Tree-sitter query packs and editor syntax highlighting ship **built-in** for each language to provide the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by an opt-in LSP Language Server.
 

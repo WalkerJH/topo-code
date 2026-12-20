@@ -51,8 +51,8 @@ pub(crate) fn compute_deleted_caller_data(
 ) -> Option<DeletedCallerData> {
     let b_span = before_body_span.unwrap_or(before_span);
     let a_span = after_body_span.unwrap_or(after_span);
-    let b_node = find_node_for_span(before_tree.root_node(), b_span)?;
-    let a_node = find_node_for_span(after_tree.root_node(), a_span)?;
+    let b_node = adapter.block_contents_node(find_node_for_span(before_tree.root_node(), b_span)?);
+    let a_node = adapter.block_contents_node(find_node_for_span(after_tree.root_node(), a_span)?);
 
     let mut before_entries = Vec::new();
     collect_subtrees(adapter, b_node, before_source, false, &mut before_entries);
@@ -160,7 +160,8 @@ pub(crate) fn score_extracted_body(
     helper_tokens: &[u64],
 ) -> Option<f32> {
     let h_span = helper_body_span.unwrap_or(helper_span);
-    let h_node = find_node_for_span(helper_tree.root_node(), h_span)?;
+    let h_node =
+        adapter.block_contents_node(find_node_for_span(helper_tree.root_node(), h_span)?);
 
     let mut helper_entries = Vec::new();
     let (helper_mass, _) =
@@ -543,6 +544,8 @@ fn detect_wrapper(
     after_body: Node,
     after_source: &str,
 ) -> Option<(StructuralHunk, f32)> {
+    let before_body = adapter.block_contents_node(before_body);
+    let after_body = adapter.block_contents_node(after_body);
     let before_stmts = named_non_comment_children(before_body);
     if before_stmts.is_empty() {
         return None;
@@ -566,7 +569,7 @@ fn detect_wrapper(
 
     while let Some((node, wrapper_kind, wrapper_root)) = stack.pop() {
         if adapter.is_block_kind(node.kind()) && node.start_byte() != after_body.start_byte() {
-            let inner_stmts = named_non_comment_children(node);
+            let inner_stmts = named_non_comment_children(adapter.block_contents_node(node));
             if inner_stmts.len() >= before_stmt_hashes.len() {
                 let inner_hashes: Vec<u64> = inner_stmts
                     .iter()

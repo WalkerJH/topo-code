@@ -2285,12 +2285,12 @@ pub(crate) fn language_id_for_path(rel_path: &str) -> &'static str {
         Some(LanguageId::TypeScript) => "typescript",
         Some(LanguageId::Tsx) => "typescriptreact",
         Some(LanguageId::Rust) => "rust",
+        Some(LanguageId::Go) => "go",
         None => match Path::new(rel_path)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
         {
-            "go" => "go",
             "js" | "mjs" | "cjs" => "javascript",
             "jsx" => "javascriptreact",
             "json" => "json",

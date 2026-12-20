@@ -1,3 +1,4 @@
+pub mod go;
 pub mod rust;
 pub mod typescript;
 
@@ -10,6 +11,7 @@ use streaming_iterator::StreamingIterator;
 use code_model::{NodeKind, SourceSpan, Visibility};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 
+use self::go::GoAdapter;
 use self::rust::RustAdapter;
 use self::typescript::TypeScriptAdapter;
 
@@ -18,6 +20,7 @@ pub enum LanguageId {
     TypeScript,
     Tsx,
     Rust,
+    Go,
 }
 
 impl LanguageId {
@@ -25,7 +28,9 @@ impl LanguageId {
     pub fn is_compatible_with(self, other: Self) -> bool {
         matches!(
             (self, other),
-            (Self::Rust, Self::Rust) | (Self::TypeScript | Self::Tsx, Self::TypeScript | Self::Tsx)
+            (Self::Rust, Self::Rust)
+                | (Self::Go, Self::Go)
+                | (Self::TypeScript | Self::Tsx, Self::TypeScript | Self::Tsx)
         )
     }
 }
@@ -51,7 +56,13 @@ pub trait LanguageAdapter: Sync {
         None
     }
 
-    fn detect_visibility(&self, node: Node, source: &str, exported: bool) -> Visibility;
+    fn detect_visibility(
+        &self,
+        node: Node,
+        _name_node: Node,
+        source: &str,
+        exported: bool,
+    ) -> Visibility;
 
     fn has_fatal_parse_errors(&self, root: Node, _symbols: &[ExtractedSymbol]) -> bool {
         root.has_error()
@@ -91,6 +102,13 @@ pub trait LanguageAdapter: Sync {
 
     fn is_block_kind(&self, kind: &str) -> bool {
         matches!(kind, "statement_block" | "block")
+    }
+
+    /// Returns the node whose direct children are the statements of a block-like node.
+    /// Grammars with an intermediate statement-list node (e.g. Go) override this so
+    /// wrapper and extraction analysis see individual statements.
+    fn block_contents_node<'a>(&self, node: Node<'a>) -> Node<'a> {
+        node
     }
 
     fn is_wrapper_kind(&self, _kind: &str) -> bool {
@@ -220,6 +238,7 @@ pub fn canonical_owner_name(canonical_id: &str) -> Option<&str> {
 static TS_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: false };
 static TSX_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: true };
 static RUST_ADAPTER: RustAdapter = RustAdapter;
+static GO_ADAPTER: GoAdapter = GoAdapter;
 
 impl LanguageId {
     pub fn from_path(path: &str) -> Option<Self> {
@@ -228,6 +247,7 @@ impl LanguageId {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "rs" => Some(Self::Rust),
+            "go" => Some(Self::Go),
             _ => None,
         }
     }
@@ -236,6 +256,7 @@ impl LanguageId {
         match self {
             Self::TypeScript | Self::Tsx => "ts",
             Self::Rust => "rust",
+            Self::Go => "go",
         }
     }
 
@@ -244,6 +265,7 @@ impl LanguageId {
             Self::TypeScript => &TS_ADAPTER,
             Self::Tsx => &TSX_ADAPTER,
             Self::Rust => &RUST_ADAPTER,
+            Self::Go => &GO_ADAPTER,
         }
     }
 
@@ -255,11 +277,13 @@ impl LanguageId {
         static TS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static TSX_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static RUST_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static GO_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
 
         let cell = match self {
             Self::TypeScript => &TS_QUERIES,
             Self::Tsx => &TSX_QUERIES,
             Self::Rust => &RUST_QUERIES,
+            Self::Go => &GO_QUERIES,
         };
         cell.get_or_init(|| {
             let adapter = self.adapter();
@@ -454,7 +478,12 @@ fn extract_symbols(
             continue;
         };
 
-        if !seen_ranges.insert((node.start_byte(), node.end_byte())) {
+        if !seen_ranges.insert((
+            node.start_byte(),
+            node.end_byte(),
+            name_n.start_byte(),
+            name_n.end_byte(),
+        )) {
             continue;
         }
 
@@ -472,6 +501,7 @@ fn extract_symbols(
             "symbol.type_alias" => (NodeKind::Type, Some("type_alias".to_string())),
             "symbol.const" => (NodeKind::Variable, Some("const".to_string())),
             "symbol.let" => (NodeKind::Variable, Some("let".to_string())),
+            "symbol.var" => (NodeKind::Variable, Some("var".to_string())),
             "symbol.static" => (NodeKind::Variable, Some("static".to_string())),
             "symbol.macro" => (NodeKind::Macro, None),
             "symbol.module" => (NodeKind::Module, None),
@@ -485,7 +515,7 @@ fn extract_symbols(
             None => name.clone(),
         };
 
-        let visibility = adapter.detect_visibility(node, source, exported);
+        let visibility = adapter.detect_visibility(node, name_n, source, exported);
         let span = node_to_span(path, node);
         let name_span = node_to_span(path, name_n);
         let body_span = body_node.map(|b| node_to_span(path, b));
@@ -595,6 +625,11 @@ fn extract_calls(
                     } else if parent.kind() == "member_expression" {
                         parent
                             .child_by_field_name("object")
+                            .map(|p| node_text(p, source).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else if parent.kind() == "selector_expression" {
+                        parent
+                            .child_by_field_name("operand")
                             .map(|p| node_text(p, source).trim().to_string())
                             .filter(|s| !s.is_empty())
                     } else {

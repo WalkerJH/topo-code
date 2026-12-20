@@ -123,7 +123,13 @@ impl LanguageAdapter for TypeScriptAdapter {
         None
     }
 
-    fn detect_visibility(&self, node: Node, source: &str, exported: bool) -> Visibility {
+    fn detect_visibility(
+        &self,
+        node: Node,
+        _name_node: Node,
+        source: &str,
+        exported: bool,
+    ) -> Visibility {
         if exported {
             return Visibility::Public;
         }

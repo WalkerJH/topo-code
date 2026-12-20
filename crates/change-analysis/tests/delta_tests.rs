@@ -309,6 +309,176 @@ impl Order {
 }
 
 #[test]
+fn handles_go_structs_methods_visibility_and_imports() {
+    let before = r#"package billing
+
+import "example.com/acme/billing/money"
+
+type Order struct {
+	Total int
+}
+
+func (o *Order) TotalCents() int {
+	return o.Total * 100
+}
+
+func helper() {}
+"#;
+    let after = r#"package billing
+
+import (
+	"example.com/acme/billing/money"
+	"example.com/acme/billing/tax"
+)
+
+type Order struct {
+	Total    int
+	Currency string
+}
+
+func (o *Order) TotalCents() int {
+	return o.Total * 100
+}
+
+func (o *Order) IsFree() bool {
+	return o.Total == 0
+}
+
+func Helper() {}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "services/billing/order.go".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    let order = delta.nodes.iter().find(|n| n.name == "Order").unwrap();
+    assert_eq!(order.kind, NodeKind::Type);
+    assert_eq!(order.subkind.as_deref(), Some("struct"));
+    assert_eq!(order.visibility, Visibility::Public);
+
+    let is_free = delta.nodes.iter().find(|n| n.name == "IsFree").unwrap();
+    assert_eq!(is_free.kind, NodeKind::Method);
+    assert_eq!(is_free.qualified_name, "Order.IsFree");
+    assert!(is_free.ops.contains(&EditOp::Created));
+
+    let helper = delta.nodes.iter().find(|n| n.name == "Helper").unwrap();
+    assert!(helper.ops.contains(&EditOp::VisibilityChanged));
+    assert!(helper.signals.contains(&NodeSignal::VisibilityWidened));
+
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Imports
+            && e.change == EdgeChange::Added
+            && e.to.contains("example.com/acme/billing/tax")
+    }));
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::MemberOf && e.from == is_free.id && e.to == order.id
+    }));
+}
+
+#[test]
+fn detects_go_if_select_and_defer_wrappers_as_structural() {
+    let before = r#"package billing
+
+func viaIf(orders []Order) error {
+	valid := Filter(orders)
+	payload := Map(valid)
+	return SendBatch(payload)
+}
+
+func viaSelect(ctx Context) error {
+	valid := Filter(ctx)
+	payload := Map(valid)
+	return SendBatch(payload)
+}
+
+func viaDefer(ctx Context) {
+	valid := Filter(ctx)
+	payload := Map(valid)
+	SendBatch(payload)
+}
+"#;
+    let after = r#"package billing
+
+func viaIf(orders []Order) error {
+	if len(orders) == 0 {
+		return nil
+	} else {
+		valid := Filter(orders)
+		payload := Map(valid)
+		return SendBatch(payload)
+	}
+}
+
+func viaSelect(ctx Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		valid := Filter(ctx)
+		payload := Map(valid)
+		return SendBatch(payload)
+	}
+}
+
+func viaDefer(ctx Context) {
+	defer func() {
+		valid := Filter(ctx)
+		payload := Map(valid)
+		SendBatch(payload)
+	}()
+}
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[ChangedFile {
+            path: "services/billing/wrappers.go".into(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.into()),
+            after_content: Some(after.into()),
+        }],
+    )
+    .unwrap();
+
+    for (name, expected_kind) in [
+        ("viaIf", "if_statement"),
+        ("viaSelect", "select_statement"),
+        ("viaDefer", "defer_statement"),
+    ] {
+        let node = delta
+            .nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            node.ops.contains(&EditOp::Wrapped),
+            "{name} ops: {:?}",
+            node.ops
+        );
+        assert!(
+            node.structural_hunks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|h| matches!(h, StructuralHunk::Wrapper { wrapper_kind, .. } if wrapper_kind == expected_kind)),
+            "{name} hunks: {:?}",
+            node.structural_hunks
+        );
+    }
+}
+
+#[test]
 fn conserves_unsupported_and_unparseable_files_in_unmapped_hunks() {
     let delta = compute_delta_from_files(
         "main",

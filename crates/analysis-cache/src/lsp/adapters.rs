@@ -92,10 +92,7 @@ impl LspPackAdapter for GoPackAdapter {
     }
 
     fn supports_path(&self, path: &str) -> bool {
-        Path::new(path)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext == "go")
+        matches!(LanguageId::from_path(path), Some(LanguageId::Go))
     }
 
     fn language_id_for_path(&self, path: &str) -> Option<&'static str> {

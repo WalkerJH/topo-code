@@ -14,5 +14,6 @@ repo-git = { path = "../repo-git" }
 serde.workspace = true
 streaming-iterator.workspace = true
 tree-sitter.workspace = true
+tree-sitter-go.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-typescript.workspace = true
