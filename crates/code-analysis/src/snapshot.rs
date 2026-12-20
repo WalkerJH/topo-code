@@ -35,6 +35,17 @@ pub struct IndexRefreshStats {
     pub removed_files: usize,
 }
 
+/// Normalizes one repo-relative sync path. Returns `None` for empty paths and parent traversal.
+pub fn normalize_sync_path(raw: &str) -> Option<String> {
+    let norm = raw.replace('\\', "/");
+    let norm = norm.trim_start_matches("./").trim_start_matches('/');
+    if !norm.is_empty() && !norm.split('/').any(|c| matches!(c, "." | "..")) {
+        Some(norm.to_string())
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
     pub modified: Option<SystemTime>,
@@ -163,6 +174,47 @@ impl SnapshotState {
 
     pub fn parsed_cache_mut(&mut self) -> &mut ParsedStateCache {
         &mut self.parsed_cache
+    }
+
+    /// Retains parsed-cache entries for the current snapshot plus `extra_live` for `paths`.
+    pub fn prune_parsed_cache_paths(
+        &mut self,
+        paths: impl IntoIterator<Item = String>,
+        extra_live: &HashMap<String, HashSet<ContentHash>>,
+    ) {
+        for path in paths {
+            let mut live = HashSet::new();
+            if let Some(hash) = self.analyzed_hashes.get(&path) {
+                live.insert(*hash);
+            }
+            if let Some(hash) = self.manifest.entries.get(&path) {
+                live.insert(*hash);
+            }
+            if let Some(extra) = extra_live.get(&path) {
+                live.extend(extra.iter().copied());
+            }
+            self.parsed_cache.retain_path_hashes(&path, &live);
+        }
+    }
+
+    /// Retains parsed-cache entries for the current snapshot plus `extra_live` across all paths.
+    pub fn prune_parsed_cache_all(
+        &mut self,
+        extra_live: &HashMap<String, HashSet<ContentHash>>,
+    ) {
+        let mut live: HashMap<String, HashSet<ContentHash>> = HashMap::new();
+        for (path, hash) in &self.analyzed_hashes {
+            live.entry(path.clone()).or_default().insert(*hash);
+        }
+        for (path, hash) in &self.manifest.entries {
+            live.entry(path.clone()).or_default().insert(*hash);
+        }
+        for (path, hashes) in extra_live {
+            live.entry(path.clone())
+                .or_default()
+                .extend(hashes.iter().copied());
+        }
+        self.parsed_cache.retain_live(&live);
     }
 
     pub fn parsed_parse_count(&self) -> usize {
@@ -381,10 +433,8 @@ impl SnapshotState {
     ) -> Result<IndexRefreshStats> {
         let mut paths: BTreeSet<String> = BTreeSet::new();
         for raw in raw_paths {
-            let norm = raw.replace('\\', "/");
-            let norm = norm.trim_start_matches("./").trim_start_matches('/');
-            if !norm.is_empty() && !norm.split('/').any(|c| matches!(c, "." | "..")) {
-                paths.insert(norm.to_string());
+            if let Some(norm) = normalize_sync_path(raw) {
+                paths.insert(norm);
             }
         }
         if paths.is_empty() {

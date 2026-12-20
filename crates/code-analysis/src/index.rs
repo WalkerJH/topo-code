@@ -27,10 +27,13 @@ pub(crate) struct InvertedLookup {
     type_refs_by_name: HashMap<String, Vec<usize>>,
     /// `name -> [(file_idx, symbol_idx)]` for position-based reference resolution.
     symbols_by_name: HashMap<String, Vec<(usize, usize)>>,
+    /// `repo-relative path -> file_idx` for direct symbol/id lookups.
+    by_path: HashMap<String, usize>,
 }
 
 impl InvertedLookup {
     pub(crate) fn add_file(&mut self, idx: usize, file: &IndexedFile) {
+        self.by_path.insert(file.path.clone(), idx);
         for call in &file.calls {
             let list = self.callers_by_callee.entry(call.callee.clone()).or_default();
             if !list.contains(&idx) {
@@ -52,6 +55,7 @@ impl InvertedLookup {
     }
 
     pub(crate) fn remove_file(&mut self, idx: usize, file: &IndexedFile) {
+        self.by_path.remove(&file.path);
         for call in &file.calls {
             if let Some(list) = self.callers_by_callee.get_mut(&call.callee) {
                 list.retain(|&entry| entry != idx);
@@ -176,6 +180,21 @@ impl RepoIndex {
             .iter()
             .find(|symbol| symbol.canonical_id() == canonical_id)?;
         Some((file, symbol))
+    }
+
+    /// Looks up an indexed symbol in a known source file by its canonical node id.
+    /// Avoids scanning all indexed files when the path is already known.
+    pub fn symbol_by_canonical_id_in_file(
+        &self,
+        file_path: &str,
+        canonical_id: &str,
+    ) -> Option<&ExtractedSymbol> {
+        let lookup = self.lookup();
+        let &idx = lookup.by_path.get(file_path)?;
+        let file = self.files.get(idx)?;
+        file.symbols
+            .iter()
+            .find(|symbol| symbol.canonical_id() == canonical_id)
     }
 
     /// Returns candidate files that call any of `callees` or reference any of `type_names`,

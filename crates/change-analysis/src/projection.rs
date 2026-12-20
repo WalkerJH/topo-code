@@ -3,7 +3,7 @@ use code_analysis::boundary::ContentHash;
 use code_analysis::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
 use code_analysis::parsed::{ParsedOutcome, ParsedStateCache};
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use change_model::{
     EditOp, NodeDelta, NodeRole, RelatedKind, SourceSpan, StructuralHunk, SystemDelta,
@@ -19,6 +19,7 @@ pub type ProjectionKey = (Option<String>, Option<String>, String);
 #[derive(Debug, Clone, Default)]
 pub struct ProjectionKeys {
     keys: HashMap<String, ProjectionKey>,
+    parsed_entries: HashMap<String, HashSet<ContentHash>>,
 }
 
 impl ProjectionKeys {
@@ -34,8 +35,29 @@ impl ProjectionKeys {
         );
     }
 
+    /// Records a parsed-file cache entry needed to lazily materialize this delta's projections.
+    pub(crate) fn record_parsed_entry(&mut self, path: &str, content_hash: Option<&str>) {
+        let Some(hash) = content_hash.and_then(ContentHash::from_hex) else {
+            return;
+        };
+        self.parsed_entries
+            .entry(path.to_string())
+            .or_default()
+            .insert(hash);
+    }
+
+    /// Parsed-file entries referenced by this delta's lazy projection keys, grouped by path.
+    pub fn live_parsed_hashes(&self) -> &HashMap<String, HashSet<ContentHash>> {
+        &self.parsed_entries
+    }
+
     pub fn get(&self, node_id: &str) -> Option<&ProjectionKey> {
         self.keys.get(node_id)
+    }
+
+    /// Projection cache keys still addressable by this delta.
+    pub fn live_projection_keys(&self) -> impl Iterator<Item = &ProjectionKey> {
+        self.keys.values()
     }
 }
 
@@ -70,6 +92,12 @@ impl ProjectionCache {
 
     fn insert(&mut self, key: ProjectionKey, projection: NodeProjection) {
         self.entries.insert(key, projection);
+    }
+
+    /// Drops cached projections that no longer correspond to a live node key.
+    pub fn retain_live_keys(&mut self, keys: &ProjectionKeys) {
+        let live: HashSet<&ProjectionKey> = keys.live_projection_keys().collect();
+        self.entries.retain(|key, _| live.contains(key));
     }
 }
 

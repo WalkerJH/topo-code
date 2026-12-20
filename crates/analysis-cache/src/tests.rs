@@ -687,6 +687,113 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
     }
 
     #[test]
+    fn parsed_cache_prunes_historical_versions_and_deleted_paths() {
+        let repo = init_temp_repo("parsed_cache_prune");
+        let alpha_base = "export function alpha() { return 0; }\n";
+        let beta_base = "export function beta() { return 0; }\n";
+        std::fs::write(repo.join("src/a.ts"), alpha_base).unwrap();
+        std::fs::write(repo.join("src/b.ts"), beta_base).unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        assert_eq!(cache.parsed_cache_len(&repo), Some(2));
+
+        for i in 1..=5 {
+            let next = format!("export function alpha() {{ return {i}; }}\n");
+            std::fs::write(repo.join("src/a.ts"), next).unwrap();
+            cache
+                .sync_paths(&repo, &["src/a.ts".to_string()])
+                .unwrap();
+            assert!(cache.parsed_cache_len(&repo).unwrap() <= 4);
+
+            let mut delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+            cache.materialize_delta_projections(&repo, &mut delta).unwrap();
+            let alpha = delta
+                .nodes
+                .iter()
+                .find(|n| n.name == "alpha")
+                .expect("changed alpha node");
+            assert!(alpha.text_diff.is_some());
+            // HEAD baseline + current working content for a.ts + unchanged b.ts.
+            assert_eq!(cache.parsed_cache_len(&repo), Some(3));
+        }
+
+        // Edit then delete b.ts: the old working version is pruned once the delta references
+        // only HEAD's before-side for the deleted file.
+        std::fs::write(
+            repo.join("src/b.ts"),
+            "export function beta() { return 9; }\n",
+        )
+        .unwrap();
+        cache.sync_paths(&repo, &["src/b.ts".to_string()]).unwrap();
+        cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert_eq!(cache.parsed_cache_len(&repo), Some(4));
+
+        std::fs::remove_file(repo.join("src/b.ts")).unwrap();
+        cache.sync_paths(&repo, &["src/b.ts".to_string()]).unwrap();
+        let mut deleted_delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        cache
+            .materialize_delta_projections(&repo, &mut deleted_delta)
+            .unwrap();
+        let deleted_beta = deleted_delta
+            .nodes
+            .iter()
+            .find(|n| n.name == "beta")
+            .expect("deleted beta node");
+        assert!(deleted_beta.text_diff.is_some());
+        assert_eq!(cache.parsed_cache_len(&repo), Some(3));
+
+        // After the deletion is committed, b.ts is no longer referenced by the snapshot or delta.
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["add", "src/b.ts"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "-m", "remove b"])
+            .status()
+            .unwrap()
+            .success());
+        let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(delta.nodes.iter().all(|n| n.name != "beta"));
+        assert_eq!(cache.parsed_cache_len(&repo), Some(2));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn parsed_cache_stays_bounded_between_delta_computations() {
+        let repo = init_temp_repo("parsed_cache_sync_only");
+        std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 0; }\n").unwrap();
+        std::fs::write(repo.join("src/b.ts"), "export function beta() { return 0; }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        assert_eq!(cache.parsed_cache_len(&repo), Some(2));
+
+        for i in 1..=10 {
+            let next = format!("export function alpha() {{ return {i}; }}\n");
+            std::fs::write(repo.join("src/a.ts"), next).unwrap();
+            cache
+                .sync_paths(&repo, &["src/a.ts".to_string()])
+                .unwrap();
+            // Only the previous snapshot version and current version remain for a.ts.
+            assert_eq!(cache.parsed_cache_len(&repo), Some(3));
+        }
+
+        assert_snapshot_delta_matches_full(&mut cache, &repo, "after sync-only edit sequence");
+        assert_eq!(cache.parsed_cache_len(&repo), Some(3));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn snapshot_delta_handles_mixed_supported_unsupported_decode_and_parse_errors() {
         let repo = init_temp_repo("mixed_delta");
         std::fs::write(repo.join("src/a.ts"), "export function alpha() { return 1; }\n").unwrap();
@@ -925,6 +1032,62 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .unwrap();
         assert!(delta_again.nodes[0].text_diff.is_some());
         assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parse_count);
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn projection_cache_prunes_previous_delta_keys() {
+        let repo = init_temp_repo("projection_prune");
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function syncOrders(orders: Order[]) {\n  return orders.length;\n}\n",
+        )
+        .unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function syncOrders(orders: Order[]) {\n  const valid = orders.filter((o) => o.total > 0);\n  return valid.length;\n}\n",
+        )
+        .unwrap();
+        cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
+        let mut first = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        let first_changed = first
+            .nodes
+            .iter()
+            .filter(|n| n.role == NodeRole::Changed)
+            .count();
+        assert!(first_changed > 0);
+        cache.materialize_delta_projections(&repo, &mut first).unwrap();
+        assert_eq!(cache.projection_cache_len(&repo), Some(first_changed));
+
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export function syncOrders(orders: Order[]) {\n  const valid = orders.filter((o) => o.total > 0);\n  const payload = valid.map((o) => o.id);\n  return payload.length;\n}\n",
+        )
+        .unwrap();
+        cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
+        let mut second = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        // Computing a new delta drops projections keyed by the previous content hashes.
+        assert_eq!(cache.projection_cache_len(&repo), Some(0));
+        cache.materialize_delta_projections(&repo, &mut second).unwrap();
+        let second_changed = second
+            .nodes
+            .iter()
+            .filter(|n| n.role == NodeRole::Changed)
+            .count();
+        assert!(second_changed > 0);
+        assert_eq!(cache.projection_cache_len(&repo), Some(second_changed));
+        assert!(second
+            .nodes
+            .iter()
+            .filter(|n| n.role == NodeRole::Changed)
+            .all(|n| n.text_diff.is_some()));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

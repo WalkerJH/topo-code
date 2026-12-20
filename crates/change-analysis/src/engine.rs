@@ -669,11 +669,11 @@ pub(crate) fn analyze_changed_nodes(
                     .or_default()
                     .push((a.span.start_line, a.span.end_line));
 
-                projection_keys.insert(
-                    a.canonical_id(),
-                    before_file_hashes.get(&b.file).cloned(),
-                    after_file_hashes.get(&a.file).cloned(),
-                );
+                let before_hash = before_file_hashes.get(&b.file).cloned();
+                let after_hash = after_file_hashes.get(&a.file).cloned();
+                projection_keys.record_parsed_entry(&b.file, before_hash.as_deref());
+                projection_keys.record_parsed_entry(&a.file, after_hash.as_deref());
+                projection_keys.insert(a.canonical_id(), before_hash, after_hash);
                 nodes.push(node);
             }
             MatchedEntity::Created {
@@ -690,11 +690,9 @@ pub(crate) fn analyze_changed_nodes(
                     .or_default()
                     .push((a.span.start_line, a.span.end_line));
 
-                projection_keys.insert(
-                    a.canonical_id(),
-                    None,
-                    after_file_hashes.get(&a.file).cloned(),
-                );
+                let after_hash = after_file_hashes.get(&a.file).cloned();
+                projection_keys.record_parsed_entry(&a.file, after_hash.as_deref());
+                projection_keys.insert(a.canonical_id(), None, after_hash);
                 nodes.push(node);
             }
             MatchedEntity::Deleted {
@@ -711,11 +709,9 @@ pub(crate) fn analyze_changed_nodes(
                     .or_default()
                     .push((b.span.start_line, b.span.end_line));
 
-                projection_keys.insert(
-                    b.canonical_id(),
-                    before_file_hashes.get(&b.file).cloned(),
-                    None,
-                );
+                let before_hash = before_file_hashes.get(&b.file).cloned();
+                projection_keys.record_parsed_entry(&b.file, before_hash.as_deref());
+                projection_keys.insert(b.canonical_id(), before_hash, None);
                 nodes.push(node);
             }
         }
@@ -968,6 +964,15 @@ fn aggregate_signals(
 /// Recomputes all shared semantic facts on a delta. Idempotent; called after delta construction
 /// and again after unchanged-caller enrichment so both surfaces read one canonical model.
 pub fn finalize_delta_facts(delta: &mut SystemDelta) {
+    finalize_delta_facts_with_caller_overrides(delta, None);
+}
+
+/// Variant used by capped unchanged-caller enrichment: `caller_overrides` supplies exact
+/// impacted-caller sets for targets whose context edges were truncated.
+pub(crate) fn finalize_delta_facts_with_caller_overrides(
+    delta: &mut SystemDelta,
+    caller_overrides: Option<&HashMap<String, HashSet<String>>>,
+) {
     let context_node_ids: HashSet<String> = delta
         .nodes
         .iter()
@@ -984,6 +989,14 @@ pub fn finalize_delta_facts(delta: &mut SystemDelta) {
                 .entry(edge.to.clone())
                 .or_default()
                 .insert(edge.from.clone());
+        }
+    }
+    if let Some(overrides) = caller_overrides {
+        for (target, callers) in overrides {
+            context_callers_by_target
+                .entry(target.clone())
+                .or_default()
+                .extend(callers.iter().cloned());
         }
     }
     let node_caller_counts: HashMap<String, usize> = context_callers_by_target

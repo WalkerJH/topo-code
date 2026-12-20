@@ -24,6 +24,29 @@ impl CachedRepo {
     fn invalidate_delta_full(&mut self) {
         self.delta.invalidate_full();
     }
+
+    fn prune_parsed_cache_paths(
+        &mut self,
+        paths: impl IntoIterator<Item = String>,
+        previous: impl IntoIterator<Item = (String, ContentHash)>,
+    ) {
+        let mut live = self.delta.live_parsed_hashes();
+        for (path, hash) in previous {
+            live.entry(path).or_default().insert(hash);
+        }
+        self.snapshot.prune_parsed_cache_paths(paths, &live);
+    }
+
+    fn prune_parsed_cache_all(
+        &mut self,
+        previous: impl IntoIterator<Item = (String, ContentHash)>,
+    ) {
+        let mut live = self.delta.live_parsed_hashes();
+        for (path, hash) in previous {
+            live.entry(path).or_default().insert(hash);
+        }
+        self.snapshot.prune_parsed_cache_all(&live);
+    }
 }
 
 /// Result of [`RepoIndexCache::sync_stale_hit_paths`].
@@ -191,6 +214,9 @@ impl RepoIndexCache {
         if result.as_ref().is_ok_and(|status| status.stats.parsed_files > 0 || status.stats.removed_files > 0 || status.has_more) {
             entry.invalidate_delta_full();
         }
+        if result.is_ok() {
+            entry.prune_parsed_cache_all(std::iter::empty());
+        }
         result
     }
 
@@ -228,9 +254,16 @@ impl RepoIndexCache {
                     None => Ok(()),
                 }
             };
+            let previous_hashes: Vec<(String, ContentHash)> = entry
+                .snapshot
+                .hashes()
+                .iter()
+                .map(|(path, hash)| (path.clone(), *hash))
+                .collect();
             let stats = entry.snapshot.refresh(repo, &mut persist)?;
             if stats.parsed_files > 0 || stats.removed_files > 0 {
                 entry.invalidate_delta_full();
+                entry.prune_parsed_cache_all(previous_hashes);
             }
             stats
         };
@@ -256,6 +289,10 @@ impl RepoIndexCache {
         if paths.is_empty() {
             return Ok(IndexRefreshStats::default());
         }
+        let normalized_paths: Vec<String> = paths
+            .iter()
+            .filter_map(|path| code_analysis::snapshot::normalize_sync_path(path))
+            .collect();
         self.hydrate_from_disk(repo);
         let key = cache_key(repo);
         let is_complete = self
@@ -269,7 +306,28 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.get_mut(&key).expect("checked warm repo exists");
-        let structural = paths.iter().any(|path| code_analysis::is_structural_path(path));
+        let structural = normalized_paths
+            .iter()
+            .any(|path| code_analysis::is_structural_path(path));
+        let previous_hashes: Vec<(String, ContentHash)> = if structural {
+            entry
+                .snapshot
+                .hashes()
+                .iter()
+                .map(|(path, hash)| (path.clone(), *hash))
+                .collect()
+        } else {
+            normalized_paths
+                .iter()
+                .filter_map(|path| {
+                    entry
+                        .snapshot
+                        .hashes()
+                        .get(path)
+                        .map(|hash| (path.clone(), *hash))
+                })
+                .collect()
+        };
         let generation_before = entry.snapshot.manifest().generation;
         let mut persist = |patch: &ManifestPatch<'_>,
                            upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
@@ -278,12 +336,16 @@ impl RepoIndexCache {
                 None => Ok(()),
             }
         };
-        let stats = entry.snapshot.sync_paths(repo, paths, &mut persist)?;
+        let stats = entry
+            .snapshot
+            .sync_paths(repo, &normalized_paths, &mut persist)?;
         let generation_changed = entry.snapshot.manifest().generation != generation_before;
         if structural {
             entry.invalidate_delta_full();
+            entry.prune_parsed_cache_all(previous_hashes);
         } else if generation_changed || stats.parsed_files > 0 || stats.removed_files > 0 {
-            entry.mark_delta_paths(paths.iter().cloned());
+            entry.mark_delta_paths(normalized_paths.iter().cloned());
+            entry.prune_parsed_cache_paths(normalized_paths.iter().cloned(), previous_hashes);
         }
         Ok(stats)
     }
@@ -396,6 +458,20 @@ impl RepoIndexCache {
             .map(|e| e.snapshot.parsed_parse_count())
     }
 
+    /// Number of parsed-file cache entries currently retained for `repo`.
+    pub fn parsed_cache_len(&self, repo: &Path) -> Option<usize> {
+        let key = cache_key(repo);
+        self.repos
+            .get(&key)
+            .map(|e| e.snapshot.parsed_cache().len())
+    }
+
+    /// Number of lazily materialized node projections currently retained for `repo`.
+    pub fn projection_cache_len(&self, repo: &Path) -> Option<usize> {
+        let key = cache_key(repo);
+        self.repos.get(&key).map(|e| e.delta.projection_cache_len())
+    }
+
     /// Records repo-relative paths touched by agent mutations; the next snapshot-backed agent
     /// read tool reconciles them before serving output.
     pub fn record_touched_paths(&mut self, repo: &Path, paths: &[String]) {
@@ -443,9 +519,16 @@ impl RepoIndexCache {
                 None => Ok(()),
             }
         };
+        let previous_hashes: Vec<(String, ContentHash)> = entry
+            .snapshot
+            .hashes()
+            .iter()
+            .map(|(path, hash)| (path.clone(), *hash))
+            .collect();
         let stats = entry.snapshot.safety_net_reconcile(repo, &mut persist)?;
         if stats.parsed_files > 0 || stats.removed_files > 0 {
             entry.invalidate_delta_full();
+            entry.prune_parsed_cache_all(previous_hashes);
         }
         Ok(stats)
     }
@@ -498,6 +581,7 @@ impl RepoIndexCache {
         let status = entry.snapshot.refresh_batch(repo, batch_size, &mut persist);
         if status.as_ref().is_ok_and(|batch| batch.done_files > 0) {
             entry.invalidate_delta_full();
+            entry.prune_parsed_cache_all(std::iter::empty());
         }
         status
     }

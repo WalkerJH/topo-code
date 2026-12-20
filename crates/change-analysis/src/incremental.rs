@@ -283,16 +283,34 @@ impl IncrementalDelta {
         self.files.contains_key(path)
     }
 
+    /// Parsed-file cache entries referenced by the current changed-file states, grouped by path.
+    pub fn live_parsed_hashes(&self) -> HashMap<String, HashSet<ContentHash>> {
+        let mut live: HashMap<String, HashSet<ContentHash>> = HashMap::new();
+        for state in self.files.values() {
+            if let Some(hash) = state.before_hash.as_deref().and_then(ContentHash::from_hex) {
+                live.entry(state.before_path()).or_default().insert(hash);
+            }
+            if let Some(hash) = state.after_hash.as_deref().and_then(ContentHash::from_hex) {
+                live.entry(state.changed.path.clone())
+                    .or_default()
+                    .insert(hash);
+            }
+        }
+        live
+    }
+
     pub fn stats(&self) -> IncrementalDeltaStats {
         self.last_stats
     }
 
-    /// Invalidates cached unchanged-caller enrichment, e.g. after the repo index changed
-    /// for a clean file. For path-scoped index updates use [`Self::invalidate_enrichment_paths`].
+    /// Invalidates all cached unchanged-caller enrichment, e.g. after the repo index changed
+    /// for a clean file.
     pub fn invalidate_enrichment(&mut self) {
         self.enrichment.invalidate_all();
     }
 
+    /// Invalidates cached enrichment after source-path index updates. This conservatively
+    /// refreshes all target contributions because a newly indexed file can reference any target.
     pub fn invalidate_enrichment_paths(&mut self, paths: &[String]) {
         self.enrichment.invalidate_source_paths(paths);
     }
@@ -1569,14 +1587,16 @@ fn projection_keys_for_delta(
         if node.role != NodeRole::Changed {
             continue;
         }
-        let before_hash = node
-            .before_span
-            .as_ref()
-            .and_then(|span| before_hashes.get(&span.file).cloned());
-        let after_hash = node
-            .after_span
-            .as_ref()
-            .and_then(|span| after_hashes.get(&span.file).cloned());
+        let before_file = node.before_span.as_ref().map(|span| span.file.as_str());
+        let after_file = node.after_span.as_ref().map(|span| span.file.as_str());
+        let before_hash = before_file.and_then(|file| before_hashes.get(file).cloned());
+        let after_hash = after_file.and_then(|file| after_hashes.get(file).cloned());
+        if let Some(file) = before_file {
+            keys.record_parsed_entry(file, before_hash.as_deref());
+        }
+        if let Some(file) = after_file {
+            keys.record_parsed_entry(file, after_hash.as_deref());
+        }
         keys.insert(node.id.clone(), before_hash, after_hash);
     }
     keys

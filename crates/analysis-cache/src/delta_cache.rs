@@ -5,9 +5,10 @@ use change_analysis::{
     read_changed_files,
 };
 use change_model::{NodeDelta, SystemDelta};
+use code_analysis::boundary::ContentHash;
 use code_analysis::snapshot::SnapshotState;
 use code_analysis::workspace::discover_package_roots;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -40,6 +41,11 @@ pub(crate) struct RepoDeltaCache {
 }
 
 impl RepoDeltaCache {
+    fn set_projection_keys(&mut self, keys: ProjectionKeys) {
+        self.projection_cache.retain_live_keys(&keys);
+        self.projection_keys = keys;
+    }
+
     pub(crate) fn mark_paths(&mut self, paths: impl IntoIterator<Item = String>) {
         if let Some(state) = self.session.as_mut() {
             state.pending_paths.extend(paths);
@@ -54,6 +60,43 @@ impl RepoDeltaCache {
 
     pub(crate) fn last_stats(&self) -> Option<IncrementalDeltaStats> {
         self.session.as_ref().map(|state| state.session.stats())
+    }
+
+    pub(crate) fn projection_cache_len(&self) -> usize {
+        self.projection_cache.len()
+    }
+
+    /// Parsed-file cache entries still needed by the incremental session or lazy projections.
+    pub(crate) fn live_parsed_hashes(&self) -> HashMap<String, HashSet<ContentHash>> {
+        let mut live = self
+            .session
+            .as_ref()
+            .map(|state| state.session.live_parsed_hashes())
+            .unwrap_or_default();
+        for (path, hashes) in self.projection_keys.live_parsed_hashes() {
+            live.entry(path.clone())
+                .or_default()
+                .extend(hashes.iter().copied());
+        }
+        live
+    }
+
+    fn live_parsed_paths(&self) -> HashSet<String> {
+        let mut paths: HashSet<String> = self.live_parsed_hashes().into_keys().collect();
+        if let Some(state) = &self.session {
+            for file in state.session.changed_files() {
+                paths.insert(file.path.clone());
+                if let Some(before) = &file.before_path {
+                    paths.insert(before.clone());
+                }
+            }
+        }
+        paths
+    }
+
+    fn prune_parsed_paths(&self, snapshot: &mut SnapshotState, paths: &HashSet<String>) {
+        let live = self.live_parsed_hashes();
+        snapshot.prune_parsed_cache_paths(paths.iter().cloned(), &live);
     }
 
     pub(crate) fn compute_snapshot_delta(
@@ -71,13 +114,21 @@ impl RepoDeltaCache {
             );
         }
 
+        let mut affected_paths = self.live_parsed_paths();
+
         // Incremental sessions currently target working-tree deltas against HEAD only.
         if head_ref.is_some() || base_ref != "HEAD" {
-            return self.compute_legacy_snapshot_delta(snapshot, repo, base_ref, head_ref);
+            let delta = self.compute_legacy_snapshot_delta(snapshot, repo, base_ref, head_ref)?;
+            affected_paths.extend(self.live_parsed_paths());
+            self.prune_parsed_paths(snapshot, &affected_paths);
+            return Ok(delta);
         }
         let identity = repo_git::read_head_identity(repo)?;
         if identity.head_oid.is_none() {
-            return self.compute_legacy_snapshot_delta(snapshot, repo, base_ref, head_ref);
+            let delta = self.compute_legacy_snapshot_delta(snapshot, repo, base_ref, head_ref)?;
+            affected_paths.extend(self.live_parsed_paths());
+            self.prune_parsed_paths(snapshot, &affected_paths);
+            return Ok(delta);
         }
 
         let mut force_full = match self.session.as_ref() {
@@ -158,11 +209,12 @@ impl RepoDeltaCache {
         }
 
         let state = self.session.as_mut().expect("delta session initialized");
-        let (delta, keys) = state.session.compute_delta_with_index_and_semantic(
-            snapshot.index(),
-            None,
-        );
-        self.projection_keys = keys;
+        let (delta, keys) = state
+            .session
+            .compute_delta_with_index_and_semantic(snapshot.index(), None);
+        self.set_projection_keys(keys);
+        affected_paths.extend(self.live_parsed_paths());
+        self.prune_parsed_paths(snapshot, &affected_paths);
         Ok(delta)
     }
 
@@ -206,7 +258,7 @@ impl RepoDeltaCache {
                 head_ref,
                 snapshot.parsed_cache_mut(),
             )?;
-        self.projection_keys = projection_keys;
+        self.set_projection_keys(projection_keys);
         if delta
             .nodes
             .iter()

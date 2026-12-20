@@ -1,6 +1,6 @@
 use crate::boundary::ContentHash;
 use crate::lang::{LanguageId, ParseOptions, ParsedFile, parse_file_with_options};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Outcome of analyzing one path/content-hash pair. Distinguishes "never parsed" (missing
@@ -34,7 +34,7 @@ impl std::fmt::Debug for ParsedOutcome {
 /// parsed once and before-side parses are reused by content hash.
 #[derive(Debug, Default)]
 pub struct ParsedStateCache {
-    entries: HashMap<(String, ContentHash), ParsedOutcome>,
+    entries: HashMap<String, HashMap<ContentHash, ParsedOutcome>>,
     parse_count: usize,
 }
 
@@ -44,19 +44,41 @@ impl ParsedStateCache {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.values().map(HashMap::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.values().all(HashMap::is_empty)
     }
 
     pub fn get(&self, path: &str, hash: ContentHash) -> Option<&ParsedOutcome> {
-        self.entries.get(&(path.to_string(), hash))
+        self.entries.get(path).and_then(|versions| versions.get(&hash))
     }
 
     pub fn insert(&mut self, path: String, hash: ContentHash, outcome: ParsedOutcome) {
-        self.entries.insert((path, hash), outcome);
+        self.entries.entry(path).or_default().insert(hash, outcome);
+    }
+
+    /// Drops cached versions for `path` outside `live_hashes`.
+    pub fn retain_path_hashes(&mut self, path: &str, live_hashes: &HashSet<ContentHash>) {
+        let Some(versions) = self.entries.get_mut(path) else {
+            return;
+        };
+        versions.retain(|hash, _| live_hashes.contains(hash));
+        if versions.is_empty() {
+            self.entries.remove(path);
+        }
+    }
+
+    /// Drops every cached entry not present in `live`.
+    pub fn retain_live(&mut self, live: &HashMap<String, HashSet<ContentHash>>) {
+        self.entries.retain(|path, versions| {
+            let Some(live_hashes) = live.get(path) else {
+                return false;
+            };
+            versions.retain(|hash, _| live_hashes.contains(hash));
+            !versions.is_empty()
+        });
     }
 
     /// Inserts an outcome computed outside the cache (e.g. in a parallel batch) while counting

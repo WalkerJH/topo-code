@@ -18,6 +18,8 @@ use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
+/// Maximum number of idle persisted sessions kept in the in-memory cache.
+const MAX_IDLE_SESSIONS: usize = 16;
 /// Maximum number of read-only tool calls from one phase executed concurrently.
 const MAX_CONCURRENT_READ_TOOL_CALLS: usize = 8;
 
@@ -173,6 +175,66 @@ fn truncate_summary(prompt: &str, max_chars: usize) -> String {
     }
 }
 
+/// Evicts least-recently-used idle sessions from the in-memory cache when persistence can
+/// reload them from the store. Running sessions and `keep_id` are never evicted.
+fn prune_idle_session_cache(
+    sessions: &Arc<Mutex<HashMap<String, Arc<Mutex<AgentSession>>>>>,
+    persisted: bool,
+    keep_id: Option<&str>,
+) {
+    if !persisted {
+        return;
+    }
+    let entries: Vec<(String, Arc<Mutex<AgentSession>>)> = match sessions.lock() {
+        Ok(map) => map
+            .iter()
+            .map(|(id, arc)| (id.clone(), arc.clone()))
+            .collect(),
+        Err(_) => return,
+    };
+    if entries.len() <= MAX_IDLE_SESSIONS {
+        return;
+    }
+    let mut idle: Vec<(i64, String, Arc<Mutex<AgentSession>>)> = Vec::new();
+    for (id, arc) in entries {
+        if let Ok(sess) = arc.lock()
+            && sess.status != AgentStatus::Running
+        {
+            idle.push((sess.updated_at, id, arc.clone()));
+        }
+    }
+    if idle.len() <= MAX_IDLE_SESSIONS {
+        return;
+    }
+    idle.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let excess = idle.len() - MAX_IDLE_SESSIONS;
+    let mut evicted = 0;
+    for (_, id, arc) in idle {
+        if evicted >= excess {
+            break;
+        }
+        if keep_id == Some(id.as_str()) {
+            continue;
+        }
+        let Ok(sess) = arc.lock() else {
+            continue;
+        };
+        if sess.status == AgentStatus::Running {
+            continue;
+        }
+        let Ok(mut map) = sessions.lock() else {
+            continue;
+        };
+        if map
+            .get(&id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &arc))
+        {
+            map.remove(&id);
+            evicted += 1;
+        }
+    }
+}
+
 pub struct AgentRuntime {
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<AgentSession>>>>>,
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
@@ -278,6 +340,10 @@ impl AgentRuntime {
         if let Some(store) = &self.store {
             sess.persist_to(store);
         }
+    }
+
+    fn prune_idle_sessions(&self, keep_id: Option<&str>) {
+        prune_idle_session_cache(&self.sessions, self.store.is_some(), keep_id);
     }
 
     pub fn list_sessions(&self, repo: &Path) -> Result<Vec<SessionListItem>> {
@@ -397,13 +463,17 @@ impl AgentRuntime {
         };
         let arc = Arc::new(Mutex::new(sess));
 
-        let mut map = self
-            .sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
-        // Avoid racing against a concurrent load of the same session_id.
-        let entry = map.entry(session_id.to_string()).or_insert_with(|| arc.clone());
-        Ok(entry.clone())
+        let cached = {
+            let mut map = self
+                .sessions
+                .lock()
+                .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
+            // Avoid racing against a concurrent load of the same session_id.
+            let entry = map.entry(session_id.to_string()).or_insert_with(|| arc.clone());
+            entry.clone()
+        };
+        self.prune_idle_sessions(Some(session_id));
+        Ok(cached)
     }
 
     pub fn load_session(&self, session_id: &str) -> Result<SessionSnapshot> {
@@ -531,7 +601,10 @@ impl AgentRuntime {
                     .sessions
                     .lock()
                     .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
+                let inserted_id = new_id.clone();
                 map.insert(new_id, arc.clone());
+                drop(map);
+                self.prune_idle_sessions(Some(&inserted_id));
                 session_arc = arc;
                 is_new_session = true;
             }
@@ -556,6 +629,15 @@ impl AgentRuntime {
                     }
                     sess.status = AgentStatus::Running;
                     sess.last_error = None;
+                    // Re-register in case the idle-session cache evicted this entry between
+                    // `load_session_arc` returning it and this activation.
+                    {
+                        let mut map = self
+                            .sessions
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
+                        map.insert(target_id.to_string(), arc.clone());
+                    }
                     let next_idx = sess.timings.len() + 1;
                     sess.timings.push(PromptTimings {
                         prompt_index: next_idx,
@@ -652,6 +734,7 @@ impl AgentRuntime {
         let http_client = self.http_client.clone();
         let store = self.store.clone();
         let cancel_txs = self.cancel_txs.clone();
+        let sessions = self.sessions.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
@@ -699,6 +782,7 @@ impl AgentRuntime {
                     sess.persist_to(store);
                 }
             }
+            prune_idle_session_cache(&sessions, store.is_some(), Some(&active_session_id));
             let _ = events_tx.send(AgentEvent::StatusChanged {
                 session_id: active_session_id,
                 status: final_status,
@@ -1127,10 +1211,15 @@ fn record_turn_timings(
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentSession, MAX_PARALLEL_TOOL_CALLS_PER_TURN, ToolExecEnv, execute_tool_phase,
-        tool_execution_phases, validate_parallel_tool_call_batch,
+        AgentRuntime, AgentSession, MAX_IDLE_SESSIONS, MAX_PARALLEL_TOOL_CALLS_PER_TURN,
+        ToolExecEnv, execute_tool_phase, prune_idle_session_cache, tool_execution_phases,
+        validate_parallel_tool_call_batch,
     };
-    use crate::types::{AgentConfig, TokenUsage, ToolCall, ToolCallFunction};
+    use crate::store::Store;
+    use crate::types::{
+        AgentConfig, AgentStatus, ChatMessage, TokenUsage, ToolCall, ToolCallFunction,
+    };
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{broadcast, watch};
 
@@ -1408,6 +1497,121 @@ mod tests {
         );
 
         server_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn cached_session(
+        id: &str,
+        status: AgentStatus,
+        updated_at: i64,
+    ) -> Arc<Mutex<AgentSession>> {
+        let config = AgentConfig {
+            repo: std::env::temp_dir(),
+            model: "test/model".to_string(),
+            model_provider_id: None,
+            api_key: None,
+            base_url: None,
+            max_turns: None,
+            reasoning_effort: None,
+            client_send_at_ms: None,
+        };
+        let mut sess = AgentSession::with_session_id(id.to_string(), config);
+        sess.status = status;
+        sess.updated_at = updated_at;
+        Arc::new(Mutex::new(sess))
+    }
+
+    #[test]
+    fn idle_session_cache_evicts_oldest_idle_and_keeps_running() {
+        let sessions = Arc::new(Mutex::new(HashMap::new()));
+        for i in 1..=(MAX_IDLE_SESSIONS + 2) as i64 {
+            let id = format!("s{i}");
+            sessions
+                .lock()
+                .unwrap()
+                .insert(id.clone(), cached_session(&id, AgentStatus::Idle, i));
+        }
+        sessions.lock().unwrap().insert(
+            "running".to_string(),
+            cached_session("running", AgentStatus::Running, 0),
+        );
+
+        prune_idle_session_cache(&sessions, false, None);
+        assert_eq!(sessions.lock().unwrap().len(), MAX_IDLE_SESSIONS + 3);
+
+        prune_idle_session_cache(&sessions, true, None);
+        let map = sessions.lock().unwrap();
+        assert_eq!(map.len(), MAX_IDLE_SESSIONS + 1);
+        assert!(map.contains_key("running"));
+        assert!(!map.contains_key("s1"));
+        assert!(!map.contains_key("s2"));
+        assert!(map.contains_key(&format!("s{}", MAX_IDLE_SESSIONS + 2)));
+    }
+
+    #[test]
+    fn idle_session_cache_keeps_requested_session_and_reloads_evicted_sessions() {
+        let sessions = Arc::new(Mutex::new(HashMap::new()));
+        for i in 1..=(MAX_IDLE_SESSIONS + 1) as i64 {
+            let id = format!("s{i}");
+            sessions
+                .lock()
+                .unwrap()
+                .insert(id.clone(), cached_session(&id, AgentStatus::Idle, i));
+        }
+        prune_idle_session_cache(&sessions, true, Some("s1"));
+        {
+            let map = sessions.lock().unwrap();
+            assert_eq!(map.len(), MAX_IDLE_SESSIONS);
+            assert!(map.contains_key("s1"));
+            assert!(!map.contains_key("s2"));
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "agent_session_cache_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::open(&dir.join("store.sqlite")).unwrap());
+        let runtime = AgentRuntime::with_store(
+            Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new())),
+            Some(store.clone()),
+        );
+        let total = MAX_IDLE_SESSIONS + 2;
+        for i in 1..=total {
+            let mut sess = AgentSession::with_session_id(
+                format!("persisted-{i}"),
+                AgentConfig {
+                    repo: dir.clone(),
+                    model: "test/model".to_string(),
+                    model_provider_id: None,
+                    api_key: None,
+                    base_url: None,
+                    max_turns: None,
+                    reasoning_effort: None,
+                    client_send_at_ms: None,
+                },
+            );
+            sess.messages.push(ChatMessage::user(format!("prompt {i}")));
+            sess.updated_at = i as i64;
+            sess.persist_to(&store);
+        }
+        for i in 1..=total {
+            runtime.load_session(&format!("persisted-{i}")).unwrap();
+        }
+        assert_eq!(runtime.sessions.lock().unwrap().len(), MAX_IDLE_SESSIONS);
+        assert!(runtime.snapshot(Some("persisted-1")).is_none());
+        let reloaded = runtime.load_session("persisted-1").unwrap();
+        assert_eq!(reloaded.session_id, "persisted-1");
+        assert_eq!(reloaded.messages.len(), 1);
+        assert_eq!(reloaded.messages[0].content.as_deref(), Some("prompt 1"));
+
+        drop(runtime);
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

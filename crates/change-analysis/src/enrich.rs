@@ -9,7 +9,16 @@ use code_analysis::lang::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Maximum unchanged callers materialized as context nodes/edges per changed target.
+/// Full impacted-caller counts remain in node, cluster, and file signals.
+const MAX_UNCHANGED_CALLERS_PER_TARGET: usize = 512;
+/// Maximum total unchanged-caller context edges materialized for one delta.
+const MAX_UNCHANGED_CALLER_EDGES: usize = 2048;
+
 /// Cached unchanged-caller enrichment contributions keyed by changed target node.
+///
+/// Contributions store only lightweight caller references; context nodes are materialized
+/// from the index when applying, and only for callers that fit within the delta limits.
 #[derive(Default)]
 pub(crate) struct EnrichmentCache {
     targets: BTreeMap<String, CachedTarget>,
@@ -25,6 +34,7 @@ struct TargetSpec {
 
 struct CachedTarget {
     spec: TargetSpec,
+    /// Unique `(caller_id, kind)` contributions sorted by materialization order.
     contributions: Vec<EnrichmentContribution>,
 }
 
@@ -32,8 +42,14 @@ struct CachedTarget {
 struct EnrichmentContribution {
     source_file: String,
     caller_id: String,
-    caller_node: NodeDelta,
-    target_id: String,
+    kind: EdgeKind,
+}
+
+#[derive(Clone, Copy)]
+struct ContributionRef<'a> {
+    source_file: &'a str,
+    caller_id: &'a str,
+    target_id: &'a str,
     kind: EdgeKind,
 }
 
@@ -59,7 +75,7 @@ impl EnrichmentCache {
     ) -> usize {
         let specs = target_specs(delta);
         if specs.is_empty() {
-            self.targets.clear();
+            self.invalidate_all();
             return 0;
         }
         let changed_ids: HashSet<String> = delta
@@ -102,21 +118,37 @@ impl EnrichmentCache {
             recomputed += 1;
         }
 
-        let mut contributions: Vec<&EnrichmentContribution> = Vec::new();
+        let mut contributions: Vec<ContributionRef<'_>> = Vec::new();
         for cached in self.targets.values() {
+            let target_id = cached.spec.target_id.as_str();
             for contribution in &cached.contributions {
                 if !exclude_paths.contains(&contribution.source_file) {
-                    contributions.push(contribution);
+                    contributions.push(ContributionRef {
+                        source_file: &contribution.source_file,
+                        caller_id: &contribution.caller_id,
+                        target_id,
+                        kind: contribution.kind,
+                    });
                 }
             }
         }
         contributions.sort_by(|a, b| {
             a.source_file
-                .cmp(&b.source_file)
+                .cmp(b.source_file)
                 .then_with(|| edge_kind_rank(a.kind).cmp(&edge_kind_rank(b.kind)))
-                .then_with(|| a.caller_id.cmp(&b.caller_id))
-                .then_with(|| a.target_id.cmp(&b.target_id))
+                .then_with(|| a.caller_id.cmp(b.caller_id))
+                .then_with(|| a.target_id.cmp(b.target_id))
         });
+
+        // Track full impacted-caller counts separately from the capped materialized edges so
+        // signals and cluster stats stay accurate even when context expansion is truncated.
+        let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
+        for contribution in &contributions {
+            callers_per_changed
+                .entry(contribution.target_id.to_string())
+                .or_default()
+                .insert(contribution.caller_id.to_string());
+        }
 
         let mut existing_node_ids: HashSet<String> =
             delta.nodes.iter().map(|n| n.id.clone()).collect();
@@ -127,32 +159,57 @@ impl EnrichmentCache {
             .collect();
         let mut context_nodes_by_id: BTreeMap<String, NodeDelta> = BTreeMap::new();
         let mut new_edges: Vec<EdgeDelta> = Vec::new();
-        let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut emitted_per_target: HashMap<&str, usize> = HashMap::new();
+        let mut emitted_edges = 0usize;
+        let mut truncated_targets: HashSet<String> = HashSet::new();
 
         for contribution in contributions {
-            if existing_node_ids.insert(contribution.caller_id.clone()) {
-                context_nodes_by_id
-                    .insert(contribution.caller_id.clone(), contribution.caller_node.clone());
-            }
             let edge_key = (
-                contribution.caller_id.clone(),
-                contribution.target_id.clone(),
+                contribution.caller_id.to_string(),
+                contribution.target_id.to_string(),
                 contribution.kind,
                 EdgeChange::UnchangedImpacted,
             );
-            if existing_edges.insert(edge_key) {
+            let edge_exists = existing_edges.contains(&edge_key);
+            if !edge_exists {
+                let target_emitted = emitted_per_target
+                    .get(contribution.target_id)
+                    .copied()
+                    .unwrap_or(0);
+                if target_emitted >= MAX_UNCHANGED_CALLERS_PER_TARGET
+                    || emitted_edges >= MAX_UNCHANGED_CALLER_EDGES
+                {
+                    truncated_targets.insert(contribution.target_id.to_string());
+                    continue;
+                }
+            }
+            if !existing_node_ids.contains(contribution.caller_id) {
+                let Some(symbol) = index.symbol_by_canonical_id_in_file(
+                    contribution.source_file,
+                    contribution.caller_id,
+                ) else {
+                    continue;
+                };
+                existing_node_ids.insert(contribution.caller_id.to_string());
+                context_nodes_by_id.insert(
+                    contribution.caller_id.to_string(),
+                    context_node_from_symbol(contribution.caller_id, symbol),
+                );
+            }
+            if !edge_exists {
+                existing_edges.insert(edge_key);
                 new_edges.push(EdgeDelta {
-                    from: contribution.caller_id.clone(),
-                    to: contribution.target_id.clone(),
+                    from: contribution.caller_id.to_string(),
+                    to: contribution.target_id.to_string(),
                     kind: contribution.kind,
                     change: EdgeChange::UnchangedImpacted,
                     resolution: Resolution::Approximate,
                 });
+                *emitted_per_target
+                    .entry(contribution.target_id)
+                    .or_insert(0) += 1;
+                emitted_edges += 1;
             }
-            callers_per_changed
-                .entry(contribution.target_id.clone())
-                .or_default()
-                .insert(contribution.caller_id.clone());
         }
 
         // Semantic edges may reference unchanged callers not found by the approximate
@@ -209,7 +266,15 @@ impl EnrichmentCache {
             }
             cluster.stats.impacted_unchanged_callers = unique_callers.len();
         }
-        crate::engine::finalize_delta_facts(delta);
+        if truncated_targets.is_empty() {
+            crate::engine::finalize_delta_facts(delta);
+        } else {
+            callers_per_changed.retain(|target, _| truncated_targets.contains(target));
+            crate::engine::finalize_delta_facts_with_caller_overrides(
+                delta,
+                Some(&callers_per_changed),
+            );
+        }
         recomputed
     }
 }
@@ -282,6 +347,7 @@ fn compute_target_contributions(
     spec: &TargetSpec,
 ) -> Vec<EnrichmentContribution> {
     let mut contributions = Vec::new();
+    let mut seen: HashSet<(String, EdgeKind)> = HashSet::new();
     let call_candidates = index.candidate_files_for_names([spec.name.as_str()], []);
     for file in call_candidates {
         let import_strings: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
@@ -318,11 +384,12 @@ fn compute_target_contributions(
             ) {
                 continue;
             }
+            if !seen.insert((caller_id.clone(), EdgeKind::Calls)) {
+                continue;
+            }
             contributions.push(EnrichmentContribution {
                 source_file: file.path.clone(),
                 caller_id: caller_id.clone(),
-                caller_node: context_node_from_symbol(caller_id, caller_sym),
-                target_id: spec.target_id.clone(),
                 kind: EdgeKind::Calls,
             });
         }
@@ -344,9 +411,9 @@ fn compute_target_contributions(
                 let Some(consumer_id) = &tref.enclosing_symbol else {
                     continue;
                 };
-                let Some(consumer_sym) = sym_by_id.get(consumer_id) else {
+                if !sym_by_id.contains_key(consumer_id) {
                     continue;
-                };
+                }
                 if *consumer_id == spec.target_id {
                     continue;
                 }
@@ -360,16 +427,23 @@ fn compute_target_contributions(
                 ) {
                     continue;
                 }
+                if !seen.insert((consumer_id.clone(), EdgeKind::ReferencesType)) {
+                    continue;
+                }
                 contributions.push(EnrichmentContribution {
                     source_file: file.path.clone(),
                     caller_id: consumer_id.clone(),
-                    caller_node: context_node_from_symbol(consumer_id, consumer_sym),
-                    target_id: spec.target_id.clone(),
                     kind: EdgeKind::ReferencesType,
                 });
             }
         }
     }
+    contributions.sort_by(|a, b| {
+        a.source_file
+            .cmp(&b.source_file)
+            .then_with(|| edge_kind_rank(a.kind).cmp(&edge_kind_rank(b.kind)))
+            .then_with(|| a.caller_id.cmp(&b.caller_id))
+    });
     contributions
 }
 
@@ -428,4 +502,210 @@ pub fn enrich_delta_with_enricher(
     );
     let mut cache = EnrichmentCache::default();
     cache.apply(index, delta, exclude_paths, Some(&resolution));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::compute_delta_from_files;
+    use change_model::NodeSignal;
+    use repo_git::{ChangedFile, FileStatus};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_repo(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "topo_code_enrich_test_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        dir
+    }
+
+    fn changed_file(path: &str, before: &str, after: &str) -> ChangedFile {
+        ChangedFile {
+            path: path.to_string(),
+            before_path: None,
+            status: FileStatus::Modified,
+            before_content: Some(before.to_string()),
+            after_content: Some(after.to_string()),
+        }
+    }
+
+    fn changed_node_signal(delta: &SystemDelta, name: &str) -> Option<usize> {
+        delta
+            .nodes
+            .iter()
+            .find(|n| n.role == NodeRole::Changed && n.name == name)
+            .and_then(|node| {
+                node.signals.iter().find_map(|signal| match signal {
+                    NodeSignal::UnchangedCallerImpact { count } => Some(*count),
+                    _ => None,
+                })
+            })
+    }
+
+    #[test]
+    fn enrichment_deduplicates_call_sites_and_shared_callers_without_recomputing() {
+        let repo = temp_repo("dedup");
+        let api_before = "export function alpha(x: number) { return x + 1; }\n\
+export function beta(x: number) { return x + 2; }\n";
+        let api_after = "export function alpha(x: number) { return x + 10; }\n\
+export function beta(x: number) { return x + 20; }\n";
+        fs::write(repo.join("src/api.ts"), api_after).unwrap();
+        fs::write(
+            repo.join("src/callers.ts"),
+            "import { alpha, beta } from './api';\n\
+export function callerA() { return alpha(1) + alpha(2) + beta(1); }\n\
+export function callerB() { return alpha(3) + beta(2); }\n",
+        )
+        .unwrap();
+        let excluded: HashSet<String> = ["src/api.ts".to_string()].into_iter().collect();
+        let index = RepoIndex::build(&repo, &excluded).unwrap();
+        let files = [changed_file("src/api.ts", api_before, api_after)];
+
+        let mut delta = compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
+        let mut cache = EnrichmentCache::default();
+        assert_eq!(cache.apply(&index, &mut delta, &excluded, None), 2);
+
+        // Two unique callers and two targets, regardless of repeated call sites.
+        assert_eq!(
+            delta.nodes.iter().filter(|n| n.role == NodeRole::Context).count(),
+            2
+        );
+        let unchanged_edges: Vec<_> = delta
+            .edges
+            .iter()
+            .filter(|e| e.change == EdgeChange::UnchangedImpacted)
+            .collect();
+        assert_eq!(unchanged_edges.len(), 4);
+
+        let cached_contributions: usize = cache
+            .targets
+            .values()
+            .map(|target| target.contributions.len())
+            .sum();
+        assert_eq!(cached_contributions, 4);
+        for target in cache.targets.values() {
+            let mut keys: Vec<_> = target
+                .contributions
+                .iter()
+                .map(|c| (c.caller_id.as_str(), c.kind))
+                .collect();
+            let total = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), total, "duplicate cached contributions");
+        }
+
+        // Reapplying unchanged targets reuses the lightweight cache and does not grow it.
+        let mut delta2 = compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
+        assert_eq!(cache.apply(&index, &mut delta2, &excluded, None), 0);
+        let cached_after: usize = cache
+            .targets
+            .values()
+            .map(|target| target.contributions.len())
+            .sum();
+        assert_eq!(cached_after, 4);
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn enrichment_caps_materialized_callers_but_keeps_exact_counts() {
+        let repo = temp_repo("cap");
+        let api_before = "export function helper(x: number) { return x + 1; }\n";
+        let api_after = "export function helper(x: number) { return x + 2; }\n";
+        fs::write(repo.join("src/api.ts"), api_after).unwrap();
+        let mut callers = String::from("import { helper } from './api';\n");
+        for i in 0..(MAX_UNCHANGED_CALLERS_PER_TARGET + 40) {
+            callers.push_str(&format!(
+                "export function caller{i}() {{ return helper({i}); }}\n"
+            ));
+        }
+        fs::write(repo.join("src/callers.ts"), callers).unwrap();
+        let excluded: HashSet<String> = ["src/api.ts".to_string()].into_iter().collect();
+        let index = RepoIndex::build(&repo, &excluded).unwrap();
+        let files = [changed_file("src/api.ts", api_before, api_after)];
+
+        let mut delta = compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
+        let mut cache = EnrichmentCache::default();
+        cache.apply(&index, &mut delta, &excluded, None);
+
+        let total_callers = MAX_UNCHANGED_CALLERS_PER_TARGET + 40;
+        assert_eq!(
+            delta.nodes.iter().filter(|n| n.role == NodeRole::Context).count(),
+            MAX_UNCHANGED_CALLERS_PER_TARGET
+        );
+        assert_eq!(
+            delta
+                .edges
+                .iter()
+                .filter(|e| e.change == EdgeChange::UnchangedImpacted)
+                .count(),
+            MAX_UNCHANGED_CALLERS_PER_TARGET
+        );
+        assert_eq!(changed_node_signal(&delta, "helper"), Some(total_callers));
+        assert_eq!(delta.clusters[0].stats.impacted_unchanged_callers, total_callers);
+        assert!(delta.files.iter().any(|f| {
+            f.signals.contains(&change_model::AggregateSignal::UnchangedCallerImpact {
+                count: total_callers,
+            })
+        }));
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn enrichment_global_edge_cap_preserves_all_target_counts() {
+        let repo = temp_repo("global_cap");
+        let api_before = "export function a(x: number) { return x + 1; }\n\
+export function b(x: number) { return x + 2; }\n\
+export function c(x: number) { return x + 3; }\n\
+export function d(x: number) { return x + 4; }\n\
+export function e(x: number) { return x + 5; }\n";
+        let api_after = "export function a(x: number) { return x + 11; }\n\
+export function b(x: number) { return x + 12; }\n\
+export function c(x: number) { return x + 13; }\n\
+export function d(x: number) { return x + 14; }\n\
+export function e(x: number) { return x + 15; }\n";
+        fs::write(repo.join("src/api.ts"), api_after).unwrap();
+        let callers_count = 500;
+        let mut callers = String::from("import { a, b, c, d, e } from './api';\n");
+        for i in 0..callers_count {
+            callers.push_str(&format!(
+                "export function caller{i}() {{ return a({i}) + b({i}) + c({i}) + d({i}) + e({i}); }}\n"
+            ));
+        }
+        fs::write(repo.join("src/callers.ts"), callers).unwrap();
+        let excluded: HashSet<String> = ["src/api.ts".to_string()].into_iter().collect();
+        let index = RepoIndex::build(&repo, &excluded).unwrap();
+        let files = [changed_file("src/api.ts", api_before, api_after)];
+
+        let mut delta = compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
+        let mut cache = EnrichmentCache::default();
+        cache.apply(&index, &mut delta, &excluded, None);
+
+        assert_eq!(
+            delta
+                .edges
+                .iter()
+                .filter(|e| e.change == EdgeChange::UnchangedImpacted)
+                .count(),
+            MAX_UNCHANGED_CALLER_EDGES
+        );
+        for name in ["a", "b", "c", "d", "e"] {
+            assert_eq!(changed_node_signal(&delta, name), Some(callers_count), "{name}");
+        }
+        assert_eq!(
+            delta.clusters[0].stats.impacted_unchanged_callers,
+            callers_count
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+    }
 }
