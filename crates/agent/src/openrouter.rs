@@ -341,6 +341,7 @@ where
         "tools": tools_val,
         "stream": true,
         "stream_options": { "include_usage": true },
+        "verbosity": "low",
     });
     if let Some(effort) = reasoning_effort
         .map(str::trim)
@@ -1047,6 +1048,7 @@ mod tests {
         let _ = handle.join();
 
         let payload: Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(payload["verbosity"], json!("low"));
         let assistant = &payload["messages"][1];
         assert_eq!(assistant["role"], "assistant");
         assert_eq!(assistant["reasoning"], "Need to inspect the file.");
