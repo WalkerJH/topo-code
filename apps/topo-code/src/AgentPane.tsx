@@ -7,11 +7,9 @@ import {
   ErrorBanner,
   Markdown,
   Modal,
-  Pill,
   Popover,
   Select,
   Textarea,
-  type PillTone,
 } from "@topo-code/ui";
 import { ModelSelect } from "./ModelSelect";
 import styles from "./AgentPane.module.css";
@@ -32,14 +30,6 @@ import {
   type SessionSnapshot,
   type TokenUsage,
 } from "./client";
-
-const STATUS_TONE: Record<AgentStatus, PillTone> = {
-  idle: "neutral",
-  running: "accent",
-  completed: "green",
-  cancelled: "amber",
-  error: "red",
-};
 
 const EMPTY_USAGE: TokenUsage = {
   prompt_tokens: 0,
@@ -1306,12 +1296,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       </div>
 
       <div className={styles.statusBar}>
-        <Pill tone={STATUS_TONE[status]} bordered>
-          {isRunning && <span className={styles.pulseDot} />}
-          {status}
-        </Pill>
-
-        <div className={styles.statusBarRight}>
           <span
             className={styles.contextLabel}
             title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
@@ -1380,7 +1364,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               )}
             </div>
           )}
-        </div>
       </div>
 
       <div className={styles.timeline}>

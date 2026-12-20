@@ -24,6 +24,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 pub enum LspServerState {
     Stopped,
     Starting,
+    Idle,
     Indexing,
     Ready,
     Error,
@@ -91,6 +92,11 @@ struct SessionInternalState {
     next_retry_at: Option<Instant>,
     shutting_down: bool,
     fallback_ready_after: Option<Instant>,
+    /// Last `quiescent` value reported by `experimental/serverStatus` (e.g. rust-analyzer).
+    /// When `Some(false)`, the server is still actively working even between `$/progress` tokens.
+    server_quiescent: Option<bool>,
+    /// Invalidates any pending delayed transition to Ready when newer progress arrives.
+    ready_settle_generation: u64,
 }
 
 impl Default for SessionInternalState {
@@ -105,6 +111,8 @@ impl Default for SessionInternalState {
             next_retry_at: None,
             shutting_down: false,
             fallback_ready_after: None,
+            server_quiescent: None,
+            ready_settle_generation: 0,
         }
     }
 }
@@ -162,7 +170,7 @@ impl LspSession {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.state() == LspServerState::Ready
+        matches!(self.state(), LspServerState::Ready | LspServerState::Idle)
     }
 
     pub fn supports_call_hierarchy(&self) -> bool {
@@ -192,7 +200,10 @@ impl LspSession {
             progress: state.progress.clone(),
             finished: matches!(
                 state.state,
-                LspServerState::Ready | LspServerState::Stopped | LspServerState::Error
+                LspServerState::Idle
+                    | LspServerState::Ready
+                    | LspServerState::Stopped
+                    | LspServerState::Error
             ),
         }
     }
@@ -219,9 +230,16 @@ impl LspSession {
             guard.error = error;
             guard.message = message;
             guard.progress = progress;
-            if state == LspServerState::Ready || state == LspServerState::Error {
+            if matches!(
+                state,
+                LspServerState::Idle
+                    | LspServerState::Ready
+                    | LspServerState::Stopped
+                    | LspServerState::Error
+            ) {
                 guard.progress_tokens.clear();
                 guard.fallback_ready_after = None;
+                guard.ready_settle_generation = guard.ready_settle_generation.wrapping_add(1);
             }
             self.status_event(&guard)
         };
@@ -283,6 +301,12 @@ impl LspSession {
         }
         .await;
         self.inner.in_flight.fetch_sub(1, Ordering::Relaxed);
+        if result.is_ok()
+            && !matches!(method, "initialize" | "shutdown")
+            && self.state() == LspServerState::Idle
+        {
+            self.set_state(LspServerState::Ready, None, None, None);
+        }
         result
     }
 
@@ -767,6 +791,7 @@ impl LspManager {
             {
                 match session.state() {
                     LspServerState::Ready
+                    | LspServerState::Idle
                     | LspServerState::Starting
                     | LspServerState::Indexing => return,
                     LspServerState::Stopped => {}
@@ -973,6 +998,32 @@ impl LspManager {
                 });
             }
         }
+        if let Ok(starting) = self.starting.lock() {
+            for key in starting.iter() {
+                if let Some(repo) = &repo_canon
+                    && &key.repo_root != repo
+                {
+                    continue;
+                }
+                if out
+                    .iter()
+                    .any(|s| s.pack_id == key.pack_id && s.root == key.root_label())
+                {
+                    continue;
+                }
+                out.push(LspTargetStatus {
+                    pack_id: key.pack_id.clone(),
+                    root: key.root_label().to_string(),
+                    state: LspServerState::Starting,
+                    phase: LspServerState::Starting,
+                    error: None,
+                    message: Some("starting language server".to_string()),
+                    progress: None,
+                    pid: None,
+                    restart_count: 0,
+                });
+            }
+        }
         if let Some(repo) = &repo_canon {
             let targets = discover_index_targets(repo);
             for target in targets {
@@ -1077,6 +1128,9 @@ impl LspManager {
         }
         if states.iter().any(|s| s.state == LspServerState::Ready) {
             return (LspServerState::Ready, None);
+        }
+        if states.iter().any(|s| s.state == LspServerState::Idle) {
+            return (LspServerState::Idle, None);
         }
         if states.iter().any(|s| s.state == LspServerState::Indexing) {
             let msg = states
@@ -1632,7 +1686,10 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
                     if !target.contains(path) || LspManager::is_manifest_change(path) {
                         continue;
                     }
-                    if matches!(state, LspServerState::Ready | LspServerState::Indexing) {
+                    if matches!(
+                        state,
+                        LspServerState::Ready | LspServerState::Idle | LspServerState::Indexing
+                    ) {
                         handled_paths.insert(path.clone());
                         if let Err(err) = session.ensure_document(path).await {
                             eprintln!(
@@ -1726,7 +1783,7 @@ async fn start_session(
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("language server stdout unavailable"))?;
     let stderr = child.stderr.take();
     let adapter = adapter_for_pack(&spec.pack_id)
-        .ok_or_else(|| anyhow!("no adapter registered for language pack '{}'", spec.pack_id))?;
+        .ok_or_else(|| anyhow!("no adapter registered for language server '{}'", spec.pack_id))?;
     let pending = Arc::new(Mutex::new(HashMap::new()));
     let connection = RpcConnection::new(stdin, Arc::clone(&pending));
     let now = now_millis();
@@ -1748,6 +1805,8 @@ async fn start_session(
             next_retry_at: None,
             shutting_down: false,
             fallback_ready_after,
+            server_quiescent: None,
+            ready_settle_generation: 0,
         }),
         diagnostics: Mutex::new(BTreeMap::new()),
         pending: Arc::clone(&pending),
@@ -1880,7 +1939,8 @@ async fn start_session(
                 "callHierarchy": {},
                 "publishDiagnostics": { "relatedInformation": true }
             },
-            "window": { "workDoneProgress": true }
+            "window": { "workDoneProgress": true },
+            "experimental": { "serverStatusNotification": true }
         }
     });
     if let Some(options) = adapter.initialization_options(&repo, &target_abs) {
@@ -1920,7 +1980,7 @@ async fn start_session(
     let initial = if adapter.indexes_on_start() {
         LspServerState::Indexing
     } else {
-        LspServerState::Ready
+        LspServerState::Idle
     };
     let message = if initial == LspServerState::Indexing {
         Some("indexing workspace".to_string())
@@ -1989,22 +2049,43 @@ async fn handle_incoming(inner: &Arc<SessionInner>, message: Value) {
                     .get("message")
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
+                let mut settle_generation: Option<u64> = None;
+                let mut emit = false;
                 {
                     let Ok(mut state) = inner.state.lock() else {
                         return;
                     };
+                    state.server_quiescent = Some(quiescent);
+                    state.fallback_ready_after = None;
+                    state.ready_settle_generation = state.ready_settle_generation.wrapping_add(1);
                     if quiescent {
-                        state.state = LspServerState::Ready;
-                        state.error = None;
-                        state.message = message;
-                        state.progress = None;
-                        state.progress_tokens.clear();
+                        if state.state == LspServerState::Indexing {
+                            if state.progress_tokens.is_empty() {
+                                // Brief quiet window avoids flashing Ready between rust-analyzer's
+                                // indexing phase and its immediate post-index `cargo check` pass.
+                                state.progress = None;
+                                settle_generation = Some(state.ready_settle_generation);
+                            }
+                        } else if state.state != LspServerState::Ready {
+                            state.state = LspServerState::Ready;
+                            state.error = None;
+                            state.message = message;
+                            state.progress = None;
+                            state.progress_tokens.clear();
+                            emit = true;
+                        }
                     } else {
                         state.state = LspServerState::Indexing;
                         state.message = message;
+                        emit = true;
                     }
                 }
-                emit_inner_status(inner);
+                if emit {
+                    emit_inner_status(inner);
+                }
+                if let Some(generation) = settle_generation {
+                    schedule_ready_settle(Arc::clone(inner), generation);
+                }
             }
             "window/logMessage" | "window/showMessage" => {
                 if let Some(msg) = params.get("message").and_then(|v| v.as_str()) {
@@ -2044,7 +2125,10 @@ fn emit_inner_status(inner: &Arc<SessionInner>) {
             progress: state.progress.clone(),
             finished: matches!(
                 state.state,
-                LspServerState::Ready | LspServerState::Stopped | LspServerState::Error
+                LspServerState::Idle
+                    | LspServerState::Ready
+                    | LspServerState::Stopped
+                    | LspServerState::Error
             ),
         };
         let _ = inner.status_tx.send(event);
@@ -2114,6 +2198,7 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
     };
     let kind = value.get("kind").and_then(|k| k.as_str()).unwrap_or("");
     let mut changed_event: Option<LspStatusEvent> = None;
+    let mut settle_generation: Option<u64> = None;
     {
         let Ok(mut state) = inner.state.lock() else {
             return;
@@ -2133,6 +2218,9 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
                 state.progress = Some(progress.clone());
                 state.state = LspServerState::Indexing;
                 state.message = progress.message.clone().or(progress.title.clone());
+                // The server emits progress, so the no-progress fallback no longer applies.
+                state.fallback_ready_after = None;
+                state.ready_settle_generation = state.ready_settle_generation.wrapping_add(1);
                 changed_event = Some(status_event_for_inner(inner, &state));
             }
             "report" => {
@@ -2153,19 +2241,25 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
                 state.progress_tokens.insert(token, progress.clone());
                 state.progress = Some(progress.clone());
                 state.message = progress.message.clone();
-                if state.state == LspServerState::Ready {
+                if matches!(state.state, LspServerState::Ready | LspServerState::Idle) {
                     state.state = LspServerState::Indexing;
                 }
+                state.fallback_ready_after = None;
+                state.ready_settle_generation = state.ready_settle_generation.wrapping_add(1);
                 changed_event = Some(status_event_for_inner(inner, &state));
             }
             "end" => {
                 state.progress_tokens.remove(&token);
                 if state.progress_tokens.is_empty() {
                     state.progress = None;
-                    if state.state == LspServerState::Indexing {
-                        state.state = LspServerState::Ready;
-                        state.error = None;
-                        state.message = None;
+                    if state.state == LspServerState::Indexing
+                        && state.server_quiescent != Some(false)
+                    {
+                        // Wait for a brief quiet period before marking Ready so sequential
+                        // startup phases do not flash Ready between progress tokens.
+                        state.fallback_ready_after = None;
+                        state.ready_settle_generation = state.ready_settle_generation.wrapping_add(1);
+                        settle_generation = Some(state.ready_settle_generation);
                     }
                 } else if let Some(last) = state.progress_tokens.values().last() {
                     state.progress = Some(last.clone());
@@ -2178,6 +2272,43 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
     if let Some(event) = changed_event {
         let _ = inner.status_tx.send(event);
     }
+    if let Some(generation) = settle_generation {
+        schedule_ready_settle(Arc::clone(inner), generation);
+    }
+}
+
+fn schedule_ready_settle(inner: Arc<SessionInner>, generation: u64) {
+    let delay_ms = std::env::var("TOPO_CODE_LSP_READY_SETTLE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(500);
+    let weak = Arc::downgrade(&inner);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let event = {
+            let Ok(mut state) = inner.state.lock() else {
+                return;
+            };
+            if state.shutting_down
+                || state.ready_settle_generation != generation
+                || state.state != LspServerState::Indexing
+                || !state.progress_tokens.is_empty()
+                || state.server_quiescent == Some(false)
+            {
+                return;
+            }
+            state.state = LspServerState::Ready;
+            state.error = None;
+            state.message = None;
+            state.progress = None;
+            state.fallback_ready_after = None;
+            status_event_for_inner(&inner, &state)
+        };
+        let _ = inner.status_tx.send(event);
+    });
 }
 
 fn status_event_for_inner(inner: &Arc<SessionInner>, state: &SessionInternalState) -> LspStatusEvent {
@@ -2191,7 +2322,10 @@ fn status_event_for_inner(inner: &Arc<SessionInner>, state: &SessionInternalStat
         progress: state.progress.clone(),
         finished: matches!(
             state.state,
-            LspServerState::Ready | LspServerState::Stopped | LspServerState::Error
+            LspServerState::Idle
+                | LspServerState::Ready
+                | LspServerState::Stopped
+                | LspServerState::Error
         ),
     }
 }

@@ -73,7 +73,7 @@ async fn idle_sessions_shut_down_after_ttl() {
     let mut pid = None;
     for _ in 0..100 {
         if let Some(status) = manager.status(Some(&repo)).into_iter().next()
-            && status.state == LspServerState::Ready
+            && matches!(status.state, LspServerState::Idle | LspServerState::Ready)
         {
             pid = status.pid;
             break;

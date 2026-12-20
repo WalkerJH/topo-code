@@ -486,7 +486,7 @@
 .unifiedDiff :global(.hljs-meta .hljs-keyword),
 .unifiedDiff :global(.hljs-doctag),
 .unifiedDiff :global(.hljs-template-tag) {
-  color: #ff7b72;
+  color: var(--syntax-keyword);
 }
 
 .unifiedDiff :global(.hljs-string),
@@ -494,7 +494,7 @@
 .unifiedDiff :global(.hljs-addition),
 .unifiedDiff :global(.hljs-attribute),
 .unifiedDiff :global(.hljs-meta .hljs-string) {
-  color: #a5d6ff;
+  color: var(--syntax-string);
 }
 
 .unifiedDiff :global(.hljs-number),
@@ -503,7 +503,7 @@
 .unifiedDiff :global(.hljs-bullet),
 .unifiedDiff :global(.hljs-variable.constant_),
 .unifiedDiff :global(.hljs-attr) {
-  color: #79c0ff;
+  color: var(--syntax-number);
 }
 
 .unifiedDiff :global(.hljs-title),
@@ -516,12 +516,12 @@
 .unifiedDiff :global(.hljs-title.class_),
 .unifiedDiff :global(.hljs-built_in),
 .unifiedDiff :global(.hljs-class .hljs-title) {
-  color: #ffa657;
+  color: var(--syntax-type);
 }
 
 .unifiedDiff :global(.hljs-tag),
 .unifiedDiff :global(.hljs-name) {
-  color: #7ee787;
+  color: var(--syntax-tag);
 }
 
 .unifiedDiff :global(.hljs-variable),

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// standalone crate, TypeScript project/workspace, or Go module).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IndexTarget {
-    /// Language pack ID (`"typescript"`, `"rust"`, `"go"`).
+    /// Language server ID (`"typescript"`, `"rust"`, `"go"`).
     pub pack_id: &'static str,
     /// Directory relative to the repo root using forward slashes (`""` for the repo root).
     pub root: String,

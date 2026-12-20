@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { CircleAlert, CircleCheck, Loader2 } from "lucide-react";
+import { Circle, CircleAlert, CircleCheck, Loader2 } from "lucide-react";
 import styles from "./App.module.css";
 import {
   Button,
@@ -164,7 +164,7 @@ function semanticPackLabel(packId?: string | null): string | null {
   }
 }
 
-type HeaderStatus = "loading" | "ready" | "error";
+type HeaderStatus = "idle" | "loading" | "ready" | "error";
 
 interface CodeMapHeaderState {
   status: HeaderStatus;
@@ -252,6 +252,11 @@ function lspHeaderTitle(
     ].filter(Boolean);
     return parts.join(" · ");
   }
+  if (status === "idle") {
+    const roots = rootLabels(active);
+    const where = roots.length > 0 ? ` (${roots.join(", ")})` : "";
+    return `${label} language server idle — will index on first use${where}`;
+  }
   const roots = rootLabels(active);
   const where = roots.length > 0 ? ` (${roots.join(", ")})` : "";
   return `${label} language server ready${where}`;
@@ -290,6 +295,8 @@ function buildLspHeaderItems(
       status = "loading";
     } else if (active.some((target) => target.state === "ready")) {
       status = "ready";
+    } else if (active.some((target) => target.state === "idle")) {
+      status = "idle";
     } else {
       continue;
     }
@@ -322,7 +329,9 @@ const HeaderStatusItem: React.FC<HeaderStatusItemProps> = ({
       ? styles.statusReady
       : status === "error"
         ? styles.statusError
-        : styles.statusLoading;
+        : status === "idle"
+          ? styles.statusIdle
+          : styles.statusLoading;
   return (
     <span
       className={`${styles.statusItem} ${statusClass}`}
@@ -337,6 +346,8 @@ const HeaderStatusItem: React.FC<HeaderStatusItemProps> = ({
         />
       ) : status === "ready" ? (
         <CircleCheck size={13} aria-hidden="true" />
+      ) : status === "idle" ? (
+        <Circle size={13} aria-hidden="true" />
       ) : (
         <CircleAlert size={13} aria-hidden="true" />
       )}
@@ -414,6 +425,8 @@ export const App: React.FC = () => {
     INITIAL_CODE_MAP_STATE,
   );
   const [lspTargets, setLspTargets] = useState<Record<string, LspTargetStatus>>({});
+  const lspEventSeqRef = useRef(0);
+  const lspTargetEventSeqRef = useRef<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [scrollResetSignal, setScrollResetSignal] = useState(0);
 
@@ -439,7 +452,7 @@ export const App: React.FC = () => {
           setPackSetupOpen(true);
         }
       } catch {
-        // Language packs are optional; ignore failures and keep syntax-only mode.
+        // Language servers are optional; ignore failures and keep syntax-only mode.
       }
     })();
     return () => {
@@ -591,6 +604,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!repo) return;
     setLspTargets({});
+    lspEventSeqRef.current = 0;
+    lspTargetEventSeqRef.current = {};
     return subscribeServerEvents(
       () => {
         refreshDelta(repo);
@@ -632,8 +647,10 @@ export const App: React.FC = () => {
         const root = prog.root ?? ".";
         const state = prog.state ?? (prog.phase as LspServerState | undefined);
         if (!state) return;
+        const key = lspTargetKey(prog.pack_id!, root);
+        const seq = (lspEventSeqRef.current += 1);
+        lspTargetEventSeqRef.current[key] = seq;
         setLspTargets((prev) => {
-          const key = lspTargetKey(prog.pack_id!, root);
           const previous = prev[key];
           return {
             ...prev,
@@ -657,15 +674,29 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!repo || !snapshotReady) return;
     let cancelled = false;
+    const fetchStartedSeq = lspEventSeqRef.current;
     (async () => {
       try {
         const res = await fetchSemanticStatus(repo);
         if (cancelled) return;
-        const next: Record<string, LspTargetStatus> = {};
-        for (const target of res.targets) {
-          next[lspTargetKey(target.pack_id, target.root)] = target;
-        }
-        setLspTargets(next);
+        setLspTargets((prev) => {
+          const next: Record<string, LspTargetStatus> = {};
+          for (const target of res.targets) {
+            const key = lspTargetKey(target.pack_id, target.root);
+            const eventSeq = lspTargetEventSeqRef.current[key] ?? 0;
+            next[key] =
+              eventSeq > fetchStartedSeq && prev[key] ? prev[key] : target;
+          }
+          for (const [key, target] of Object.entries(prev)) {
+            if (
+              !(key in next) &&
+              (lspTargetEventSeqRef.current[key] ?? 0) > fetchStartedSeq
+            ) {
+              next[key] = target;
+            }
+          }
+          return next;
+        });
       } catch {
         // Semantic status is optional; keep syntax-only fallback.
       }
@@ -890,8 +921,8 @@ export const App: React.FC = () => {
             overflowY: "auto",
             padding: "8px 14px",
             fontSize: "0.78rem",
-            background: "rgba(239, 68, 68, 0.08)",
-            borderBottom: "1px solid rgba(239, 68, 68, 0.25)",
+            background: "var(--red-bg)",
+            borderBottom: "1px solid var(--red-border)",
             display: "flex",
             flexDirection: "column",
             gap: 4,
@@ -922,8 +953,8 @@ export const App: React.FC = () => {
             gap: 10,
             padding: "4px 12px",
             fontSize: "0.78rem",
-            background: "rgba(148, 163, 184, 0.08)",
-            borderBottom: "1px solid rgba(148, 163, 184, 0.16)",
+            background: "var(--neutral-bg)",
+            borderBottom: "1px solid var(--neutral-border)",
           }}
         >
           <span>
@@ -931,7 +962,7 @@ export const App: React.FC = () => {
             {" "}Using basic analysis.
           </span>
           <Button variant="link" onClick={() => setShowSettingsModal(true)}>
-            Open Language Packs
+            Open Language Servers
           </Button>
         </div>
       )}
@@ -1097,8 +1128,8 @@ export const App: React.FC = () => {
                   alignItems: "flex-start",
                   gap: 8,
                   padding: 8,
-                  borderRadius: 8,
-                  border: "1px solid rgba(148, 163, 184, 0.25)",
+                  borderRadius: "var(--radius-lg)",
+                  border: "1px solid var(--neutral-border)",
                 }}
               >
                 <input

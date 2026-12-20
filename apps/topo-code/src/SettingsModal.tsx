@@ -242,7 +242,7 @@ export function SettingsModal({
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
 
-  // Language Packs
+  // Language Servers
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
   const [languagePacksDir, setLanguagePacksDir] = useState("");
   const [languagePacksError, setLanguagePacksError] = useState<string | null>(null);
@@ -308,12 +308,12 @@ export function SettingsModal({
   const packStatusColor = (pack: LanguagePackInfo) => {
     switch (pack.status) {
       case "ready":
-        return "#16a34a";
+        return "var(--green)";
       case "missing_prerequisite":
       case "error":
-        return "#d97706";
+        return "var(--amber)";
       default:
-        return "#64748b";
+        return "var(--muted)";
     }
   };
 
@@ -882,12 +882,11 @@ export function SettingsModal({
             </Field>
           </section>
 
-          {/* 4. Language Packs */}
+          {/* 4. Language Servers */}
           <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>Language Packs</h3>
+            <h3 className={styles.sectionTitle}>Language Servers</h3>
             <div className={styles.hint}>
-              Add deeper code analysis (types, references, definitions) for specific languages.
-              Basic navigation already works without these.
+              Add deeper code analysis for specific languages.
             </div>
             {languagePacksError && <ErrorBanner variant="text">{languagePacksError}</ErrorBanner>}
             <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
@@ -897,8 +896,8 @@ export function SettingsModal({
                   <div
                     key={pack.id}
                     style={{
-                      border: "1px solid rgba(148, 163, 184, 0.25)",
-                      borderRadius: 8,
+                      border: "1px solid var(--neutral-border)",
+                      borderRadius: "var(--radius-lg)",
                       padding: 10,
                       display: "flex",
                       flexDirection: "column",
@@ -943,7 +942,7 @@ export function SettingsModal({
                       )}
                     </div>
                     {missingPrereqs.length > 0 && (
-                      <div style={{ fontSize: "0.75rem", color: "#d97706" }}>
+                      <div style={{ fontSize: "0.75rem", color: "var(--amber)" }}>
                         Requires: {missingPrereqs.map((p) => p.name).join(", ")}
                       </div>
                     )}
@@ -974,9 +973,9 @@ export function SettingsModal({
                               style={{
                                 fontSize: "0.72rem",
                                 padding: "1px 6px",
-                                borderRadius: 999,
-                                border: "1px solid rgba(148, 163, 184, 0.35)",
-                                color: prereq.found ? "#16a34a" : "#dc2626",
+                                borderRadius: "var(--radius-pill)",
+                                border: "1px solid var(--neutral-border)",
+                                color: prereq.found ? "var(--green)" : "var(--red)",
                               }}
                             >
                               {prereq.found ? "✓" : "✗"} {prereq.name}
@@ -988,8 +987,8 @@ export function SettingsModal({
                             style={{
                               margin: 0,
                               padding: 6,
-                              borderRadius: 6,
-                              background: "rgba(15, 23, 42, 0.45)",
+                              borderRadius: "var(--radius-md)",
+                              background: "var(--bg-code)",
                               fontSize: "0.7rem",
                               overflowX: "auto",
                               maxHeight: 120,

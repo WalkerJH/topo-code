@@ -1,6 +1,5 @@
 .sidebar {
   width: 330px;
-  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   background: var(--bg-elevated);
@@ -157,15 +156,15 @@
 }
 
 .archetypeApi {
-  color: #ffa657;
+  color: var(--archetype-api);
 }
 
 .archetypeFeature {
-  color: #7ee787;
+  color: var(--archetype-feature);
 }
 
 .archetypeRemoval {
-  color: #ff7b72;
+  color: var(--archetype-removal);
 }
 
 .archetypeRefactor {
@@ -173,11 +172,11 @@
 }
 
 .archetypeWiring {
-  color: #79c0ff;
+  color: var(--archetype-wiring);
 }
 
 .archetypeTests {
-  color: #56d4dd;
+  color: var(--archetype-tests);
 }
 
 .archetypeLogic {

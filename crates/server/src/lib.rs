@@ -688,7 +688,7 @@ fn spawn_lsp_status_bridge(state: &Arc<AppState>) {
                     let Some(state) = weak.upgrade() else {
                         return;
                     };
-                    if event.state == LspServerState::Ready {
+                    if matches!(event.state, LspServerState::Ready | LspServerState::Idle) {
                         if let Ok(mut cache) = state.semantic_cache.lock() {
                             cache.clear();
                         }
@@ -1635,6 +1635,7 @@ async fn handle_events(
                     "phase": match ev.state {
                         LspServerState::Stopped => "stopped",
                         LspServerState::Starting => "starting",
+                        LspServerState::Idle => "idle",
                         LspServerState::Indexing => "indexing",
                         LspServerState::Ready => "ready",
                         LspServerState::Error => "error",
@@ -2228,7 +2229,7 @@ async fn handle_language_packs_list(
 ) -> Response {
     let repo = requested_repo_from_params(&state, &params);
     let Ok(registry) = state.language_packs.lock() else {
-        return json_err(anyhow::anyhow!("language pack registry poisoned"));
+        return json_err(anyhow::anyhow!("language server registry poisoned"));
     };
     serialize_json(&registry.list(repo.as_deref()))
 }
@@ -2252,7 +2253,7 @@ async fn handle_language_packs_configure(
         let mut registry = state_c
             .language_packs
             .lock()
-            .map_err(|_| anyhow::anyhow!("language pack registry poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("language server registry poisoned"))?;
         registry.configure(&selected)
     })
     .await;
@@ -2275,14 +2276,14 @@ async fn handle_language_pack_install(
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     let Some(id) = normalize_pack_id(&id) else {
-        return json_error_status(StatusCode::NOT_FOUND, "unknown language pack");
+        return json_error_status(StatusCode::NOT_FOUND, "unknown language server");
     };
     let state_c = state.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePackInfo> {
         let mut registry = state_c
             .language_packs
             .lock()
-            .map_err(|_| anyhow::anyhow!("language pack registry poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("language server registry poisoned"))?;
         registry.install(id)
     })
     .await;
@@ -2305,14 +2306,14 @@ async fn handle_language_pack_remove(
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     let Some(id) = normalize_pack_id(&id) else {
-        return json_error_status(StatusCode::NOT_FOUND, "unknown language pack");
+        return json_error_status(StatusCode::NOT_FOUND, "unknown language server");
     };
     let state_c = state.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePackInfo> {
         let mut registry = state_c
             .language_packs
             .lock()
-            .map_err(|_| anyhow::anyhow!("language pack registry poisoned"))?;
+            .map_err(|_| anyhow::anyhow!("language server registry poisoned"))?;
         registry.remove(id)
     })
     .await;

@@ -798,6 +798,7 @@ export async function removeLanguagePack(
 export type LspServerState =
   | "stopped"
   | "starting"
+  | "idle"
   | "indexing"
   | "ready"
   | "error";

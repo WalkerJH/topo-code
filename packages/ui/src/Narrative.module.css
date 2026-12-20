@@ -171,21 +171,21 @@
 }
 
 .archetypeApi {
-  color: #ffa657;
-  background: rgba(255, 166, 87, 0.12);
-  border-color: rgba(255, 166, 87, 0.3);
+  color: var(--archetype-api);
+  background: var(--archetype-api-bg);
+  border-color: var(--archetype-api-border);
 }
 
 .archetypeFeature {
-  color: #7ee787;
-  background: rgba(126, 231, 135, 0.12);
-  border-color: rgba(126, 231, 135, 0.3);
+  color: var(--archetype-feature);
+  background: var(--archetype-feature-bg);
+  border-color: var(--archetype-feature-border);
 }
 
 .archetypeRemoval {
-  color: #ff7b72;
-  background: rgba(255, 123, 114, 0.12);
-  border-color: rgba(255, 123, 114, 0.3);
+  color: var(--archetype-removal);
+  background: var(--archetype-removal-bg);
+  border-color: var(--archetype-removal-border);
 }
 
 .archetypeRefactor {
@@ -195,21 +195,21 @@
 }
 
 .archetypeWiring {
-  color: #79c0ff;
-  background: rgba(121, 192, 255, 0.12);
-  border-color: rgba(121, 192, 255, 0.3);
+  color: var(--archetype-wiring);
+  background: var(--archetype-wiring-bg);
+  border-color: var(--archetype-wiring-border);
 }
 
 .archetypeTests {
-  color: #56d4dd;
-  background: rgba(86, 212, 221, 0.12);
-  border-color: rgba(86, 212, 221, 0.3);
+  color: var(--archetype-tests);
+  background: var(--archetype-tests-bg);
+  border-color: var(--archetype-tests-border);
 }
 
 .archetypeLogic {
-  color: var(--text-soft);
-  background: rgba(201, 209, 217, 0.1);
-  border-color: rgba(201, 209, 217, 0.22);
+  color: var(--archetype-logic);
+  background: var(--archetype-logic-bg);
+  border-color: var(--archetype-logic-border);
 }
 
 .archetypeMechanical {

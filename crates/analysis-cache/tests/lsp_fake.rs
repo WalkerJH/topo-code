@@ -97,18 +97,23 @@ async fn fake_lsp_position_and_sync_work() {
     let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
     let manager = LspManager::new(registry);
     manager.ensure_repo_started(&repo);
-    let mut ready = false;
+    let mut idle = false;
     for _ in 0..100 {
         let status = manager.status(Some(&repo));
-        if status.iter().any(|s| s.state == LspServerState::Ready) {
-            ready = true;
+        if status.iter().any(|s| s.state == LspServerState::Idle) {
+            idle = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(ready, "status={:?}", manager.status(Some(&repo)));
+    assert!(idle, "status={:?}", manager.status(Some(&repo)));
     let pos = manager.position(&repo, "src/caller.ts", 3, 10, Duration::from_millis(1000)).await;
     assert_eq!(pos.state, LspServerState::Ready, "err={:?}", pos.error);
+    assert!(
+        manager.status(Some(&repo)).iter().any(|s| s.state == LspServerState::Ready),
+        "expected Ready after first request: {:?}",
+        manager.status(Some(&repo))
+    );
     assert!(pos.definitions.iter().any(|d| d.file == "src/api.ts"), "defs={:?}", pos.definitions);
     assert_eq!(pos.hover.as_deref(), Some("hover"));
 
@@ -136,7 +141,7 @@ async fn fake_lsp_position_and_sync_work() {
     let mut restarted = false;
     for _ in 0..100 {
         if let Some(status) = manager.status(Some(&repo)).into_iter().next()
-            && status.state == LspServerState::Ready
+            && matches!(status.state, LspServerState::Idle | LspServerState::Ready)
             && status.pid.is_some()
             && status.pid != Some(old_pid)
         {
@@ -155,7 +160,7 @@ async fn fake_lsp_position_and_sync_work() {
     let mut recovered = false;
     for _ in 0..120 {
         if let Some(status) = manager.status(Some(&repo)).into_iter().next()
-            && status.state == LspServerState::Ready
+            && matches!(status.state, LspServerState::Idle | LspServerState::Ready)
             && status.pid.is_some()
             && status.pid != Some(crashed_pid)
         {
@@ -253,7 +258,11 @@ async fn fake_lsp_utf8_positions_are_normalized() {
     let manager = LspManager::new(registry);
     manager.ensure_repo_started(&repo);
     for _ in 0..100 {
-        if manager.status(Some(&repo)).iter().any(|s| s.state == LspServerState::Ready) {
+        if manager
+            .status(Some(&repo))
+            .iter()
+            .any(|s| matches!(s.state, LspServerState::Idle | LspServerState::Ready))
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -515,7 +524,13 @@ async fn fake_lsp_semantic_resolution_works() {
     let manager = LspManager::new(registry);
     manager.ensure_repo_started(&repo);
     for _ in 0..100 {
-        if manager.status(Some(&repo)).iter().any(|s| s.state == LspServerState::Ready) { break; }
+        if manager
+            .status(Some(&repo))
+            .iter()
+            .any(|s| matches!(s.state, LspServerState::Idle | LspServerState::Ready))
+        {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(manager.is_ready_for_repo(&repo));

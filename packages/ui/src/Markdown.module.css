@@ -166,7 +166,7 @@
 .codePre :global(.hljs-meta .hljs-keyword),
 .codePre :global(.hljs-doctag),
 .codePre :global(.hljs-template-tag) {
-  color: #ff7b72;
+  color: var(--syntax-keyword);
 }
 
 .codePre :global(.hljs-string),
@@ -174,7 +174,7 @@
 .codePre :global(.hljs-addition),
 .codePre :global(.hljs-attribute),
 .codePre :global(.hljs-meta .hljs-string) {
-  color: #a5d6ff;
+  color: var(--syntax-string);
 }
 
 .codePre :global(.hljs-number),
@@ -183,7 +183,7 @@
 .codePre :global(.hljs-bullet),
 .codePre :global(.hljs-variable.constant_),
 .codePre :global(.hljs-attr) {
-  color: #79c0ff;
+  color: var(--syntax-number);
 }
 
 .codePre :global(.hljs-title),
@@ -196,12 +196,12 @@
 .codePre :global(.hljs-title.class_),
 .codePre :global(.hljs-built_in),
 .codePre :global(.hljs-class .hljs-title) {
-  color: #ffa657;
+  color: var(--syntax-type);
 }
 
 .codePre :global(.hljs-tag),
 .codePre :global(.hljs-name) {
-  color: #7ee787;
+  color: var(--syntax-tag);
 }
 
 .codePre :global(.hljs-variable),
@@ -216,5 +216,5 @@
 }
 
 .codePre :global(.hljs-meta) {
-  color: #79c0ff;
+  color: var(--syntax-number);
 }

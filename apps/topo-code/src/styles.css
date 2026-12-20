@@ -71,6 +71,33 @@
   --diff-add-bg: rgba(46, 160, 67, 0.42);
   --diff-del-bg: rgba(248, 81, 73, 0.42);
 
+  /* Syntax highlighting */
+  --syntax-keyword: #ff7b72;
+  --syntax-string: #a5d6ff;
+  --syntax-number: #79c0ff;
+  --syntax-type: #ffa657;
+  --syntax-tag: #7ee787;
+
+  /* Archetypes */
+  --archetype-api: #ffa657;
+  --archetype-api-bg: rgba(255, 166, 87, 0.12);
+  --archetype-api-border: rgba(255, 166, 87, 0.3);
+  --archetype-feature: #7ee787;
+  --archetype-feature-bg: rgba(126, 231, 135, 0.12);
+  --archetype-feature-border: rgba(126, 231, 135, 0.3);
+  --archetype-removal: #ff7b72;
+  --archetype-removal-bg: rgba(255, 123, 114, 0.12);
+  --archetype-removal-border: rgba(255, 123, 114, 0.3);
+  --archetype-wiring: #79c0ff;
+  --archetype-wiring-bg: rgba(121, 192, 255, 0.12);
+  --archetype-wiring-border: rgba(121, 192, 255, 0.3);
+  --archetype-tests: #56d4dd;
+  --archetype-tests-bg: rgba(86, 212, 221, 0.12);
+  --archetype-tests-border: rgba(86, 212, 221, 0.3);
+  --archetype-logic: var(--text-soft);
+  --archetype-logic-bg: rgba(201, 209, 217, 0.1);
+  --archetype-logic-border: rgba(201, 209, 217, 0.22);
+
   /* Neutral overlays */
   --neutral-bg-faint: rgba(139, 148, 158, 0.04);
   --neutral-bg: rgba(139, 148, 158, 0.10);
@@ -79,6 +106,11 @@
   --neutral-border: rgba(139, 148, 158, 0.22);
   --neutral-line: rgba(42, 49, 60, 0.8);
   --inline-code-bg: rgba(110, 118, 129, 0.28);
+
+  /* Elevation */
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --shadow-popover-top: 0 -12px 28px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 24px 48px rgba(0, 0, 0, 0.45);
 
   /* Typography */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

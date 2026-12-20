@@ -1,4 +1,4 @@
-//! Optional LSP Language Packs: distribution, health checks, and server resolution.
+//! Optional LSP Language Servers: distribution, health checks, and server resolution.
 //!
 //! Tree-sitter grammars ship built-in; persistent LSP servers are opt-in packs stored under
 //! Topo Code's data directory. Packs are never installed by default. Each pack validates its
@@ -132,7 +132,7 @@ pub fn default_data_dir() -> PathBuf {
     PathBuf::from(".topo-code")
 }
 
-/// Registry of Language Packs rooted in `data_dir`.
+/// Registry of Language Servers rooted in `data_dir`.
 #[derive(Debug, Clone)]
 pub struct LanguagePackRegistry {
     data_dir: PathBuf,
@@ -146,7 +146,7 @@ impl LanguagePackRegistry {
             Ok(registry) => registry,
             Err(err) => {
                 eprintln!(
-                    "topo-code: failed to load language packs from {}: {err:#}",
+                    "topo-code: failed to load language servers from {}: {err:#}",
                     data_dir.display()
                 );
                 Self {
@@ -194,7 +194,7 @@ impl LanguagePackRegistry {
         }
         let json = serde_json::to_string_pretty(&self.state)?;
         std::fs::write(&path, json)
-            .with_context(|| format!("writing language pack state {}", path.display()))
+            .with_context(|| format!("writing language server state {}", path.display()))
     }
 
     pub fn is_initialized(&self) -> bool {
@@ -326,10 +326,10 @@ impl LanguagePackRegistry {
         PACK_SPECS.iter().find(|spec| spec.id == id)
     }
 
-    /// Installs or enables a language pack. Returns the updated pack info even when
+    /// Installs or enables a language server. Returns the updated pack info even when
     /// installation reports missing prerequisites or server errors.
     pub fn install(&mut self, id: &str) -> Result<LanguagePackInfo> {
-        let spec = Self::spec(id).ok_or_else(|| anyhow!("unknown language pack '{id}'"))?;
+        let spec = Self::spec(id).ok_or_else(|| anyhow!("unknown language server '{id}'"))?;
         self.state.installed.insert(id.to_string(), true);
         self.state.initialized = true;
         self.save()?;
@@ -441,7 +441,7 @@ impl LanguagePackRegistry {
 
     /// Removes a pack and its managed artifacts.
     pub fn remove(&mut self, id: &str) -> Result<LanguagePackInfo> {
-        let spec = Self::spec(id).ok_or_else(|| anyhow!("unknown language pack '{id}'"))?;
+        let spec = Self::spec(id).ok_or_else(|| anyhow!("unknown language server '{id}'"))?;
         self.state.installed.insert(id.to_string(), false);
         self.state.initialized = true;
         let dir = self.pack_dir(id);
@@ -518,7 +518,7 @@ impl LanguagePackRegistry {
         if spec.id == "typescript" {
             // typescript-language-server v6 removed the --tsserver-path CLI flag. It discovers the
             // workspace TypeScript installation from node_modules (walking up from the workspace
-            // root) and falls back to the TypeScript packaged with the language pack.
+            // root) and falls back to the TypeScript packaged with the language server.
             args.push("--stdio".to_string());
         }
         let _ = repo;
