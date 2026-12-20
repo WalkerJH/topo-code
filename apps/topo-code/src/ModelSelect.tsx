@@ -214,12 +214,12 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
               >
                 {modelsLoading ? (
                   <Loader2
-                    size={14}
+                    size={15}
                     className={styles.spin}
                     aria-hidden="true"
                   />
                 ) : (
-                  <RefreshCw size={14} aria-hidden="true" />
+                  <RefreshCw size={15} aria-hidden="true" />
                 )}
               </button>
             )}
@@ -312,7 +312,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
             {filteredModels.length > visibleModels.length && (
               <EmptyState compact>
                 Showing first {visibleModels.length} of {filteredModels.length}{" "}
-                matches — type to narrow down.
+                matches - type to narrow down.
               </EmptyState>
             )}
           </div>

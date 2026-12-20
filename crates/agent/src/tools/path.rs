@@ -4,7 +4,7 @@ use code_analysis::FileClassifier;
 
 /// Resolve a path string against the repository root. Relative paths
 /// are anchored to the repo; absolute paths are used as-is. No boundary
-/// check is applied — callers that mutate should check `is_outside_repo`
+/// check is applied - callers that mutate should check `is_outside_repo`
 /// if they want to surface a warning.
 pub(super) fn resolve_path(repo: &Path, raw: &str) -> Result<PathBuf> {
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());

@@ -216,7 +216,7 @@ fn match_entities_inner(
         });
     }
 
-    // Pass 4: Remaining unmatched — check if a deleted symbol was consolidated into an after symbol
+    // Pass 4: Remaining unmatched - check if a deleted symbol was consolidated into an after symbol
     let after_pass4_candidates: Vec<usize> = after
         .iter()
         .enumerate()

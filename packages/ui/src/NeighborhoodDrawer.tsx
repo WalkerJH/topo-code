@@ -78,7 +78,7 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
                 onClick={() => onJumpToNode!(n.id)}
               >
                 Jump to diff
-                <ArrowUpRight size={13} aria-hidden="true" />
+                <ArrowUpRight size={15} aria-hidden="true" />
               </Button>
             )}
             {canInspect && (
@@ -89,7 +89,7 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
                 onClick={() => onInspectNeighbor!(n.id)}
               >
                 Neighbors
-                <ArrowRight size={13} aria-hidden="true" />
+                <ArrowRight size={15} aria-hidden="true" />
               </Button>
             )}
           </div>

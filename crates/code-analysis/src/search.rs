@@ -584,17 +584,17 @@ impl SearchReport {
                     "files"
                 };
                 format!(
-                    "grep \"{pattern}\" — first {total} of {total_all}{count_suffix} matches in {total_files}{count_suffix} {total_file_noun}"
+                    "grep \"{pattern}\" - first {total} of {total_all}{count_suffix} matches in {total_files}{count_suffix} {total_file_noun}"
                 )
             } else {
                 format!(
-                    "grep \"{pattern}\" — first {total} {match_noun} in {} {file_noun} (truncated)",
+                    "grep \"{pattern}\" - first {total} {match_noun} in {} {file_noun} (truncated)",
                     files.len()
                 )
             }
         } else {
             format!(
-                "grep \"{pattern}\" — {total} {match_noun} in {} {file_noun}",
+                "grep \"{pattern}\" - {total} {match_noun} in {} {file_noun}",
                 files.len()
             )
         };
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(ref_target.qualified_name, "compute");
         let rendered = report.render("compute");
         assert!(rendered.starts_with(
-            "grep \"compute\" — 5 matches in 3 files\n  def: fn compute (src/api.ts:1-3)\n\n"
+            "grep \"compute\" - 5 matches in 3 files\n  def: fn compute (src/api.ts:1-3)\n\n"
         ));
         assert!(
             rendered.contains("src/api.ts:1: export function compute(limit: number): number {  │ def")
@@ -1128,7 +1128,7 @@ mod tests {
         let rendered = report.render("::new");
         assert!(
             rendered.starts_with(
-                "grep \"::new\" — 2 matches in 1 file\n  defs:\n    #1 method AgentSession.new (src/session.rs:3)\n    #2 method Cache.new (src/cache.rs:3)\n\n"
+                "grep \"::new\" - 2 matches in 1 file\n  defs:\n    #1 method AgentSession.new (src/session.rs:3)\n    #2 method Cache.new (src/cache.rs:3)\n\n"
             ),
             "{rendered}"
         );
@@ -1273,7 +1273,7 @@ mod tests {
         ));
 
         let rendered = report.render_with_truncation("needle", true);
-        assert!(rendered.starts_with("grep \"needle\" — first 4 matches in 1 file (truncated)\n\n"));
+        assert!(rendered.starts_with("grep \"needle\" - first 4 matches in 1 file (truncated)\n\n"));
         // `│ in fn test_one` appears consistently on both line 5 and line 6.
         assert_eq!(rendered.matches("│ in fn test_one").count(), 2);
     }

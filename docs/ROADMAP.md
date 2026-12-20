@@ -4,9 +4,9 @@ This document tracks the upcoming work planned for **Topo Code**.
 
 ## 1. 11-Language Coverage & Core Accuracy
 
-Current built-in structural support covers TypeScript/TSX, Rust, and Go. Expand `code-analysis` to the rest of the v1 target set:
+Expand `code-analysis` to 8 total languages:
 
-1. **JavaScript/JSX** (`.js`, `.jsx`, `.mjs`, `.cjs`) — currently only partially handled by the TypeScript adapter's import/call heuristics; make it first-class in indexing, harden `.mjs`, and cover barrel re-exports conservatively.
+1. **JavaScript/JSX** (`.js`, `.jsx`, `.mjs`, `.cjs`)
 2. **Python** (`.py`)
 3. **Java** (`.java`)
 4. **Kotlin** (`.kt`, `.kts`)
@@ -15,13 +15,11 @@ Current built-in structural support covers TypeScript/TSX, Rust, and Go. Expand 
 7. **C#** (`.cs`)
 8. **Ruby** (`.rb`)
 
-Language coverage is **not blocked on LSP server availability**. Tree-sitter query packs and editor syntax highlighting ship **built-in** for each language to provide the structural syntax tier required for diffing, review, and graceful degradation; resolution-heavy behavior is intentionally kept shallow until backed by an opt-in LSP Language Server.
-
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**
-  - `symbols.scm` — declarations mapped to `NodeKind` + `subkind` (`struct`, `interface`, `trait`, `protocol`, `enum`, `class`, `method`, `function`, `macro`, `module`, `variable`).
-  - `imports.scm` — module/package/header imports (`import`, `from ... import`, `#include`, `use`, `require`, `require_relative`).
-  - `calls.scm` — function calls, method calls, and scoped/static calls (preserving qualifiers).
+  - `symbols.scm` - declarations mapped to `NodeKind` + `subkind` (`struct`, `interface`, `trait`, `protocol`, `enum`, `class`, `method`, `function`, `macro`, `module`, `variable`).
+  - `imports.scm` - module/package/header imports (`import`, `from ... import`, `#include`, `use`, `require`, `require_relative`).
+  - `calls.scm` - function calls, method calls, and scoped/static calls (preserving qualifiers).
 - **Language-specific adapter hooks (`crates/code-analysis/src/lang/`):**
   Keep diffing, matching, and clustering language-agnostic while isolating language rules:
   - **Visibility mapping:** Go exported vs. package-private; Python/Ruby `_`/`__` conventions and Ruby `private`/`protected` sections; Java/Kotlin/C#/C++ access modifiers; C `static` vs. header declarations.
@@ -39,7 +37,7 @@ Add a code editing view to **Topo Code**, opened in place of the diff viewer, al
 - **Editor surface:** Integrate a CodeMirror-based editor with syntax highlighting for supported languages, plain-text fallback for unindexed files, binary/large-file guards, and read-only handling where editing is unsafe.
 - **File I/O & conflict safety:** Add repo file-tree, full-file read, and save endpoints to `server` (shared by browser and Tauri) with atomic writes, repo-containment checks, size/binary validation, and optimistic concurrency (hash/mtime) so external or agent edits prompt reload/keep-mine instead of silently clobbering open buffers.
 - **LSP-backed goto definition & references:** Wire the existing `/api/semantic/position` backend (persistent LSP `definition`/`references`/`hover` with live workspace buffers) into the editor so resolving the token under the cursor jumps to exact definitions and inspects references; degrade gracefully while servers warm up, on missing prerequisites, or when a language's Language Server is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep unsaved-buffer synchronization through `didChange` as the editor lands.
-- **Shared LSP UX in the diff viewer (deferred until after the Code view):** Bring the same token-level LSP interactions—hover tooltips, go-to-definition opening a Code tab, reference inspection, and inline diagnostics on changed lines—into the diff viewer once the Code view establishes them, rather than maintaining separate per-symbol Language Server cards in the system-delta view.
+- **Shared LSP UX in the diff viewer (deferred until after the Code view):** Bring the same token-level LSP interactions-hover tooltips, go-to-definition opening a Code tab, reference inspection, and inline diagnostics on changed lines-into the diff viewer once the Code view establishes them, rather than maintaining separate per-symbol Language Server cards in the system-delta view.
 - **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through LSP when unambiguous.
 
 ## 3. Ecosystem Extensions

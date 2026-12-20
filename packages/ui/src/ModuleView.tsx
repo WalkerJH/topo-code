@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import styles from "./Narrative.module.css";
 import shared from "./shared.module.css";
 import {
@@ -9,6 +10,7 @@ import {
   type ScrollTarget,
   type ViewDensity,
 } from "./ClusterView";
+import { Button } from "./primitives/Button";
 import { EmptyState } from "./primitives/EmptyState";
 import {
   buildModuleNarrative,
@@ -123,9 +125,8 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(function ModuleV
   return (
     <main className={`${shared.main} ${styles.narrativeMain}`} ref={containerRef}>
       <div className={styles.toolbar}>
-        <div className={styles.toolbarLeft}>
+        <div className={styles.toolbarRight}>
           <span className={styles.scopeTitle}>
-            <strong>By File</strong>
             <span className={styles.stats}>
               {modDoc.packages.length}{" "}
               {modDoc.packages.length === 1 ? "package" : "packages"} ·{" "}
@@ -144,34 +145,31 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(function ModuleV
               )}
             </span>
           </span>
-        </div>
-
-        <div className={styles.toolbarRight}>
           <div
-            className={styles.segmentedControl}
+            className={styles.densityButtons}
             role="group"
             aria-label="Reading density"
           >
-            <button
-              className={styles.segBtn}
+            <Button
               onClick={() => {
                 setDensity("code");
                 setExpandedNodes({});
               }}
               title="Expand all symbols"
+              aria-label="Expand all symbols"
             >
-              Expand All
-            </button>
-            <button
-              className={styles.segBtn}
+              <ChevronsUpDown size={14} aria-hidden="true" />
+            </Button>
+            <Button
               onClick={() => {
                 setDensity("skim");
                 setExpandedNodes({});
               }}
               title="Collapse all symbols"
+              aria-label="Collapse all symbols"
             >
-              Collapse All
-            </button>
+              <ChevronsDownUp size={14} aria-hidden="true" />
+            </Button>
           </div>
         </div>
       </div>

@@ -3,6 +3,8 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   CornerDownRight,
 } from "lucide-react";
 import { NodeDiffContent, UnifiedDiffBlock, type LoadContextFn } from "./DiffPane";
@@ -201,9 +203,8 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
   return (
     <main className={`${shared.main} ${styles.narrativeMain}`} ref={containerRef}>
       <div className={styles.toolbar}>
-        <div className={styles.toolbarLeft}>
+        <div className={styles.toolbarRight}>
           <span className={styles.scopeTitle}>
-            <strong>By Group</strong>
             <span className={styles.stats}>
               {doc.flows.length > 0 &&
                 `${doc.flows.length} ${doc.flows.length === 1 ? "group" : "groups"} · `}
@@ -222,30 +223,27 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(function Clust
               )}
             </span>
           </span>
-        </div>
-
-        <div className={styles.toolbarRight}>
-          <div className={styles.segmentedControl} role="group" aria-label="Reading density">
-            <button
-              className={styles.segBtn}
+          <div className={styles.densityButtons} role="group" aria-label="Reading density">
+            <Button
               onClick={() => {
                 setDensity("code");
                 setExpandedNodes({});
               }}
               title="Expand all symbols"
+              aria-label="Expand all symbols"
             >
-              Expand All
-            </button>
-            <button
-              className={styles.segBtn}
+              <ChevronsUpDown size={14} aria-hidden="true" />
+            </Button>
+            <Button
               onClick={() => {
                 setDensity("skim");
                 setExpandedNodes({});
               }}
               title="Collapse all symbols"
+              aria-label="Collapse all symbols"
             >
-              Collapse All
-            </button>
+              <ChevronsDownUp size={14} aria-hidden="true" />
+            </Button>
           </div>
         </div>
       </div>
@@ -393,12 +391,6 @@ const chapterToneClass: Record<ChapterTone, string> = {
   muted: styles.chapterToneMuted,
 };
 
-const anchorToneClass: Record<ChapterTone, string> = {
-  primary: styles.anchorPrimary,
-  shared: styles.anchorShared,
-  muted: styles.anchorMuted,
-};
-
 export const LineDeltaBadge: React.FC<{
   lineDelta: LineDelta;
   className?: string;
@@ -462,10 +454,6 @@ export const ChapterSection: React.FC<{
         }}
       >
         <div className={styles.flowTitleRow}>
-          <span
-            className={`${styles.flowAnchorDot} ${anchorToneClass[tone]}`}
-            aria-hidden="true"
-          />
           <h3 className={styles.flowTitle}>{title}</h3>
           {meta && (
             <span className={styles.flowMeta} title={metaTitle}>
@@ -938,7 +926,7 @@ const FlowStepCard: React.FC<{
                     Extracted from <strong>{extractedFrom.name}</strong>
                   </span>
                   <ArrowUpRight
-                    size={13}
+                    size={14}
                     className={styles.extractedFromArrow}
                     aria-hidden="true"
                   />
@@ -980,7 +968,7 @@ const FlowStepCard: React.FC<{
               >
                 {unchangedCallerCount}{" "}
                 {unchangedCallerCount === 1 ? "caller" : "callers"}
-                <ArrowUpRight size={13} aria-hidden="true" />
+                <ArrowUpRight size={14} aria-hidden="true" />
               </button>
             )}
             {isExpanded && hasViewToggle && (
@@ -1025,13 +1013,13 @@ const FlowStepCard: React.FC<{
                 </span>
                 {ref.scope === "shared" ? (
                   <ArrowUp
-                    size={13}
+                    size={14}
                     className={styles.crossrefArrow}
                     aria-hidden="true"
                   />
                 ) : (
                   <ArrowUpRight
-                    size={13}
+                    size={14}
                     className={styles.crossrefArrow}
                     aria-hidden="true"
                   />

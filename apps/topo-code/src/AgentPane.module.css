@@ -3,7 +3,7 @@
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  background: var(--bg-surface);
+  background: var(--bg);
   border-right: 1px solid var(--border);
 }
 
@@ -14,7 +14,6 @@
   display: flex;
   align-items: stretch;
   justify-content: space-between;
-  background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
 }
 
@@ -55,19 +54,6 @@
 .newTabBtn:hover {
   background: var(--bg-hover);
   color: var(--text);
-}
-
-.pulseDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
 }
 
 .reasoningSelect {
@@ -225,7 +211,7 @@
 .sessionTabActive {
   max-width: 260px;
   padding-right: 10px;
-  background: var(--bg-surface);
+  background: var(--bg);
   border-color: var(--border);
   border-bottom-color: var(--accent);
   color: var(--text-strong);
@@ -280,8 +266,7 @@
   padding: 6px 12px;
   font-size: 0.75rem;
   color: var(--muted);
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg);
   font-variant-numeric: tabular-nums;
 }
 
@@ -627,8 +612,6 @@
 
 .composer {
   padding: 10px 12px;
-  background: var(--bg-elevated);
-  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;

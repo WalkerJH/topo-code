@@ -340,8 +340,8 @@ const FlowOutlineGroup: React.FC<{
     outlineArchetypeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
   const title = clusterTitle(flow.cluster);
   const tooltip = summaryText
-    ? `${title}\n${summaryText} — click to scroll to this group`
-    : `${title} — click to scroll to this group`;
+    ? `${title}\n${summaryText} - click to scroll to this group`
+    : `${title} - click to scroll to this group`;
 
   return (
     <div className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}>

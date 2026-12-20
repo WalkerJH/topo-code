@@ -567,7 +567,7 @@ fn format_search_results_items(query: &str, items: &[WebSearchResultItem]) -> St
             .filter(|s| !s.is_empty())
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
-        out.push_str(&format!("[{num}] {title} — {}{date_suffix}\n", item.url));
+        out.push_str(&format!("[{num}] {title} - {}{date_suffix}\n", item.url));
 
         let snippet = item.snippet.trim();
         if !snippet.is_empty() {

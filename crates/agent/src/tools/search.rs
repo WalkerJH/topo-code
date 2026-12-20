@@ -652,9 +652,9 @@ pub(super) fn tool_grep(
             filters.push("include_ignored: true".to_string());
         }
         let mut out = if filters.is_empty() {
-            format!("grep \"{pattern}\" — 0 matches")
+            format!("grep \"{pattern}\" - 0 matches")
         } else {
-            format!("grep \"{pattern}\" — 0 matches ({})", filters.join(", "))
+            format!("grep \"{pattern}\" - 0 matches ({})", filters.join(", "))
         };
         if let Some(inc) = args.get("include").and_then(|v| v.as_str())
             && files_seen > 0

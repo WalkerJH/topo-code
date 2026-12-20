@@ -1249,7 +1249,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                       : "Close tab"
                   }
                 >
-                  <X size={14} aria-hidden="true" />
+                  <X size={15} aria-hidden="true" />
                 </button>
               </div>
             );
@@ -1273,7 +1273,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             title="New session"
             aria-label="New session"
           >
-            <Plus size={14} aria-hidden="true" />
+            <Plus size={15} aria-hidden="true" />
           </button>
 
           <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
@@ -1395,7 +1395,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                                 : "Permanently delete saved session"
                             }
                           >
-                            <Trash2 size={14} aria-hidden="true" />
+                            <Trash2 size={15} aria-hidden="true" />
                           </button>
                         </div>
                       );
@@ -1444,7 +1444,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 aria-expanded={moreMenuOpen}
                 title="Session actions"
               >
-                <Ellipsis size={14} aria-hidden="true" />
+                <Ellipsis size={15} aria-hidden="true" />
               </button>
               {moreMenuOpen && (
                 <Popover placement="bottom-end" className={styles.morePopover}>
@@ -1457,7 +1457,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                     }}
                   >
                     <span className={styles.moreMenuIcon} aria-hidden="true">
-                      <X size={14} />
+                      <X size={15} />
                     </span>
                     <span>
                       {isRunning ? "Stop & close tab" : "Close tab"}
@@ -1469,7 +1469,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                     onClick={handleRequestDeleteActive}
                   >
                     <span className={styles.moreMenuIcon} aria-hidden="true">
-                      <Trash2 size={14} />
+                      <Trash2 size={15} />
                     </span>
                     <span>Delete session…</span>
                   </button>

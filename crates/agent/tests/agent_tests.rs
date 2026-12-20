@@ -192,7 +192,7 @@ async fn tools_read_edit_write_grep_glob_and_topo_code_work() {
 
     // Out-of-repo paths are allowed for read-only tools
     let etc_res = execute_tool(&dir, &cache, "read", r#"{"path":"/etc/hostname"}"#).await;
-    // This may succeed or fail depending on OS — but it should NOT be a "path escapes repo" error
+    // This may succeed or fail depending on OS - but it should NOT be a "path escapes repo" error
     assert!(!etc_res.output.contains("escapes"));
     assert!(!etc_res.output.contains("repository root"));
 
@@ -2031,7 +2031,7 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     assert!(!docs_only.is_error, "{}", docs_only.output);
     assert_eq!(
         docs_only.output,
-        "grep \"no-op\" — 1 match in 1 file\n\ndocs/design.md:2: greet is a no-op when idle"
+        "grep \"no-op\" - 1 match in 1 file\n\ndocs/design.md:2: greet is a no-op when idle"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -2053,7 +2053,7 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     assert!(!res.is_error, "{}", res.output);
     assert!(
         res.output
-            .contains("grep \"needle\" — first 4 of 10 matches in 1 file"),
+            .contains("grep \"needle\" - first 4 of 10 matches in 1 file"),
         "{}",
         res.output
     );
@@ -2200,7 +2200,7 @@ async fn grep_and_glob_explain_filtered_zero_matches_and_normalize_leading_slash
     assert!(!mismatched.is_error, "{}", mismatched.output);
     assert!(
         mismatched.output.starts_with(
-            "grep \"pkg_fn\" — 0 matches (path: \"crates/pkg/src\", include: \"src/*.rs\")"
+            "grep \"pkg_fn\" - 0 matches (path: \"crates/pkg/src\", include: \"src/*.rs\")"
         ),
         "{}",
         mismatched.output
@@ -2393,7 +2393,7 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     assert!(
         ignored_root
             .output
-            .starts_with("grep \"secret_ignored\" — 0 matches"),
+            .starts_with("grep \"secret_ignored\" - 0 matches"),
         "{}",
         ignored_root.output
     );
@@ -2501,7 +2501,7 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     assert!(!bin.is_error, "{}", bin.output);
     assert_eq!(
         bin.output,
-        "grep \"needle_in_bin\" — 0 matches\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
+        "grep \"needle_in_bin\" - 0 matches\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
     );
 
     // Zero-match output includes active filters.
@@ -2515,7 +2515,7 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     assert!(!filtered_miss.is_error, "{}", filtered_miss.output);
     assert_eq!(
         filtered_miss.output,
-        "grep \"needle_in_bin\" — 0 matches (include: \"*.rs\", literal: true)\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
+        "grep \"needle_in_bin\" - 0 matches (include: \"*.rs\", literal: true)\n\n[gitignored files were skipped; pass `{\"include_ignored\":true}` or target an ignored file/directory with `path` to include them]"
     );
 
     // Multiline regex matches across `\n`.
@@ -2705,7 +2705,7 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
     assert!(!one.is_error, "{}", one.output);
     assert!(
         one.output
-            .contains("grep \"pub fn\" — first 1 of 2 matches in 2 files"),
+            .contains("grep \"pub fn\" - first 1 of 2 matches in 2 files"),
         "{}",
         one.output
     );

@@ -119,7 +119,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                   <span>
                     Extracted from <strong>{extractedFrom.name}</strong>
                   </span>
-                  <ArrowUpRight size={13} aria-hidden="true" />
+                  <ArrowUpRight size={15} aria-hidden="true" />
                 </button>
               ) : (
                 <span
@@ -1093,7 +1093,7 @@ export const UnifiedDiffBlock: React.FC<{
           return (
             <div key={`${subKey}-${segIdx}`} className={styles.diffGapCell}>
               <Ellipsis
-                size={14}
+                size={15}
                 className={styles.diffGapDots}
                 aria-hidden="true"
               />
@@ -1106,11 +1106,11 @@ export const UnifiedDiffBlock: React.FC<{
 
         const icon =
           direction === "up" ? (
-            <ArrowUp size={13} aria-hidden="true" />
+            <ArrowUp size={15} aria-hidden="true" />
           ) : direction === "down" ? (
-            <ArrowDown size={13} aria-hidden="true" />
+            <ArrowDown size={15} aria-hidden="true" />
           ) : (
-            <ChevronsUpDown size={13} aria-hidden="true" />
+            <ChevronsUpDown size={15} aria-hidden="true" />
           );
         const noun = count === 1 ? "line" : "lines";
 
@@ -1489,7 +1489,7 @@ export const SplitDiffBlock: React.FC<{
             return (
               <div key={i} className={styles.diffGapCell}>
                 <Ellipsis
-                  size={14}
+                  size={15}
                   className={styles.diffGapDots}
                   aria-hidden="true"
                 />

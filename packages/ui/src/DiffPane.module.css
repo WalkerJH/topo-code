@@ -161,8 +161,8 @@
 .unifiedDiff {
   margin: 0;
   border-radius: var(--radius-md);
+  border: 1px solid var(--border);
   background: var(--bg-code);
-  border: none;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   line-height: 1.5;
@@ -263,7 +263,7 @@
 
 .diffGapCell {
   padding: 4px 12px;
-  background: var(--bg-surface);
+  background: var(--bg);
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
   color: var(--muted);
@@ -345,7 +345,7 @@
   align-items: center;
   gap: 8px;
   padding: 3px 12px;
-  background: var(--bg-surface);
+  background: var(--bg);
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
   font-size: 0.75rem;
@@ -408,7 +408,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 4px 12px;
-  background: var(--bg-surface);
+  background: var(--bg);
   border-bottom: 1px solid var(--border-subtle);
   font-size: 0.75rem;
   user-select: none;
@@ -427,7 +427,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg);
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--muted);

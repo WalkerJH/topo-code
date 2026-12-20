@@ -551,7 +551,7 @@ fn enriches_delta_with_unchanged_repo_callers() {
         "import { withRetry } from './retry';\n\nexport function runCheckout() {\n  return withRetry(() => {});\n}\n",
     )
     .unwrap();
-    // Unrelated file with same call name but NO import — must NOT be linked
+    // Unrelated file with same call name but NO import - must NOT be linked
     std::fs::write(
         tmp.join("src/unrelated.ts"),
         "export function other() {\n  return withRetry(() => {});\n}\n",

@@ -3,7 +3,6 @@
 
   /* Surfaces */
   --bg: #0d1117;
-  --bg-surface: #131820;
   --bg-elevated: #161b22;
   --bg-code: #090c10;
   --bg-hover: rgba(240, 246, 252, 0.05);
@@ -17,6 +16,7 @@
   --border-subtle: rgba(240, 246, 252, 0.06);
   --border-faint: rgba(240, 246, 252, 0.04);
   --border-strong: rgba(240, 246, 252, 0.22);
+  --border-accent: rgba(88, 166, 255, 0.25);
 
   /* Text */
   --text: #e6edf3;

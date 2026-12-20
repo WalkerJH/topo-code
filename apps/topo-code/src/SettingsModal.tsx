@@ -181,7 +181,7 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
                       aria-label={`Delete ${item.repo_key}`}
                       title="Delete saved repo index"
                     >
-                      <Trash2 size={14} aria-hidden="true" />
+                      <Trash2 size={15} aria-hidden="true" />
                     </button>
                   </div>
                 );
@@ -667,7 +667,7 @@ export function SettingsModal({
                       API Key{" "}
                       {editingModelId &&
                       modelProviders.find((p) => p.id === editingModelId)?.api_key_preview
-                        ? `(saved: ${modelProviders.find((p) => p.id === editingModelId)?.api_key_preview} — leave blank to keep)`
+                        ? `(saved: ${modelProviders.find((p) => p.id === editingModelId)?.api_key_preview} - leave blank to keep)`
                         : "(OpenRouter API key)"}
                     </>
                   }
@@ -784,7 +784,7 @@ export function SettingsModal({
                       API Key{" "}
                       {editingSearchId &&
                       searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview
-                        ? `(saved: ${searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview} — leave blank to keep)`
+                        ? `(saved: ${searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview} - leave blank to keep)`
                         : "(or set provider env var)"}
                     </>
                   }

@@ -4,22 +4,43 @@
   height: 100%;
 }
 
-.statusbar {
+.topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.topActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.logo {
+  display: block;
+  width: 30px;
+  height: 30px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 16px;
   flex-shrink: 0;
   height: 28px;
   padding: 0 12px;
   background: var(--bg-elevated);
   border-top: 1px solid var(--border);
-}
-
-.statusActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .statusItems {
@@ -78,14 +99,26 @@
   gap: 8px;
 }
 
-.repoPickerPath {
-  max-width: 280px;
+button.repoPickerButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 1ch;
+  max-width: 300px;
+  min-width: 0;
+}
+
+.repoPickerButton svg {
+  flex-shrink: 0;
+}
+
+.repoPickerLabel {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.75rem;
-  font-family: var(--font-mono);
-  color: var(--muted);
+}
+
+.repoPickerSpinner {
+  animation: statusSpin 0.8s linear infinite;
 }
 
 .workspace {

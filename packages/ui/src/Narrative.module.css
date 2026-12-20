@@ -1,5 +1,6 @@
 .narrativeMain {
   --toolbar-h: 46px;
+  --narrative-max-w: 1180px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -14,18 +15,19 @@
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 24px;
+  width: 100%;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
-.toolbarLeft,
 .toolbarRight {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
+  width: 100%;
+  max-width: var(--narrative-max-w);
+  padding: 0 24px;
 }
 
 .scopeTitle {
@@ -40,33 +42,25 @@
   color: var(--muted);
 }
 
-.segmentedControl {
+.densityButtons {
   display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  background: var(--bg-elevated);
+  align-items: center;
+  gap: 6px;
 }
 
-.segBtn {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.75rem;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-
-.segBtn:hover {
-  color: var(--text);
+.densityButtons button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .stream {
-  padding: 24px 28px 72px;
+  padding: 0 24px;
   display: flex;
   flex-direction: column;
   gap: 52px;
-  max-width: 1180px;
+  width: 100%;
+  max-width: var(--narrative-max-w);
 }
 
 /* Chapters */
@@ -76,7 +70,7 @@
 
 .flowHeader {
   position: sticky;
-  top: calc(var(--toolbar-h) - 1px);
+  top: calc(var(--toolbar-h));
   z-index: 5;
   display: flex;
   flex-direction: column;
@@ -114,31 +108,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.flowAnchorDot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-bg-strong);
-  flex-shrink: 0;
-  margin-left: 1px;
-}
-
-.anchorPrimary {
-  /* default primary dot */
-}
-
-.anchorShared {
-  background: var(--purple);
-  box-shadow: 0 0 0 3px var(--purple-bg);
-}
-
-.anchorMuted {
-  background: transparent;
-  border: 1.5px solid var(--muted);
-  box-shadow: none;
 }
 
 .flowTitle {
@@ -258,15 +227,22 @@
 }
 
 .chapterTonePrimary {
-  /* default chapter tone */
+  /* default chapter tone: strong title */
 }
 
-.chapterToneShared {
-  /* shared chapter tone */
+.chapterToneShared .flowTitle,
+.chapterToneShared .flowTitlePrimary {
+  color: var(--purple);
+}
+
+.chapterToneShared .flowHeader:hover .flowTitle,
+.chapterToneShared .flowHeader:hover .flowTitlePrimary {
+  color: var(--purple-strong);
 }
 
 .chapterToneMuted .flowTitle {
   font-size: 1rem;
+  font-weight: 500;
   color: var(--text-soft);
 }
 
@@ -294,20 +270,7 @@
 
 .flowSection > .flowBody {
   position: relative;
-  margin-left: 5px;
-  padding: 16px 0 12px 22px;
-  border-left: 2px solid var(--accent-line);
-}
-
-.flowSection > .flowBody::after {
-  content: "";
-  position: absolute;
-  left: -4px;
-  bottom: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent-border-strong);
+  padding-top: 16px;
 }
 
 .chapterToneShared > .flowBody {
@@ -359,20 +322,6 @@
   contain-intrinsic-block-size: auto var(--step-intrinsic-h, 160px);
 }
 
-.stepWrapper:not(.stepWrapperEmbedded).depthNested {
-  padding-left: calc(var(--step-depth, 1) * 18px);
-}
-
-.stepWrapper:not(.stepWrapperEmbedded).depthNested::before {
-  content: "";
-  position: absolute;
-  left: calc(var(--step-depth, 1) * 18px - 9px);
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--accent-line);
-}
-
 .stepRelInline {
   display: inline-flex;
   align-items: center;
@@ -410,7 +359,7 @@
 .stepCard {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  background: var(--bg-surface);
+  background: var(--bg);
   overflow: hidden;
   transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.15s ease;
 }
@@ -480,9 +429,6 @@
 .fileStepBlockBody {
   display: flex;
   flex-direction: column;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
   overflow: hidden;
 }
 
@@ -498,22 +444,12 @@
   padding-left: calc(var(--step-depth, 1) * 18px);
 }
 
-.stepWrapperEmbedded.depthNested::before {
-  content: "";
-  position: absolute;
-  left: calc(var(--step-depth, 1) * 18px + 6px);
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--accent-line);
-}
-
 .stepCardHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 14px 0 14px 8px;
   background: transparent;
   cursor: pointer;
   flex-wrap: wrap;
@@ -523,27 +459,14 @@
   background: transparent;
 }
 
-.stepCardHeader:hover {
-  background: var(--bg-hover);
-}
-
 .stepCardEmbedded {
   border: none;
   border-radius: 0;
   background: transparent;
 }
 
-.stepCardEmbedded .stepCardHeader {
-  background: transparent;
-  padding: 8px 14px;
-}
-
 .stepCardEmbedded.stepCardCompact .stepCardHeader {
   background: transparent;
-}
-
-.stepCardEmbedded .stepCardHeader:hover {
-  background: var(--bg-hover);
 }
 
 .stepHighlighted .stepCardEmbedded {
@@ -718,7 +641,7 @@
 }
 
 .stepCardBody {
-  padding: 2px 14px 12px 14px;
+  padding: 2px 0 14px 14px;
   border-top: none;
 }
 

@@ -6,7 +6,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { CircleAlert, Loader2, Map as MapIcon } from "lucide-react";
+import { CircleAlert, Folder, Loader2, Map as MapIcon } from "lucide-react";
+import appLogo from "../src-tauri/icons/64x64.png";
 import styles from "./App.module.css";
 import {
   Button,
@@ -87,16 +88,24 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
 
   return (
     <div className={styles.repoPicker}>
-      <span className={styles.repoPickerPath} title={repo}>
-        {repoBasename(repo)}
-      </span>
       <Button
-        size="xs"
+        className={styles.repoPickerButton}
         onClick={() => void handlePick()}
         disabled={loading || picking}
-        title="Open folder picker…"
+        title={`${repo} - click to choose another folder`}
       >
-        {picking ? "Picking…" : "Choose Folder"}
+        {picking ? (
+          <Loader2
+            size={14}
+            className={styles.repoPickerSpinner}
+            aria-hidden="true"
+          />
+        ) : (
+          <Folder size={14} aria-hidden="true" />
+        )}
+        <span className={styles.repoPickerLabel}>
+          {picking ? "Picking…" : repoBasename(repo)}
+        </span>
       </Button>
     </div>
   );
@@ -256,7 +265,7 @@ function lspStatusTitle(
   if (status === "idle") {
     const roots = rootLabels(active);
     const where = roots.length > 0 ? ` (${roots.join(", ")})` : "";
-    return `${label} language server idle — will index on first use${where}`;
+    return `${label} language server idle - will index on first use${where}`;
   }
   const roots = rootLabels(active);
   const where = roots.length > 0 ? ` (${roots.join(", ")})` : "";
@@ -312,25 +321,61 @@ function buildLspStatusItems(
   return items;
 }
 
-interface StatusBarProps {
+interface TopBarProps {
   repo: string;
   loading: boolean;
-  codeMap: CodeMapStatusState;
-  lspItems: LspStatusItem[];
   settingsOpen: boolean;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
   onOpenSettings: () => void;
 }
 
-const StatusBar: React.FC<StatusBarProps> = ({
+const TopBar: React.FC<TopBarProps> = ({
   repo,
   loading,
-  codeMap,
-  lspItems,
   settingsOpen,
   onApplyRepo,
   onRepoError,
+  onOpenSettings,
+}) => {
+  return (
+    <header className={styles.topbar} aria-label="Workspace toolbar">
+      <div className={styles.topActions}>
+        <img
+          src={appLogo}
+          alt="Topo Code"
+          className={styles.logo}
+          draggable={false}
+        />
+        <RepoPicker
+          repo={repo}
+          loading={loading}
+          onApply={onApplyRepo}
+          onError={onRepoError}
+        />
+        <Button
+          variant={settingsOpen ? "active" : "default"}
+          onClick={onOpenSettings}
+          title="App, Model & Search Settings"
+        >
+          Settings
+        </Button>
+      </div>
+    </header>
+  );
+};
+
+interface StatusBarProps {
+  codeMap: CodeMapStatusState;
+  lspItems: LspStatusItem[];
+  settingsOpen: boolean;
+  onOpenSettings: () => void;
+}
+
+const StatusBar: React.FC<StatusBarProps> = ({
+  codeMap,
+  lspItems,
+  settingsOpen,
   onOpenSettings,
 }) => {
   const secs = (codeMap.elapsedMs / 1000).toFixed(1);
@@ -351,22 +396,6 @@ const StatusBar: React.FC<StatusBarProps> = ({
 
   return (
     <footer className={styles.statusbar} aria-label="Workspace status">
-      <div className={styles.statusActions}>
-        <RepoPicker
-          repo={repo}
-          loading={loading}
-          onApply={onApplyRepo}
-          onError={onRepoError}
-        />
-        <Button
-          size="xs"
-          variant={settingsOpen ? "active" : "default"}
-          onClick={onOpenSettings}
-          title="App, Model & Search Settings"
-        >
-          Settings
-        </Button>
-      </div>
       <div className={styles.statusItems}>
         {lspItems.map((item) => (
           <button
@@ -397,14 +426,14 @@ const StatusBar: React.FC<StatusBarProps> = ({
         >
           {codeMap.status === "loading" ? (
             <Loader2
-              size={13}
+              size={15}
               className={styles.statusSpinner}
               aria-hidden="true"
             />
           ) : codeMap.status === "error" ? (
-            <CircleAlert size={13} aria-hidden="true" />
+            <CircleAlert size={15} aria-hidden="true" />
           ) : (
-            <MapIcon size={13} aria-hidden="true" />
+            <MapIcon size={15} aria-hidden="true" />
           )}
         </span>
       </div>
@@ -897,6 +926,15 @@ export const App: React.FC = () => {
 
   return (
     <div className={styles.app}>
+      <TopBar
+        repo={repo}
+        loading={loading}
+        settingsOpen={showSettingsModal}
+        onApplyRepo={handleApplyRepo}
+        onRepoError={(message) => setError(message)}
+        onOpenSettings={() => setShowSettingsModal(true)}
+      />
+
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
 
       {missingPackLanguages.length > 0 && repo && (
@@ -1025,13 +1063,9 @@ export const App: React.FC = () => {
       </div>
 
       <StatusBar
-        repo={repo}
-        loading={loading}
         codeMap={codeMapState}
         lspItems={lspStatusItems}
         settingsOpen={showSettingsModal}
-        onApplyRepo={handleApplyRepo}
-        onRepoError={(message) => setError(message)}
         onOpenSettings={() => setShowSettingsModal(true)}
       />
 
