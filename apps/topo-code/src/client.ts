@@ -1,9 +1,4 @@
-import type {
-  NeighborhoodResponse,
-  SemanticLocation,
-  SemanticRange,
-  SystemDelta,
-} from "@topo-code/ui";
+import type { NeighborhoodResponse, SystemDelta } from "@topo-code/ui";
 
 declare global {
   interface Window {
@@ -840,36 +835,6 @@ export async function fetchSemanticStatus(
 ): Promise<SemanticStatusResponse> {
   const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
   const res = await apiFetch(`/api/semantic/status${qs}`);
-  if (!res.ok) throw new Error(await extractErr(res));
-  return res.json();
-}
-
-export interface SemanticPositionResponse {
-  file: string;
-  line: number;
-  column: number;
-  state: LspServerState;
-  fidelity: "syntax" | "semantic";
-  definitions: SemanticLocation[];
-  references: SemanticLocation[];
-  hover?: string | null;
-  stale_files: string[];
-  error?: string | null;
-}
-
-export async function fetchSemanticPosition(
-  repo: string,
-  file: string,
-  line: number,
-  column = 0,
-): Promise<SemanticPositionResponse> {
-  const q = new URLSearchParams({
-    repo,
-    file,
-    line: String(line),
-    column: String(column),
-  });
-  const res = await apiFetch(`/api/semantic/position?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }

@@ -96,21 +96,12 @@ pub enum SearchMatchSyntaxKind {
     String,
 }
 
-/// Inline diagnostic attached to a matching search line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchDiagnostic {
-    /// LSP severity: 1 error, 2 warning, 3 information, 4 hint.
-    pub severity: u8,
-    pub message: String,
-}
-
 #[derive(Debug, Clone)]
 pub struct AnnotatedSearchHit {
     pub hit: SearchHit,
     pub enrichment: Option<SearchEnrichment>,
     pub has_unresolved_ref: bool,
     pub syntax_kind: Option<SearchMatchSyntaxKind>,
-    pub diagnostics: Vec<SearchDiagnostic>,
 }
 
 /// Search hits with optional symbol enrichment. Implements [`SearchReport::render`].
@@ -147,7 +138,6 @@ impl RepoIndex {
                 enrichment,
                 has_unresolved_ref,
                 syntax_kind: None,
-                diagnostics: Vec::new(),
             });
         }
         SearchReport { hits: annotations }
@@ -455,7 +445,6 @@ impl SearchReport {
                     enrichment: None,
                     has_unresolved_ref: false,
                     syntax_kind: None,
-                    diagnostics: Vec::new(),
                 })
                 .collect(),
         }
@@ -766,17 +755,6 @@ impl SearchReport {
                     }
                 }
             }
-            for diag in &annotated.diagnostics {
-                let label = match diag.severity {
-                    1 => "error",
-                    2 => "warning",
-                    3 => "info",
-                    4 => "hint",
-                    _ => "error",
-                };
-                let message = collapse_inline_message(&diag.message);
-                let _ = write!(line, "  │ {label}: {message}");
-            }
             lines.push(line);
         }
 
@@ -816,24 +794,6 @@ fn classify_byte_range_syntax(
             return Some(SearchMatchSyntaxKind::String);
         }
         node = node.parent()?;
-    }
-}
-
-fn collapse_inline_message(message: &str) -> String {
-    const MAX_CHARS: usize = 180;
-    let mut out = String::new();
-    for (idx, part) in message.split_whitespace().enumerate() {
-        if idx > 0 {
-            out.push(' ');
-        }
-        out.push_str(part);
-    }
-    if out.chars().count() > MAX_CHARS {
-        let mut truncated: String = out.chars().take(MAX_CHARS.saturating_sub(3)).collect();
-        truncated.push_str("...");
-        truncated
-    } else {
-        out
     }
 }
 

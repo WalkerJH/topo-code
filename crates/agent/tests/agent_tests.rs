@@ -17,7 +17,6 @@ async fn execute_tool(
             index_cache,
             http_client: None,
             search_provider: None,
-            lsp: None,
         },
         name,
         args_json,

@@ -1,7 +1,7 @@
 use super::adapters::{adapter_for_pack, adapter_for_path, known_pack_id};
 use super::protocol::{
-    LspDiagnostic, LspLocation, LspProgress, LspRange, RpcConnection, RpcResult, locations_from_value,
-    lsp_position_to_byte, path_to_uri, read_message, repo_relative_path, uri_to_path,
+    LspLocation, LspProgress, LspRange, RpcConnection, RpcResult, locations_from_value,
+    lsp_position_to_byte, path_to_uri, read_message,
 };
 use super::semantic::byte_to_lsp_position;
 use crate::language_packs::{LanguagePackRegistry, LspServerSpec};
@@ -126,6 +126,43 @@ pub(crate) struct LspCapabilities {
 struct DocumentState {
     version: i32,
     hash: u64,
+    last_used_seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct OpenDocs {
+    next_seq: u64,
+    docs: HashMap<String, DocumentState>,
+}
+
+pub(crate) enum DocSyncOutcome {
+    Unchanged,
+    Opened,
+    Changed,
+    Closed,
+}
+
+fn max_open_docs() -> usize {
+    std::env::var("TOPO_CODE_LSP_MAX_OPEN_DOCS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(16)
+        .max(1)
+}
+
+fn max_sync_open_batch() -> usize {
+    std::env::var("TOPO_CODE_LSP_MAX_SYNC_OPEN_BATCH")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(8)
+        .max(1)
+}
+
+fn sync_debounce_ms() -> u64 {
+    std::env::var("TOPO_CODE_LSP_SYNC_DEBOUNCE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(50)
 }
 
 struct SessionInner {
@@ -133,11 +170,10 @@ struct SessionInner {
     repo: PathBuf,
     target_abs: PathBuf,
     state: Mutex<SessionInternalState>,
-    diagnostics: Mutex<BTreeMap<String, Vec<LspDiagnostic>>>,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<RpcResult>>>>,
     connection: RpcConnection,
     capabilities: Mutex<LspCapabilities>,
-    open_docs: Mutex<HashMap<String, DocumentState>>,
+    open_docs: Mutex<OpenDocs>,
     doc_sync_lock: tokio::sync::Mutex<()>,
     child: Mutex<Option<tokio::process::Child>>,
     pid: AtomicU32,
@@ -165,6 +201,20 @@ impl LspSession {
 
     pub fn is_ready(&self) -> bool {
         matches!(self.state(), LspServerState::Ready | LspServerState::Idle)
+    }
+
+    pub fn can_sync_documents(&self) -> bool {
+        matches!(
+            self.state(),
+            LspServerState::Ready | LspServerState::Idle | LspServerState::Indexing
+        )
+    }
+
+    pub fn is_document_open(&self, rel_path: &str) -> bool {
+        self.inner
+            .open_docs
+            .lock()
+            .is_ok_and(|open| open.docs.contains_key(rel_path))
     }
 
     pub fn position_encoding(&self) -> bool {
@@ -305,7 +355,7 @@ impl LspSession {
             .with_context(|| format!("sending LSP notification `{method}`"))
     }
 
-    pub(crate) async fn ensure_document(&self, rel_path: &str) -> Result<()> {
+    pub(crate) async fn ensure_document(&self, rel_path: &str) -> Result<DocSyncOutcome> {
         let _guard = self.inner.doc_sync_lock.lock().await;
         let abs = self.inner.repo.join(rel_path);
         let text = match tokio::fs::read_to_string(&abs).await {
@@ -317,7 +367,7 @@ impl LspSession {
                         .open_docs
                         .lock()
                         .map_err(|_| anyhow!("open docs poisoned"))?;
-                    open.remove(rel_path).is_some()
+                    open.docs.remove(rel_path).is_some()
                 };
                 if close {
                     let uri = path_to_uri(&abs);
@@ -327,10 +377,7 @@ impl LspSession {
                     )
                     .await?;
                 }
-                if let Ok(mut diags) = self.inner.diagnostics.lock() {
-                    diags.remove(rel_path);
-                }
-                return Ok(());
+                return Ok(DocSyncOutcome::Closed);
             }
         };
         let hash = hash_text(&text);
@@ -338,39 +385,68 @@ impl LspSession {
         enum Action {
             None,
             Change { version: i32 },
-            Open { version: i32 },
+            Open { version: i32, evicted: Vec<String> },
         }
+        let max_open = max_open_docs();
         let action = {
             let mut open = self
                 .inner
                 .open_docs
                 .lock()
                 .map_err(|_| anyhow!("open docs poisoned"))?;
-            match open.get(rel_path) {
-                Some(doc) if doc.hash == hash => Action::None,
-                Some(doc) => {
-                    let next = doc.version + 1;
-                    open.insert(
-                        rel_path.to_string(),
-                        DocumentState {
-                            version: next,
-                            hash,
-                        },
-                    );
-                    Action::Change { version: next }
+            open.next_seq = open.next_seq.wrapping_add(1);
+            let seq = open.next_seq;
+            if let Some(doc) = open.docs.get_mut(rel_path) {
+                doc.last_used_seq = seq;
+                if doc.hash == hash {
+                    Action::None
+                } else {
+                    doc.version += 1;
+                    doc.hash = hash;
+                    Action::Change {
+                        version: doc.version,
+                    }
                 }
-                None => {
-                    open.insert(
-                        rel_path.to_string(),
-                        DocumentState { version: 1, hash },
-                    );
-                    Action::Open { version: 1 }
+            } else {
+                let mut evicted = Vec::new();
+                while open.docs.len() >= max_open {
+                    let Some(lru_key) = open
+                        .docs
+                        .iter()
+                        .min_by_key(|(_, doc)| doc.last_used_seq)
+                        .map(|(k, _)| k.clone())
+                    else {
+                        break;
+                    };
+                    open.docs.remove(&lru_key);
+                    evicted.push(lru_key);
+                }
+                open.docs.insert(
+                    rel_path.to_string(),
+                    DocumentState {
+                        version: 1,
+                        hash,
+                        last_used_seq: seq,
+                    },
+                );
+                Action::Open {
+                    version: 1,
+                    evicted,
                 }
             }
         };
         match action {
-            Action::None => Ok(()),
-            Action::Open { version } => {
+            Action::None => Ok(DocSyncOutcome::Unchanged),
+            Action::Open { version, evicted } => {
+                for evicted_rel in evicted {
+                    let evicted_uri = path_to_uri(&self.inner.repo.join(&evicted_rel));
+                    let _ = self
+                        .notify(
+                            "textDocument/didClose",
+                            json!({ "textDocument": { "uri": evicted_uri } }),
+                        )
+                        .await;
+                }
                 let language_id = adapter_for_pack(&self.inner.key.pack_id)
                     .and_then(|adapter| adapter.language_id_for_path(rel_path))
                     .unwrap_or_else(|| language_id_for_path(rel_path));
@@ -385,7 +461,8 @@ impl LspSession {
                         }
                     }),
                 )
-                .await
+                .await?;
+                Ok(DocSyncOutcome::Opened)
             }
             Action::Change { version } => {
                 self.notify(
@@ -396,17 +473,62 @@ impl LspSession {
                     }),
                 )
                 .await?;
-                let _ = self
-                    .notify(
-                        "textDocument/didSave",
-                        json!({
-                            "textDocument": { "uri": uri },
-                            "text": text,
-                        }),
-                    )
-                    .await;
-                Ok(())
+                Ok(DocSyncOutcome::Changed)
             }
+        }
+    }
+
+    async fn notify_watched_files(&self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut changes = Vec::with_capacity(paths.len());
+        for rel_path in paths {
+            let abs = self.inner.repo.join(rel_path);
+            let uri = path_to_uri(&abs);
+            let exists = tokio::fs::try_exists(&abs).await.unwrap_or(false);
+            let change_type = if exists { 2 } else { 3 };
+            changes.push(json!({
+                "uri": uri,
+                "type": change_type,
+            }));
+        }
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": changes }),
+        )
+        .await
+    }
+
+    pub(crate) async fn sync_paths_batch(&self, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut already_open = Vec::new();
+        let mut closed = Vec::new();
+        for path in paths {
+            if self.is_document_open(path) {
+                already_open.push(path.clone());
+            } else {
+                closed.push(path.clone());
+            }
+        }
+        for path in &already_open {
+            if let Err(err) = self.ensure_document(path).await {
+                eprintln!("topo-code: LSP sync failed for {path}: {err:#}");
+            }
+        }
+        if closed.is_empty() {
+            return;
+        }
+        if closed.len() <= max_sync_open_batch() {
+            for path in &closed {
+                if let Err(err) = self.ensure_document(path).await {
+                    eprintln!("topo-code: LSP sync failed for {path}: {err:#}");
+                }
+            }
+        } else if let Err(err) = self.notify_watched_files(&closed).await {
+            eprintln!("topo-code: LSP watched-file sync failed: {err:#}");
         }
     }
 
@@ -435,10 +557,7 @@ impl LspSession {
         }
         self.inner.connection.fail_all("language server shut down");
         if let Ok(mut open) = self.inner.open_docs.lock() {
-            open.clear();
-        }
-        if let Ok(mut diags) = self.inner.diagnostics.lock() {
-            diags.clear();
+            open.docs.clear();
         }
         self.set_state(LspServerState::Stopped, None, None, None);
     }
@@ -453,28 +572,6 @@ impl LspSession {
             let _ = child.start_kill();
         }
         self.inner.connection.fail_all("language server shut down");
-    }
-
-    pub fn diagnostics(&self) -> Vec<LspDiagnostic> {
-        self.inner
-            .diagnostics
-            .lock()
-            .map(|map| {
-                map.values()
-                    .flat_map(|list| list.iter().cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Returns diagnostics already pushed for one repository-relative file without any RPC.
-    pub fn diagnostics_for_file(&self, rel_path: &str) -> Vec<LspDiagnostic> {
-        self.inner
-            .diagnostics
-            .lock()
-            .ok()
-            .and_then(|map| map.get(rel_path).cloned())
-            .unwrap_or_default()
     }
 
 }
@@ -595,7 +692,11 @@ impl LspManager {
 
     pub(super) fn target_for_file(&self, repo: &Path, rel_path: &str) -> Option<IndexTarget> {
         let targets = self.cached_targets(repo);
-        let mut matched = filter_targets_for_paths(&targets, &[rel_path.to_string()]);
+        let mut matched: Vec<IndexTarget> =
+            filter_targets_for_paths(&targets, &[rel_path.to_string()])
+                .into_iter()
+                .filter(|target| target_supports_path(target.pack_id, rel_path))
+                .collect();
         matched.sort_by(|a, b| b.root.len().cmp(&a.root.len()));
         if let Some(target) = matched.into_iter().next() {
             return Some(target);
@@ -616,6 +717,16 @@ impl LspManager {
         for target in targets {
             self.ensure_target_started(&canonical, target, false);
         }
+    }
+
+    /// Lazily starts only the LSP target covering `rel_path` if it is not already tracked.
+    pub fn ensure_file_semantic_started(self: &Arc<Self>, repo: &Path, rel_path: &str) {
+        self.ensure_worker();
+        let canonical = Self::canonical_repo(repo);
+        let Some(target) = self.target_for_file(&canonical, rel_path) else {
+            return;
+        };
+        self.ensure_target_started(&canonical, target, false);
     }
 
     /// Starts LSP sessions for `repo` when none are tracked (for example after idle TTL
@@ -896,12 +1007,8 @@ impl LspManager {
         }
         let session = Arc::clone(session);
         tokio::spawn(async move {
-            for path in paths {
-                if session.is_ready()
-                    && let Err(err) = session.ensure_document(&path).await
-                {
-                    eprintln!("topo-code: LSP pending sync failed for {path}: {err:#}");
-                }
+            if session.can_sync_documents() {
+                session.sync_paths_batch(&paths).await;
             }
         });
     }
@@ -1016,14 +1123,7 @@ impl LspManager {
     }
 
     fn is_manifest_change(path: &str) -> bool {
-        let name = Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("");
-        matches!(
-            name,
-            "Cargo.toml" | "Cargo.lock" | "package.json" | "tsconfig.json" | "go.mod"
-        )
+        manifest_pack_for_path(path).is_some()
     }
 
     pub(super) fn session_for_key(&self, key: &SessionKey) -> Option<Arc<LspSession>> {
@@ -1267,82 +1367,6 @@ impl LspManager {
         fut.await
     }
 
-    /// Returns already-published diagnostics for one file in `repo`.
-    ///
-    /// This is a strictly non-blocking, read-only lookup over in-memory session state: it never
-    /// sends an RPC and never starts a language server.
-    pub fn diagnostics_for_file(&self, repo: &Path, rel_path: &str) -> Vec<LspDiagnostic> {
-        let canonical = Self::canonical_repo(repo);
-        let has_repo_session = self
-            .sessions
-            .lock()
-            .map(|map| map.keys().any(|key| key.repo_root == canonical))
-            .unwrap_or(false);
-        if !has_repo_session {
-            return Vec::new();
-        }
-        let Some(target) = self.target_for_file(&canonical, rel_path) else {
-            return Vec::new();
-        };
-        let key = Self::key_for(&canonical, &target);
-        let Some(session) = self.session_for_key(&key) else {
-            return Vec::new();
-        };
-        let mut out = session.diagnostics_for_file(rel_path);
-        out.sort_by(|a, b| {
-            a.range
-                .start_line
-                .cmp(&b.range.start_line)
-                .then_with(|| a.range.start_character.cmp(&b.range.start_character))
-                .then_with(|| a.severity.cmp(&b.severity))
-                .then_with(|| a.message.cmp(&b.message))
-        });
-        out.dedup_by(|a, b| {
-            a.range == b.range && a.message == b.message && a.severity == b.severity
-        });
-        out
-    }
-
-    /// Error-severity diagnostics already published for one file (no RPCs / no lazy startup).
-    pub fn error_diagnostics_for_file(
-        &self,
-        repo: &Path,
-        rel_path: &str,
-    ) -> Vec<LspDiagnostic> {
-        self.diagnostics_for_file(repo, rel_path)
-            .into_iter()
-            .filter(|diag| diag.severity == 1)
-            .collect()
-    }
-
-    /// Collects published diagnostics across all active sessions for `repo`.
-    pub fn diagnostics_for_repo(&self, repo: &Path) -> Vec<LspDiagnostic> {
-        let canonical = Self::canonical_repo(repo);
-        let mut out = Vec::new();
-        if let Ok(map) = self.sessions.lock() {
-            for (key, session) in map.iter() {
-                if key.repo_root != canonical {
-                    continue;
-                }
-                out.extend(session.diagnostics());
-            }
-        }
-        out.sort_by(|a, b| {
-            a.file
-                .cmp(&b.file)
-                .then_with(|| a.range.start_line.cmp(&b.range.start_line))
-                .then_with(|| a.range.start_character.cmp(&b.range.start_character))
-                .then_with(|| a.message.cmp(&b.message))
-        });
-        out.dedup_by(|a, b| {
-            a.file == b.file
-                && a.range == b.range
-                && a.message == b.message
-                && a.severity == b.severity
-        });
-        out
-    }
-
     /// Shuts down idle sessions and retries failed starts after their backoff.
     fn run_supervisor_pass(self: &Arc<Self>) {
         let ttl_ms = std::env::var("TOPO_CODE_LSP_IDLE_TTL_MS")
@@ -1474,6 +1498,20 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
             }
         };
         handle(first, &mut pending);
+        let debounce_ms = sync_debounce_ms();
+        if debounce_ms > 0 {
+            let deadline = Instant::now() + Duration::from_millis(debounce_ms);
+            loop {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match tokio::time::timeout(remaining, rx.recv()).await {
+                    Ok(Some(msg)) => handle(msg, &mut pending),
+                    Ok(None) => break,
+                    Err(_) => break,
+                }
+            }
+        }
         while let Ok(msg) = rx.try_recv() {
             handle(msg, &mut pending);
         }
@@ -1482,22 +1520,35 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
         };
         for (repo, paths) in pending {
             let paths: Vec<String> = paths.into_iter().collect();
-            let structural_changed = paths
-                .iter()
-                .any(|p| code_analysis::is_structural_path(p));
-            if structural_changed {
+            if paths.iter().any(|p| is_lsp_target_manifest(p)) {
                 manager.invalidate_targets(&repo);
             }
-            let manifest_changed = paths.iter().any(|p| LspManager::is_manifest_change(p));
-            if manifest_changed {
+            let manifest_paths: Vec<String> = paths
+                .iter()
+                .filter(|p| LspManager::is_manifest_change(p))
+                .cloned()
+                .collect();
+            if !manifest_paths.is_empty() {
                 let targets = manager.cached_targets(&repo);
                 for target in targets {
+                    if !manifest_paths
+                        .iter()
+                        .any(|path| manifest_affects_target(path, &target))
+                    {
+                        continue;
+                    }
                     let key = LspManager::key_for(&repo, &target);
+                    let is_starting = manager
+                        .starting
+                        .lock()
+                        .is_ok_and(|set| set.contains(&key));
                     let old = manager.sessions.lock().ok().and_then(|mut map| map.remove(&key));
                     if let Some(old) = old {
                         old.shutdown().await;
+                        manager.ensure_target_started(&repo, target, true);
+                    } else if is_starting {
+                        manager.ensure_target_started(&repo, target, true);
                     }
-                    manager.ensure_target_started(&repo, target, true);
                 }
             }
             let sessions: Vec<(Arc<LspSession>, TargetInfo)> = {
@@ -1521,24 +1572,23 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
             let mut handled_paths: HashSet<String> = HashSet::new();
             for (session, target) in sessions {
                 let state = session.state();
-                for path in &paths {
-                    if !target.contains(path) || LspManager::is_manifest_change(path) {
-                        continue;
-                    }
-                    if matches!(
-                        state,
-                        LspServerState::Ready | LspServerState::Idle | LspServerState::Indexing
-                    ) {
-                        handled_paths.insert(path.clone());
-                        if let Err(err) = session.ensure_document(path).await {
-                            eprintln!(
-                                "topo-code: LSP sync failed for {path}: {}",
-                                format!("{err:#}")
-                            );
-                        }
-                    }
+                let matching: Vec<String> = paths
+                    .iter()
+                    .filter(|path| target.contains(path) && !LspManager::is_manifest_change(path))
+                    .cloned()
+                    .collect();
+                if matching.is_empty() {
+                    continue;
                 }
-                if state == LspServerState::Error
+                if matches!(
+                    state,
+                    LspServerState::Ready | LspServerState::Idle | LspServerState::Indexing
+                ) {
+                    for path in &matching {
+                        handled_paths.insert(path.clone());
+                    }
+                    session.sync_paths_batch(&matching).await;
+                } else if state == LspServerState::Error
                     && let Some(pack_id) = known_pack_id(&target.pack_id)
                 {
                     manager.ensure_target_started(
@@ -1554,19 +1604,91 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
             let unhandled: Vec<String> = paths
                 .into_iter()
                 .filter(|path| {
-                    !handled_paths.contains(path) && !LspManager::is_manifest_change(path)
+                    !handled_paths.contains(path)
+                        && !LspManager::is_manifest_change(path)
+                        && adapter_for_path(path).is_some()
                 })
                 .collect();
             if !unhandled.is_empty() {
-                if let Ok(mut pending) = manager.pending_sync.lock() {
-                    let entry = pending.entry(repo.clone()).or_default();
-                    entry.extend(unhandled);
+                let mut by_target: BTreeMap<IndexTarget, Vec<String>> = BTreeMap::new();
+                for path in unhandled {
+                    if let Some(target) = manager.target_for_file(&repo, &path) {
+                        by_target.entry(target).or_default().push(path);
+                    }
                 }
-                // Ensure targets are lazily started for repos with pending edits.
-                manager.ensure_repo_started(&repo);
+                let max_open_batch = max_sync_open_batch();
+                for (target, target_paths) in by_target {
+                    let key = LspManager::key_for(&repo, &target);
+                    let is_starting = manager
+                        .starting
+                        .lock()
+                        .is_ok_and(|set| set.contains(&key));
+                    let has_session = manager
+                        .sessions
+                        .lock()
+                        .is_ok_and(|map| map.contains_key(&key));
+                    if is_starting || has_session || target_paths.len() <= max_open_batch {
+                        if let Ok(mut pending) = manager.pending_sync.lock() {
+                            let entry = pending.entry(repo.clone()).or_default();
+                            entry.extend(target_paths);
+                        }
+                        manager.ensure_target_started(&repo, target, false);
+                    }
+                }
             }
         }
     }
+}
+
+fn is_lsp_target_manifest(path: &str) -> bool {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    matches!(
+        name,
+        "Cargo.toml" | "package.json" | "pnpm-workspace.yaml" | "tsconfig.json" | "go.mod"
+    )
+}
+
+fn manifest_pack_for_path(path: &str) -> Option<&'static str> {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    match name {
+        "Cargo.toml" | "Cargo.lock" => Some("rust"),
+        "package.json" | "pnpm-workspace.yaml" | "tsconfig.json" => Some("typescript"),
+        "go.mod" | "go.sum" => Some("go"),
+        _ => None,
+    }
+}
+
+fn manifest_affects_target(manifest_path: &str, target: &IndexTarget) -> bool {
+    let Some(pack_id) = manifest_pack_for_path(manifest_path) else {
+        return false;
+    };
+    if pack_id != target.pack_id {
+        return false;
+    }
+    let norm = manifest_path.replace('\\', "/");
+    let norm = norm.trim_start_matches("./").trim_start_matches('/');
+    if target.root.is_empty() {
+        return !norm.is_empty();
+    }
+    let target_prefix = format!("{}/", target.root.trim_end_matches('/'));
+    if norm == target.root || norm.starts_with(&target_prefix) {
+        return true;
+    }
+    let manifest_dir = Path::new(norm)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    if manifest_dir.is_empty() {
+        return true;
+    }
+    let dir_prefix = format!("{manifest_dir}/");
+    target.root == manifest_dir || target.root.starts_with(&dir_prefix)
 }
 
 struct TargetInfo {
@@ -1647,11 +1769,10 @@ async fn start_session(
             server_quiescent: None,
             ready_settle_generation: 0,
         }),
-        diagnostics: Mutex::new(BTreeMap::new()),
         pending: Arc::clone(&pending),
         connection,
         capabilities: Mutex::new(LspCapabilities::default()),
-        open_docs: Mutex::new(HashMap::new()),
+        open_docs: Mutex::new(OpenDocs::default()),
         doc_sync_lock: tokio::sync::Mutex::new(()),
         child: Mutex::new(Some(child)),
         pid: AtomicU32::new(pid),
@@ -1762,20 +1883,19 @@ async fn start_session(
                 "workspaceFolders": true,
                 "configuration": true,
                 "workDoneProgress": true,
-                "diagnostics": { "refreshSupport": true }
+                "didChangeWatchedFiles": { "dynamicRegistration": false }
             },
             "textDocument": {
                 "synchronization": {
                     "dynamicRegistration": false,
                     "willSave": false,
                     "willSaveWaitUntil": false,
-                    "didSave": true
+                    "didSave": false
                 },
                 "definition": { "linkSupport": true },
                 "references": {},
                 "hover": { "contentFormat": ["markdown", "plaintext"] },
-                "callHierarchy": {},
-                "publishDiagnostics": { "relatedInformation": true }
+                "callHierarchy": {}
             },
             "window": { "workDoneProgress": true },
             "experimental": { "serverStatusNotification": true }
@@ -1868,9 +1988,6 @@ async fn handle_incoming(inner: &Arc<SessionInner>, message: Value) {
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match method {
-            "textDocument/publishDiagnostics" => {
-                handle_publish_diagnostics(inner, &params);
-            }
             "$/progress" => {
                 handle_progress(inner, &params);
             }
@@ -1896,7 +2013,7 @@ async fn handle_incoming(inner: &Arc<SessionInner>, message: Value) {
                         if state.state == LspServerState::Indexing {
                             if state.progress_tokens.is_empty() {
                                 // Brief quiet window avoids flashing Ready between rust-analyzer's
-                                // indexing phase and its immediate post-index `cargo check` pass.
+                                // indexing phase and its immediate post-index work.
                                 state.progress = None;
                                 settle_generation = Some(state.ready_settle_generation);
                             }
@@ -1966,58 +2083,6 @@ fn emit_inner_status(inner: &Arc<SessionInner>) {
             ),
         };
         let _ = inner.status_tx.send(event);
-    }
-}
-
-fn handle_publish_diagnostics(inner: &Arc<SessionInner>, params: &Value) {
-    let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
-        return;
-    };
-    let Some(path) = uri_to_path(uri) else {
-        return;
-    };
-    let Some(rel) = repo_relative_path(&inner.repo, &path) else {
-        return;
-    };
-    let mut diagnostics = Vec::new();
-    if let Some(items) = params.get("diagnostics").and_then(|d| d.as_array()) {
-        for item in items {
-            let Some(range) = item.get("range").and_then(LspRange::from_json) else {
-                continue;
-            };
-            let severity = item
-                .get("severity")
-                .and_then(|s| s.as_u64())
-                .unwrap_or(1) as u8;
-            let message = item
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("")
-                .to_string();
-            let source = item
-                .get("source")
-                .and_then(|s| s.as_str())
-                .map(str::to_string);
-            let code = item.get("code").map(|code| match code {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            });
-            diagnostics.push(LspDiagnostic {
-                file: rel.clone(),
-                range,
-                severity,
-                message,
-                source,
-                code,
-            });
-        }
-    }
-    if let Ok(mut map) = inner.diagnostics.lock() {
-        if diagnostics.is_empty() {
-            map.remove(&rel);
-        } else {
-            map.insert(rel, diagnostics);
-        }
     }
 }
 

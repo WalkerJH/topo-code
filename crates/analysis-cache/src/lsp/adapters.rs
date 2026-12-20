@@ -2,7 +2,7 @@
 //!
 //! Each adapter owns the pack-specific pieces that would otherwise leak into the session
 //! supervisor or semantic layer: supported paths, document language IDs, startup/indexing
-//! behavior, fallback readiness, and open-file-only diagnostics behavior.
+//! behavior, fallback readiness, and server initialization options.
 
 use code_analysis::lang::LanguageId;
 use serde_json::Value;
@@ -51,6 +51,13 @@ impl LspPackAdapter for RustPackAdapter {
 
     fn fallback_ready_delay(&self) -> Option<Duration> {
         Some(Duration::from_secs(2))
+    }
+
+    fn initialization_options(&self, _repo: &Path, _target: &Path) -> Option<Value> {
+        Some(serde_json::json!({
+            "checkOnSave": false,
+            "diagnostics": { "enable": false },
+        }))
     }
 }
 

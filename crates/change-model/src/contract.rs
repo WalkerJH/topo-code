@@ -855,7 +855,6 @@ mod tests {
                 removed_lines: 0,
                 unified_diff: String::new(),
             }],
-            diagnostics: Vec::new(),
         };
         let value = serde_json::to_value(&delta).unwrap();
         let text = value.to_string();

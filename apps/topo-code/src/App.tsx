@@ -899,37 +899,6 @@ export const App: React.FC = () => {
     <div className={styles.app}>
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
 
-      {delta && delta.diagnostics && delta.diagnostics.length > 0 && (
-        <div
-          style={{
-            maxHeight: 160,
-            overflowY: "auto",
-            padding: "8px 14px",
-            fontSize: "0.78rem",
-            background: "var(--red-bg)",
-            borderBottom: "1px solid var(--red-border)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 4,
-          }}
-        >
-          <strong>
-            Diagnostics ({delta.diagnostics.length})
-          </strong>
-          {delta.diagnostics.slice(0, 50).map((diag, idx) => (
-            <div key={`${diag.file}:${diag.start_line}:${diag.start_column}:${idx}`}>
-              <code>
-                {diag.file}:{diag.start_line}:{diag.start_column}
-              </code>{" "}
-              <span style={{ textTransform: "uppercase", fontSize: "0.68rem", opacity: 0.8 }}>
-                {diag.severity}
-              </span>{" "}
-              {diag.message}
-            </div>
-          ))}
-        </div>
-      )}
-
       {missingPackLanguages.length > 0 && repo && (
         <div
           style={{

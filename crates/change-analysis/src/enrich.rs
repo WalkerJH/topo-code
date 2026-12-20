@@ -1,6 +1,6 @@
 use change_model::{
     EdgeChange, EdgeDelta, EdgeKind, EditOp, NodeDelta, NodeKind, NodeRole, RecommendedView,
-    RelatedKind, Resolution, SystemDelta,
+    Resolution, SystemDelta,
 };
 use code_analysis::index::RepoIndex;
 use crate::semantic::{SemanticEnricher, SemanticResolution, apply_semantic_resolution};
@@ -250,41 +250,6 @@ fn target_specs(delta: &SystemDelta) -> Vec<TargetSpec> {
         });
     }
     specs
-}
-
-/// Returns unchanged candidate caller files that mention any changed target's name. These
-/// candidates are used to pull diagnostics from open-file-only language servers (e.g.
-/// `typescript-language-server`) after rename/delete operations.
-pub fn unchanged_candidate_files(
-    index: &RepoIndex,
-    delta: &SystemDelta,
-) -> std::collections::BTreeSet<String> {
-    let mut files = std::collections::BTreeSet::new();
-    for node in &delta.nodes {
-        if node.role != NodeRole::Changed || node.ops.contains(&EditOp::Created) {
-            continue;
-        }
-        let mut names: Vec<String> = vec![node.name.clone()];
-        for rel in &node.related_symbols {
-            if rel.kind == RelatedKind::BeforeId {
-                if let Some((_, qualified)) = rel.id.rsplit_once(':') {
-                    names.push(qualified.rsplit('.').next().unwrap_or(qualified).to_string());
-                }
-            }
-        }
-        let is_type = matches!(node.kind, NodeKind::Type | NodeKind::Class);
-        for name in &names {
-            for file in index.candidate_files_for_names([name.as_str()], []) {
-                files.insert(file.path.clone());
-            }
-            if is_type {
-                for file in index.candidate_files_for_names([], [name.as_str()]) {
-                    files.insert(file.path.clone());
-                }
-            }
-        }
-    }
-    files
 }
 
 

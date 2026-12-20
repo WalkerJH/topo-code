@@ -2,7 +2,7 @@ use crate::store::ResolvedSearchProvider;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 mod edit;
 mod list;
@@ -50,7 +50,6 @@ pub struct ToolContext<'a> {
     pub index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     pub http_client: Option<&'a reqwest::Client>,
     pub search_provider: Option<&'a ResolvedSearchProvider>,
-    pub lsp: Option<&'a Arc<analysis_cache::lsp::LspManager>>,
 }
 
 pub async fn execute_tool_with_context(
@@ -74,7 +73,7 @@ pub async fn execute_tool_with_context(
     match name {
         "list" => wrap(tool_list(ctx.repo, ctx.index_cache, &args).await, false),
         "read" => {
-            wrap_with_files(tool_read(ctx.repo, ctx.index_cache, ctx.lsp, &args).await, false)
+            wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false)
         }
         "edit" => {
             let res = wrap_with_files(tool_edit(ctx.repo, &args).await, true);
@@ -86,7 +85,7 @@ pub async fn execute_tool_with_context(
             record_touched_files(ctx, &res);
             res
         }
-        "grep" => wrap(tool_grep(ctx.repo, ctx.index_cache, ctx.lsp, &args), false),
+        "grep" => wrap(tool_grep(ctx.repo, ctx.index_cache, &args), false),
         "glob" => wrap(tool_glob(ctx.repo, &args), false),
         "shell" => wrap(tool_shell(ctx.repo, &args).await, true),
         "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),

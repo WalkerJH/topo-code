@@ -23,9 +23,6 @@ pub struct SystemDelta {
     pub files: Vec<FileSummary>,
     /// Conservation of diff: non-code files, parse-error files, and top-level hunks outside symbols.
     pub unmapped_hunks: Vec<RawFileDiff>,
-    /// Live diagnostics reported by language servers for the active workspace.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl SystemDelta {
@@ -288,30 +285,4 @@ pub struct RawFileDiff {
     pub added_lines: usize,
     pub removed_lines: usize,
     pub unified_diff: String,
-}
-
-/// Severity of a live language-server diagnostic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticSeverity {
-    Error,
-    Warning,
-    Information,
-    Hint,
-}
-
-/// A live diagnostic surfaced from the language server for review output and the UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Diagnostic {
-    pub file: String,
-    pub start_line: usize,
-    pub start_column: usize,
-    pub end_line: usize,
-    pub end_column: usize,
-    pub severity: DiagnosticSeverity,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
 }

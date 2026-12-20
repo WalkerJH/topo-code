@@ -318,7 +318,6 @@ fn path_filter_miss_hint(
 pub(super) fn tool_grep(
     repo: &Path,
     index_cache: &Mutex<RepoIndexCache>,
-    lsp: Option<&Arc<analysis_cache::lsp::LspManager>>,
     args: &Value,
 ) -> Result<String> {
     let pattern = args
@@ -718,9 +717,6 @@ pub(super) fn tool_grep(
         None => SearchReport::unannotated(&hits),
     };
     report.classify_syntax_in_dir(repo);
-    if let Some(manager) = lsp {
-        manager.annotate_search_diagnostics(repo, &mut report);
-    }
     let mut out = report.render_with_summary(
         pattern,
         truncated,

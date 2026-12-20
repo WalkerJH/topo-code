@@ -33,17 +33,6 @@ impl LspRange {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LspDiagnostic {
-    pub file: String,
-    pub range: LspRange,
-    /// LSP severity: 1 error, 2 warning, 3 information, 4 hint.
-    pub severity: u8,
-    pub message: String,
-    pub source: Option<String>,
-    pub code: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspLocation {
     pub file: String,
     pub range: LspRange,

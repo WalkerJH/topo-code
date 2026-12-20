@@ -267,29 +267,6 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         }
     }
 
-    // Section 4: Live language-server diagnostics
-    if !delta.diagnostics.is_empty() {
-        let _ = writeln!(out, "\n## Diagnostics");
-        for diag in &delta.diagnostics {
-            let severity = match diag.severity {
-                change_model::DiagnosticSeverity::Error => "error",
-                change_model::DiagnosticSeverity::Warning => "warning",
-                change_model::DiagnosticSeverity::Information => "info",
-                change_model::DiagnosticSeverity::Hint => "hint",
-            };
-            let source = diag
-                .source
-                .as_deref()
-                .map(|s| format!(" [{s}]"))
-                .unwrap_or_default();
-            let _ = writeln!(
-                out,
-                "- {}:{}:{}: {severity}: {}{source}",
-                diag.file, diag.start_line, diag.start_column, diag.message
-            );
-        }
-    }
-
     if delta.nodes.is_empty() && delta.edges.is_empty() && delta.unmapped_hunks.is_empty() {
         let _ = writeln!(out, "\nNo changes detected.");
     }
@@ -601,7 +578,6 @@ mod tests {
             clusters,
             files: Vec::new(),
             unmapped_hunks: Vec::new(),
-            diagnostics: Vec::new(),
         }
     }
 

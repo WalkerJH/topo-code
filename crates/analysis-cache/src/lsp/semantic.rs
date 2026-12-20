@@ -1,14 +1,12 @@
 //! Lightweight mapping between LSP position results and Topo Code nodes.
 //!
 //! LSP is used as an on-demand query source. Semantic results are returned as a
-//! per-node detail payload and never mutate the structural `SystemDelta`.
+//! per-position payload and never mutate the structural `SystemDelta`.
 
-use super::manager::{LspManager, LspPositionResult, LspServerState};
-use super::protocol::{LspDiagnostic, LspLocation, lsp_position_to_byte};
-use change_model::{Diagnostic, DiagnosticSeverity, Fidelity};
+use super::manager::{LspPositionResult, LspServerState};
+use super::protocol::{LspLocation, lsp_position_to_byte};
 use code_analysis::index::{IndexedFile, RepoIndex};
 use code_analysis::lang::ExtractedSymbol;
-use code_analysis::search::{SearchDiagnostic, SearchReport};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -33,29 +31,6 @@ pub struct SemanticLocation {
     pub column: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NodeSemanticDetail {
-    pub node_id: String,
-    pub file: String,
-    pub state: LspServerState,
-    pub fidelity: Fidelity,
-    pub definitions: Vec<SemanticLocation>,
-    pub references: Vec<SemanticLocation>,
-    pub hover: Option<String>,
-    pub diagnostics: Vec<Diagnostic>,
-    pub note: Option<String>,
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_hash: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeSymbolSite {
-    pub file: String,
-    pub line: usize,
-    pub column: usize,
-}
-
 pub(crate) fn byte_to_lsp_position(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
     source_line_and_char(source, byte, utf8)
 }
@@ -75,58 +50,6 @@ fn source_line_and_char(source: &str, byte: usize, utf8: bool) -> (u32, u32) {
         line_slice.chars().map(|c| c.len_utf16() as u32).sum()
     };
     (line, character)
-}
-
-/// Resolves a node id to the declaration-name position of its symbol in the working index.
-pub fn node_symbol_position(
-    repo: &Path,
-    index: &RepoIndex,
-    node_id: &str,
-) -> Option<NodeSymbolSite> {
-    let (file, symbol) = index.symbol_by_canonical_id(node_id)?;
-    let source = std::fs::read_to_string(repo.join(&file.path)).ok()?;
-    let byte = symbol.name_span.start_byte.min(source.len());
-    let (line, column) = source_line_and_char(&source, byte, false);
-    Some(NodeSymbolSite {
-        file: file.path.clone(),
-        line: line as usize + 1,
-        column: column as usize,
-    })
-}
-
-pub fn diagnostics_to_model(diagnostics: &[LspDiagnostic]) -> Vec<Diagnostic> {
-    let mut out: Vec<Diagnostic> = diagnostics
-        .iter()
-        .map(|diag| {
-            let start_line = diag.range.start_line as usize + 1;
-            let end_line = diag.range.end_line as usize + 1;
-            Diagnostic {
-                file: diag.file.clone(),
-                start_line,
-                start_column: diag.range.start_character as usize,
-                end_line,
-                end_column: diag.range.end_character as usize,
-                severity: match diag.severity {
-                    2 => DiagnosticSeverity::Warning,
-                    3 => DiagnosticSeverity::Information,
-                    4 => DiagnosticSeverity::Hint,
-                    _ => DiagnosticSeverity::Error,
-                },
-                message: diag.message.clone(),
-                source: diag.source.clone(),
-                code: diag.code.clone(),
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        a.file
-            .cmp(&b.file)
-            .then_with(|| a.start_line.cmp(&b.start_line))
-            .then_with(|| a.start_column.cmp(&b.start_column))
-            .then_with(|| a.message.cmp(&b.message))
-    });
-    out.dedup_by(|a, b| a == b);
-    out
 }
 
 fn symbol_at_location<'a>(
@@ -203,126 +126,6 @@ fn map_locations(
             }
         })
         .collect()
-}
-
-pub fn node_semantic_detail_from_result(
-    repo: &Path,
-    index: &RepoIndex,
-    node_id: &str,
-    file: &str,
-    file_hash: Option<String>,
-    result: LspPositionResult,
-    utf8: bool,
-    diagnostics: &[LspDiagnostic],
-) -> NodeSemanticDetail {
-    let definitions = map_locations(repo, index, &result.definitions, utf8);
-    let references = map_locations(repo, index, &result.references, utf8);
-    let ready = matches!(result.state, LspServerState::Ready | LspServerState::Idle);
-    let note = if ready {
-        None
-    } else {
-        match result.state {
-            LspServerState::Stopped => {
-                Some("Language server is not available; showing syntax-only details".to_string())
-            }
-            LspServerState::Starting | LspServerState::Indexing => {
-                Some("Language server is starting; showing syntax-only details".to_string())
-            }
-            LspServerState::Error => None,
-            LspServerState::Ready | LspServerState::Idle => None,
-        }
-    };
-    NodeSemanticDetail {
-        node_id: node_id.to_string(),
-        file: file.to_string(),
-        state: result.state,
-        fidelity: if ready {
-            Fidelity::Semantic
-        } else {
-            Fidelity::Syntax
-        },
-        definitions,
-        references,
-        hover: result.hover,
-        diagnostics: diagnostics_to_model(diagnostics),
-        note,
-        error: result.error,
-        file_hash,
-    }
-}
-
-/// Builds a fallback detail payload when the node's symbol is not present in the working index
-/// (for example, the symbol was deleted).
-pub fn unavailable_node_semantic_detail(
-    manager: &LspManager,
-    repo: &Path,
-    node_id: &str,
-    file: &str,
-    file_hash: Option<String>,
-    note: &str,
-) -> NodeSemanticDetail {
-    let (state, error) = manager.repo_readiness(repo);
-    NodeSemanticDetail {
-        node_id: node_id.to_string(),
-        file: file.to_string(),
-        state,
-        fidelity: Fidelity::Syntax,
-        definitions: Vec::new(),
-        references: Vec::new(),
-        hover: None,
-        diagnostics: diagnostics_to_model(&manager.diagnostics_for_file(repo, file)),
-        note: Some(note.to_string()),
-        error,
-        file_hash,
-    }
-}
-
-impl LspManager {
-    /// Stamps already-published error diagnostics onto matching search hits (no LSP RPCs).
-    pub fn annotate_search_diagnostics(&self, repo: &Path, report: &mut SearchReport) {
-        if report.hits.is_empty() {
-            return;
-        }
-        let mut by_path: HashMap<String, Vec<(usize, usize, SearchDiagnostic)>> = HashMap::new();
-        for hit in &report.hits {
-            let path = &hit.hit.path;
-            if by_path.contains_key(path) {
-                continue;
-            }
-            let entries = self
-                .error_diagnostics_for_file(repo, path)
-                .into_iter()
-                .map(|diag| {
-                    let start_line = diag.range.start_line as usize + 1;
-                    let end_line = (diag.range.end_line as usize + 1).max(start_line);
-                    (
-                        start_line,
-                        end_line,
-                        SearchDiagnostic {
-                            severity: diag.severity,
-                            message: diag.message,
-                        },
-                    )
-                })
-                .collect();
-            by_path.insert(path.clone(), entries);
-        }
-        for annotated in &mut report.hits {
-            let Some(entries) = by_path.get(&annotated.hit.path) else {
-                continue;
-            };
-            for (start, end, diag) in entries {
-                if *start <= annotated.hit.line
-                    && annotated.hit.line <= *end
-                    && !annotated.diagnostics.iter().any(|existing| {
-                        existing.message == diag.message && existing.severity == diag.severity
-                    })
-                {
-                    annotated.diagnostics.push(diag.clone());
-                }
-            }
-        }
-    }
 }
 
 pub fn map_position_result_with_index(

@@ -1,7 +1,5 @@
 use analysis_cache::LanguagePackRegistry;
-use analysis_cache::lsp::{
-    LspManager, LspServerState, node_semantic_detail_from_result, node_symbol_position,
-};
+use analysis_cache::lsp::{LspManager, LspServerState, map_position_result_with_index};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,20 +57,6 @@ while True:
         send({"jsonrpc": "2.0", "id": mid, "result": locs})
     elif method == "textDocument/hover":
         send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "plaintext", "value": "hover"}}})
-    elif method == "textDocument/didOpen":
-        uri = msg["params"]["textDocument"]["uri"]
-        text = msg["params"]["textDocument"].get("text", "")
-        diags = []
-        if "BROKEN" in text:
-            diags.append({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 6}}, "severity": 1, "message": "broken syntax", "source": "ts"})
-        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": diags}})
-    elif method == "textDocument/didChange":
-        uri = msg["params"]["textDocument"]["uri"]
-        text = msg["params"]["contentChanges"][0].get("text", "")
-        diags = []
-        if "BAD" in text:
-            diags.append({"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 3}}, "severity": 1, "message": "bad", "source": "ts"})
-        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": diags}})
 "#;
     std::fs::write(path, script).unwrap();
     #[cfg(unix)]
@@ -119,22 +103,17 @@ async fn fake_lsp_position_and_sync_work() {
     assert!(pos.definitions.iter().any(|d| d.file == "src/api.ts"), "defs={:?}", pos.definitions);
     assert_eq!(pos.hover.as_deref(), Some("hover"));
 
-    // Diagnostics via open/change.
-    std::fs::write(repo.join("src/api.ts"), "export function greet() { BROKEN }\n").unwrap();
+    // Open/change sync without didSave.
+    std::fs::write(repo.join("src/api.ts"), "export function greet() { return 2; }\n").unwrap();
+    manager.sync_paths(&repo, &["src/api.ts".to_string()]);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    std::fs::write(repo.join("src/api.ts"), "export function greet() { return 3; }\n").unwrap();
     manager.sync_paths(&repo, &["src/api.ts".to_string()]);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let diags = manager.diagnostics_for_repo(&repo);
-    assert!(diags.iter().any(|d| d.message == "broken syntax"), "diags={:?}", diags);
-    std::fs::write(repo.join("src/api.ts"), "export function greet() { BAD }\n").unwrap();
-    manager.sync_paths(&repo, &["src/api.ts".to_string()]);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let diags = manager.diagnostics_for_repo(&repo);
-    assert!(diags.iter().any(|d| d.message == "bad"), "diags={:?}", diags);
-
     let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
-    assert!(log.contains("didOpen"), "{log}");
-    assert!(log.contains("didChange"), "{log}");
-    assert!(log.contains("didSave"), "{log}");
+    assert!(log.contains("textDocument/didOpen"), "{log}");
+    assert!(log.contains("textDocument/didChange"), "{log}");
+    assert!(!log.contains("textDocument/didSave"), "unexpected didSave: {log}");
 
     // Manifest changes restart the target session.
     let old_pid = manager.status(Some(&repo))[0].pid.unwrap();
@@ -419,12 +398,23 @@ async fn fake_lsp_coalesces_bursts_and_closes_deleted_documents() {
         .unwrap();
         manager.sync_paths(&repo, &["src/api.ts".to_string()]);
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
-    let messages: Vec<serde_json::Value> = log
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
+    let mut messages: Vec<serde_json::Value> = Vec::new();
+    for _ in 0..40 {
+        let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
+        messages = log
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        if messages.iter().any(|m| {
+            m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didChange")
+                && m["params"]["contentChanges"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("return 5;"))
+        }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let changes: Vec<&serde_json::Value> = messages
         .iter()
         .filter(|m| m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didChange"))
@@ -435,11 +425,12 @@ async fn fake_lsp_coalesces_bursts_and_closes_deleted_documents() {
         .as_str()
         .unwrap_or("");
     assert!(last_text.contains("return 5;"), "last change was stale: {last_text}");
-    let saves = messages
-        .iter()
-        .filter(|m| m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didSave"))
-        .count();
-    assert_eq!(saves, changes.len(), "each coalesced change should be saved");
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didSave")),
+        "unexpected didSave messages"
+    );
 
     std::fs::remove_file(repo.join("src/api.ts")).unwrap();
     manager.sync_paths(&repo, &["src/api.ts".to_string()]);
@@ -493,42 +484,273 @@ async fn fake_lsp_semantic_resolution_works() {
     std::fs::write(repo.join("src/api.ts"), api_v2).unwrap();
     cache.sync_paths(&repo, &["src/api.ts".to_string()]).unwrap();
     let index = cache.get_cached_index(&repo).unwrap();
-    let site = node_symbol_position(&repo, index, "sym:src/api.ts:greet").unwrap();
-    let (result, utf8) = manager
-        .position_with_encoding(
-            &repo,
-            &site.file,
-            site.line,
-            site.column,
-            Duration::from_millis(1000),
-        )
+    let result = manager
+        .position(&repo, "src/api.ts", 1, 16, Duration::from_millis(1000))
         .await;
-    let detail = node_semantic_detail_from_result(
-        &repo,
-        index,
-        "sym:src/api.ts:greet",
-        &site.file,
-        None,
-        result,
-        utf8,
-        &[],
-    );
-    assert_eq!(detail.state, LspServerState::Ready);
+    let mapped =
+        map_position_result_with_index(&repo, "src/api.ts", 1, 16, result, false, index);
+    assert_eq!(mapped["state"], "ready", "{mapped}");
+    let references = mapped["references"].as_array().unwrap();
     assert!(
-        detail
-            .references
+        references
             .iter()
-            .any(|loc| loc.canonical_id.as_deref() == Some("sym:src/caller.ts:run")),
-        "references={:?}",
-        detail.references
+            .any(|loc| loc["canonical_id"] == "sym:src/caller.ts:run"),
+        "references={references:?}"
     );
+    let definitions = mapped["definitions"].as_array().unwrap();
     assert!(
-        detail
-            .definitions
+        definitions.iter().any(|loc| loc["file"] == "src/api.ts"),
+        "definitions={definitions:?}"
+    );
+
+    manager.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn fake_lsp_manifest_change_restarts_only_affected_target() {
+    let root = std::env::temp_dir().join(format!("topo_lsp_scoped_manifest_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    let data = root.join("data");
+    std::fs::create_dir_all(repo.join("apps/web/src")).unwrap();
+    std::fs::create_dir_all(repo.join("apps/admin/src")).unwrap();
+    std::fs::write(repo.join("apps/web/tsconfig.json"), "{}\n").unwrap();
+    std::fs::write(repo.join("apps/web/package.json"), "{\"name\":\"web\"}\n").unwrap();
+    std::fs::write(repo.join("apps/web/src/index.ts"), "export const w = 1;\n").unwrap();
+    std::fs::write(repo.join("apps/admin/tsconfig.json"), "{}\n").unwrap();
+    std::fs::write(repo.join("apps/admin/package.json"), "{\"name\":\"admin\"}\n").unwrap();
+    std::fs::write(repo.join("apps/admin/src/index.ts"), "export const a = 1;\n").unwrap();
+
+    let bin = data.join("language-packs/typescript/node_modules/.bin/typescript-language-server");
+    write_fake_server(&bin);
+    std::fs::create_dir_all(data.join("language-packs")).unwrap();
+    std::fs::write(
+        data.join("language-packs/state.json"),
+        r#"{"initialized":true,"installed":{"typescript":true}}"#,
+    )
+    .unwrap();
+
+    let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
+    let manager = LspManager::new(registry);
+    manager.ensure_repo_started(&repo);
+
+    let mut initial_pids = None;
+    for _ in 0..100 {
+        let statuses = manager.status(Some(&repo));
+        let web = statuses.iter().find(|s| s.root == "apps/web");
+        let admin = statuses.iter().find(|s| s.root == "apps/admin");
+        if let (Some(web), Some(admin)) = (web, admin)
+            && matches!(web.state, LspServerState::Idle | LspServerState::Ready)
+            && matches!(admin.state, LspServerState::Idle | LspServerState::Ready)
+            && let (Some(wp), Some(ap)) = (web.pid, admin.pid)
+        {
+            initial_pids = Some((wp, ap));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (web_pid_before, admin_pid_before) = initial_pids.expect("both targets should start");
+
+    // Non-LSP structural files must not restart any LSP target.
+    std::fs::write(repo.join(".topoagentignore"), "*.log\n").unwrap();
+    manager.sync_paths(&repo, &[".topoagentignore".to_string()]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let statuses = manager.status(Some(&repo));
+    assert_eq!(
+        statuses.iter().find(|s| s.root == "apps/web").and_then(|s| s.pid),
+        Some(web_pid_before)
+    );
+    assert_eq!(
+        statuses.iter().find(|s| s.root == "apps/admin").and_then(|s| s.pid),
+        Some(admin_pid_before)
+    );
+
+    // Changing apps/web/package.json must restart ONLY apps/web, leaving apps/admin untouched.
+    std::fs::write(repo.join("apps/web/package.json"), "{\"name\":\"web-v2\"}\n").unwrap();
+    manager.sync_paths(&repo, &["apps/web/package.json".to_string()]);
+    let mut web_restarted = false;
+    for _ in 0..100 {
+        let statuses = manager.status(Some(&repo));
+        let web = statuses.iter().find(|s| s.root == "apps/web");
+        let admin = statuses.iter().find(|s| s.root == "apps/admin");
+        if let (Some(web), Some(admin)) = (web, admin)
+            && matches!(web.state, LspServerState::Idle | LspServerState::Ready)
+            && web.pid.is_some()
+            && web.pid != Some(web_pid_before)
+        {
+            assert_eq!(admin.pid, Some(admin_pid_before), "apps/admin must not restart");
+            web_restarted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(web_restarted, "expected apps/web to restart: {:?}", manager.status(Some(&repo)));
+
+    manager.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn fake_lsp_lazy_startup_and_sync_are_target_scoped() {
+    let root = std::env::temp_dir().join(format!("topo_lsp_lazy_target_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    let data = root.join("data");
+    std::fs::create_dir_all(repo.join("apps/web/src")).unwrap();
+    std::fs::create_dir_all(repo.join("apps/admin/src")).unwrap();
+    std::fs::write(repo.join("apps/web/tsconfig.json"), "{}\n").unwrap();
+    std::fs::write(repo.join("apps/web/src/index.ts"), "export const w = 1;\n").unwrap();
+    std::fs::write(repo.join("apps/admin/tsconfig.json"), "{}\n").unwrap();
+    std::fs::write(repo.join("apps/admin/src/index.ts"), "export const a = 1;\n").unwrap();
+    std::fs::write(repo.join("README.md"), "# docs\n").unwrap();
+
+    let bin = data.join("language-packs/typescript/node_modules/.bin/typescript-language-server");
+    write_fake_server(&bin);
+    std::fs::create_dir_all(data.join("language-packs")).unwrap();
+    std::fs::write(
+        data.join("language-packs/state.json"),
+        r#"{"initialized":true,"installed":{"typescript":true}}"#,
+    )
+    .unwrap();
+
+    let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
+    let manager = LspManager::new(registry);
+
+    // Syncing a non-LSP file must not start any target.
+    manager.sync_paths(&repo, &["README.md".to_string()]);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let statuses = manager.status(Some(&repo));
+    assert!(statuses.iter().all(|s| s.state == LspServerState::Stopped), "{statuses:?}");
+
+    // Syncing a file in apps/web lazily starts ONLY apps/web.
+    std::fs::write(repo.join("apps/web/src/index.ts"), "export const w = 2;\n").unwrap();
+    manager.sync_paths(&repo, &["apps/web/src/index.ts".to_string()]);
+    let mut web_ready = false;
+    for _ in 0..100 {
+        let statuses = manager.status(Some(&repo));
+        let web = statuses.iter().find(|s| s.root == "apps/web");
+        if web.is_some_and(|s| matches!(s.state, LspServerState::Idle | LspServerState::Ready)) {
+            web_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(web_ready, "expected apps/web to start: {:?}", manager.status(Some(&repo)));
+    let statuses = manager.status(Some(&repo));
+    assert_eq!(
+        statuses.iter().find(|s| s.root == "apps/admin").map(|s| s.state),
+        Some(LspServerState::Stopped),
+        "apps/admin must stay Stopped: {statuses:?}"
+    );
+
+    // ensure_file_semantic_started wakes apps/admin when specifically queried.
+    manager.ensure_file_semantic_started(&repo, "apps/admin/src/index.ts");
+    let mut admin_ready = false;
+    for _ in 0..100 {
+        let statuses = manager.status(Some(&repo));
+        let admin = statuses.iter().find(|s| s.root == "apps/admin");
+        if admin.is_some_and(|s| matches!(s.state, LspServerState::Idle | LspServerState::Ready)) {
+            admin_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(admin_ready, "expected apps/admin to start on demand");
+
+    manager.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn fake_lsp_lru_evicts_open_docs_and_uses_watched_files_for_bulk_edits() {
+    let root = std::env::temp_dir().join(format!("topo_lsp_lru_bulk_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    let data = root.join("data");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/kept_open.ts"), "export const kept = 0;\n").unwrap();
+    for i in 0..17 {
+        std::fs::write(
+            repo.join(format!("src/f{i}.ts")),
+            format!("export const f{i} = {i};\n"),
+        )
+        .unwrap();
+    }
+
+    let bin = data.join("language-packs/typescript/node_modules/.bin/typescript-language-server");
+    write_fake_server(&bin);
+    std::fs::create_dir_all(data.join("language-packs")).unwrap();
+    std::fs::write(
+        data.join("language-packs/state.json"),
+        r#"{"initialized":true,"installed":{"typescript":true}}"#,
+    )
+    .unwrap();
+
+    let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
+    let manager = LspManager::new(registry);
+    manager.ensure_repo_started(&repo);
+    for _ in 0..100 {
+        if manager.is_ready_for_repo(&repo) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(manager.is_ready_for_repo(&repo));
+
+    // Open one file directly, then send a bulk edit of >8 closed files + the open file.
+    manager.sync_paths(&repo, &["src/kept_open.ts".to_string()]);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    std::fs::write(repo.join("src/kept_open.ts"), "export const kept = 1;\n").unwrap();
+    let mut bulk = vec!["src/kept_open.ts".to_string()];
+    for i in 0..10 {
+        bulk.push(format!("src/f{i}.ts"));
+    }
+    manager.sync_paths(&repo, &bulk);
+    let mut saw_watched = false;
+    for _ in 0..40 {
+        let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
+        if log.contains("workspace/didChangeWatchedFiles") {
+            saw_watched = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_watched, "expected workspace/didChangeWatchedFiles for bulk closed edit");
+    let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
+    let messages: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let opened_count = messages
+        .iter()
+        .filter(|m| m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didOpen"))
+        .count();
+    assert_eq!(opened_count, 1, "bulk closed files must not be didOpen-ed: {log}");
+    assert!(
+        messages
             .iter()
-            .any(|loc| loc.file == "src/api.ts"),
-        "definitions={:?}",
-        detail.definitions
+            .any(|m| m.get("method").and_then(|v| v.as_str()) == Some("textDocument/didChange")),
+        "expected already-open kept_open.ts to get didChange"
+    );
+
+    // Open 17 distinct files one by one via position queries to exceed default MAX_OPEN_DOCS (16).
+    for i in 0..17 {
+        let _ = manager
+            .position(
+                &repo,
+                &format!("src/f{i}.ts"),
+                1,
+                0,
+                Duration::from_millis(500),
+            )
+            .await;
+    }
+    let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
+    assert!(
+        log.contains("textDocument/didClose"),
+        "expected LRU eviction to emit textDocument/didClose: {log}"
     );
 
     manager.shutdown_all().await;

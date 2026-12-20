@@ -207,7 +207,6 @@ fn semantic_resolution_preserves_conservation_of_diff() {
         clusters: Vec::new(),
         files: Vec::new(),
         unmapped_hunks: Vec::new(),
-        diagnostics: Vec::new(),
     };
     let mut resolution = SemanticResolution::default();
     resolution.language_keys.insert("ts".to_string());

@@ -815,7 +815,6 @@ pub(crate) fn assemble_delta(
         clusters,
         files: Vec::new(),
         unmapped_hunks,
-        diagnostics: Vec::new(),
     };
     finalize_delta_facts(&mut delta);
     delta

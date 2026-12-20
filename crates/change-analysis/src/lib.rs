@@ -14,9 +14,7 @@ pub use engine::{
     compute_delta_unified_with_cache, compute_delta_unified_with_cache_with_keys,
     compute_delta_with_index, finalize_delta_facts,
 };
-pub use enrich::{
-    enrich_cached_delta, enrich_delta, enrich_delta_excluding, unchanged_candidate_files,
-};
+pub use enrich::{enrich_cached_delta, enrich_delta, enrich_delta_excluding};
 pub use incremental::{IncrementalDelta, IncrementalDeltaStats};
 pub use projection::{
     NodeProjection, ProjectionCache, ProjectionKey, ProjectionKeys,
