@@ -26,6 +26,7 @@ export interface ModelSelectProps {
   disabled?: boolean;
   allowEmpty?: boolean;
   emptyLabel?: string;
+  placeholder?: string;
   defaultToolsOnly?: boolean;
   fullWidth?: boolean;
   title?: string;
@@ -43,6 +44,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
   disabled = false,
   allowEmpty = false,
   emptyLabel = "None",
+  placeholder = "",
   defaultToolsOnly = true,
   fullWidth = false,
   title,
@@ -162,7 +164,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
     }
   };
 
-  const displayLabel = value || (allowEmpty ? emptyLabel : "");
+  const displayLabel = value || (allowEmpty ? emptyLabel : placeholder);
 
   return (
     <div
@@ -174,10 +176,10 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
         className={`${styles.selectBtn} ${fullWidth ? styles.selectBtnFull : ""}`}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        title={title ?? `Model: ${displayLabel}`}
+        title={title ?? (displayLabel ? `Model: ${displayLabel}` : "Select a model")}
       >
         <span
-          className={`${styles.selectLabel} ${!value && allowEmpty ? styles.selectLabelEmpty : ""}`}
+          className={`${styles.selectLabel} ${!value && displayLabel ? styles.selectLabelEmpty : ""}`}
         >
           {displayLabel}
         </span>

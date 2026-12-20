@@ -426,6 +426,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     : null;
   const status: AgentStatus = activeSession ? activeSession.status : "idle";
   const model = activeSession ? activeSession.model : draftModel;
+  const hasSelectedModel = model.trim().length > 0;
   const reasoningEffort = activeSession
     ? activeSession.reasoningEffort
     : draftReasoningEffort;
@@ -854,11 +855,12 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const handleSubmit = async (e?: React.SubmitEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || submitting || isRunning) return;
+    if (!trimmed || submitting || isRunning || !hasModelProvider || !hasSelectedModel) {
+      return;
+    }
 
     const targetSessionId = activeSessionId ?? undefined;
-    const chosenModel =
-      model.trim() || activeModelProvider?.default_model || FALLBACK_MODELS[0].id;
+    const chosenModel = model.trim();
     const userMsgId = `usr-${Date.now()}`;
 
     setSubmitting(true);
@@ -1451,11 +1453,19 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               ? "Waiting for repository snapshot…"
               : !hasModelProvider
                 ? "Configure a Model Provider in Settings to start…"
-                : isRunning
-                  ? "Agent is running…"
-                  : "Describe a task…"
+                : !hasSelectedModel
+                  ? "Select a model to start…"
+                  : isRunning
+                    ? "Agent is running…"
+                    : "Describe a task…"
           }
-          disabled={!snapshotReady || !hasModelProvider || isRunning || submitting}
+          disabled={
+            !snapshotReady ||
+            !hasModelProvider ||
+            !hasSelectedModel ||
+            isRunning ||
+            submitting
+          }
         />
 
         <div className={styles.composerFooter}>
@@ -1472,7 +1482,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               }}
               disabled={isRunning}
               placement="top-start"
-              title={`Model: ${model}`}
+              placeholder="Select a model"
+              title={hasSelectedModel ? `Model: ${model}` : "Select a model"}
             />
 
             <Select
@@ -1513,6 +1524,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 disabled={
                   !snapshotReady ||
                   !hasModelProvider ||
+                  !hasSelectedModel ||
                   isRunning ||
                   submitting ||
                   !prompt.trim()
