@@ -4,57 +4,61 @@
   height: 100%;
 }
 
-.topbar {
+.statusbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 10px 16px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
   background: var(--bg-elevated);
+  border-top: 1px solid var(--border);
 }
 
-.brand {
-  display: flex;
+.statusActions {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  font-size: 0.875rem;
-}
-
-.controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .statusItems {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  margin-left: 4px;
+  gap: 10px;
 }
 
 .statusItem {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.75rem;
+  gap: 4px;
+  font-size: 0.72rem;
   font-weight: 500;
   white-space: nowrap;
-}
-
-.statusIdle {
   color: var(--muted);
 }
 
-.statusLoading {
-  color: var(--muted);
+.statusButton {
+  background: transparent;
+  border: none;
+  padding: 2px 5px;
+  margin: 0 -5px;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
 }
 
-.statusReady {
-  color: var(--green);
+.statusButton:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .statusError {
+  color: var(--red);
+}
+
+.statusError:hover {
   color: var(--red);
 }
 
@@ -66,10 +70,6 @@
   to {
     transform: rotate(360deg);
   }
-}
-
-.statusDetail {
-  font-variant-numeric: tabular-nums;
 }
 
 .repoPicker {

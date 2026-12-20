@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Circle, CircleAlert, CircleCheck, Loader2 } from "lucide-react";
+import { CircleAlert, Loader2, Map as MapIcon } from "lucide-react";
 import styles from "./App.module.css";
 import {
   Button,
@@ -91,6 +91,7 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
         {repoBasename(repo)}
       </span>
       <Button
+        size="xs"
         onClick={() => void handlePick()}
         disabled={loading || picking}
         title="Open folder picker…"
@@ -164,24 +165,24 @@ function semanticPackLabel(packId?: string | null): string | null {
   }
 }
 
-type HeaderStatus = "idle" | "loading" | "ready" | "error";
+type StatusState = "idle" | "loading" | "ready" | "error";
 
-interface CodeMapHeaderState {
-  status: HeaderStatus;
+interface CodeMapStatusState {
+  status: StatusState;
   done: number;
   total: number;
   elapsedMs: number;
   error?: string | null;
 }
 
-interface LspHeaderItem {
+interface LspStatusItem {
   packId: string;
   label: string;
-  status: HeaderStatus;
+  status: StatusState;
   title: string;
 }
 
-const INITIAL_CODE_MAP_STATE: CodeMapHeaderState = {
+const INITIAL_CODE_MAP_STATE: CodeMapStatusState = {
   status: "loading",
   done: 0,
   total: 0,
@@ -193,7 +194,7 @@ function lspTargetKey(packId: string, root: string): string {
   return `${packId}\u0000${root}`;
 }
 
-function codeMapStateFromHealth(health: HealthStatus): CodeMapHeaderState {
+function codeMapStateFromHealth(health: HealthStatus): CodeMapStatusState {
   const warmup = health.warmup;
   const done = warmup?.done ?? 0;
   const total = warmup?.total ?? 0;
@@ -213,9 +214,9 @@ function codeMapStateFromHealth(health: HealthStatus): CodeMapHeaderState {
   return { status: "loading", done, total, elapsedMs };
 }
 
-function lspHeaderTitle(
+function lspStatusTitle(
   label: string,
-  status: HeaderStatus,
+  status: StatusState,
   active: LspTargetStatus[],
   errors: LspTargetStatus[],
   loading: LspTargetStatus[],
@@ -262,10 +263,10 @@ function lspHeaderTitle(
   return `${label} language server ready${where}`;
 }
 
-function buildLspHeaderItems(
+function buildLspStatusItems(
   packs: LanguagePackInfo[],
   targets: Record<string, LspTargetStatus>,
-): LspHeaderItem[] {
+): LspStatusItem[] {
   const targetsByPack = new Map<string, LspTargetStatus[]>();
   for (const target of Object.values(targets)) {
     const list = targetsByPack.get(target.pack_id);
@@ -276,7 +277,7 @@ function buildLspHeaderItems(
     }
   }
 
-  const items: LspHeaderItem[] = [];
+  const items: LspStatusItem[] = [];
   for (const pack of packs) {
     if (!pack.installed || pack.status !== "ready") continue;
     const packTargets = targetsByPack.get(pack.id);
@@ -288,7 +289,7 @@ function buildLspHeaderItems(
     const loading = active.filter(
       (target) => target.state === "starting" || target.state === "indexing",
     );
-    let status: HeaderStatus;
+    let status: StatusState;
     if (errors.length > 0) {
       status = "error";
     } else if (loading.length > 0) {
@@ -305,101 +306,109 @@ function buildLspHeaderItems(
       packId: pack.id,
       label,
       status,
-      title: lspHeaderTitle(label, status, active, errors, loading),
+      title: lspStatusTitle(label, status, active, errors, loading),
     });
   }
   return items;
 }
 
-interface HeaderStatusItemProps {
-  status: HeaderStatus;
-  label: string;
-  detail?: string;
-  title: string;
+interface StatusBarProps {
+  repo: string;
+  loading: boolean;
+  codeMap: CodeMapStatusState;
+  lspItems: LspStatusItem[];
+  settingsOpen: boolean;
+  onApplyRepo: (nextRepo: string) => void;
+  onRepoError: (message: string) => void;
+  onOpenSettings: () => void;
 }
 
-const HeaderStatusItem: React.FC<HeaderStatusItemProps> = ({
-  status,
-  label,
-  detail,
-  title,
-}) => {
-  const statusClass =
-    status === "ready"
-      ? styles.statusReady
-      : status === "error"
-        ? styles.statusError
-        : status === "idle"
-          ? styles.statusIdle
-          : styles.statusLoading;
-  return (
-    <span
-      className={`${styles.statusItem} ${statusClass}`}
-      title={title}
-      aria-label={title}
-    >
-      {status === "loading" ? (
-        <Loader2
-          size={13}
-          className={styles.statusSpinner}
-          aria-hidden="true"
-        />
-      ) : status === "ready" ? (
-        <CircleCheck size={13} aria-hidden="true" />
-      ) : status === "idle" ? (
-        <Circle size={13} aria-hidden="true" />
-      ) : (
-        <CircleAlert size={13} aria-hidden="true" />
-      )}
-      <span className={styles.statusLabel}>{label}</span>
-      {detail && <span className={styles.statusDetail}>{detail}</span>}
-    </span>
-  );
-};
-
-interface WorkspaceStatusProps {
-  codeMap: CodeMapHeaderState;
-  lspItems: LspHeaderItem[];
-}
-
-const WorkspaceStatus: React.FC<WorkspaceStatusProps> = ({
+const StatusBar: React.FC<StatusBarProps> = ({
+  repo,
+  loading,
   codeMap,
   lspItems,
+  settingsOpen,
+  onApplyRepo,
+  onRepoError,
+  onOpenSettings,
 }) => {
   const secs = (codeMap.elapsedMs / 1000).toFixed(1);
   const pct =
     codeMap.total > 0
       ? Math.min(100, Math.round((codeMap.done / codeMap.total) * 100))
       : 0;
-  const codeMapDetail = codeMap.status === "loading" ? `${pct}%` : undefined;
   const codeMapTitle =
     codeMap.status === "error"
-      ? `Code map indexing failed${codeMap.error ? `: ${codeMap.error}` : ""}`
+      ? `Code Map indexing failed${codeMap.error ? `: ${codeMap.error}` : ""}`
       : codeMap.status === "ready"
         ? codeMap.total > 0
-          ? `Mapped ${codeMap.total.toLocaleString()} files in ${secs}s`
-          : "Code map ready"
+          ? `Code Map ready (${codeMap.total.toLocaleString()} files in ${secs}s)`
+          : "Code Map ready"
         : codeMap.total > 0
-          ? `${codeMap.done.toLocaleString()} / ${codeMap.total.toLocaleString()} files (${secs}s)`
+          ? `Code Map: ${codeMap.done.toLocaleString()} / ${codeMap.total.toLocaleString()} files (${pct}%, ${secs}s)`
           : "Mapping repository…";
 
   return (
-    <span className={styles.statusItems}>
-      <HeaderStatusItem
-        status={codeMap.status}
-        label="Code Map"
-        detail={codeMapDetail}
-        title={codeMapTitle}
-      />
-      {lspItems.map((item) => (
-        <HeaderStatusItem
-          key={item.packId}
-          status={item.status}
-          label={item.label}
-          title={item.title}
+    <footer className={styles.statusbar} aria-label="Workspace status">
+      <div className={styles.statusActions}>
+        <RepoPicker
+          repo={repo}
+          loading={loading}
+          onApply={onApplyRepo}
+          onError={onRepoError}
         />
-      ))}
-    </span>
+        <Button
+          size="xs"
+          variant={settingsOpen ? "active" : "default"}
+          onClick={onOpenSettings}
+          title="App, Model & Search Settings"
+        >
+          Settings
+        </Button>
+      </div>
+      <div className={styles.statusItems}>
+        {lspItems.map((item) => (
+          <button
+            key={item.packId}
+            type="button"
+            className={`${styles.statusItem} ${styles.statusButton} ${item.status === "error" ? styles.statusError : ""}`}
+            title={item.title}
+            aria-label={item.title}
+            onClick={onOpenSettings}
+          >
+            {item.status === "loading" && (
+              <Loader2
+                size={12}
+                className={styles.statusSpinner}
+                aria-hidden="true"
+              />
+            )}
+            {item.status === "error" && (
+              <CircleAlert size={12} aria-hidden="true" />
+            )}
+            <span>{item.label}</span>
+          </button>
+        ))}
+        <span
+          className={`${styles.statusItem} ${codeMap.status === "error" ? styles.statusError : ""}`}
+          title={codeMapTitle}
+          aria-label={codeMapTitle}
+        >
+          {codeMap.status === "loading" ? (
+            <Loader2
+              size={13}
+              className={styles.statusSpinner}
+              aria-hidden="true"
+            />
+          ) : codeMap.status === "error" ? (
+            <CircleAlert size={13} aria-hidden="true" />
+          ) : (
+            <MapIcon size={13} aria-hidden="true" />
+          )}
+        </span>
+      </div>
+    </footer>
   );
 };
 
@@ -421,7 +430,7 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [snapshotReady, setSnapshotReady] = useState(false);
   const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(null);
-  const [codeMapState, setCodeMapState] = useState<CodeMapHeaderState>(
+  const [codeMapState, setCodeMapState] = useState<CodeMapStatusState>(
     INITIAL_CODE_MAP_STATE,
   );
   const [lspTargets, setLspTargets] = useState<Record<string, LspTargetStatus>>({});
@@ -838,8 +847,8 @@ export const App: React.FC = () => {
 
   const activeMode = hasVisitedModule ? mode : deferredMode;
   const showModule = hasVisitedModule || deferredMode === "module";
-  const lspHeaderItems = useMemo(
-    () => buildLspHeaderItems(languagePacks, lspTargets),
+  const lspStatusItems = useMemo(
+    () => buildLspStatusItems(languagePacks, lspTargets),
     [languagePacks, lspTargets],
   );
   const packCoversLanguage = (pack: LanguagePackInfo, langKey: string) =>
@@ -888,30 +897,6 @@ export const App: React.FC = () => {
 
   return (
     <div className={styles.app}>
-      <header className={styles.topbar}>
-        <div className={styles.brand}>
-          <strong>Topo Code</strong>
-          <WorkspaceStatus codeMap={codeMapState} lspItems={lspHeaderItems} />
-        </div>
-
-        <div className={styles.controls}>
-          <RepoPicker
-            repo={repo}
-            loading={loading}
-            onApply={handleApplyRepo}
-            onError={(message) => setError(message)}
-          />
-
-          <Button
-            variant={showSettingsModal ? "active" : "default"}
-            onClick={() => setShowSettingsModal(true)}
-            title="App, Model & Search Settings"
-          >
-            Settings
-          </Button>
-        </div>
-      </header>
-
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
 
       {delta && delta.diagnostics && delta.diagnostics.length > 0 && (
@@ -1069,6 +1054,17 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+
+      <StatusBar
+        repo={repo}
+        loading={loading}
+        codeMap={codeMapState}
+        lspItems={lspStatusItems}
+        settingsOpen={showSettingsModal}
+        onApplyRepo={handleApplyRepo}
+        onRepoError={(message) => setError(message)}
+        onOpenSettings={() => setShowSettingsModal(true)}
+      />
 
       {pendingSwitchRepo && (
         <Modal

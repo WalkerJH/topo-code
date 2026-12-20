@@ -335,21 +335,6 @@ function applyEventToSession(
   }
 }
 
-function statusDotClass(status: AgentStatus): string {
-  switch (status) {
-    case "running":
-      return `${styles.statusDot} ${styles.statusDotRunning}`;
-    case "completed":
-      return `${styles.statusDot} ${styles.statusDotCompleted}`;
-    case "error":
-      return `${styles.statusDot} ${styles.statusDotError}`;
-    case "cancelled":
-      return `${styles.statusDot} ${styles.statusDotCancelled}`;
-    default:
-      return styles.statusDot;
-  }
-}
-
 interface AgentPaneProps {
   repo: string;
   snapshotReady: boolean;
@@ -1114,7 +1099,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   onClick={() => setActiveSessionId(sess.sessionId)}
                   title={`${label} (${sess.status})`}
                 >
-                  <span className={statusDotClass(sess.status)} />
                   <span className={styles.sessionTabTitle}>{label}</span>
                 </button>
                 <button
@@ -1139,7 +1123,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               role="tab"
               aria-selected={true}
             >
-              <span className={statusDotClass("idle")} />
               <span className={styles.sessionTabTitle}>New session</span>
             </div>
           )}
@@ -1243,13 +1226,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                             onClick={() => void handleSelectSession(s.session_id)}
                           >
                             <div className={styles.sessionOptionTitle}>
-                              <span
-                                className={statusDotClass(displayStatus)}
-                                style={{
-                                  display: "inline-block",
-                                  marginRight: 6,
-                                }}
-                              />
                               {summary}
                             </div>
                             <div className={styles.sessionOptionMeta}>
