@@ -54,12 +54,6 @@
   color: var(--muted);
 }
 
-.statsDelta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-4);
-}
-
 .densityButtons {
   display: inline-flex;
   align-items: center;
@@ -117,7 +111,6 @@
 }
 
 .flowChevron {
-  margin-left: var(--space-2);
   flex-shrink: 0;
 }
 
@@ -133,9 +126,17 @@
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: var(--space-8);
+  gap: var(--space-12);
   min-width: 0;
   overflow: hidden;
+}
+
+.flowHeaderRight {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .flowTitle {
@@ -301,20 +302,11 @@
   gap: var(--space-8);
   font-size: var(--text-sm);
   color: var(--muted);
-  margin-left: auto;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.flowLineDelta {
-  margin-left: var(--space-8);
-  font-size: var(--text-sm);
   flex-shrink: 0;
   white-space: nowrap;
 }
 
 .flowBody {
-  padding: var(--space-16) 0 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-16);
@@ -351,7 +343,10 @@
   flex-direction: column;
   gap: var(--space-6);
   scroll-margin-top: var(--sticky-top-sublabel);
-  --sticky-top-file: calc(var(--sticky-top-sublabel) + var(--sticky-file-h));
+  --sticky-top-step-base: calc(
+    var(--sticky-top-sublabel) +
+    var(--sticky-file-h)
+  );
 }
 
 .sharedFoundationsHeader {
@@ -385,12 +380,6 @@
 
 .sharedFoundationsHeader:hover .sharedFoundationsTitle {
   color: var(--purple-strong);
-}
-
-.sharedFoundationsBody {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-16);
 }
 
 /* Symbol rows & depth rail */
@@ -515,16 +504,6 @@
   user-select: none;
 }
 
-.fileStepBasename {
-  color: var(--text-soft);
-  font-weight: 600;
-  transition: color var(--duration-normal) var(--ease-default);
-}
-
-.fileStepBlockHeader:hover .fileStepBasename {
-  color: var(--text-strong);
-}
-
 .fileStepBlockTitleRow {
   display: flex;
   align-items: center;
@@ -549,11 +528,6 @@
   white-space: nowrap;
 }
 
-.fileStepDir {
-  color: var(--muted);
-  font-weight: 400;
-}
-
 .fileStepBlockCount {
   font-size: var(--text-sm);
   color: var(--muted);
@@ -567,7 +541,8 @@
   padding-bottom: var(--space-4);
 }
 
-.fileStepBlockBody {
+.fileStepBlockBody,
+.stepTreeList {
   display: flex;
   flex-direction: column;
 }
@@ -576,7 +551,8 @@
   border-top: var(--border-w-thin) solid var(--border-faint);
 }
 
-.fileStepBlockBody > .stepWrapperEmbedded:first-child {
+.fileStepBlockBody > .stepWrapperEmbedded:first-child,
+.stepTreeList > .stepWrapperEmbedded:first-child {
   border-top: none;
 }
 
@@ -688,9 +664,7 @@
 }
 
 .stepSymbolName {
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--text-strong);
+  font-size: var(--text-sm);
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -699,8 +673,16 @@
 }
 
 .stepFileChip {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
+  letter-spacing: var(--tracking-tight);
   color: var(--muted);
 }
 

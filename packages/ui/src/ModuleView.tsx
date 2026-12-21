@@ -3,6 +3,7 @@ import React, { useMemo, useRef, useState } from "react";
 import {
   ChapterSection,
   FileStepBlock,
+  LineDeltaBadge,
   UnmappedCard,
   type ViewDensity,
 } from "./ClusterView";
@@ -64,17 +65,7 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(
                 </span>
                 <span>{modDoc.totalFiles} files</span>
                 <span>{modDoc.totalChangedNodes} symbols</span>
-                {(modDoc.totalLineDelta.added > 0 ||
-                  modDoc.totalLineDelta.removed > 0) && (
-                  <span className={styles.statsDelta}>
-                    <span className={styles.deltaAdd}>
-                      +{modDoc.totalLineDelta.added}
-                    </span>
-                    <span className={styles.deltaDel}>
-                      -{modDoc.totalLineDelta.removed}
-                    </span>
-                  </span>
-                )}
+                <LineDeltaBadge lineDelta={modDoc.totalLineDelta} />
               </span>
             </span>
             <div className={styles.densityButtons}>
@@ -102,48 +93,53 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(
           </EmptyState>
         ) : (
           <div className={styles.stream}>
-            {modDoc.packages.map((pkg) => (
-              <ChapterSection
-                key={pkg.name}
-                tone="primary"
-                title={
-                  <span className={styles.flowTitlePrimary}>{pkg.name}</span>
-                }
-                meta={
-                  <>
-                    <span>
-                      {pkg.files.length}{" "}
-                      {pkg.files.length === 1 ? "file" : "files"}
-                    </span>
-                    <span>
-                      {pkg.files.reduce((sum, f) => sum + f.steps.length, 0)}{" "}
-                      symbols
-                    </span>
-                  </>
-                }
-                lineDelta={sumLineDeltas(pkg.files.map((f) => f.lineDelta))}
-              >
-                {pkg.files.map((fileGroup) => (
-                  <FileStepBlock
-                    key={fileGroup.file}
-                    id={`${ANCHOR_PREFIX}${fileAnchorId(fileGroup.file)}`}
-                    anchorPrefix={ANCHOR_PREFIX}
-                    file={fileGroup.file}
-                    shortFile={fileGroup.shortFile}
-                    allCreated={fileGroup.allCreated}
-                    steps={fileGroup.steps}
-                    signals={fileGroup.signals}
-                    lineDelta={fileGroup.lineDelta}
-                    density={density}
-                    focus={focus}
-                    contextCallerCountByNode={modDoc.contextCallerCountByNode}
-                    onJumpToNode={onJumpToNode}
-                    onOpenNeighborhood={onOpenNeighborhood}
-                    onLoadContext={onLoadContext}
-                  />
-                ))}
-              </ChapterSection>
-            ))}
+            {modDoc.packages.map((pkg) => {
+              const symbolCount = pkg.files.reduce(
+                (sum, f) => sum + f.steps.length,
+                0,
+              );
+              return (
+                <ChapterSection
+                  key={pkg.name}
+                  tone="primary"
+                  title={
+                    <span className={styles.flowTitlePrimary}>{pkg.name}</span>
+                  }
+                  meta={
+                    <>
+                      <span>
+                        {pkg.files.length}{" "}
+                        {pkg.files.length === 1 ? "file" : "files"}
+                      </span>
+                      <span>
+                        {symbolCount} {symbolCount === 1 ? "symbol" : "symbols"}
+                      </span>
+                    </>
+                  }
+                  lineDelta={sumLineDeltas(pkg.files.map((f) => f.lineDelta))}
+                >
+                  {pkg.files.map((fileGroup) => (
+                    <FileStepBlock
+                      key={fileGroup.file}
+                      id={`${ANCHOR_PREFIX}${fileAnchorId(fileGroup.file)}`}
+                      anchorPrefix={ANCHOR_PREFIX}
+                      file={fileGroup.file}
+                      shortFile={fileGroup.shortFile}
+                      allCreated={fileGroup.allCreated}
+                      steps={fileGroup.steps}
+                      signals={fileGroup.signals}
+                      lineDelta={fileGroup.lineDelta}
+                      density={density}
+                      focus={focus}
+                      contextCallerCountByNode={modDoc.contextCallerCountByNode}
+                      onJumpToNode={onJumpToNode}
+                      onOpenNeighborhood={onOpenNeighborhood}
+                      onLoadContext={onLoadContext}
+                    />
+                  ))}
+                </ChapterSection>
+              );
+            })}
 
             {delta.unmapped_hunks.length > 0 && (
               <ChapterSection

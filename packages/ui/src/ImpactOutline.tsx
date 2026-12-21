@@ -140,36 +140,30 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             </TierGroup>
           )}
 
-          {doc.standaloneGroups.length > 0 && (
+          {doc.standaloneSteps.length > 0 && (
             <TierGroup
               title="Ungrouped"
               open={openTiers.standalone}
               onToggle={() => toggleTier("standalone")}
             >
-              {doc.standaloneGroups.map((group) => (
-                <div key={group.file} className={styles.moduleFileGroup}>
-                  <div className={styles.moduleFileLabel} title={group.file}>
-                    {group.shortFile}
-                  </div>
-                  <ul className={`${styles.nodeList} ${styles.treeBranch}`}>
-                    {group.steps.map((step) => (
-                      <NodeRow
-                        key={step.node.id}
-                        node={step.node}
-                        depth={0}
-                        edgeChange={step.edgeChange}
-                        active={
-                          selection?.type === "node" &&
-                          selection.id === step.node.id
-                        }
-                        onSelect={() =>
-                          onSelect({ type: "node", id: step.node.id })
-                        }
-                      />
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              <ul className={styles.nodeList}>
+                {doc.standaloneSteps.map((step) => (
+                  <NodeRow
+                    key={step.node.id}
+                    node={step.node}
+                    depth={0}
+                    edgeChange={step.edgeChange}
+                    showFile
+                    active={
+                      selection?.type === "node" &&
+                      selection.id === step.node.id
+                    }
+                    onSelect={() =>
+                      onSelect({ type: "node", id: step.node.id })
+                    }
+                  />
+                ))}
+              </ul>
             </TierGroup>
           )}
 

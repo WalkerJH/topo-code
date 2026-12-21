@@ -110,20 +110,6 @@ export interface FlowSection {
   lineDelta: { added: number; removed: number };
 }
 
-export interface StandaloneFileGroup {
-  file: string;
-  shortFile: string;
-  steps: FlowStep[];
-  signals: ChangeSignal[];
-}
-
-export interface FileStepGroup {
-  file: string;
-  shortFile: string;
-  allCreated: boolean;
-  steps: FlowStep[];
-}
-
 export interface ModuleFileGroup {
   file: string;
   shortFile: string;
@@ -142,7 +128,7 @@ export interface ModulePackageGroup {
 export interface FlowDocument {
   flows: FlowSection[];
   sharedNodes: FlowStep[];
-  standaloneGroups: StandaloneFileGroup[];
+  standaloneSteps: FlowStep[];
   mechanicalNodes: NodeDelta[];
   unmappedHunks: RawFileDiff[];
   importEdges: EdgeDelta[];
@@ -224,10 +210,10 @@ export interface FlowStepTreeNode {
 }
 
 /**
- * Restructures a flat DFS-ordered sequence of steps (within a single file block)
- * into a forest based on `step.depth`. Because `buildFlowSection` already clamps
- * `step.depth` to `MAX_VISUAL_DEPTH`, nodes deeper than `MAX_VISUAL_DEPTH` share
- * the same `depth` and naturally become siblings instead of nesting further.
+ * Restructures a flat DFS-ordered sequence of steps into a forest based on
+ * `step.depth`. Because `buildFlowSection` already clamps `step.depth` to
+ * `MAX_VISUAL_DEPTH`, nodes deeper than `MAX_VISUAL_DEPTH` share the same
+ * `depth` and naturally become siblings instead of nesting further.
  */
 export function nestStepsByDepth(steps: FlowStep[]): FlowStepTreeNode[] {
   const roots: FlowStepTreeNode[] = [];
@@ -259,31 +245,6 @@ export function nestStepsByDepth(steps: FlowStep[]): FlowStepTreeNode[] {
   }
 
   return roots;
-}
-
-export function groupConsecutiveStepsByFile(
-  steps: FlowStep[],
-): FileStepGroup[] {
-  const groups: FileStepGroup[] = [];
-  for (const step of steps) {
-    const file = nodeFile(step.node) || "(unknown)";
-    const last = groups[groups.length - 1];
-    if (last && last.file === file) {
-      last.steps.push(step);
-      if (!(step.node.ops.length === 1 && step.node.ops[0] === "created")) {
-        last.allCreated = false;
-      }
-    } else {
-      groups.push({
-        file,
-        shortFile: compactFileLabel(file),
-        allCreated:
-          step.node.ops.length === 1 && step.node.ops[0] === "created",
-        steps: [step],
-      });
-    }
-  }
-  return groups;
 }
 
 export function buildModuleNarrative(delta: SystemDelta): {
@@ -403,7 +364,6 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
   const importEdges = delta.edges.filter(
     (e) => e.kind === "imports" && e.change !== "unchanged_impacted",
   );
-  const fileSignals = getFileSignals(delta);
 
   const substantiveClusters = delta.clusters.filter(
     (c) => c.category === "boundary" || c.category === "logic",
@@ -426,7 +386,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
 
   // Split single-node substantive clusters into:
   // 1) Cross-flow shared hubs (referenced by 2+ changed nodes in other flows)
-  // 2) Truly standalone changes grouped by file
+  // 2) Truly standalone changes
   const incomingChangedCount = new Map<string, number>();
   for (const e of delta.edges) {
     if (
@@ -444,7 +404,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
   }
 
   const sharedNodes: FlowStep[] = [];
-  const standaloneByFile = new Map<string, NodeDelta[]>();
+  const standaloneSteps: FlowStep[] = [];
   for (const c of singleNodeClusters) {
     const node = nodeById.get(c.node_ids[0]);
     if (!node) continue;
@@ -462,13 +422,14 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
       });
       continue;
     }
-    const file = nodeFile(node) || "(unknown)";
-    let fileNodes = standaloneByFile.get(file);
-    if (!fileNodes) {
-      fileNodes = [];
-      standaloneByFile.set(file, fileNodes);
-    }
-    fileNodes.push(node);
+    standaloneSteps.push({
+      node,
+      depth: 0,
+      extractedFrom: nodeExtractedFrom(node),
+      crossRefs: visibleCrossRefs(node, new Set([node.id]), new Set()),
+      signals: displayNodeSignals(node.signals),
+      lineDelta: computeLineDelta(node),
+    });
   }
 
   sharedNodes.sort(
@@ -477,32 +438,21 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
       a.node.qualified_name.localeCompare(b.node.qualified_name),
   );
 
-  const standaloneGroups: StandaloneFileGroup[] = Array.from(
-    standaloneByFile.entries(),
-  )
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([file, nodes]) => {
-      const steps: FlowStep[] = nodes.map((node) => ({
-        node,
-        depth: 0,
-        extractedFrom: nodeExtractedFrom(node),
-        crossRefs: visibleCrossRefs(node, new Set([node.id]), new Set()),
-        signals: displayNodeSignals(node.signals),
-        lineDelta: computeLineDelta(node),
-      }));
-      return {
-        file,
-        shortFile: compactFileLabel(file),
-        steps,
-        signals: fileSignals.get(file) ?? [],
-      };
-    });
-
-  // Sort standalone file groups: files with signals first, then alphabetically
-  standaloneGroups.sort(
-    (a, b) =>
-      b.signals.length - a.signals.length || a.file.localeCompare(b.file),
-  );
+  // Sort standalone steps: symbols with signals first, then by file and line
+  standaloneSteps.sort((a, b) => {
+    const sigDiff = b.signals.length - a.signals.length;
+    if (sigDiff !== 0) return sigDiff;
+    const fileA = nodeFile(a.node) || "(unknown)";
+    const fileB = nodeFile(b.node) || "(unknown)";
+    const fileDiff = fileA.localeCompare(fileB);
+    if (fileDiff !== 0) return fileDiff;
+    const lineA = (a.node.after_span ?? a.node.before_span)?.start_line ?? 0;
+    const lineB = (b.node.after_span ?? b.node.before_span)?.start_line ?? 0;
+    return (
+      lineA - lineB ||
+      a.node.qualified_name.localeCompare(b.node.qualified_name)
+    );
+  });
 
   const mechanicalNodes: NodeDelta[] = delta.clusters
     .filter((c) => c.category === "mechanical")
@@ -525,7 +475,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
   const result: FlowDocument = {
     flows,
     sharedNodes,
-    standaloneGroups,
+    standaloneSteps,
     mechanicalNodes,
     unmappedHunks: delta.unmapped_hunks,
     importEdges,
@@ -678,7 +628,7 @@ function buildFlowSection(
     });
 
   // Bias DFS child ordering toward same-file children first (then grouped by target file)
-  // so consecutive steps from the same file stay together in cohesive file blocks.
+  // to reduce file jumping while reading through a group.
   for (const [parentId, list] of children.entries()) {
     const parentNode = nodeById.get(parentId);
     const parentFile = parentNode ? nodeFile(parentNode) : "";
@@ -961,6 +911,18 @@ export function compactFileLabel(file: string): string {
     return `${parts[1]}/${parts.slice(3).join("/")}`;
   }
   return parts.length > 2 ? parts.slice(-2).join("/") : file;
+}
+
+export function splitFileLabel(label: string): {
+  dir: string;
+  basename: string;
+} {
+  const lastSlash = label.lastIndexOf("/");
+  if (lastSlash < 0) return { dir: "", basename: label };
+  return {
+    dir: label.slice(0, lastSlash + 1),
+    basename: label.slice(lastSlash + 1),
+  };
 }
 
 export function shortOp(op?: string): string {
