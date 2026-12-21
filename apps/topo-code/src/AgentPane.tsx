@@ -393,12 +393,12 @@ function collectSessionItemIds(session: SessionViewState): string[] {
 function findIdleSessionsToEvict(
   sessionsById: Record<string, SessionViewState>,
   keepId: string | null,
-  lastAccessed: Map<string, number>,
+  lastAccessed: Record<string, number>,
 ): string[] {
   const idle: Array<{ id: string; touched: number }> = [];
   for (const [id, sess] of Object.entries(sessionsById)) {
     if (id === keepId || sess.status === "running") continue;
-    idle.push({ id, touched: lastAccessed.get(id) ?? 0 });
+    idle.push({ id, touched: lastAccessed[id] ?? 0 });
   }
   if (idle.length <= MAX_CACHED_IDLE_SESSIONS) return [];
   idle.sort((a, b) => a.touched - b.touched || a.id.localeCompare(b.id));
@@ -424,6 +424,117 @@ function pruneRecordKeys(
   return next;
 }
 
+interface TabsState {
+  sessionsById: Record<string, SessionViewState>;
+  sessionOrder: string[];
+  activeSessionId: string | null;
+  expandedTools: Record<string, boolean>;
+  expandedRuns: Record<string, boolean>;
+  lastAccessed: Record<string, number>;
+  accessSeq: number;
+}
+
+const INITIAL_TABS_STATE: TabsState = {
+  sessionsById: {},
+  sessionOrder: [],
+  activeSessionId: null,
+  expandedTools: {},
+  expandedRuns: {},
+  lastAccessed: {},
+  accessSeq: 0,
+};
+
+function touchTabsState(state: TabsState, id: string): TabsState {
+  const nextSeq = state.accessSeq + 1;
+  return {
+    ...state,
+    accessSeq: nextSeq,
+    lastAccessed: { ...state.lastAccessed, [id]: nextSeq },
+  };
+}
+
+function evictIdleFromTabsState(state: TabsState): TabsState {
+  const evictedIds = findIdleSessionsToEvict(
+    state.sessionsById,
+    state.activeSessionId,
+    state.lastAccessed,
+  );
+  if (evictedIds.length === 0) return state;
+  const evictedSet = new Set(evictedIds);
+  const evictedItemIds: string[] = [];
+  const nextById: Record<string, SessionViewState> = {};
+  for (const [id, sess] of Object.entries(state.sessionsById)) {
+    if (
+      evictedSet.has(id) &&
+      id !== state.activeSessionId &&
+      sess.status !== "running"
+    ) {
+      evictedItemIds.push(...collectSessionItemIds(sess));
+    } else {
+      nextById[id] = sess;
+    }
+  }
+  const nextOrder = state.sessionOrder.filter((id) => !evictedSet.has(id));
+  const nextLastAccessed = { ...state.lastAccessed };
+  for (const id of evictedIds) {
+    delete nextLastAccessed[id];
+  }
+  const idSet = evictedItemIds.length > 0 ? new Set(evictedItemIds) : null;
+  return {
+    ...state,
+    sessionsById: nextById,
+    sessionOrder:
+      nextOrder.length === state.sessionOrder.length
+        ? state.sessionOrder
+        : nextOrder,
+    lastAccessed: nextLastAccessed,
+    expandedTools: idSet
+      ? pruneRecordKeys(state.expandedTools, idSet)
+      : state.expandedTools,
+    expandedRuns: idSet
+      ? pruneRecordKeys(state.expandedRuns, idSet)
+      : state.expandedRuns,
+  };
+}
+
+function removeSessionFromTabsState(
+  state: TabsState,
+  sessionId: string,
+): TabsState {
+  const removing = state.sessionsById[sessionId];
+  const nextOrder = state.sessionOrder.filter((id) => id !== sessionId);
+  let nextById = state.sessionsById;
+  if (removing) {
+    nextById = { ...state.sessionsById };
+    delete nextById[sessionId];
+  }
+  const nextLastAccessed = { ...state.lastAccessed };
+  delete nextLastAccessed[sessionId];
+  const itemIds = removing ? collectSessionItemIds(removing) : [];
+  const idSet = itemIds.length > 0 ? new Set(itemIds) : null;
+  const nextActiveId =
+    state.activeSessionId === sessionId
+      ? (nextOrder[nextOrder.length - 1] ?? null)
+      : state.activeSessionId;
+  let nextState: TabsState = {
+    ...state,
+    sessionsById: nextById,
+    sessionOrder: nextOrder,
+    activeSessionId: nextActiveId,
+    lastAccessed: nextLastAccessed,
+    expandedTools: idSet
+      ? pruneRecordKeys(state.expandedTools, idSet)
+      : state.expandedTools,
+    expandedRuns: idSet
+      ? pruneRecordKeys(state.expandedRuns, idSet)
+      : state.expandedRuns,
+  };
+  if (nextActiveId && nextActiveId !== state.activeSessionId) {
+    nextState = touchTabsState(nextState, nextActiveId);
+  }
+  return nextState;
+}
+
 export const AgentPane: React.FC<AgentPaneProps> = ({
   repo,
   snapshotReady,
@@ -434,11 +545,14 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   onStop,
   onReset,
 }) => {
-  const [sessionsById, setSessionsById] = useState<
-    Record<string, SessionViewState>
-  >({});
-  const [sessionOrder, setSessionOrder] = useState<string[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [tabsState, setTabsState] = useState<TabsState>(INITIAL_TABS_STATE);
+  const {
+    sessionsById,
+    sessionOrder,
+    activeSessionId,
+    expandedTools,
+    expandedRuns,
+  } = tabsState;
 
   // Draft state for a brand-new (unsent) session composer
   const [draftModel, setDraftModel] = useState<string>("");
@@ -484,35 +598,45 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>(
-    {},
-  );
-  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [liveTurnMs, setLiveTurnMs] = useState(0);
 
   const liveEventSessionIdsRef = useRef<Set<string>>(new Set());
-  const lastAccessedRef = useRef<Map<string, number>>(new Map());
-  const accessSeqRef = useRef(0);
 
-  const touchSession = useCallback((id: string) => {
-    accessSeqRef.current += 1;
-    lastAccessedRef.current.set(id, accessSeqRef.current);
+  const closeSessionsPopover = useCallback(() => {
+    setSessionsOpen(false);
+    setConfirmDeleteSessionId(null);
   }, []);
 
-  const cleanupSessionUiState = useCallback(
-    (sessionIds: string[], itemIds: string[]) => {
-      for (const id of sessionIds) {
-        lastAccessedRef.current.delete(id);
-        liveEventSessionIdsRef.current.delete(id);
+  const selectActiveSession = useCallback((nextId: string | null) => {
+    setMoreMenuOpen(false);
+    setTabsState((prev) => {
+      let next: TabsState = { ...prev, activeSessionId: nextId };
+      if (nextId) {
+        next = touchTabsState(next, nextId);
       }
-      if (itemIds.length > 0) {
-        const idSet = new Set(itemIds);
-        setExpandedTools((prev) => pruneRecordKeys(prev, idSet));
-        setExpandedRuns((prev) => pruneRecordKeys(prev, idSet));
-      }
-    },
-    [],
-  );
+      return evictIdleFromTabsState(next);
+    });
+  }, []);
+
+  const toggleExpandedTool = (id: string) => {
+    setTabsState((prev) => ({
+      ...prev,
+      expandedTools: {
+        ...prev.expandedTools,
+        [id]: !prev.expandedTools[id],
+      },
+    }));
+  };
+
+  const toggleExpandedRun = (id: string) => {
+    setTabsState((prev) => ({
+      ...prev,
+      expandedRuns: {
+        ...prev.expandedRuns,
+        [id]: !prev.expandedRuns[id],
+      },
+    }));
+  };
 
   const activeSession = activeSessionId
     ? (sessionsById[activeSessionId] ?? null)
@@ -535,18 +659,17 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     [sessionsById],
   );
 
-  const upsertSessionOrder = (id: string) => {
-    setSessionOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
-  };
-
   const setModel = (next: string) => {
     if (activeSessionId && sessionsById[activeSessionId]) {
-      setSessionsById((prev) => {
-        const existing = prev[activeSessionId];
+      setTabsState((prev) => {
+        const existing = prev.sessionsById[activeSessionId];
         if (!existing) return prev;
         return {
           ...prev,
-          [activeSessionId]: { ...existing, model: next },
+          sessionsById: {
+            ...prev.sessionsById,
+            [activeSessionId]: { ...existing, model: next },
+          },
         };
       });
     } else {
@@ -556,12 +679,15 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const setReasoningEffort = (next: string) => {
     if (activeSessionId && sessionsById[activeSessionId]) {
-      setSessionsById((prev) => {
-        const existing = prev[activeSessionId];
+      setTabsState((prev) => {
+        const existing = prev.sessionsById[activeSessionId];
         if (!existing) return prev;
         return {
           ...prev,
-          [activeSessionId]: { ...existing, reasoningEffort: next },
+          sessionsById: {
+            ...prev.sessionsById,
+            [activeSessionId]: { ...existing, reasoningEffort: next },
+          },
         };
       });
     } else {
@@ -602,17 +728,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             }
             ids.push(snap.session_id);
           }
-          if (Object.keys(initialViews).length > 0) {
-            setSessionsById((prev) => ({ ...initialViews, ...prev }));
-          }
-          setSessionOrder((prev) => {
-            const merged = [...prev];
+          setTabsState((prev) => {
+            const mergedOrder = [...prev.sessionOrder];
             for (const id of ids) {
-              if (!merged.includes(id)) merged.push(id);
+              if (!mergedOrder.includes(id)) mergedOrder.push(id);
             }
-            return merged;
+            const nextActiveId = prev.activeSessionId ?? ids[0] ?? null;
+            let next: TabsState = {
+              ...prev,
+              sessionsById:
+                Object.keys(initialViews).length > 0
+                  ? { ...initialViews, ...prev.sessionsById }
+                  : prev.sessionsById,
+              sessionOrder: mergedOrder,
+              activeSessionId: nextActiveId,
+            };
+            if (nextActiveId && nextActiveId !== prev.activeSessionId) {
+              next = touchTabsState(next, nextActiveId);
+            }
+            return evictIdleFromTabsState(next);
           });
-          setActiveSessionId((prev) => prev ?? ids[0] ?? null);
         }
       } catch {
         // Ignore if server has no active agent sessions.
@@ -664,20 +799,17 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   // Close sessions dropdown on outside click or Escape
   useEffect(() => {
-    if (!sessionsOpen) {
-      setConfirmDeleteSessionId(null);
-      return;
-    }
+    if (!sessionsOpen) return;
     const onMouseDown = (e: MouseEvent) => {
       if (
         sessionsPickerRef.current &&
         !sessionsPickerRef.current.contains(e.target as Node)
       ) {
-        setSessionsOpen(false);
+        closeSessionsPopover();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSessionsOpen(false);
+      if (e.key === "Escape") closeSessionsPopover();
     };
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
@@ -685,7 +817,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [sessionsOpen]);
+  }, [sessionsOpen, closeSessionsPopover]);
 
   // Close active session overflow menu on outside click or Escape
   useEffect(() => {
@@ -709,68 +841,34 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     };
   }, [moreMenuOpen]);
 
-  useEffect(() => {
-    setMoreMenuOpen(false);
-    if (activeSessionId) {
-      touchSession(activeSessionId);
-    }
-  }, [activeSessionId, touchSession]);
-
-  // Bound in-memory idle sessions in the UI; running sessions and the active tab are never evicted.
-  useEffect(() => {
-    const evictedIds = findIdleSessionsToEvict(
-      sessionsById,
-      activeSessionId,
-      lastAccessedRef.current,
-    );
-    if (evictedIds.length === 0) return;
-    const evictedSet = new Set(evictedIds);
-    const evictedItemIds: string[] = [];
-    for (const id of evictedIds) {
-      const sess = sessionsById[id];
-      if (sess) {
-        evictedItemIds.push(...collectSessionItemIds(sess));
-      }
-    }
-    cleanupSessionUiState(evictedIds, evictedItemIds);
-    setSessionsById((prev) => {
-      let changed = false;
-      const next: Record<string, SessionViewState> = {};
-      for (const [id, sess] of Object.entries(prev)) {
-        if (
-          evictedSet.has(id) &&
-          id !== activeSessionId &&
-          sess.status !== "running"
-        ) {
-          changed = true;
-        } else {
-          next[id] = sess;
-        }
-      }
-      return changed ? next : prev;
-    });
-    setSessionOrder((prev) => {
-      const next = prev.filter((id) => !evictedSet.has(id));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [sessionsById, activeSessionId, cleanupSessionUiState]);
-
   // Subscribe to SSE agent events and route each event strictly by ev.session_id
   useEffect(() => {
     return subscribeAgentEvents((ev) => {
       const sid = ev.session_id;
       if (!sid) return;
       liveEventSessionIdsRef.current.add(sid);
-      touchSession(sid);
 
-      setSessionsById((prev) => {
-        const base = prev[sid] ?? createEmptySessionView(sid);
+      setTabsState((prev) => {
+        const isNew = !prev.sessionsById[sid];
+        const base = prev.sessionsById[sid] ?? createEmptySessionView(sid);
         const updated = applyEventToSession(base, ev);
-        return { ...prev, [sid]: updated };
+        const nextOrder = prev.sessionOrder.includes(sid)
+          ? prev.sessionOrder
+          : [...prev.sessionOrder, sid];
+        const next = touchTabsState(
+          {
+            ...prev,
+            sessionsById: { ...prev.sessionsById, [sid]: updated },
+            sessionOrder: nextOrder,
+          },
+          sid,
+        );
+        const becameIdle =
+          ev.type === "status_changed" && ev.status !== "running";
+        return isNew || becameIdle ? evictIdleFromTabsState(next) : next;
       });
-      setSessionOrder((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
     });
-  }, [subscribeAgentEvents, touchSession]);
+  }, [subscribeAgentEvents]);
 
   // Group consecutive reasoning/tool items into collapsible runs.
   const segments = useMemo<TimelineSegment[]>(() => {
@@ -811,12 +909,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           <button
             type="button"
             className={styles.toolHeader}
-            onClick={() =>
-              setExpandedTools((prev) => ({
-                ...prev,
-                [item.id]: !prev[item.id],
-              }))
-            }
+            onClick={() => toggleExpandedTool(item.id)}
           >
             <span className={styles.toolTitle}>
               <Chevron open={isExpanded} />
@@ -844,12 +937,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         <button
           type="button"
           className={styles.toolHeader}
-          onClick={() =>
-            setExpandedTools((prev) => ({
-              ...prev,
-              [item.id]: !prev[item.id],
-            }))
-          }
+          onClick={() => toggleExpandedTool(item.id)}
         >
           <span className={styles.toolTitle}>
             <Chevron open={isExpanded} />
@@ -922,15 +1010,16 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return sum;
   }, [promptTimings]);
 
-  const workingMs = totalWorkingMs + (isRunning ? liveTurnMs : 0);
+  const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
+  const workingMs =
+    totalWorkingMs +
+    (isRunning && activeTurnStartedAt !== null ? liveTurnMs : 0);
   const workingTimeLabel = `${Math.floor(workingMs / 60000)}m ${String(
     Math.floor((workingMs % 60000) / 1000),
   ).padStart(2, "0")}s`;
 
-  const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
   useEffect(() => {
     if (!isRunning || activeTurnStartedAt === null) {
-      setLiveTurnMs(0);
       return;
     }
     const tick = () => {
@@ -944,7 +1033,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   }, [isRunning, activeTurnStartedAt]);
 
   const handleNewSession = () => {
-    setActiveSessionId(null);
+    selectActiveSession(null);
     setDraftTimeline([]);
     setDraftError(null);
     setPrompt("");
@@ -970,20 +1059,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     } catch {
       // Ignore if session wasn't in server memory.
     }
-    const nextOrder = sessionOrder.filter((id) => id !== sessionId);
-    cleanupSessionUiState(
-      [sessionId],
-      closing ? collectSessionItemIds(closing) : [],
-    );
-    setSessionsById((prev) => {
-      const next = { ...prev };
-      delete next[sessionId];
-      return next;
-    });
-    setSessionOrder(nextOrder);
-    if (activeSessionId === sessionId) {
-      setActiveSessionId(nextOrder[nextOrder.length - 1] ?? null);
-    }
+    liveEventSessionIdsRef.current.delete(sessionId);
+    setMoreMenuOpen(false);
+    setTabsState((prev) => removeSessionFromTabsState(prev, sessionId));
   };
 
   const handleCloseTab = async (e: React.MouseEvent, sessionId: string) => {
@@ -1012,20 +1090,23 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     setPrompt("");
 
     if (targetSessionId) {
-      setSessionsById((prev) => {
+      setTabsState((prev) => {
         const existing =
-          prev[targetSessionId] ??
+          prev.sessionsById[targetSessionId] ??
           createEmptySessionView(targetSessionId, chosenModel);
         return {
           ...prev,
-          [targetSessionId]: {
-            ...existing,
-            lastError: null,
-            turnStartedAt: null,
-            timeline: [
-              ...finalizeActiveReasoning(existing.timeline),
-              { kind: "user", id: userMsgId, text: trimmed },
-            ],
+          sessionsById: {
+            ...prev.sessionsById,
+            [targetSessionId]: {
+              ...existing,
+              lastError: null,
+              turnStartedAt: null,
+              timeline: [
+                ...finalizeActiveReasoning(existing.timeline),
+                { kind: "user", id: userMsgId, text: trimmed },
+              ],
+            },
           },
         };
       });
@@ -1043,30 +1124,34 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         profileId: activeModelProvider?.id,
       });
       const sid = snap.session_id;
-      setSessionsById((prev) => {
-        const existing = prev[sid];
+      if (!targetSessionId) {
+        setMoreMenuOpen(false);
+        setDraftTimeline([]);
+        setDraftError(null);
+      }
+      setTabsState((prev) => {
+        const existing = prev.sessionsById[sid];
+        const nextOrder = prev.sessionOrder.includes(sid)
+          ? prev.sessionOrder
+          : [...prev.sessionOrder, sid];
+        let nextSession: SessionViewState;
         if (!existing) {
-          return {
-            ...prev,
-            [sid]: {
-              ...snapshotToView(snap),
-              timeline: [
-                ...snapshotToTimeline(snap.messages),
-                { kind: "user", id: userMsgId, text: trimmed },
-              ],
-            },
+          nextSession = {
+            ...snapshotToView(snap),
+            timeline: [
+              ...snapshotToTimeline(snap.messages),
+              { kind: "user", id: userMsgId, text: trimmed },
+            ],
           };
-        }
-        // Preserve live events that may have already arrived via SSE; ensure the
-        // optimistic user message is present at the start for a newly created session.
-        const hasThisUserMsg = existing.timeline.some(
-          (item) =>
-            item.id === userMsgId ||
-            (item.kind === "user" && item.text === trimmed),
-        );
-        return {
-          ...prev,
-          [sid]: {
+        } else {
+          // Preserve live events that may have already arrived via SSE; ensure the
+          // optimistic user message is present at the start for a newly created session.
+          const hasThisUserMsg = existing.timeline.some(
+            (item) =>
+              item.id === userMsgId ||
+              (item.kind === "user" && item.text === trimmed),
+          );
+          nextSession = {
             ...existing,
             model: snap.model || existing.model,
             reasoningEffort: snap.reasoning_effort ?? existing.reasoningEffort,
@@ -1079,27 +1164,34 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                     ...existing.timeline,
                   ]
                 : existing.timeline,
-          },
+          };
+        }
+        let next: TabsState = {
+          ...prev,
+          sessionsById: { ...prev.sessionsById, [sid]: nextSession },
+          sessionOrder: nextOrder,
+          activeSessionId: targetSessionId ? prev.activeSessionId : sid,
         };
+        if (!targetSessionId) {
+          next = touchTabsState(next, sid);
+        }
+        return evictIdleFromTabsState(next);
       });
-      upsertSessionOrder(sid);
-      if (!targetSessionId) {
-        setActiveSessionId(sid);
-        setDraftTimeline([]);
-        setDraftError(null);
-      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (targetSessionId) {
-        setSessionsById((prev) => {
-          const existing = prev[targetSessionId];
+        setTabsState((prev) => {
+          const existing = prev.sessionsById[targetSessionId];
           if (!existing) return prev;
           return {
             ...prev,
-            [targetSessionId]: {
-              ...existing,
-              lastError: msg,
-              status: existing.status === "running" ? "running" : "error",
+            sessionsById: {
+              ...prev.sessionsById,
+              [targetSessionId]: {
+                ...existing,
+                lastError: msg,
+                status: existing.status === "running" ? "running" : "error",
+              },
             },
           };
         });
@@ -1112,46 +1204,66 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   };
 
   const handleToggleSessions = async () => {
-    const next = !sessionsOpen;
-    setSessionsOpen(next);
-    if (next) {
-      setSessionsLoading(true);
-      setSessionsError(null);
-      try {
-        const list = await fetchAgentSessions(repo);
-        setSessions(list);
-      } catch (err) {
-        setSessionsError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSessionsLoading(false);
-      }
+    if (sessionsOpen) {
+      closeSessionsPopover();
+      return;
+    }
+    setSessionsOpen(true);
+    setSessionsLoading(true);
+    setSessionsError(null);
+    try {
+      const list = await fetchAgentSessions(repo);
+      setSessions(list);
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSessionsLoading(false);
     }
   };
 
   const handleSelectSession = async (sessionId: string) => {
-    setSessionsOpen(false);
+    closeSessionsPopover();
     // If already live in memory, switch straight to it without clobbering live SSE state.
     if (sessionsById[sessionId]) {
-      setActiveSessionId(sessionId);
-      upsertSessionOrder(sessionId);
+      setMoreMenuOpen(false);
+      setTabsState((prev) => {
+        const nextOrder = prev.sessionOrder.includes(sessionId)
+          ? prev.sessionOrder
+          : [...prev.sessionOrder, sessionId];
+        return evictIdleFromTabsState(
+          touchTabsState(
+            { ...prev, sessionOrder: nextOrder, activeSessionId: sessionId },
+            sessionId,
+          ),
+        );
+      });
       return;
     }
     try {
       const snap = await loadAgentSession(sessionId);
-      setSessionsById((prev) => {
-        if (
-          prev[snap.session_id] &&
-          liveEventSessionIdsRef.current.has(snap.session_id)
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [snap.session_id]: snapshotToView(snap),
-        };
+      setMoreMenuOpen(false);
+      setTabsState((prev) => {
+        const sid = snap.session_id;
+        const keepLive =
+          prev.sessionsById[sid] && liveEventSessionIdsRef.current.has(sid);
+        const nextById = keepLive
+          ? prev.sessionsById
+          : { ...prev.sessionsById, [sid]: snapshotToView(snap) };
+        const nextOrder = prev.sessionOrder.includes(sid)
+          ? prev.sessionOrder
+          : [...prev.sessionOrder, sid];
+        return evictIdleFromTabsState(
+          touchTabsState(
+            {
+              ...prev,
+              sessionsById: nextById,
+              sessionOrder: nextOrder,
+              activeSessionId: sid,
+            },
+            sid,
+          ),
+        );
       });
-      upsertSessionOrder(snap.session_id);
-      setActiveSessionId(snap.session_id);
       setDraftError(null);
     } catch (err) {
       setDraftError(err instanceof Error ? err.message : String(err));
@@ -1171,23 +1283,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
     try {
       await deleteAgentSession(sessionId);
-      const nextOrder = sessionOrder.filter((id) => id !== sessionId);
-      const deleting = sessionsById[sessionId];
-      cleanupSessionUiState(
-        [sessionId],
-        deleting ? collectSessionItemIds(deleting) : [],
-      );
+      liveEventSessionIdsRef.current.delete(sessionId);
+      setMoreMenuOpen(false);
       setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
-      setSessionsById((prev) => {
-        if (!prev[sessionId]) return prev;
-        const next = { ...prev };
-        delete next[sessionId];
-        return next;
-      });
-      setSessionOrder(nextOrder);
-      if (activeSessionId === sessionId) {
-        setActiveSessionId(nextOrder[nextOrder.length - 1] ?? null);
-      }
+      setTabsState((prev) => removeSessionFromTabsState(prev, sessionId));
       setConfirmDeleteSessionId((prev) => (prev === sessionId ? null : prev));
       if (source === "modal") {
         setPendingDeleteSession(null);
@@ -1212,7 +1311,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   ) => {
     e.stopPropagation();
     if (isRunningSession) {
-      setSessionsOpen(false);
+      closeSessionsPopover();
       setDeleteModalError(null);
       setPendingDeleteSession({ sessionId, summary, isRunning: true });
       return;
@@ -1257,7 +1356,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                     role="tab"
                     aria-selected={isActive}
                     className={styles.sessionTabBtn}
-                    onClick={() => setActiveSessionId(sess.sessionId)}
+                    onClick={() => selectActiveSession(sess.sessionId)}
                     title={`${label} (${sess.status})`}
                   >
                     <span className={styles.sessionTabTitle}>{label}</span>
@@ -1540,12 +1639,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                       ? `${styles.runHeader} ${styles.runHeaderExpanded}`
                       : styles.runHeader
                   }
-                  onClick={() =>
-                    setExpandedRuns((prev) => ({
-                      ...prev,
-                      [segment.id]: !prev[segment.id],
-                    }))
-                  }
+                  onClick={() => toggleExpandedRun(segment.id)}
                   aria-expanded={runExpanded}
                 >
                   <Chevron open={runExpanded} />

@@ -102,11 +102,54 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
     );
     const [showMechanical, setShowMechanical] = useState(false);
     const [highlightedId, setHighlightedId] = useState<string | null>(null);
+    const [prevScrollResetSignal, setPrevScrollResetSignal] =
+      useState(scrollResetSignal);
+    const [prevScrollTarget, setPrevScrollTarget] =
+      useState<ScrollTarget | null>(scrollTarget);
     const containerRef = useRef<HTMLElement | null>(null);
 
     const doc = useMemo(() => buildFlowDocument(delta), [delta]);
-    const docRef = useRef(doc);
-    docRef.current = doc;
+
+    // Reset local UI state when the delta identity changes
+    if (scrollResetSignal !== prevScrollResetSignal) {
+      setPrevScrollResetSignal(scrollResetSignal);
+      setCollapsedFlows({});
+      setExpandedNodes({});
+      setShowMechanical(false);
+      setHighlightedId(null);
+    }
+
+    // Auto-expand and highlight when sidebar or jump chip requests a target
+    if (scrollTarget !== prevScrollTarget) {
+      setPrevScrollTarget(scrollTarget);
+      if (scrollTarget) {
+        if (scrollTarget.type === "node") {
+          setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
+          const parentFlow = doc.flows.find((f) =>
+            f.cluster.node_ids.includes(scrollTarget.id),
+          );
+          if (parentFlow) {
+            setCollapsedFlows((prev) =>
+              prev[parentFlow.cluster.id]
+                ? { ...prev, [parentFlow.cluster.id]: false }
+                : prev,
+            );
+          }
+          if (doc.mechanicalNodes.some((n) => n.id === scrollTarget.id)) {
+            setShowMechanical(true);
+          }
+          setHighlightedId(scrollTarget.id);
+        } else if (scrollTarget.type !== "top") {
+          if (scrollTarget.type === "flow") {
+            setCollapsedFlows((prev) => ({
+              ...prev,
+              [scrollTarget.clusterId]: false,
+            }));
+          }
+          setHighlightedId(null);
+        }
+      }
+    }
 
     const sharedLineDelta = sumLineDeltas(
       doc.sharedNodes.map((s) => s.lineDelta),
@@ -125,22 +168,15 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
     );
 
     // Reset scroll position only on explicit loads (not background refreshes)
-    // biome-ignore lint/correctness/useExhaustiveDependencies: explicit load trigger
     useLayoutEffect(() => {
+      // scrollResetSignal is an explicit trigger, not read directly.
+      void scrollResetSignal;
       if (containerRef.current) {
         containerRef.current.scrollTop = 0;
       }
     }, [scrollResetSignal]);
 
-    // Reset local UI state when the delta identity changes
-    // biome-ignore lint/correctness/useExhaustiveDependencies: explicit load trigger
-    useEffect(() => {
-      setCollapsedFlows({});
-      setExpandedNodes({});
-      setShowMechanical(false);
-    }, [scrollResetSignal]);
-
-    // Smooth scroll + brief highlight when sidebar or jump chip requests a target
+    // Smooth scroll + brief highlight clear when sidebar or jump chip requests a target
     useEffect(() => {
       if (!scrollTarget) return;
 
@@ -152,58 +188,32 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
       let anchorId: string;
       if (scrollTarget.type === "node") {
         anchorId = nodeAnchorId(scrollTarget.id);
-        // If the user jumped to a node in Skim mode or a collapsed node/flow/section, auto-expand it
-        setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
-        const currentDoc = docRef.current;
-        const parentFlow = currentDoc.flows.find((f) =>
-          f.cluster.node_ids.includes(scrollTarget.id),
-        );
-        if (parentFlow) {
-          setCollapsedFlows((prev) =>
-            prev[parentFlow.cluster.id]
-              ? { ...prev, [parentFlow.cluster.id]: false }
-              : prev,
-          );
-        }
-        if (currentDoc.mechanicalNodes.some((n) => n.id === scrollTarget.id)) {
-          setShowMechanical(true);
-        }
-        setHighlightedId(scrollTarget.id);
       } else if (scrollTarget.type === "flow") {
         anchorId = flowAnchorId(scrollTarget.clusterId);
-        setCollapsedFlows((prev) => ({
-          ...prev,
-          [scrollTarget.clusterId]: false,
-        }));
-        setHighlightedId(null);
       } else if (scrollTarget.type === "file") {
         anchorId = fileAnchorId(scrollTarget.file);
-        setHighlightedId(null);
       } else {
         anchorId = unmappedAnchorId(scrollTarget.file);
-        setHighlightedId(null);
       }
 
-      const timer = window.setTimeout(() => {
-        const escaped =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape(anchorId)
-            : anchorId.replace(/["\\]/g, "\\$&");
-        const el =
-          containerRef.current?.querySelector<HTMLElement>(
-            `[id="${escaped}"]`,
-          ) ?? document.getElementById(anchorId);
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      }, 20);
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(anchorId)
+          : anchorId.replace(/["\\]/g, "\\$&");
+      const el =
+        containerRef.current?.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
+        document.getElementById(anchorId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      if (scrollTarget.type !== "node") return;
 
       const clearHighlight = window.setTimeout(() => {
         setHighlightedId(null);
       }, 1600);
 
       return () => {
-        window.clearTimeout(timer);
         window.clearTimeout(clearHighlight);
       };
     }, [scrollTarget]);
@@ -247,10 +257,7 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                 )}
               </span>
             </span>
-            <fieldset
-              className={styles.densityButtons}
-              aria-label="Reading density"
-            >
+            <div className={styles.densityButtons}>
               <Button
                 onClick={() => {
                   setDensity("code");
@@ -271,7 +278,7 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
               >
                 <ChevronsDownUp size={ICON_SIZE.sm} aria-hidden="true" />
               </Button>
-            </fieldset>
+            </div>
           </div>
         </div>
 
@@ -728,12 +735,15 @@ export const FileStepBlock: React.FC<{
   onLoadContext,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
-
-  useEffect(() => {
+  const [prevHighlightedId, setPrevHighlightedId] = useState<string | null>(
+    highlightedId,
+  );
+  if (highlightedId !== prevHighlightedId) {
+    setPrevHighlightedId(highlightedId);
     if (highlightedId && steps.some((s) => s.node.id === highlightedId)) {
       setCollapsed(false);
     }
-  }, [highlightedId, steps]);
+  }
 
   const showNewFileBadge = allCreated && steps.length >= 2;
   const lastSlash = shortFile.lastIndexOf("/");
@@ -1077,10 +1087,12 @@ export const UnmappedCard: React.FC<{
   anchorPrefix?: string;
 }> = ({ raw, defaultCollapsed, anchorPrefix }) => {
   const [expanded, setExpanded] = useState(!defaultCollapsed);
-
-  useEffect(() => {
+  const [prevDefaultCollapsed, setPrevDefaultCollapsed] =
+    useState(defaultCollapsed);
+  if (defaultCollapsed !== prevDefaultCollapsed) {
+    setPrevDefaultCollapsed(defaultCollapsed);
     setExpanded(!defaultCollapsed);
-  }, [defaultCollapsed]);
+  }
 
   const lastSlash = raw.file.lastIndexOf("/");
   const dirPrefix = lastSlash >= 0 ? raw.file.slice(0, lastSlash + 1) : "";

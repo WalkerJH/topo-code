@@ -56,10 +56,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!scenario) {
-      setRecentModels([]);
-      return;
-    }
+    if (!scenario) return;
     let cancelled = false;
     fetchRecentModels(scenario)
       .then((list) => {
@@ -94,11 +91,12 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
 
   const recentOrder = useMemo(() => {
     const map = new Map<string, number>();
+    if (!scenario) return map;
     recentModels.forEach((id, idx) => {
       if (!map.has(id)) map.set(id, idx);
     });
     return map;
-  }, [recentModels]);
+  }, [scenario, recentModels]);
 
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase();

@@ -54,22 +54,41 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(
       {},
     );
     const [highlightedId, setHighlightedId] = useState<string | null>(null);
+    const [prevScrollResetSignal, setPrevScrollResetSignal] =
+      useState(scrollResetSignal);
+    const [prevScrollTarget, setPrevScrollTarget] =
+      useState<ScrollTarget | null>(scrollTarget);
     const containerRef = useRef<HTMLElement | null>(null);
 
     const modDoc = useMemo(() => buildModuleNarrative(delta), [delta]);
 
+    // Reset local UI state when the delta identity changes
+    if (scrollResetSignal !== prevScrollResetSignal) {
+      setPrevScrollResetSignal(scrollResetSignal);
+      setExpandedNodes({});
+      setHighlightedId(null);
+    }
+
+    // Auto-expand and highlight when sidebar or jump chip requests a target
+    if (scrollTarget !== prevScrollTarget) {
+      setPrevScrollTarget(scrollTarget);
+      if (scrollTarget) {
+        if (scrollTarget.type === "node") {
+          setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
+          setHighlightedId(scrollTarget.id);
+        } else if (scrollTarget.type !== "top") {
+          setHighlightedId(null);
+        }
+      }
+    }
+
     // Reset scroll position only on explicit loads (not background refreshes)
-    // biome-ignore lint/correctness/useExhaustiveDependencies: explicit load trigger
     useLayoutEffect(() => {
+      // scrollResetSignal is an explicit trigger, not read directly.
+      void scrollResetSignal;
       if (containerRef.current) {
         containerRef.current.scrollTop = 0;
       }
-    }, [scrollResetSignal]);
-
-    // Reset local UI state when the delta identity changes
-    // biome-ignore lint/correctness/useExhaustiveDependencies: explicit load trigger
-    useEffect(() => {
-      setExpandedNodes({});
     }, [scrollResetSignal]);
 
     useEffect(() => {
@@ -83,39 +102,33 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(
       let anchorId: string | null = null;
       if (scrollTarget.type === "node") {
         anchorId = nodeAnchorId(scrollTarget.id);
-        setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
-        setHighlightedId(scrollTarget.id);
       } else if (scrollTarget.type === "file") {
         anchorId = fileAnchorId(scrollTarget.file);
-        setHighlightedId(null);
       } else if (scrollTarget.type === "unmapped") {
         anchorId = unmappedAnchorId(scrollTarget.file);
-        setHighlightedId(null);
       }
 
       if (!anchorId) return;
       const targetAnchor = `${ANCHOR_PREFIX}${anchorId}`;
 
-      const timer = window.setTimeout(() => {
-        const escaped =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape(targetAnchor)
-            : targetAnchor.replace(/["\\]/g, "\\$&");
-        const el =
-          containerRef.current?.querySelector<HTMLElement>(
-            `[id="${escaped}"]`,
-          ) ?? document.getElementById(targetAnchor);
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      }, 20);
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(targetAnchor)
+          : targetAnchor.replace(/["\\]/g, "\\$&");
+      const el =
+        containerRef.current?.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
+        document.getElementById(targetAnchor);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      if (scrollTarget.type !== "node") return;
 
       const clearHighlight = window.setTimeout(() => {
         setHighlightedId(null);
       }, 1600);
 
       return () => {
-        window.clearTimeout(timer);
         window.clearTimeout(clearHighlight);
       };
     }, [scrollTarget]);
@@ -152,10 +165,7 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(
                 )}
               </span>
             </span>
-            <fieldset
-              className={styles.densityButtons}
-              aria-label="Reading density"
-            >
+            <div className={styles.densityButtons}>
               <Button
                 onClick={() => {
                   setDensity("code");
@@ -176,7 +186,7 @@ export const ModuleView: React.FC<ModuleViewProps> = React.memo(
               >
                 <ChevronsDownUp size={ICON_SIZE.sm} aria-hidden="true" />
               </Button>
-            </fieldset>
+            </div>
           </div>
         </div>
 

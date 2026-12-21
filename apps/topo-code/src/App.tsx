@@ -474,6 +474,7 @@ export const App: React.FC = () => {
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
+  const [semanticVersion, setSemanticVersion] = useState(0);
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
   const [packSetupOpen, setPackSetupOpen] = useState(false);
   const [packSetupPacks, setPackSetupPacks] = useState<LanguagePackInfo[]>([]);
@@ -486,8 +487,10 @@ export const App: React.FC = () => {
     new Set(),
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-fetch language packs when settings change
+  // Re-fetch language packs when settings change
   useEffect(() => {
+    // settingsVersion is an explicit trigger, not read directly.
+    void settingsVersion;
     let cancelled = false;
     (async () => {
       try {
@@ -514,7 +517,7 @@ export const App: React.FC = () => {
       const res = await configureLanguagePacks(Array.from(packSetupSelected));
       setLanguagePacks(res.packs);
       setPackSetupOpen(false);
-      setSettingsVersion((v) => v + 1);
+      setSemanticVersion((v) => v + 1);
     } catch (err) {
       setPackSetupError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -653,7 +656,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!repo) return;
-    setLspTargets({});
     lspEventSeqRef.current = 0;
     lspTargetEventSeqRef.current = {};
     return subscribeServerEvents(
@@ -723,8 +725,11 @@ export const App: React.FC = () => {
     );
   }, [repo, refreshDelta]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-fetch semantic status when settings change
+  // Re-fetch semantic status when settings or language packs change
   useEffect(() => {
+    // settingsVersion and semanticVersion are explicit triggers, not read directly.
+    void settingsVersion;
+    void semanticVersion;
     if (!repo || !snapshotReady) return;
     let cancelled = false;
     const fetchStartedSeq = lspEventSeqRef.current;
@@ -757,7 +762,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [repo, snapshotReady, settingsVersion]);
+  }, [repo, snapshotReady, settingsVersion, semanticVersion]);
 
   const changedNodeIds = useMemo(
     () =>
@@ -1109,13 +1114,14 @@ export const App: React.FC = () => {
         </Modal>
       )}
 
-      <SettingsModal
-        open={showSettingsModal}
-        onClose={() => setShowSettingsModal(false)}
-        onSettingsChanged={() => setSettingsVersion((v) => v + 1)}
-        currentRepo={repo}
-        onSelectRepo={handleApplyRepo}
-      />
+      {showSettingsModal && (
+        <SettingsModal
+          onClose={() => setShowSettingsModal(false)}
+          onSettingsChanged={() => setSettingsVersion((v) => v + 1)}
+          currentRepo={repo}
+          onSelectRepo={handleApplyRepo}
+        />
+      )}
 
       {packSetupOpen && (
         <Modal

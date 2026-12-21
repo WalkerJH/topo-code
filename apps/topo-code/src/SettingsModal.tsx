@@ -63,7 +63,7 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
-  const loadRepos = useCallback(async () => {
+  const loadRepos = async () => {
     setListLoading(true);
     setListError(null);
     try {
@@ -74,12 +74,7 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
     } finally {
       setListLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    void loadRepos();
-  }, [open, loadRepos]);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -119,7 +114,13 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
   return (
     <div className={styles.dropdownWrap} ref={wrapRef}>
       <Button
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) {
+            void loadRepos();
+          }
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
         title="View or delete repo indexes saved to disk"
@@ -199,7 +200,6 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
 };
 
 interface SettingsModalProps {
-  open: boolean;
   onClose: () => void;
   onSettingsChanged: () => void;
   currentRepo: string;
@@ -207,7 +207,6 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({
-  open,
   onClose,
   onSettingsChanged,
   currentRepo,
@@ -268,9 +267,26 @@ export function SettingsModal({
   }, [currentRepo]);
 
   useEffect(() => {
-    if (!open) return;
-    void loadLanguagePacks();
-  }, [open, loadLanguagePacks]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchLanguagePacks(currentRepo || null);
+        if (cancelled) return;
+        setLanguagePacks(res.packs);
+        setLanguagePacksDir(res.data_dir);
+        setLanguagePacksError(null);
+      } catch (err) {
+        if (!cancelled) {
+          setLanguagePacksError(
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentRepo]);
 
   const handleInstallPack = async (id: string) => {
     setLanguagePackBusy(id);
@@ -351,7 +367,6 @@ export function SettingsModal({
   );
 
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     (async () => {
       try {
@@ -376,9 +391,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open, loadModels]);
-
-  if (!open) return null;
+  }, [loadModels]);
 
   // Model Provider handlers
   const openNewModelForm = () => {

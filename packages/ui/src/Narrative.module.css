@@ -73,9 +73,14 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
+  width: 100%;
   padding: var(--space-12) 0 var(--space-8);
-  background: var(--bg);
+  border: none;
   border-bottom: var(--border-w-thin) solid var(--border);
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -386,8 +391,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  width: 100%;
   padding: var(--space-2) var(--space-4);
+  border: none;
   background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   user-select: none;
 }
@@ -452,7 +462,6 @@
   gap: var(--space-12);
   padding: var(--space-12) 0 var(--space-12) var(--space-8);
   background: transparent;
-  cursor: pointer;
   flex-wrap: wrap;
 }
 
@@ -482,6 +491,21 @@
   gap: var(--space-6);
   flex-wrap: wrap;
   min-width: 0;
+}
+
+.stepHeaderToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .stepGhostBtn {
