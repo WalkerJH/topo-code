@@ -18,7 +18,7 @@
   padding: var(--space-4) var(--space-12);
   background: var(--bg-elevated);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -34,7 +34,7 @@
   color: var(--muted);
   border-radius: var(--radius-sm);
   padding: var(--space-2) var(--space-6);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   cursor: pointer;
   transition:
     color var(--duration-fast) var(--ease-default),
@@ -53,7 +53,7 @@
   padding: var(--space-12);
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-normal);
   color: var(--text);
   tab-size: 2;

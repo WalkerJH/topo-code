@@ -2,7 +2,7 @@
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
   padding: var(--space-4) var(--space-8);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   cursor: pointer;
   background: var(--bg-elevated);
   color: var(--text);

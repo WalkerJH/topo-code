@@ -119,6 +119,15 @@ interface SessionViewState {
   timeline: TimelineItem[];
   promptTimings: PromptTimings[];
   turnStartedAt: number | null;
+  /** True for client-only empty sessions that have not been sent to the server yet. */
+  isDraft: boolean;
+}
+
+let draftSessionCounter = 0;
+
+function createDraftSessionId(): string {
+  draftSessionCounter += 1;
+  return `draft-${Date.now().toString(36)}-${draftSessionCounter}`;
 }
 
 function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
@@ -176,6 +185,7 @@ function snapshotToView(snap: SessionSnapshot): SessionViewState {
     timeline: snapshotToTimeline(snap.messages),
     promptTimings: snap.timings ?? [],
     turnStartedAt: snap.status === "running" ? performance.now() : null,
+    isDraft: false,
   };
 }
 
@@ -194,6 +204,27 @@ function createEmptySessionView(
     timeline: [],
     promptTimings: [],
     turnStartedAt: null,
+    isDraft: false,
+  };
+}
+
+function createDraftSessionView(
+  sessionId: string,
+  model = "",
+  reasoningEffort = "",
+): SessionViewState {
+  return {
+    sessionId,
+    status: "idle",
+    model,
+    reasoningEffort,
+    summary: null,
+    usage: { ...EMPTY_USAGE },
+    lastError: null,
+    timeline: [],
+    promptTimings: [],
+    turnStartedAt: null,
+    isDraft: true,
   };
 }
 
@@ -397,7 +428,7 @@ function findIdleSessionsToEvict(
 ): string[] {
   const idle: Array<{ id: string; touched: number }> = [];
   for (const [id, sess] of Object.entries(sessionsById)) {
-    if (id === keepId || sess.status === "running") continue;
+    if (id === keepId || sess.status === "running" || sess.isDraft) continue;
     idle.push({ id, touched: lastAccessed[id] ?? 0 });
   }
   if (idle.length <= MAX_CACHED_IDLE_SESSIONS) return [];
@@ -451,6 +482,26 @@ function touchTabsState(state: TabsState, id: string): TabsState {
     accessSeq: nextSeq,
     lastAccessed: { ...state.lastAccessed, [id]: nextSeq },
   };
+}
+
+function addDraftTab(state: TabsState, draft: SessionViewState): TabsState {
+  return touchTabsState(
+    {
+      ...state,
+      sessionsById: { ...state.sessionsById, [draft.sessionId]: draft },
+      sessionOrder: [...state.sessionOrder, draft.sessionId],
+      activeSessionId: draft.sessionId,
+    },
+    draft.sessionId,
+  );
+}
+
+function ensureDraftTab(
+  state: TabsState,
+  createDraft: () => SessionViewState,
+): TabsState {
+  if (state.sessionOrder.length > 0) return state;
+  return addDraftTab(state, createDraft());
 }
 
 function evictIdleFromTabsState(state: TabsState): TabsState {
@@ -545,7 +596,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   onStop,
   onReset,
 }) => {
-  const [tabsState, setTabsState] = useState<TabsState>(INITIAL_TABS_STATE);
+  const [initialDraftId] = useState(() => createDraftSessionId());
+  const [tabsState, setTabsState] = useState<TabsState>(() =>
+    addDraftTab(INITIAL_TABS_STATE, createDraftSessionView(initialDraftId)),
+  );
   const {
     sessionsById,
     sessionOrder,
@@ -553,12 +607,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     expandedTools,
     expandedRuns,
   } = tabsState;
-
-  // Draft state for a brand-new (unsent) session composer
-  const [draftModel, setDraftModel] = useState<string>("");
-  const [draftReasoningEffort, setDraftReasoningEffort] = useState<string>("");
-  const [draftTimeline, setDraftTimeline] = useState<TimelineItem[]>([]);
-  const [draftError, setDraftError] = useState<string | null>(null);
 
   // Dynamic model catalog shared by selectors
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
@@ -595,6 +643,35 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     [modelProviders],
   );
   const hasModelProvider = Boolean(activeModelProvider) || envFallbackAvailable;
+
+  const applyDraftDefaults = useCallback(
+    (defaultModel?: string | null, defaultReasoningEffort?: string | null) => {
+      if (!defaultModel && !defaultReasoningEffort) return;
+      setTabsState((prev) => {
+        let changed = false;
+        const nextById = { ...prev.sessionsById };
+        for (const [id, sess] of Object.entries(prev.sessionsById)) {
+          if (!sess.isDraft) continue;
+          const nextModel = sess.model || defaultModel || "";
+          const nextReasoning =
+            sess.reasoningEffort || defaultReasoningEffort || "";
+          if (
+            nextModel !== sess.model ||
+            nextReasoning !== sess.reasoningEffort
+          ) {
+            nextById[id] = {
+              ...sess,
+              model: nextModel,
+              reasoningEffort: nextReasoning,
+            };
+            changed = true;
+          }
+        }
+        return changed ? { ...prev, sessionsById: nextById } : prev;
+      });
+    },
+    [],
+  );
 
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -642,14 +719,12 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     ? (sessionsById[activeSessionId] ?? null)
     : null;
   const status: AgentStatus = activeSession ? activeSession.status : "idle";
-  const model = activeSession ? activeSession.model : draftModel;
+  const model = activeSession ? activeSession.model : "";
   const hasSelectedModel = model.trim().length > 0;
-  const reasoningEffort = activeSession
-    ? activeSession.reasoningEffort
-    : draftReasoningEffort;
+  const reasoningEffort = activeSession ? activeSession.reasoningEffort : "";
   const usage = activeSession ? activeSession.usage : EMPTY_USAGE;
-  const lastError = activeSession ? activeSession.lastError : draftError;
-  const timeline = activeSession ? activeSession.timeline : draftTimeline;
+  const lastError = activeSession ? activeSession.lastError : null;
+  const timeline = activeSession ? activeSession.timeline : [];
   const promptTimings = activeSession ? activeSession.promptTimings : [];
   const isRunning = status === "running";
 
@@ -660,39 +735,33 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   );
 
   const setModel = (next: string) => {
-    if (activeSessionId && sessionsById[activeSessionId]) {
-      setTabsState((prev) => {
-        const existing = prev.sessionsById[activeSessionId];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          sessionsById: {
-            ...prev.sessionsById,
-            [activeSessionId]: { ...existing, model: next },
-          },
-        };
-      });
-    } else {
-      setDraftModel(next);
-    }
+    if (!activeSessionId) return;
+    setTabsState((prev) => {
+      const existing = prev.sessionsById[activeSessionId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        sessionsById: {
+          ...prev.sessionsById,
+          [activeSessionId]: { ...existing, model: next },
+        },
+      };
+    });
   };
 
   const setReasoningEffort = (next: string) => {
-    if (activeSessionId && sessionsById[activeSessionId]) {
-      setTabsState((prev) => {
-        const existing = prev.sessionsById[activeSessionId];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          sessionsById: {
-            ...prev.sessionsById,
-            [activeSessionId]: { ...existing, reasoningEffort: next },
-          },
-        };
-      });
-    } else {
-      setDraftReasoningEffort(next);
-    }
+    if (!activeSessionId) return;
+    setTabsState((prev) => {
+      const existing = prev.sessionsById[activeSessionId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        sessionsById: {
+          ...prev.sessionsById,
+          [activeSessionId]: { ...existing, reasoningEffort: next },
+        },
+      };
+    });
   };
 
   const loadModels = useCallback(
@@ -729,19 +798,43 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             ids.push(snap.session_id);
           }
           setTabsState((prev) => {
-            const mergedOrder = [...prev.sessionOrder];
+            const dropInitialDraft = Boolean(
+              prev.sessionsById[initialDraftId]?.isDraft,
+            );
+            const nextById: Record<string, SessionViewState> = {
+              ...initialViews,
+              ...prev.sessionsById,
+            };
+            const mergedOrder: string[] = [];
+            for (const id of prev.sessionOrder) {
+              if (dropInitialDraft && id === initialDraftId) continue;
+              if (!mergedOrder.includes(id)) mergedOrder.push(id);
+            }
+            if (dropInitialDraft) {
+              delete nextById[initialDraftId];
+            }
             for (const id of ids) {
               if (!mergedOrder.includes(id)) mergedOrder.push(id);
             }
-            const nextActiveId = prev.activeSessionId ?? ids[0] ?? null;
+            let nextActiveId = prev.activeSessionId;
+            if (
+              !nextActiveId ||
+              (dropInitialDraft && nextActiveId === initialDraftId)
+            ) {
+              nextActiveId = ids[0] ?? mergedOrder[0] ?? null;
+            }
+            const nextLastAccessed = dropInitialDraft
+              ? { ...prev.lastAccessed }
+              : prev.lastAccessed;
+            if (dropInitialDraft) {
+              delete nextLastAccessed[initialDraftId];
+            }
             let next: TabsState = {
               ...prev,
-              sessionsById:
-                Object.keys(initialViews).length > 0
-                  ? { ...initialViews, ...prev.sessionsById }
-                  : prev.sessionsById,
+              sessionsById: nextById,
               sessionOrder: mergedOrder,
               activeSessionId: nextActiveId,
+              lastAccessed: nextLastAccessed,
             };
             if (nextActiveId && nextActiveId !== prev.activeSessionId) {
               next = touchTabsState(next, nextActiveId);
@@ -759,14 +852,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         setModelProviders(res.model_providers);
         setEnvFallbackAvailable(res.env_fallback_available);
         const active = res.model_providers.find((p) => p.is_active);
-        if (active?.default_model) {
-          setDraftModel((prev) => prev || active.default_model || "");
-        }
-        if (active?.default_reasoning_effort) {
-          setDraftReasoningEffort(
-            (prev) => prev || active.default_reasoning_effort || "",
-          );
-        }
+        applyDraftDefaults(
+          active?.default_model,
+          active?.default_reasoning_effort,
+        );
         await loadModels(active?.id, false);
       } catch {
         await loadModels(undefined, false);
@@ -775,7 +864,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [loadModels]);
+  }, [initialDraftId, loadModels, applyDraftDefaults]);
 
   useEffect(() => {
     if (settingsVersion === 0) return;
@@ -787,6 +876,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         setModelProviders(res.model_providers);
         setEnvFallbackAvailable(res.env_fallback_available);
         const active = res.model_providers.find((p) => p.is_active);
+        applyDraftDefaults(
+          active?.default_model,
+          active?.default_reasoning_effort,
+        );
         await loadModels(active?.id, false);
       } catch {
         // Ignore
@@ -795,7 +888,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [settingsVersion, loadModels]);
+  }, [settingsVersion, loadModels, applyDraftDefaults]);
 
   // Close sessions dropdown on outside click or Escape
   useEffect(() => {
@@ -1033,35 +1126,47 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   }, [isRunning, activeTurnStartedAt]);
 
   const handleNewSession = () => {
-    selectActiveSession(null);
-    setDraftTimeline([]);
-    setDraftError(null);
+    setMoreMenuOpen(false);
+    const draft = createDraftSessionView(
+      createDraftSessionId(),
+      activeModelProvider?.default_model || model,
+      activeModelProvider?.default_reasoning_effort || reasoningEffort,
+    );
+    setTabsState((prev) => evictIdleFromTabsState(addDraftTab(prev, draft)));
     setPrompt("");
-    if (activeModelProvider?.default_model) {
-      setDraftModel(activeModelProvider.default_model);
-    }
-    if (activeModelProvider?.default_reasoning_effort) {
-      setDraftReasoningEffort(activeModelProvider.default_reasoning_effort);
-    }
   };
 
   const closeSessionTab = async (sessionId: string) => {
     const closing = sessionsById[sessionId];
-    if (closing?.status === "running") {
-      try {
-        await onStop(sessionId);
-      } catch {
-        // Proceed with closing tab view.
+    if (!closing?.isDraft) {
+      if (closing?.status === "running") {
+        try {
+          await onStop(sessionId);
+        } catch {
+          // Proceed with closing tab view.
+        }
       }
-    }
-    try {
-      await onReset(sessionId);
-    } catch {
-      // Ignore if session wasn't in server memory.
+      try {
+        await onReset(sessionId);
+      } catch {
+        // Ignore if session wasn't in server memory.
+      }
     }
     liveEventSessionIdsRef.current.delete(sessionId);
     setMoreMenuOpen(false);
-    setTabsState((prev) => removeSessionFromTabsState(prev, sessionId));
+    const fallbackDraftId = createDraftSessionId();
+    const fallbackModel = activeModelProvider?.default_model || model;
+    const fallbackReasoning =
+      activeModelProvider?.default_reasoning_effort || reasoningEffort;
+    setTabsState((prev) =>
+      ensureDraftTab(removeSessionFromTabsState(prev, sessionId), () =>
+        createDraftSessionView(
+          fallbackDraftId,
+          fallbackModel,
+          fallbackReasoning,
+        ),
+      ),
+    );
   };
 
   const handleCloseTab = async (e: React.MouseEvent, sessionId: string) => {
@@ -1082,25 +1187,39 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       return;
     }
 
-    const targetSessionId = activeSessionId ?? undefined;
+    const sourceSessionId = activeSessionId;
+    const submittedFromDraft = Boolean(activeSession?.isDraft);
+    const draftSessionId = activeSession?.isDraft
+      ? activeSession.sessionId
+      : undefined;
+    const targetSessionId =
+      activeSession && !activeSession.isDraft
+        ? activeSession.sessionId
+        : undefined;
+    const isNewSession = !targetSessionId;
     const chosenModel = model.trim();
     const userMsgId = `usr-${Date.now()}`;
 
     setSubmitting(true);
     setPrompt("");
 
-    if (targetSessionId) {
+    if (sourceSessionId) {
       setTabsState((prev) => {
         const existing =
-          prev.sessionsById[targetSessionId] ??
-          createEmptySessionView(targetSessionId, chosenModel);
+          prev.sessionsById[sourceSessionId] ??
+          createEmptySessionView(sourceSessionId, chosenModel);
         return {
           ...prev,
           sessionsById: {
             ...prev.sessionsById,
-            [targetSessionId]: {
+            [sourceSessionId]: {
               ...existing,
+              model: existing.model || chosenModel,
               lastError: null,
+              status:
+                existing.isDraft && existing.status === "error"
+                  ? "idle"
+                  : existing.status,
               turnStartedAt: null,
               timeline: [
                 ...finalizeActiveReasoning(existing.timeline),
@@ -1110,9 +1229,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           },
         };
       });
-    } else {
-      setDraftError(null);
-      setDraftTimeline([{ kind: "user", id: userMsgId, text: trimmed }]);
     }
 
     try {
@@ -1124,16 +1240,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         profileId: activeModelProvider?.id,
       });
       const sid = snap.session_id;
-      if (!targetSessionId) {
+      if (submittedFromDraft) {
         setMoreMenuOpen(false);
-        setDraftTimeline([]);
-        setDraftError(null);
       }
       setTabsState((prev) => {
         const existing = prev.sessionsById[sid];
-        const nextOrder = prev.sessionOrder.includes(sid)
-          ? prev.sessionOrder
-          : [...prev.sessionOrder, sid];
         let nextSession: SessionViewState;
         if (!existing) {
           nextSession = {
@@ -1157,8 +1268,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             reasoningEffort: snap.reasoning_effort ?? existing.reasoningEffort,
             summary: existing.summary ?? snap.summary ?? null,
             status: existing.status === "idle" ? snap.status : existing.status,
+            isDraft: false,
             timeline:
-              !targetSessionId && !hasThisUserMsg
+              isNewSession && !hasThisUserMsg
                 ? [
                     { kind: "user", id: userMsgId, text: trimmed },
                     ...existing.timeline,
@@ -1166,28 +1278,60 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 : existing.timeline,
           };
         }
+
+        const nextById = { ...prev.sessionsById };
+        let baseOrder = prev.sessionOrder;
+        if (draftSessionId) {
+          delete nextById[draftSessionId];
+          baseOrder = baseOrder.filter((id) => id !== draftSessionId);
+        }
+        nextById[sid] = nextSession;
+
+        let nextOrder: string[];
+        if (draftSessionId) {
+          const draftIndex = prev.sessionOrder.indexOf(draftSessionId);
+          const withoutSid = baseOrder.filter((id) => id !== sid);
+          if (draftIndex >= 0) {
+            const insertAt = Math.min(draftIndex, withoutSid.length);
+            nextOrder = [
+              ...withoutSid.slice(0, insertAt),
+              sid,
+              ...withoutSid.slice(insertAt),
+            ];
+          } else {
+            nextOrder = [...withoutSid, sid];
+          }
+        } else {
+          nextOrder = baseOrder.includes(sid) ? baseOrder : [...baseOrder, sid];
+        }
+
+        const activateNewSession =
+          isNewSession &&
+          (prev.activeSessionId === draftSessionId || !prev.activeSessionId);
+        const nextActiveId = activateNewSession ? sid : prev.activeSessionId;
         let next: TabsState = {
           ...prev,
-          sessionsById: { ...prev.sessionsById, [sid]: nextSession },
+          sessionsById: nextById,
           sessionOrder: nextOrder,
-          activeSessionId: targetSessionId ? prev.activeSessionId : sid,
+          activeSessionId: nextActiveId,
         };
-        if (!targetSessionId) {
+        if (activateNewSession) {
           next = touchTabsState(next, sid);
         }
         return evictIdleFromTabsState(next);
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (targetSessionId) {
+      const failedSessionId = draftSessionId ?? targetSessionId;
+      if (failedSessionId) {
         setTabsState((prev) => {
-          const existing = prev.sessionsById[targetSessionId];
+          const existing = prev.sessionsById[failedSessionId];
           if (!existing) return prev;
           return {
             ...prev,
             sessionsById: {
               ...prev.sessionsById,
-              [targetSessionId]: {
+              [failedSessionId]: {
                 ...existing,
                 lastError: msg,
                 status: existing.status === "running" ? "running" : "error",
@@ -1195,8 +1339,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             },
           };
         });
-      } else {
-        setDraftError(msg);
       }
     } finally {
       setSubmitting(false);
@@ -1264,9 +1406,20 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           ),
         );
       });
-      setDraftError(null);
     } catch (err) {
-      setDraftError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setTabsState((prev) => {
+        const activeId = prev.activeSessionId;
+        const existing = activeId ? prev.sessionsById[activeId] : null;
+        if (!activeId || !existing) return prev;
+        return {
+          ...prev,
+          sessionsById: {
+            ...prev.sessionsById,
+            [activeId]: { ...existing, lastError: msg },
+          },
+        };
+      });
     }
   };
 
@@ -1286,7 +1439,19 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       liveEventSessionIdsRef.current.delete(sessionId);
       setMoreMenuOpen(false);
       setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
-      setTabsState((prev) => removeSessionFromTabsState(prev, sessionId));
+      const fallbackDraftId = createDraftSessionId();
+      const fallbackModel = activeModelProvider?.default_model || "";
+      const fallbackReasoning =
+        activeModelProvider?.default_reasoning_effort || "";
+      setTabsState((prev) =>
+        ensureDraftTab(removeSessionFromTabsState(prev, sessionId), () =>
+          createDraftSessionView(
+            fallbackDraftId,
+            fallbackModel,
+            fallbackReasoning,
+          ),
+        ),
+      );
       setConfirmDeleteSessionId((prev) => (prev === sessionId ? null : prev));
       if (source === "modal") {
         setPendingDeleteSession(null);
@@ -1320,7 +1485,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   };
 
   const handleRequestDeleteActive = () => {
-    if (!activeSession) return;
+    if (!activeSession || activeSession.isDraft) return;
     setMoreMenuOpen(false);
     setDeleteModalError(null);
     setPendingDeleteSession({
@@ -1377,16 +1542,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                 </div>
               );
             })}
-            {activeSessionId === null && (
-              <div
-                className={`${styles.sessionTab} ${styles.sessionTabActive}`}
-                role="tab"
-                aria-selected={true}
-                tabIndex={0}
-              >
-                <span className={styles.sessionTabTitle}>New session</span>
-              </div>
-            )}
           </div>
 
           <button
@@ -1564,7 +1719,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           {workingTimeLabel}
         </span>
 
-        {activeSession && (
+        {activeSession && !activeSession.isDraft && (
           <div className={styles.moreMenuWrap} ref={moreMenuRef}>
             <button
               type="button"
