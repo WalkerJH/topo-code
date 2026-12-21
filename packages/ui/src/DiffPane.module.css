@@ -101,6 +101,10 @@
 }
 
 .hunkUnchanged {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-8);
   border-left-color: var(--border-subtle);
   color: var(--muted);
   font-size: var(--text-sm);
@@ -158,6 +162,9 @@
 }
 
 .hunkMeta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-8);
   font-size: var(--text-sm);
   color: var(--muted);
 }
@@ -333,6 +340,9 @@
 }
 
 .diffFoldLabel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-8);
   color: var(--muted);
 }
 

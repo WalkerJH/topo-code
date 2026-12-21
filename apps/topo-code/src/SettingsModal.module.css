@@ -132,6 +132,9 @@
 }
 
 .dropdownItemMeta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-8);
   font-size: var(--text-sm);
   color: var(--muted);
   white-space: nowrap;
@@ -229,6 +232,13 @@
   flex-direction: column;
   gap: var(--space-6);
   margin-top: var(--space-6);
+}
+
+.packServerLine {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-8);
 }
 
 .packPrereqList {

@@ -147,6 +147,7 @@ export interface FlowDocument {
   unmappedHunks: RawFileDiff[];
   importEdges: EdgeDelta[];
   nodeById: Map<string, NodeDelta>;
+  flowIdByNodeId: Map<string, string>;
   contextCallerCountByNode: Map<string, number>;
   totalChangedNodes: number;
   totalFiles: number;
@@ -418,6 +419,10 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
   const flows: FlowSection[] = connectedClusters.map((cluster) =>
     buildFlowSection(cluster, nodeById, edgesByFrom),
   );
+  const flowIdByNodeId = new Map<string, string>();
+  for (const cluster of connectedClusters) {
+    for (const id of cluster.node_ids) flowIdByNodeId.set(id, cluster.id);
+  }
 
   // Split single-node substantive clusters into:
   // 1) Cross-flow shared hubs (referenced by 2+ changed nodes in other flows)
@@ -525,6 +530,7 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     unmappedHunks: delta.unmapped_hunks,
     importEdges,
     nodeById,
+    flowIdByNodeId,
     contextCallerCountByNode,
     totalChangedNodes: changedNodes.length,
     totalFiles: allFiles.size,

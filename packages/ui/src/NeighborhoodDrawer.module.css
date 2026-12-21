@@ -22,6 +22,10 @@
   gap: var(--space-6);
 }
 
+.countsPill {
+  gap: var(--space-8);
+}
+
 .section {
   display: flex;
   flex-direction: column;

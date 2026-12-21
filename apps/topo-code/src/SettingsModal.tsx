@@ -170,8 +170,8 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
                           {repoBasename(item.repo_key)}
                         </span>
                         <span className={styles.dropdownItemMeta}>
-                          {item.file_count.toLocaleString()} files
-                          {!item.complete ? " · partial" : ""}
+                          <span>{item.file_count.toLocaleString()} files</span>
+                          {!item.complete && <span>partial</span>}
                         </span>
                       </div>
                       <div className={styles.dropdownItemPath}>
@@ -975,10 +975,12 @@ export function SettingsModal({
                       Details
                     </summary>
                     <div className={styles.packDetailsBody}>
-                      <div>
-                        Language server: {pack.server}
-                        {pack.server_path ? ` (${pack.server_path})` : ""} ·{" "}
-                        {pack.distribution}
+                      <div className={styles.packServerLine}>
+                        <span>
+                          Language server: {pack.server}
+                          {pack.server_path ? ` (${pack.server_path})` : ""}
+                        </span>
+                        <span>{pack.distribution}</span>
                       </div>
                       <div className={styles.packPrereqList}>
                         {pack.prerequisites.map((prereq) => (

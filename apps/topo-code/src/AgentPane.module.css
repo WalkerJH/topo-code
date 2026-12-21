@@ -196,6 +196,12 @@
   color: var(--muted);
 }
 
+.sessionOptionMetaDetails {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
 .sessionTab {
   display: inline-flex;
   align-items: center;
@@ -276,11 +282,6 @@
   color: var(--muted);
   background: var(--bg);
   font-variant-numeric: tabular-nums;
-}
-
-.metricsSep {
-  color: var(--border-strong);
-  user-select: none;
 }
 
 .moreMenuWrap {

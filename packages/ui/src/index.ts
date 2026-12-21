@@ -1,4 +1,4 @@
-export type { ChapterTone, ScrollTarget, ViewDensity } from "./ClusterView";
+export type { ChapterTone, ViewDensity } from "./ClusterView";
 export {
   ChapterSection,
   ClusterView,
@@ -53,5 +53,6 @@ export type { SelectProps } from "./primitives/Select";
 export { Select } from "./primitives/Select";
 export type { TextareaProps } from "./primitives/Textarea";
 export { Textarea } from "./primitives/Textarea";
+export type { ScrollTarget } from "./scrollTarget";
 export { ICON_SIZE } from "./tokens";
 export * from "./types";

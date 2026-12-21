@@ -309,8 +309,8 @@ export const StructuralHunkCard: React.FC<{
               Wrapped
             </span>
             <span className={styles.hunkMeta}>
-              <code>{hunk.wrapper_kind}</code> ·{" "}
-              {formatLineRange(hunk.outer_lines)}
+              <code>{hunk.wrapper_kind}</code>
+              <span>{formatLineRange(hunk.outer_lines)}</span>
             </span>
           </div>
           <div className={styles.hunkUnchangedPill}>
@@ -340,9 +340,12 @@ export const StructuralHunkCard: React.FC<{
     case "unchanged_block":
       return (
         <div className={`${styles.hunkCard} ${styles.hunkUnchanged}`}>
-          Unchanged block · {hunk.line_count} lines (before{" "}
-          {hunk.before_lines[0]}–{hunk.before_lines[1]} → after{" "}
-          {hunk.after_lines[0]}–{hunk.after_lines[1]})
+          <span>Unchanged block</span>
+          <span>
+            {hunk.line_count} lines (before {hunk.before_lines[0]}–
+            {hunk.before_lines[1]} → after {hunk.after_lines[0]}–
+            {hunk.after_lines[1]})
+          </span>
         </div>
       );
     case "inserted":
@@ -381,8 +384,8 @@ export const StructuralHunkCard: React.FC<{
               Literal diff
             </span>
             <span className={styles.hunkMeta}>
-              {formatLiteralKind(hunk.node_kind)} ·{" "}
-              {formatLineRange(hunk.after_lines)}
+              <span>{formatLiteralKind(hunk.node_kind)}</span>
+              <span>{formatLineRange(hunk.after_lines)}</span>
             </span>
           </div>
           {hunk.context_diff ? (
@@ -1305,9 +1308,12 @@ export const UnifiedDiffBlock: React.FC<{
           if (item.type === "fold") {
             const isExpanded = Boolean(expandedFolds[item.id]);
             const rangeMeta =
-              item.beforeLines && item.afterLines
-                ? ` · lines ${item.beforeLines[0]}–${item.beforeLines[1]} → ${item.afterLines[0]}–${item.afterLines[1]}`
-                : "";
+              item.beforeLines && item.afterLines ? (
+                <span>
+                  lines {item.beforeLines[0]}–{item.beforeLines[1]} →{" "}
+                  {item.afterLines[0]}–{item.afterLines[1]}
+                </span>
+              ) : null;
             return (
               <React.Fragment key={item.id}>
                 <button
@@ -1325,7 +1331,7 @@ export const UnifiedDiffBlock: React.FC<{
                     {item.lineCount === 1 ? "line" : "lines"}
                   </span>
                   <span className={styles.diffFoldLabel}>
-                    {item.label}
+                    <span>{item.label}</span>
                     {rangeMeta}
                   </span>
                 </button>

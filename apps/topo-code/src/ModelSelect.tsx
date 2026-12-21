@@ -291,14 +291,19 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
                     </div>
                     <div className={styles.optionMeta}>
                       <span>{m.name}</span>
-                      <span>
-                        {m.context_length
-                          ? `${Math.round(m.context_length / 1000)}k ctx`
-                          : ""}
+                      <span className={styles.optionMetaDetails}>
+                        {m.context_length ? (
+                          <span>
+                            {Math.round(m.context_length / 1000)}k ctx
+                          </span>
+                        ) : null}
                         {m.pricing?.prompt_per_1m_usd != null &&
-                        m.pricing?.completion_per_1m_usd != null
-                          ? ` · $${m.pricing.prompt_per_1m_usd.toFixed(2)}/$${m.pricing.completion_per_1m_usd.toFixed(2)} per 1M`
-                          : ""}
+                        m.pricing?.completion_per_1m_usd != null ? (
+                          <span>
+                            ${m.pricing.prompt_per_1m_usd.toFixed(2)}/$
+                            {m.pricing.completion_per_1m_usd.toFixed(2)} per 1M
+                          </span>
+                        ) : null}
                       </span>
                     </div>
                   </button>

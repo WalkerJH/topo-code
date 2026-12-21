@@ -6,7 +6,6 @@ import {
   compactFileLabel,
   type FlowSection,
   type FlowStep,
-  shortOp,
   shortPath,
   stripPrefix,
   treeRelationTooltip,
@@ -503,13 +502,6 @@ const NodeRow: React.FC<{
               </span>
             )}
             <span className={styles.nodeName}>{node.qualified_name}</span>
-            <span className={styles.nodeOpTag}>
-              {shortOp(
-                node.ops.includes("extracted_from")
-                  ? "extracted_from"
-                  : node.ops[0],
-              )}
-            </span>
           </div>
           {showFile && file && (
             <div className={styles.nodeRowFile}>{compactFileLabel(file)}</div>

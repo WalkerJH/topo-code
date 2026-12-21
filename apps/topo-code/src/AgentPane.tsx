@@ -1563,7 +1563,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               onClick={() => void handleToggleSessions()}
               title={
                 runningCount > 0
-                  ? `${runningCount} running · Browse sessions for this repository`
+                  ? `${runningCount} running\nBrowse sessions for this repository`
                   : "Browse prior sessions for this repository"
               }
             >
@@ -1652,12 +1652,14 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                             </div>
                             <div className={styles.sessionOptionMeta}>
                               <span>{s.model}</span>
-                              <span>
-                                {displayStatus === "running"
-                                  ? "running · "
-                                  : ""}
-                                {s.turn} {s.turn === 1 ? "turn" : "turns"} ·{" "}
-                                {formatRelativeTime(s.updated_at)}
+                              <span className={styles.sessionOptionMetaDetails}>
+                                {displayStatus === "running" && (
+                                  <span>running</span>
+                                )}
+                                <span>
+                                  {s.turn} {s.turn === 1 ? "turn" : "turns"}
+                                </span>
+                                <span>{formatRelativeTime(s.updated_at)}</span>
                               </span>
                             </div>
                           </button>
@@ -1700,17 +1702,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         >
           {contextRemainingPct}% Context Remaining
         </span>
-        <span className={styles.metricsSep} aria-hidden="true">
-          ·
-        </span>
         <span
           className={styles.costValue}
           title="Total session cost (AI + web search)"
         >
           ${usage.cost_usd.toFixed(4)}
-        </span>
-        <span className={styles.metricsSep} aria-hidden="true">
-          ·
         </span>
         <span
           className={styles.timeValue}

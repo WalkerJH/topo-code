@@ -261,7 +261,7 @@ function lspStatusTitle(
       progressText,
       typeof percentage === "number" ? `${percentage}%` : null,
     ].filter(Boolean);
-    return parts.join(" · ");
+    return parts.join("\n");
   }
   if (status === "idle") {
     const roots = rootLabels(active);
@@ -470,7 +470,7 @@ export const App: React.FC = () => {
   const lspEventSeqRef = useRef(0);
   const lspTargetEventSeqRef = useRef<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
-  const [scrollResetSignal, setScrollResetSignal] = useState(0);
+  const [viewEpoch, setViewEpoch] = useState(0);
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -555,7 +555,7 @@ export const App: React.FC = () => {
     setNeighborhood(null);
     setHasVisitedModule(false);
     setScrollTargets({ flow: null, module: null });
-    setScrollResetSignal((s) => s + 1);
+    setViewEpoch((s) => s + 1);
     try {
       const { delta: d } = await fetchDelta(targetRepo);
       setDelta(d);
@@ -1033,12 +1033,12 @@ export const App: React.FC = () => {
                   inert={activeMode !== "flow"}
                 >
                   <ClusterView
+                    key={viewEpoch}
                     delta={delta}
                     scrollTarget={scrollTargets.flow}
                     onJumpToNode={handleJumpToNode}
                     onOpenNeighborhood={handleOpenNeighborhood}
                     onLoadContext={handleLoadContext}
-                    scrollResetSignal={scrollResetSignal}
                   />
                 </div>
                 {showModule && (
@@ -1048,12 +1048,12 @@ export const App: React.FC = () => {
                     inert={activeMode !== "module"}
                   >
                     <ModuleView
+                      key={viewEpoch}
                       delta={delta}
                       scrollTarget={scrollTargets.module}
                       onJumpToNode={handleJumpToNode}
                       onOpenNeighborhood={handleOpenNeighborhood}
                       onLoadContext={handleLoadContext}
-                      scrollResetSignal={scrollResetSignal}
                     />
                   </div>
                 )}

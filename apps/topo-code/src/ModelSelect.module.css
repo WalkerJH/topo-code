@@ -186,12 +186,18 @@
   color: var(--muted);
 }
 
-.optionMeta span:first-child {
+.optionMeta > :first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.optionMeta span:last-child {
+.optionMeta > :last-child {
   flex-shrink: 0;
+}
+
+.optionMetaDetails {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-8);
 }

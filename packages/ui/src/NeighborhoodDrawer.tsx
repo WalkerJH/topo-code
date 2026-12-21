@@ -102,9 +102,13 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
         <div className={styles.headerTitle}>
           <strong>Neighbors</strong>
           {neighborhood && (
-            <Pill>
-              {callers.length} {callers.length === 1 ? "caller" : "callers"} ·{" "}
-              {callees.length} {callees.length === 1 ? "callee" : "callees"}
+            <Pill className={styles.countsPill}>
+              <span>
+                {callers.length} {callers.length === 1 ? "caller" : "callers"}
+              </span>
+              <span>
+                {callees.length} {callees.length === 1 ? "callee" : "callees"}
+              </span>
             </Pill>
           )}
         </div>

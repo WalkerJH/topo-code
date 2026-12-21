@@ -6,13 +6,7 @@ import {
   ChevronsUpDown,
   CornerDownRight,
 } from "lucide-react";
-import React, {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   type LoadContextFn,
   NodeDiffContent,
@@ -27,7 +21,6 @@ import {
   type FlowSection,
   type FlowStep,
   type FlowStepTreeNode,
-  fileAnchorId,
   flowAnchorId,
   groupConsecutiveStepsByFile,
   type LineDelta,
@@ -45,6 +38,11 @@ import { Button } from "./primitives/Button";
 import { Chevron } from "./primitives/Chevron";
 import { EmptyState } from "./primitives/EmptyState";
 import { Pill, type PillTone } from "./primitives/Pill";
+import {
+  type NodeFocus,
+  type ScrollTarget,
+  useScrollToTarget,
+} from "./scrollTarget";
 import shared from "./shared.module.css";
 import { ICON_SIZE } from "./tokens";
 import {
@@ -59,13 +57,6 @@ import {
 
 export type ViewDensity = "code" | "skim";
 
-export type ScrollTarget =
-  | { type: "node"; id: string; seq: number }
-  | { type: "flow"; clusterId: string; seq: number }
-  | { type: "file"; file: string; seq: number }
-  | { type: "unmapped"; file: string; seq: number }
-  | { type: "top"; seq: number };
-
 interface ClusterViewProps {
   delta: SystemDelta;
   scrollTarget: ScrollTarget | null;
@@ -73,8 +64,6 @@ interface ClusterViewProps {
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
-  /** Incremented only on explicit loads (not background refreshes) to trigger a scroll reset. */
-  scrollResetSignal?: number;
 }
 
 export const ClusterView: React.FC<ClusterViewProps> = React.memo(
@@ -85,65 +74,23 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
     onJumpToNode,
     onOpenNeighborhood,
     onLoadContext,
-    scrollResetSignal = 0,
   }) {
     const [density, setDensity] = useState<ViewDensity>("code");
-    const [collapsedFlows, setCollapsedFlows] = useState<
-      Record<string, boolean>
-    >({});
-    const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>(
-      {},
-    );
-    const [showMechanical, setShowMechanical] = useState(false);
-    const [highlightedId, setHighlightedId] = useState<string | null>(null);
-    const [prevScrollResetSignal, setPrevScrollResetSignal] =
-      useState(scrollResetSignal);
-    const [prevScrollTarget, setPrevScrollTarget] =
-      useState<ScrollTarget | null>(scrollTarget);
     const containerRef = useRef<HTMLElement | null>(null);
 
     const doc = useMemo(() => buildFlowDocument(delta), [delta]);
+    const focus: NodeFocus | null =
+      scrollTarget?.type === "node" ? scrollTarget : null;
+    const focusFlowId = focus ? doc.flowIdByNodeId.get(focus.id) : undefined;
+    const revealFlowId =
+      scrollTarget?.type === "flow" ? scrollTarget.clusterId : focusFlowId;
+    const revealSeq = scrollTarget?.seq ?? null;
+    const mechanicalRevealSeq =
+      focus && doc.mechanicalNodes.some((n) => n.id === focus.id)
+        ? focus.seq
+        : null;
 
-    // Reset local UI state when the delta identity changes
-    if (scrollResetSignal !== prevScrollResetSignal) {
-      setPrevScrollResetSignal(scrollResetSignal);
-      setCollapsedFlows({});
-      setExpandedNodes({});
-      setShowMechanical(false);
-      setHighlightedId(null);
-    }
-
-    // Auto-expand and highlight when sidebar or jump chip requests a target
-    if (scrollTarget !== prevScrollTarget) {
-      setPrevScrollTarget(scrollTarget);
-      if (scrollTarget) {
-        if (scrollTarget.type === "node") {
-          setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
-          const parentFlow = doc.flows.find((f) =>
-            f.cluster.node_ids.includes(scrollTarget.id),
-          );
-          if (parentFlow) {
-            setCollapsedFlows((prev) =>
-              prev[parentFlow.cluster.id]
-                ? { ...prev, [parentFlow.cluster.id]: false }
-                : prev,
-            );
-          }
-          if (doc.mechanicalNodes.some((n) => n.id === scrollTarget.id)) {
-            setShowMechanical(true);
-          }
-          setHighlightedId(scrollTarget.id);
-        } else if (scrollTarget.type !== "top") {
-          if (scrollTarget.type === "flow") {
-            setCollapsedFlows((prev) => ({
-              ...prev,
-              [scrollTarget.clusterId]: false,
-            }));
-          }
-          setHighlightedId(null);
-        }
-      }
-    }
+    useScrollToTarget(containerRef, scrollTarget);
 
     const sharedLineDelta = sumLineDeltas(
       doc.sharedNodes.map((s) => s.lineDelta),
@@ -161,63 +108,6 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
       })),
     );
 
-    // Reset scroll position only on explicit loads (not background refreshes)
-    useLayoutEffect(() => {
-      // scrollResetSignal is an explicit trigger, not read directly.
-      void scrollResetSignal;
-      if (containerRef.current) {
-        containerRef.current.scrollTop = 0;
-      }
-    }, [scrollResetSignal]);
-
-    // Smooth scroll + brief highlight clear when sidebar or jump chip requests a target
-    useEffect(() => {
-      if (!scrollTarget) return;
-
-      if (scrollTarget.type === "top") {
-        containerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-        return;
-      }
-
-      let anchorId: string;
-      if (scrollTarget.type === "node") {
-        anchorId = nodeAnchorId(scrollTarget.id);
-      } else if (scrollTarget.type === "flow") {
-        anchorId = flowAnchorId(scrollTarget.clusterId);
-      } else if (scrollTarget.type === "file") {
-        anchorId = fileAnchorId(scrollTarget.file);
-      } else {
-        anchorId = unmappedAnchorId(scrollTarget.file);
-      }
-
-      const escaped =
-        typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(anchorId)
-          : anchorId.replace(/["\\]/g, "\\$&");
-      const el =
-        containerRef.current?.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
-        document.getElementById(anchorId);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-
-      if (scrollTarget.type !== "node") return;
-
-      const clearHighlight = window.setTimeout(() => {
-        setHighlightedId(null);
-      }, 1600);
-
-      return () => {
-        window.clearTimeout(clearHighlight);
-      };
-    }, [scrollTarget]);
-
-    const toggleFlow = (id: string) =>
-      setCollapsedFlows((prev) => ({ ...prev, [id]: !prev[id] }));
-
-    const toggleNode = (id: string, currentlyExpanded: boolean) =>
-      setExpandedNodes((prev) => ({ ...prev, [id]: !currentlyExpanded }));
-
     const isEmpty =
       doc.flows.length === 0 &&
       doc.sharedNodes.length === 0 &&
@@ -234,39 +124,37 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
           <div className={styles.toolbarRight}>
             <span className={styles.scopeTitle}>
               <span className={styles.stats}>
-                {doc.flows.length > 0 &&
-                  `${doc.flows.length} ${doc.flows.length === 1 ? "group" : "groups"} · `}
-                {doc.totalFiles} files · {doc.totalChangedNodes} symbols
+                {doc.flows.length > 0 && (
+                  <span>
+                    {doc.flows.length}{" "}
+                    {doc.flows.length === 1 ? "group" : "groups"}
+                  </span>
+                )}
+                <span>{doc.totalFiles} files</span>
+                <span>{doc.totalChangedNodes} symbols</span>
                 {(doc.totalLineDelta.added > 0 ||
                   doc.totalLineDelta.removed > 0) && (
-                  <>
-                    ·{" "}
+                  <span className={styles.statsDelta}>
                     <span className={styles.deltaAdd}>
                       +{doc.totalLineDelta.added}
-                    </span>{" "}
+                    </span>
                     <span className={styles.deltaDel}>
                       -{doc.totalLineDelta.removed}
                     </span>
-                  </>
+                  </span>
                 )}
               </span>
             </span>
             <div className={styles.densityButtons}>
               <Button
-                onClick={() => {
-                  setDensity("code");
-                  setExpandedNodes({});
-                }}
+                onClick={() => setDensity("code")}
                 title="Expand all symbols"
                 aria-label="Expand all symbols"
               >
                 <ChevronsUpDown size={ICON_SIZE.sm} aria-hidden="true" />
               </Button>
               <Button
-                onClick={() => {
-                  setDensity("skim");
-                  setExpandedNodes({});
-                }}
+                onClick={() => setDensity("skim")}
                 title="Collapse all symbols"
                 aria-label="Collapse all symbols"
               >
@@ -298,10 +186,8 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                     allCreated={fg.allCreated}
                     steps={fg.steps}
                     density={density}
-                    expandedNodes={expandedNodes}
-                    highlightedId={highlightedId}
+                    focus={focus}
                     contextCallerCountByNode={doc.contextCallerCountByNode}
-                    onToggleNode={toggleNode}
                     onJumpToNode={onJumpToNode}
                     onOpenNeighborhood={onOpenNeighborhood}
                     onLoadContext={onLoadContext}
@@ -317,13 +203,10 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                 flow={flow}
                 lineDelta={flow.lineDelta}
                 summaryState={clusterSummaries?.[flow.cluster.id]}
-                collapsed={Boolean(collapsedFlows[flow.cluster.id])}
+                revealSeq={revealFlowId === flow.cluster.id ? revealSeq : null}
                 density={density}
-                expandedNodes={expandedNodes}
-                highlightedId={highlightedId}
+                focus={focusFlowId === flow.cluster.id ? focus : null}
                 contextCallerCountByNode={doc.contextCallerCountByNode}
-                onToggleFlow={() => toggleFlow(flow.cluster.id)}
-                onToggleNode={toggleNode}
                 onJumpToNode={onJumpToNode}
                 onOpenNeighborhood={onOpenNeighborhood}
                 onLoadContext={onLoadContext}
@@ -343,10 +226,8 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                     key={group.file}
                     group={group}
                     density={density}
-                    expandedNodes={expandedNodes}
-                    highlightedId={highlightedId}
+                    focus={focus}
                     contextCallerCountByNode={doc.contextCallerCountByNode}
-                    onToggleNode={toggleNode}
                     onJumpToNode={onJumpToNode}
                     onOpenNeighborhood={onOpenNeighborhood}
                     onLoadContext={onLoadContext}
@@ -362,8 +243,8 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                 title="Cosmetic"
                 meta={`${doc.mechanicalNodes.length} ${doc.mechanicalNodes.length === 1 ? "symbol" : "symbols"}`}
                 lineDelta={mechanicalLineDelta}
-                collapsed={!showMechanical}
-                onToggle={() => setShowMechanical((v) => !v)}
+                defaultCollapsed
+                revealSeq={mechanicalRevealSeq}
               >
                 {doc.mechanicalNodes.map((node) => {
                   const step: FlowStep = {
@@ -376,15 +257,13 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                   };
                   return (
                     <FlowStepCard
-                      key={node.id}
+                      key={`${density}:${node.id}`}
                       step={step}
                       density="skim"
-                      expandedOverride={expandedNodes[node.id]}
-                      highlighted={highlightedId === node.id}
+                      focus={focus?.id === node.id ? focus : null}
                       unchangedCallerCount={
                         doc.contextCallerCountByNode.get(node.id) ?? 0
                       }
-                      onToggle={(cur) => toggleNode(node.id, cur)}
                       onJumpToNode={onJumpToNode}
                       onOpenNeighborhood={onOpenNeighborhood}
                       onLoadContext={onLoadContext}
@@ -404,7 +283,7 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
               >
                 {doc.unmappedHunks.map((raw) => (
                   <UnmappedCard
-                    key={`${raw.file}:${raw.reason}`}
+                    key={`${density}:${raw.file}:${raw.reason}`}
                     raw={raw}
                     defaultCollapsed={density === "skim"}
                   />
@@ -439,6 +318,23 @@ export const LineDeltaBadge: React.FC<{
   );
 };
 
+/**
+ * Collapsed state owned by the collapsible region itself, opening whenever a
+ * fresh reveal request (identified by `revealSeq`) targets it. A region that
+ * mounts while a request is active starts open.
+ */
+function useRevealable(defaultCollapsed: boolean, revealSeq: number | null) {
+  const [collapsed, setCollapsed] = useState(
+    () => defaultCollapsed && revealSeq === null,
+  );
+  const [handledSeq, setHandledSeq] = useState(revealSeq ?? 0);
+  if (revealSeq !== null && revealSeq !== handledSeq) {
+    setHandledSeq(revealSeq);
+    if (collapsed) setCollapsed(false);
+  }
+  return [collapsed, setCollapsed] as const;
+}
+
 export const ChapterSection: React.FC<{
   id?: string;
   tone?: ChapterTone;
@@ -448,9 +344,8 @@ export const ChapterSection: React.FC<{
   metaTitle?: string;
   lineDelta?: LineDelta;
   signals?: ChangeSignal[];
-  collapsed?: boolean;
   defaultCollapsed?: boolean;
-  onToggle?: () => void;
+  revealSeq?: number | null;
   children: React.ReactNode;
 }> = ({
   id,
@@ -461,15 +356,14 @@ export const ChapterSection: React.FC<{
   metaTitle,
   lineDelta,
   signals,
-  collapsed: controlledCollapsed,
   defaultCollapsed = false,
-  onToggle,
+  revealSeq = null,
   children,
 }) => {
-  const [localCollapsed, setLocalCollapsed] = useState(defaultCollapsed);
-  const isCollapsed =
-    controlledCollapsed !== undefined ? controlledCollapsed : localCollapsed;
-  const handleToggle = onToggle ?? (() => setLocalCollapsed((v) => !v));
+  const [isCollapsed, setIsCollapsed] = useRevealable(
+    defaultCollapsed,
+    revealSeq,
+  );
 
   return (
     <section
@@ -479,7 +373,7 @@ export const ChapterSection: React.FC<{
       <button
         type="button"
         className={styles.flowHeader}
-        onClick={handleToggle}
+        onClick={() => setIsCollapsed((v) => !v)}
       >
         <div className={styles.flowTitleRow}>
           <h3 className={styles.flowTitle}>{title}</h3>
@@ -534,13 +428,10 @@ const FlowSectionBlock: React.FC<{
   flow: FlowSection;
   lineDelta: LineDelta;
   summaryState?: ClusterSummaryState;
-  collapsed: boolean;
+  revealSeq: number | null;
   density: ViewDensity;
-  expandedNodes: Record<string, boolean>;
-  highlightedId: string | null;
+  focus: NodeFocus | null;
   contextCallerCountByNode: Map<string, number>;
-  onToggleFlow: () => void;
-  onToggleNode: (id: string, currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
@@ -548,13 +439,10 @@ const FlowSectionBlock: React.FC<{
   flow,
   lineDelta,
   summaryState,
-  collapsed,
+  revealSeq,
   density,
-  expandedNodes,
-  highlightedId,
+  focus,
   contextCallerCountByNode,
-  onToggleFlow,
-  onToggleNode,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
@@ -566,6 +454,7 @@ const FlowSectionBlock: React.FC<{
   const summaryLoading = Boolean(summaryState?.loading && !summaryText);
   const badgeClass =
     archetypeBadgeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
+  const [sharedCollapsed, setSharedCollapsed] = useState(false);
 
   return (
     <ChapterSection
@@ -597,38 +486,50 @@ const FlowSectionBlock: React.FC<{
       }
       meta={
         <>
-          {flow.cluster.node_ids.length} symbols
-          {flow.fileSummary ? ` · ${flow.fileSummary}` : ""}
+          <span>{flow.cluster.node_ids.length} symbols</span>
+          {flow.fileSummary && <span>{flow.fileSummary}</span>}
         </>
       }
       metaTitle={flow.files.join("\n")}
       lineDelta={lineDelta}
       signals={flow.signals}
-      collapsed={collapsed}
-      onToggle={onToggleFlow}
+      revealSeq={revealSeq}
     >
       {flow.sharedFoundations.length > 0 && (
-        <div className={styles.sharedFoundationsBox}>
-          <div className={styles.sharedFoundationsLabel}>
-            Shared in this group
-          </div>
-          {groupConsecutiveStepsByFile(flow.sharedFoundations).map((fg) => (
-            <FileStepBlock
-              key={`shared:${fg.file}:${fg.steps[0]?.node.id ?? ""}`}
-              file={fg.file}
-              shortFile={fg.shortFile}
-              allCreated={fg.allCreated}
-              steps={fg.steps}
-              density={density}
-              expandedNodes={expandedNodes}
-              highlightedId={highlightedId}
-              contextCallerCountByNode={contextCallerCountByNode}
-              onToggleNode={onToggleNode}
-              onJumpToNode={onJumpToNode}
-              onOpenNeighborhood={onOpenNeighborhood}
-              onLoadContext={onLoadContext}
-            />
-          ))}
+        <div className={styles.sharedFoundationsBlock}>
+          <button
+            type="button"
+            className={styles.sharedFoundationsHeader}
+            onClick={() => setSharedCollapsed((v) => !v)}
+          >
+            <div className={styles.fileStepBlockTitleRow}>
+              <Chevron open={!sharedCollapsed} />
+              <span className={styles.sharedFoundationsTitle}>Shared</span>
+              <span className={styles.fileStepBlockCount}>
+                {flow.sharedFoundations.length}{" "}
+                {flow.sharedFoundations.length === 1 ? "symbol" : "symbols"}
+              </span>
+            </div>
+          </button>
+          {!sharedCollapsed && (
+            <div className={styles.sharedFoundationsBody}>
+              {groupConsecutiveStepsByFile(flow.sharedFoundations).map((fg) => (
+                <FileStepBlock
+                  key={`shared:${fg.file}:${fg.steps[0]?.node.id ?? ""}`}
+                  file={fg.file}
+                  shortFile={fg.shortFile}
+                  allCreated={fg.allCreated}
+                  steps={fg.steps}
+                  density={density}
+                  focus={focus}
+                  contextCallerCountByNode={contextCallerCountByNode}
+                  onJumpToNode={onJumpToNode}
+                  onOpenNeighborhood={onOpenNeighborhood}
+                  onLoadContext={onLoadContext}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -640,10 +541,8 @@ const FlowSectionBlock: React.FC<{
           allCreated={fg.allCreated}
           steps={fg.steps}
           density={density}
-          expandedNodes={expandedNodes}
-          highlightedId={highlightedId}
+          focus={focus}
           contextCallerCountByNode={contextCallerCountByNode}
-          onToggleNode={onToggleNode}
           onJumpToNode={onJumpToNode}
           onOpenNeighborhood={onOpenNeighborhood}
           onLoadContext={onLoadContext}
@@ -656,20 +555,16 @@ const FlowSectionBlock: React.FC<{
 const StandaloneFileBlock: React.FC<{
   group: StandaloneFileGroup;
   density: ViewDensity;
-  expandedNodes: Record<string, boolean>;
-  highlightedId: string | null;
+  focus: NodeFocus | null;
   contextCallerCountByNode: Map<string, number>;
-  onToggleNode: (id: string, currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
 }> = ({
   group,
   density,
-  expandedNodes,
-  highlightedId,
+  focus,
   contextCallerCountByNode,
-  onToggleNode,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
@@ -688,10 +583,8 @@ const StandaloneFileBlock: React.FC<{
       steps={group.steps}
       signals={group.signals}
       density={density}
-      expandedNodes={expandedNodes}
-      highlightedId={highlightedId}
+      focus={focus}
       contextCallerCountByNode={contextCallerCountByNode}
-      onToggleNode={onToggleNode}
       onJumpToNode={onJumpToNode}
       onOpenNeighborhood={onOpenNeighborhood}
       onLoadContext={onLoadContext}
@@ -709,10 +602,8 @@ export const FileStepBlock: React.FC<{
   signals?: ChangeSignal[];
   lineDelta?: { added: number; removed: number };
   density: ViewDensity;
-  expandedNodes: Record<string, boolean>;
-  highlightedId: string | null;
+  focus: NodeFocus | null;
   contextCallerCountByNode: Map<string, number>;
-  onToggleNode: (id: string, currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
@@ -726,24 +617,18 @@ export const FileStepBlock: React.FC<{
   signals,
   lineDelta,
   density,
-  expandedNodes,
-  highlightedId,
+  focus,
   contextCallerCountByNode,
-  onToggleNode,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
-  const [prevHighlightedId, setPrevHighlightedId] = useState<string | null>(
-    highlightedId,
+  const blockFocus =
+    focus && steps.some((s) => s.node.id === focus.id) ? focus : null;
+  const [collapsed, setCollapsed] = useRevealable(
+    false,
+    blockFocus?.seq ?? null,
   );
-  if (highlightedId !== prevHighlightedId) {
-    setPrevHighlightedId(highlightedId);
-    if (highlightedId && steps.some((s) => s.node.id === highlightedId)) {
-      setCollapsed(false);
-    }
-  }
 
   const showNewFileBadge = allCreated && steps.length >= 2;
   const lastSlash = shortFile.lastIndexOf("/");
@@ -755,17 +640,15 @@ export const FileStepBlock: React.FC<{
     const { step, stickyDepth, children } = treeNode;
     return (
       <FlowStepCard
-        key={step.node.id}
+        key={`${density}:${step.node.id}`}
         step={step}
         stickyDepth={stickyDepth}
         anchorPrefix={anchorPrefix}
         density={density}
         embedded
         hideRedundantNew={showNewFileBadge}
-        expandedOverride={expandedNodes[step.node.id]}
-        highlighted={highlightedId === step.node.id}
+        focus={blockFocus?.id === step.node.id ? blockFocus : null}
         unchangedCallerCount={contextCallerCountByNode.get(step.node.id) ?? 0}
-        onToggle={(cur) => onToggleNode(step.node.id, cur)}
         onJumpToNode={onJumpToNode}
         onOpenNeighborhood={onOpenNeighborhood}
         onLoadContext={onLoadContext}
@@ -843,10 +726,8 @@ const FlowStepCard: React.FC<{
   density: ViewDensity;
   embedded?: boolean;
   hideRedundantNew?: boolean;
-  expandedOverride?: boolean;
-  highlighted: boolean;
+  focus: NodeFocus | null;
   unchangedCallerCount: number;
-  onToggle: (currentlyExpanded: boolean) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
@@ -858,10 +739,8 @@ const FlowStepCard: React.FC<{
   density,
   embedded = false,
   hideRedundantNew = false,
-  expandedOverride,
-  highlighted,
+  focus,
   unchangedCallerCount,
-  onToggle,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
@@ -882,8 +761,11 @@ const FlowStepCard: React.FC<{
 
   const isCollapsedByDefault =
     density === "skim" || node.recommended_view === "collapsed";
-  const isExpanded =
-    expandedOverride !== undefined ? expandedOverride : !isCollapsedByDefault;
+  const [isCollapsed, setIsCollapsed] = useRevealable(
+    isCollapsedByDefault,
+    focus?.seq ?? null,
+  );
+  const isExpanded = !isCollapsed;
 
   const useRaw = localRaw;
   const isReplacement = node.recommended_view === "replacement";
@@ -911,7 +793,7 @@ const FlowStepCard: React.FC<{
     <div
       id={`${anchorPrefix ?? ""}${nodeAnchorId(node.id)}`}
       data-sticky-depth={stickyDepth}
-      className={`${styles.stepWrapper} ${embedded ? styles.stepWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""} ${highlighted ? styles.stepHighlighted : ""}`}
+      className={`${styles.stepWrapper} ${embedded ? styles.stepWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""}`}
       style={wrapperStyle}
     >
       <article
@@ -922,7 +804,7 @@ const FlowStepCard: React.FC<{
             <button
               type="button"
               className={styles.stepHeaderToggle}
-              onClick={() => onToggle(isExpanded)}
+              onClick={() => setIsCollapsed((v) => !v)}
             >
               <Chevron open={isExpanded} />
               {relation && (
@@ -945,7 +827,10 @@ const FlowStepCard: React.FC<{
                 {node.qualified_name}
               </span>
               {isSharedHub && hubCallerCount && (
-                <Pill tone="purple">shared · {hubCallerCount} callers</Pill>
+                <Pill tone="purple" className={styles.hubPill}>
+                  <span>shared</span>
+                  <span>{hubCallerCount} callers</span>
+                </Pill>
               )}
               {!embedded && (
                 <span className={styles.stepFileChip} title={file}>
@@ -1097,12 +982,6 @@ export const UnmappedCard: React.FC<{
   anchorPrefix?: string;
 }> = ({ raw, defaultCollapsed, anchorPrefix }) => {
   const [expanded, setExpanded] = useState(!defaultCollapsed);
-  const [prevDefaultCollapsed, setPrevDefaultCollapsed] =
-    useState(defaultCollapsed);
-  if (defaultCollapsed !== prevDefaultCollapsed) {
-    setPrevDefaultCollapsed(defaultCollapsed);
-    setExpanded(!defaultCollapsed);
-  }
 
   const lastSlash = raw.file.lastIndexOf("/");
   const dirPrefix = lastSlash >= 0 ? raw.file.slice(0, lastSlash + 1) : "";
