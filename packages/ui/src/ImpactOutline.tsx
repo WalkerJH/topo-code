@@ -1,26 +1,28 @@
-import React, { useMemo, useState } from "react";
 import { ArrowRight, CornerDownRight } from "lucide-react";
-import styles from "./ImpactOutline.module.css";
-import { Chevron } from "./primitives/Chevron";
+import type React from "react";
+import { useMemo, useState } from "react";
 import {
   buildFlowDocument,
+  type ChangeSignal,
   compactFileLabel,
+  type FlowSection,
+  type FlowStep,
   shortOp,
   shortPath,
   stripPrefix,
   treeRelationTooltip,
-  type ChangeSignal,
-  type FlowSection,
-  type FlowStep,
 } from "./flowLayout";
+import styles from "./ImpactOutline.module.css";
+import { Chevron } from "./primitives/Chevron";
+import { ICON_SIZE } from "./tokens";
 import {
   archetypeLabel,
-  clusterTitle,
-  nodeFile,
   type ClusterArchetype,
   type ClusterSummaryState,
+  clusterTitle,
   type EdgeDelta,
   type NodeDelta,
+  nodeFile,
   type RawFileDiff,
   type SystemDelta,
 } from "./types";
@@ -70,12 +72,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
     <aside className={styles.sidebar}>
       <div className={styles.modeBar}>
         <button
+          type="button"
           className={`${styles.modeTab} ${mode === "flow" ? styles.modeTabActive : ""}`}
           onClick={() => onModeChange("flow")}
         >
           By Group
         </button>
         <button
+          type="button"
           className={`${styles.modeTab} ${mode === "module" ? styles.modeTabActive : ""}`}
           onClick={() => onModeChange("module")}
         >
@@ -127,9 +131,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                   key={flow.cluster.id}
                   flow={flow}
                   summaryState={clusterSummaries?.[flow.cluster.id]}
-                  focused={selection?.type === "flow" && selection.id === flow.cluster.id}
+                  focused={
+                    selection?.type === "flow" &&
+                    selection.id === flow.cluster.id
+                  }
                   selection={selection}
-                  onSelectFlow={() => onSelect({ type: "flow", id: flow.cluster.id })}
+                  onSelectFlow={() =>
+                    onSelect({ type: "flow", id: flow.cluster.id })
+                  }
                   onSelectNode={(id) => onSelect({ type: "node", id })}
                 />
               ))}
@@ -182,22 +191,27 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               onToggle={() => toggleTier("topology")}
             >
               <ul className={styles.edgeList}>
-                {doc.importEdges.map((e, idx) => (
+                {doc.importEdges.map((e) => (
                   <li
-                    key={idx}
+                    key={`${e.from}->${e.to}:${e.change}`}
                     className={`${styles.edgeItem} ${
-                      e.change === "added" ? styles.edgeAdded : styles.edgeRemoved
+                      e.change === "added"
+                        ? styles.edgeAdded
+                        : styles.edgeRemoved
                     }`}
                   >
                     <span className={styles.edgeSign}>
                       {e.change === "added" ? "+" : "-"}
                     </span>
-                    <span className={styles.edgeText} title={`${e.from} -> ${e.to}`}>
+                    <span
+                      className={styles.edgeText}
+                      title={`${e.from} -> ${e.to}`}
+                    >
                       <span className={styles.edgePath}>
                         {shortPath(stripPrefix(e.from))}
                       </span>
                       <ArrowRight
-                        size={12}
+                        size={ICON_SIZE.xs}
                         className={styles.edgeArrow}
                         aria-hidden="true"
                       />
@@ -289,7 +303,7 @@ const TierGroup: React.FC<{
   children: React.ReactNode;
 }> = ({ title, count, open, onToggle, children }) => (
   <section className={styles.tierGroup}>
-    <button className={styles.tierHeader} onClick={onToggle}>
+    <button type="button" className={styles.tierHeader} onClick={onToggle}>
       <Chevron open={open} />
       <span className={styles.tierTitle}>{title}</span>
       <span className={styles.tierCount}>{count}</span>
@@ -316,7 +330,14 @@ const FlowOutlineGroup: React.FC<{
   selection: Selection;
   onSelectFlow: () => void;
   onSelectNode: (id: string) => void;
-}> = ({ flow, summaryState, focused, selection, onSelectFlow, onSelectNode }) => {
+}> = ({
+  flow,
+  summaryState,
+  focused,
+  selection,
+  onSelectFlow,
+  onSelectNode,
+}) => {
   const [open, setOpen] = useState(true);
 
   const renderStepRow = (step: FlowStep) => (
@@ -333,7 +354,8 @@ const FlowOutlineGroup: React.FC<{
     />
   );
 
-  const scopeText = flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
+  const scopeText =
+    flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
   const archetypeText = archetypeLabel(flow.cluster.archetype);
   const summaryText = summaryState?.text ?? flow.cluster.summary;
   const archetypeClass =
@@ -344,9 +366,12 @@ const FlowOutlineGroup: React.FC<{
     : `${title} - click to scroll to this group`;
 
   return (
-    <div className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}>
+    <div
+      className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}
+    >
       <div className={styles.clusterHeaderRow}>
         <button
+          type="button"
           className={styles.clusterChevronBtn}
           onClick={() => setOpen((v) => !v)}
           aria-label={open ? "Collapse group" : "Expand group"}
@@ -354,6 +379,7 @@ const FlowOutlineGroup: React.FC<{
           <Chevron open={open} />
         </button>
         <button
+          type="button"
           className={styles.clusterHeader}
           onClick={onSelectFlow}
           title={tooltip}
@@ -400,7 +426,11 @@ const PackageGroup: React.FC<{
 
   return (
     <section className={styles.tierGroup}>
-      <button className={styles.tierHeader} onClick={() => setOpen((v) => !v)}>
+      <button
+        type="button"
+        className={styles.tierHeader}
+        onClick={() => setOpen((v) => !v)}
+      >
         <Chevron open={open} />
         <span className={styles.tierTitle}>{pkg.name}</span>
         <span className={styles.tierCount}>{total}</span>
@@ -410,6 +440,7 @@ const PackageGroup: React.FC<{
           {pkg.files.map((f) => (
             <div key={f.file} className={styles.moduleFileGroup}>
               <button
+                type="button"
                 className={`${styles.moduleFileLabel} ${styles.moduleFileLabelBtn} ${
                   selection?.type === "file" && selection.file === f.file
                     ? styles.moduleFileLabelBtnActive
@@ -450,7 +481,16 @@ const NodeRow: React.FC<{
   signals?: ChangeSignal[];
   active: boolean;
   onSelect: () => void;
-}> = ({ node, depth, relation, edgeChange, showFile, signals, active, onSelect }) => {
+}> = ({
+  node,
+  depth,
+  relation,
+  edgeChange,
+  showFile,
+  signals,
+  active,
+  onSelect,
+}) => {
   const signalTooltip = signals
     ?.map((signal) => signal.title ?? signal.label)
     .join(" · ");
@@ -462,8 +502,16 @@ const NodeRow: React.FC<{
         ? styles.relRemoved
         : "";
   return (
-    <li style={{ paddingLeft: `${depth * 12}px` }}>
+    <li
+      className={styles.nodeItem}
+      style={
+        depth > 0
+          ? ({ "--tree-depth": depth } as React.CSSProperties)
+          : undefined
+      }
+    >
       <button
+        type="button"
         className={`${styles.nodeBtn} ${active ? styles.nodeBtnActive : ""}`}
         onClick={onSelect}
         title={`${node.qualified_name} (${file})`}
@@ -479,7 +527,7 @@ const NodeRow: React.FC<{
                     : "Nested under the symbol above"
                 }
               >
-                <CornerDownRight size={12} aria-hidden="true" />
+                <CornerDownRight size={ICON_SIZE.xs} aria-hidden="true" />
                 {relation}
               </span>
             )}
@@ -524,6 +572,7 @@ const UnmappedList: React.FC<{
       return (
         <li key={`${raw.file}:${raw.reason}`}>
           <button
+            type="button"
             className={`${styles.nodeBtn} ${active ? styles.nodeBtnActive : ""}`}
             onClick={() => onSelect({ type: "unmapped", file: raw.file })}
           >
@@ -551,10 +600,17 @@ function buildModuleTree(nodes: NodeDelta[]): PkgGroupData[] {
         ? `${parts[0]}/${parts[1]}`
         : parts[0];
 
-    if (!pkgMap.has(pkg)) pkgMap.set(pkg, new Map());
-    const fileMap = pkgMap.get(pkg)!;
-    if (!fileMap.has(file)) fileMap.set(file, []);
-    fileMap.get(file)!.push(n);
+    let fileMap = pkgMap.get(pkg);
+    if (!fileMap) {
+      fileMap = new Map();
+      pkgMap.set(pkg, fileMap);
+    }
+    let fileNodes = fileMap.get(file);
+    if (!fileNodes) {
+      fileNodes = [];
+      fileMap.set(file, fileNodes);
+    }
+    fileNodes.push(n);
   }
 
   return Array.from(pkgMap.entries())

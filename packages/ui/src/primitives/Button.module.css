@@ -1,8 +1,8 @@
 .btn {
-  border: 1px solid var(--border);
+  border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
-  padding: 5px 10px;
-  font-size: 0.75rem;
+  padding: var(--space-4) var(--space-8);
+  font-size: var(--text-xs);
   cursor: pointer;
   background: var(--bg-elevated);
   color: var(--text);
@@ -19,7 +19,7 @@
 }
 
 .xs {
-  padding: 2px 7px;
+  padding: var(--space-2) var(--space-6);
 }
 
 .primary {

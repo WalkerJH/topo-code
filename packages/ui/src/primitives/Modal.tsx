@@ -1,4 +1,5 @@
-import React, { useEffect } from "react";
+import type React from "react";
+import { useEffect } from "react";
 import styles from "./Modal.module.css";
 
 export type ModalSize = "sm" | "lg";
@@ -35,9 +36,7 @@ export const Modal: React.FC<ModalProps> = ({
   const panelClasses = [styles.panel, size === "lg" ? styles.lg : undefined]
     .filter(Boolean)
     .join(" ");
-  const bodyClasses = [styles.body, bodyClassName]
-    .filter(Boolean)
-    .join(" ");
+  const bodyClasses = [styles.body, bodyClassName].filter(Boolean).join(" ");
 
   return (
     <div

@@ -1,9 +1,9 @@
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.75rem;
-  padding: 2px 7px;
+  gap: var(--space-4);
+  font-size: var(--text-xs);
+  padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-pill);
   border: none;
   background: var(--pill-bg, var(--bg-chip));
@@ -12,7 +12,7 @@
 }
 
 .bordered {
-  border: 1px solid var(--pill-border, var(--border));
+  border: var(--border-w-thin) solid var(--pill-border, var(--border));
   background: var(--pill-bg, var(--bg));
   font-weight: 600;
 }

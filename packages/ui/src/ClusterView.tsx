@@ -1,4 +1,3 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUp,
@@ -7,40 +6,59 @@ import {
   ChevronsUpDown,
   CornerDownRight,
 } from "lucide-react";
-import { NodeDiffContent, UnifiedDiffBlock, type LoadContextFn } from "./DiffPane";
-import styles from "./Narrative.module.css";
-import shared from "./shared.module.css";
-import { Button } from "./primitives/Button";
-import { Pill, type PillTone } from "./primitives/Pill";
-import { EmptyState } from "./primitives/EmptyState";
-import { Chevron } from "./primitives/Chevron";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  type LoadContextFn,
+  NodeDiffContent,
+  UnifiedDiffBlock,
+} from "./DiffPane";
 import {
   buildFlowDocument,
+  type ChangeSignal,
   compactFileLabel,
   computeLineDelta,
   crossRefTooltip,
+  type FlowSection,
+  type FlowStep,
   fileAnchorId,
   flowAnchorId,
   groupConsecutiveStepsByFile,
+  type LineDelta,
   nodeAnchorId,
+  type StandaloneFileGroup,
   shortOp,
   splitFlowTitle,
   sumLineDeltas,
   treeRelationTooltip,
   unmappedAnchorId,
-  type FlowSection,
-  type FlowStep,
-  type ChangeSignal,
-  type LineDelta,
-  type StandaloneFileGroup,
 } from "./flowLayout";
+import styles from "./Narrative.module.css";
+import { Button } from "./primitives/Button";
+import { Chevron } from "./primitives/Chevron";
+import { EmptyState } from "./primitives/EmptyState";
+import { Pill, type PillTone } from "./primitives/Pill";
+import shared from "./shared.module.css";
+import {
+  DIFF_LINE_HEIGHT_PX,
+  ICON_SIZE,
+  STEP_CARD_COLLAPSED_HEIGHT_PX,
+  STEP_CARD_EXPANDED_BASE_PX,
+  UNMAPPED_CARD_COLLAPSED_HEIGHT_PX,
+  UNMAPPED_CARD_EXPANDED_BASE_PX,
+  UNMAPPED_CARD_EXPANDED_MIN_PX,
+} from "./tokens";
 import {
   archetypeLabel,
-  nodeExtractedFrom,
-  nodeFile,
   type ClusterArchetype,
   type ClusterSummaryState,
-  type NodeDelta,
+  nodeExtractedFrom,
+  nodeFile,
   type RawFileDiff,
   type SystemDelta,
 } from "./types";
@@ -65,328 +83,344 @@ interface ClusterViewProps {
   scrollResetSignal?: number;
 }
 
-export const ClusterView: React.FC<ClusterViewProps> = React.memo(function ClusterView({
-  delta,
-  scrollTarget,
-  clusterSummaries,
-  onJumpToNode,
-  onOpenNeighborhood,
-  onLoadContext,
-  scrollResetSignal = 0,
-}) {
-  const [density, setDensity] = useState<ViewDensity>("code");
-  const [collapsedFlows, setCollapsedFlows] = useState<Record<string, boolean>>({});
-  const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
-  const [showMechanical, setShowMechanical] = useState(false);
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
-  const containerRef = useRef<HTMLElement | null>(null);
-
-  const doc = useMemo(() => buildFlowDocument(delta), [delta]);
-  const docRef = useRef(doc);
-  docRef.current = doc;
-
-  const sharedLineDelta = sumLineDeltas(
-    doc.sharedNodes.map((s) => s.lineDelta),
-  );
-  const standaloneLineDelta = sumLineDeltas(
-    doc.standaloneGroups.flatMap((g) => g.steps.map((s) => s.lineDelta)),
-  );
-  const mechanicalLineDelta = sumLineDeltas(
-    doc.mechanicalNodes.map((n) => computeLineDelta(n)),
-  );
-  const unmappedLineDelta = sumLineDeltas(
-    doc.unmappedHunks.map((u) => ({
-      added: u.added_lines,
-      removed: u.removed_lines,
-    })),
-  );
-
-  // Reset scroll position only on explicit loads (not background refreshes)
-  useLayoutEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollTop = 0;
-    }
-  }, [scrollResetSignal]);
-
-  // Reset local UI state when the delta identity changes
-  useEffect(() => {
-    setCollapsedFlows({});
-    setExpandedNodes({});
-    setShowMechanical(false);
-  }, [scrollResetSignal]);
-
-  // Smooth scroll + brief highlight when sidebar or jump chip requests a target
-  useEffect(() => {
-    if (!scrollTarget) return;
-
-    if (scrollTarget.type === "top") {
-      containerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-
-    let anchorId: string;
-    if (scrollTarget.type === "node") {
-      anchorId = nodeAnchorId(scrollTarget.id);
-      // If the user jumped to a node in Skim mode or a collapsed node/flow/section, auto-expand it
-      setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
-      const currentDoc = docRef.current;
-      const parentFlow = currentDoc.flows.find((f) =>
-        f.cluster.node_ids.includes(scrollTarget.id),
-      );
-      if (parentFlow) {
-        setCollapsedFlows((prev) =>
-          prev[parentFlow.cluster.id]
-            ? { ...prev, [parentFlow.cluster.id]: false }
-            : prev,
-        );
-      }
-      if (currentDoc.mechanicalNodes.some((n) => n.id === scrollTarget.id)) {
-        setShowMechanical(true);
-      }
-      setHighlightedId(scrollTarget.id);
-    } else if (scrollTarget.type === "flow") {
-      anchorId = flowAnchorId(scrollTarget.clusterId);
-      setCollapsedFlows((prev) => ({ ...prev, [scrollTarget.clusterId]: false }));
-      setHighlightedId(null);
-    } else if (scrollTarget.type === "file") {
-      anchorId = fileAnchorId(scrollTarget.file);
-      setHighlightedId(null);
-    } else {
-      anchorId = unmappedAnchorId(scrollTarget.file);
-      setHighlightedId(null);
-    }
-
-    const timer = window.setTimeout(() => {
-      const escaped =
-        typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(anchorId)
-          : anchorId.replace(/["\\]/g, "\\$&");
-      const el =
-        containerRef.current?.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
-        document.getElementById(anchorId);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-    }, 20);
-
-    const clearHighlight = window.setTimeout(() => {
-      setHighlightedId(null);
-    }, 1600);
-
-    return () => {
-      window.clearTimeout(timer);
-      window.clearTimeout(clearHighlight);
-    };
-  }, [scrollTarget]);
-
-  const toggleFlow = (id: string) =>
-    setCollapsedFlows((prev) => ({ ...prev, [id]: !prev[id] }));
-
-  const toggleNode = (id: string, currentlyExpanded: boolean) =>
-    setExpandedNodes((prev) => ({ ...prev, [id]: !currentlyExpanded }));
-
-  const isEmpty =
-    doc.flows.length === 0 &&
-    doc.sharedNodes.length === 0 &&
-    doc.standaloneGroups.length === 0 &&
-    doc.mechanicalNodes.length === 0 &&
-    doc.unmappedHunks.length === 0;
-
-  if (isEmpty) {
-    return (
-      <EmptyState as="main" className={shared.main}>
-        <p>No changes detected.</p>
-      </EmptyState>
+export const ClusterView: React.FC<ClusterViewProps> = React.memo(
+  function ClusterView({
+    delta,
+    scrollTarget,
+    clusterSummaries,
+    onJumpToNode,
+    onOpenNeighborhood,
+    onLoadContext,
+    scrollResetSignal = 0,
+  }) {
+    const [density, setDensity] = useState<ViewDensity>("code");
+    const [collapsedFlows, setCollapsedFlows] = useState<
+      Record<string, boolean>
+    >({});
+    const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>(
+      {},
     );
-  }
+    const [showMechanical, setShowMechanical] = useState(false);
+    const [highlightedId, setHighlightedId] = useState<string | null>(null);
+    const containerRef = useRef<HTMLElement | null>(null);
 
-  return (
-    <main className={`${shared.main} ${styles.narrativeMain}`} ref={containerRef}>
-      <div className={styles.toolbar}>
-        <div className={styles.toolbarRight}>
-          <span className={styles.scopeTitle}>
-            <span className={styles.stats}>
-              {doc.flows.length > 0 &&
-                `${doc.flows.length} ${doc.flows.length === 1 ? "group" : "groups"} · `}
-              {doc.totalFiles} files · {doc.totalChangedNodes} symbols
-              {(doc.totalLineDelta.added > 0 ||
-                doc.totalLineDelta.removed > 0) && (
-                <>
-                  {" · "}
-                  <span className={styles.deltaAdd}>
-                    +{doc.totalLineDelta.added}
-                  </span>{" "}
-                  <span className={styles.deltaDel}>
-                    -{doc.totalLineDelta.removed}
-                  </span>
-                </>
-              )}
+    const doc = useMemo(() => buildFlowDocument(delta), [delta]);
+    const docRef = useRef(doc);
+    docRef.current = doc;
+
+    const sharedLineDelta = sumLineDeltas(
+      doc.sharedNodes.map((s) => s.lineDelta),
+    );
+    const standaloneLineDelta = sumLineDeltas(
+      doc.standaloneGroups.flatMap((g) => g.steps.map((s) => s.lineDelta)),
+    );
+    const mechanicalLineDelta = sumLineDeltas(
+      doc.mechanicalNodes.map((n) => computeLineDelta(n)),
+    );
+    const unmappedLineDelta = sumLineDeltas(
+      doc.unmappedHunks.map((u) => ({
+        added: u.added_lines,
+        removed: u.removed_lines,
+      })),
+    );
+
+    // Reset scroll position only on explicit loads (not background refreshes)
+    // biome-ignore lint/correctness/useExhaustiveDependencies: explicit load trigger
+    useLayoutEffect(() => {
+      if (containerRef.current) {
+        containerRef.current.scrollTop = 0;
+      }
+    }, [scrollResetSignal]);
+
+    // Reset local UI state when the delta identity changes
+    // biome-ignore lint/correctness/useExhaustiveDependencies: explicit load trigger
+    useEffect(() => {
+      setCollapsedFlows({});
+      setExpandedNodes({});
+      setShowMechanical(false);
+    }, [scrollResetSignal]);
+
+    // Smooth scroll + brief highlight when sidebar or jump chip requests a target
+    useEffect(() => {
+      if (!scrollTarget) return;
+
+      if (scrollTarget.type === "top") {
+        containerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      let anchorId: string;
+      if (scrollTarget.type === "node") {
+        anchorId = nodeAnchorId(scrollTarget.id);
+        // If the user jumped to a node in Skim mode or a collapsed node/flow/section, auto-expand it
+        setExpandedNodes((prev) => ({ ...prev, [scrollTarget.id]: true }));
+        const currentDoc = docRef.current;
+        const parentFlow = currentDoc.flows.find((f) =>
+          f.cluster.node_ids.includes(scrollTarget.id),
+        );
+        if (parentFlow) {
+          setCollapsedFlows((prev) =>
+            prev[parentFlow.cluster.id]
+              ? { ...prev, [parentFlow.cluster.id]: false }
+              : prev,
+          );
+        }
+        if (currentDoc.mechanicalNodes.some((n) => n.id === scrollTarget.id)) {
+          setShowMechanical(true);
+        }
+        setHighlightedId(scrollTarget.id);
+      } else if (scrollTarget.type === "flow") {
+        anchorId = flowAnchorId(scrollTarget.clusterId);
+        setCollapsedFlows((prev) => ({
+          ...prev,
+          [scrollTarget.clusterId]: false,
+        }));
+        setHighlightedId(null);
+      } else if (scrollTarget.type === "file") {
+        anchorId = fileAnchorId(scrollTarget.file);
+        setHighlightedId(null);
+      } else {
+        anchorId = unmappedAnchorId(scrollTarget.file);
+        setHighlightedId(null);
+      }
+
+      const timer = window.setTimeout(() => {
+        const escaped =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(anchorId)
+            : anchorId.replace(/["\\]/g, "\\$&");
+        const el =
+          containerRef.current?.querySelector<HTMLElement>(
+            `[id="${escaped}"]`,
+          ) ?? document.getElementById(anchorId);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }, 20);
+
+      const clearHighlight = window.setTimeout(() => {
+        setHighlightedId(null);
+      }, 1600);
+
+      return () => {
+        window.clearTimeout(timer);
+        window.clearTimeout(clearHighlight);
+      };
+    }, [scrollTarget]);
+
+    const toggleFlow = (id: string) =>
+      setCollapsedFlows((prev) => ({ ...prev, [id]: !prev[id] }));
+
+    const toggleNode = (id: string, currentlyExpanded: boolean) =>
+      setExpandedNodes((prev) => ({ ...prev, [id]: !currentlyExpanded }));
+
+    const isEmpty =
+      doc.flows.length === 0 &&
+      doc.sharedNodes.length === 0 &&
+      doc.standaloneGroups.length === 0 &&
+      doc.mechanicalNodes.length === 0 &&
+      doc.unmappedHunks.length === 0;
+
+    return (
+      <main
+        className={`${shared.main} ${styles.narrativeMain}`}
+        ref={containerRef}
+      >
+        <div className={styles.toolbar}>
+          <div className={styles.toolbarRight}>
+            <span className={styles.scopeTitle}>
+              <span className={styles.stats}>
+                {doc.flows.length > 0 &&
+                  `${doc.flows.length} ${doc.flows.length === 1 ? "group" : "groups"} · `}
+                {doc.totalFiles} files · {doc.totalChangedNodes} symbols
+                {(doc.totalLineDelta.added > 0 ||
+                  doc.totalLineDelta.removed > 0) && (
+                  <>
+                    ·{" "}
+                    <span className={styles.deltaAdd}>
+                      +{doc.totalLineDelta.added}
+                    </span>{" "}
+                    <span className={styles.deltaDel}>
+                      -{doc.totalLineDelta.removed}
+                    </span>
+                  </>
+                )}
+              </span>
             </span>
-          </span>
-          <div className={styles.densityButtons} role="group" aria-label="Reading density">
-            <Button
-              onClick={() => {
-                setDensity("code");
-                setExpandedNodes({});
-              }}
-              title="Expand all symbols"
-              aria-label="Expand all symbols"
+            <fieldset
+              className={styles.densityButtons}
+              aria-label="Reading density"
             >
-              <ChevronsUpDown size={14} aria-hidden="true" />
-            </Button>
-            <Button
-              onClick={() => {
-                setDensity("skim");
-                setExpandedNodes({});
-              }}
-              title="Collapse all symbols"
-              aria-label="Collapse all symbols"
-            >
-              <ChevronsDownUp size={14} aria-hidden="true" />
-            </Button>
+              <Button
+                onClick={() => {
+                  setDensity("code");
+                  setExpandedNodes({});
+                }}
+                title="Expand all symbols"
+                aria-label="Expand all symbols"
+              >
+                <ChevronsUpDown size={ICON_SIZE.sm} aria-hidden="true" />
+              </Button>
+              <Button
+                onClick={() => {
+                  setDensity("skim");
+                  setExpandedNodes({});
+                }}
+                title="Collapse all symbols"
+                aria-label="Collapse all symbols"
+              >
+                <ChevronsDownUp size={ICON_SIZE.sm} aria-hidden="true" />
+              </Button>
+            </fieldset>
           </div>
         </div>
-      </div>
 
-      <div className={styles.stream}>
-        {/* Shared Across Groups */}
-        {doc.sharedNodes.length > 0 && (
-          <ChapterSection
-            tone="shared"
-            title="Shared Across Groups"
-            meta={`${doc.sharedNodes.length} ${doc.sharedNodes.length === 1 ? "symbol" : "symbols"}`}
-            lineDelta={sharedLineDelta}
-          >
-            {groupConsecutiveStepsByFile(doc.sharedNodes).map((fg, idx) => (
-              <FileStepBlock
-                key={`${fg.file}:${idx}`}
-                file={fg.file}
-                shortFile={fg.shortFile}
-                allCreated={fg.allCreated}
-                steps={fg.steps}
+        {isEmpty ? (
+          <EmptyState className={styles.emptyState}>
+            <p>No changes detected.</p>
+          </EmptyState>
+        ) : (
+          <div className={styles.stream}>
+            {/* Shared Across Groups */}
+            {doc.sharedNodes.length > 0 && (
+              <ChapterSection
+                tone="shared"
+                title="Shared Across Groups"
+                meta={`${doc.sharedNodes.length} ${doc.sharedNodes.length === 1 ? "symbol" : "symbols"}`}
+                lineDelta={sharedLineDelta}
+              >
+                {groupConsecutiveStepsByFile(doc.sharedNodes).map((fg) => (
+                  <FileStepBlock
+                    key={`${fg.file}:${fg.steps[0]?.node.id ?? ""}`}
+                    file={fg.file}
+                    shortFile={fg.shortFile}
+                    allCreated={fg.allCreated}
+                    steps={fg.steps}
+                    density={density}
+                    expandedNodes={expandedNodes}
+                    highlightedId={highlightedId}
+                    contextCallerCountByNode={doc.contextCallerCountByNode}
+                    onToggleNode={toggleNode}
+                    onJumpToNode={onJumpToNode}
+                    onOpenNeighborhood={onOpenNeighborhood}
+                    onLoadContext={onLoadContext}
+                  />
+                ))}
+              </ChapterSection>
+            )}
+
+            {/* Groups */}
+            {doc.flows.map((flow) => (
+              <FlowSectionBlock
+                key={flow.cluster.id}
+                flow={flow}
+                lineDelta={flow.lineDelta}
+                summaryState={clusterSummaries?.[flow.cluster.id]}
+                collapsed={Boolean(collapsedFlows[flow.cluster.id])}
                 density={density}
                 expandedNodes={expandedNodes}
                 highlightedId={highlightedId}
                 contextCallerCountByNode={doc.contextCallerCountByNode}
+                onToggleFlow={() => toggleFlow(flow.cluster.id)}
                 onToggleNode={toggleNode}
                 onJumpToNode={onJumpToNode}
                 onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
+                onLoadContext={onLoadContext}
               />
             ))}
-          </ChapterSection>
-        )}
 
-        {/* Groups */}
-        {doc.flows.map((flow) => (
-          <FlowSectionBlock
-            key={flow.cluster.id}
-            flow={flow}
-            lineDelta={flow.lineDelta}
-            summaryState={clusterSummaries?.[flow.cluster.id]}
-            collapsed={Boolean(collapsedFlows[flow.cluster.id])}
-            density={density}
-            expandedNodes={expandedNodes}
-            highlightedId={highlightedId}
-            contextCallerCountByNode={doc.contextCallerCountByNode}
-            onToggleFlow={() => toggleFlow(flow.cluster.id)}
-            onToggleNode={toggleNode}
-            onJumpToNode={onJumpToNode}
-            onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
-          />
-        ))}
+            {/* Ungrouped Changes */}
+            {doc.standaloneGroups.length > 0 && (
+              <ChapterSection
+                tone="muted"
+                title="Ungrouped Changes"
+                meta={`${doc.standaloneGroups.length} ${doc.standaloneGroups.length === 1 ? "file" : "files"}`}
+                lineDelta={standaloneLineDelta}
+              >
+                {doc.standaloneGroups.map((group) => (
+                  <StandaloneFileBlock
+                    key={group.file}
+                    group={group}
+                    density={density}
+                    expandedNodes={expandedNodes}
+                    highlightedId={highlightedId}
+                    contextCallerCountByNode={doc.contextCallerCountByNode}
+                    onToggleNode={toggleNode}
+                    onJumpToNode={onJumpToNode}
+                    onOpenNeighborhood={onOpenNeighborhood}
+                    onLoadContext={onLoadContext}
+                  />
+                ))}
+              </ChapterSection>
+            )}
 
-        {/* Ungrouped Changes */}
-        {doc.standaloneGroups.length > 0 && (
-          <ChapterSection
-            tone="muted"
-            title="Ungrouped Changes"
-            meta={`${doc.standaloneGroups.length} ${doc.standaloneGroups.length === 1 ? "file" : "files"}`}
-            lineDelta={standaloneLineDelta}
-          >
-            {doc.standaloneGroups.map((group) => (
-              <StandaloneFileBlock
-                key={group.file}
-                group={group}
-                density={density}
-                expandedNodes={expandedNodes}
-                highlightedId={highlightedId}
-                contextCallerCountByNode={doc.contextCallerCountByNode}
-                onToggleNode={toggleNode}
-                onJumpToNode={onJumpToNode}
-                onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
-              />
-            ))}
-          </ChapterSection>
-        )}
+            {/* Mechanical & Cosmetic */}
+            {doc.mechanicalNodes.length > 0 && (
+              <ChapterSection
+                tone="muted"
+                title="Cosmetic"
+                meta={`${doc.mechanicalNodes.length} ${doc.mechanicalNodes.length === 1 ? "symbol" : "symbols"}`}
+                lineDelta={mechanicalLineDelta}
+                collapsed={!showMechanical}
+                onToggle={() => setShowMechanical((v) => !v)}
+              >
+                {doc.mechanicalNodes.map((node) => {
+                  const step: FlowStep = {
+                    node,
+                    depth: 0,
+                    extractedFrom: nodeExtractedFrom(node),
+                    crossRefs: [],
+                    signals: [],
+                    lineDelta: computeLineDelta(node),
+                  };
+                  return (
+                    <FlowStepCard
+                      key={node.id}
+                      step={step}
+                      density="skim"
+                      expandedOverride={expandedNodes[node.id]}
+                      highlighted={highlightedId === node.id}
+                      unchangedCallerCount={
+                        doc.contextCallerCountByNode.get(node.id) ?? 0
+                      }
+                      onToggle={(cur) => toggleNode(node.id, cur)}
+                      onJumpToNode={onJumpToNode}
+                      onOpenNeighborhood={onOpenNeighborhood}
+                      onLoadContext={onLoadContext}
+                    />
+                  );
+                })}
+              </ChapterSection>
+            )}
 
-        {/* Mechanical & Cosmetic */}
-        {doc.mechanicalNodes.length > 0 && (
-          <ChapterSection
-            tone="muted"
-            title="Cosmetic"
-            meta={`${doc.mechanicalNodes.length} ${doc.mechanicalNodes.length === 1 ? "symbol" : "symbols"}`}
-            lineDelta={mechanicalLineDelta}
-            collapsed={!showMechanical}
-            onToggle={() => setShowMechanical((v) => !v)}
-          >
-            {doc.mechanicalNodes.map((node) => {
-              const step: FlowStep = {
-                node,
-                depth: 0,
-                extractedFrom: nodeExtractedFrom(node),
-                crossRefs: [],
-                signals: [],
-                lineDelta: computeLineDelta(node),
-              };
-              return (
-                <FlowStepCard
-                  key={node.id}
-                  step={step}
-                  density="skim"
-                  expandedOverride={expandedNodes[node.id]}
-                  highlighted={highlightedId === node.id}
-                  unchangedCallerCount={
-                    doc.contextCallerCountByNode.get(node.id) ?? 0
-                  }
-                  onToggle={(cur) => toggleNode(node.id, cur)}
-                  onJumpToNode={onJumpToNode}
-                  onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
-                />
-              );
-            })}
-          </ChapterSection>
+            {/* Unmapped Files */}
+            {doc.unmappedHunks.length > 0 && (
+              <ChapterSection
+                tone="muted"
+                title="Unmapped Files"
+                meta={`${doc.unmappedHunks.length} ${doc.unmappedHunks.length === 1 ? "file" : "files"}`}
+                lineDelta={unmappedLineDelta}
+              >
+                {doc.unmappedHunks.map((raw) => (
+                  <UnmappedCard
+                    key={`${raw.file}:${raw.reason}`}
+                    raw={raw}
+                    defaultCollapsed={density === "skim"}
+                  />
+                ))}
+              </ChapterSection>
+            )}
+          </div>
         )}
-
-        {/* Unmapped Files */}
-        {doc.unmappedHunks.length > 0 && (
-          <ChapterSection
-            tone="muted"
-            title="Unmapped Files"
-            meta={`${doc.unmappedHunks.length} ${doc.unmappedHunks.length === 1 ? "file" : "files"}`}
-            lineDelta={unmappedLineDelta}
-          >
-            {doc.unmappedHunks.map((raw) => (
-              <UnmappedCard
-                key={`${raw.file}:${raw.reason}`}
-                raw={raw}
-                defaultCollapsed={density === "skim"}
-              />
-            ))}
-          </ChapterSection>
-        )}
-      </div>
-    </main>
-  );
-});
+      </main>
+    );
+  },
+);
 
 export type ChapterTone = "primary" | "shared" | "muted";
 
 const chapterToneClass: Record<ChapterTone, string> = {
-  primary: styles.chapterTonePrimary,
+  primary: "",
   shared: styles.chapterToneShared,
   muted: styles.chapterToneMuted,
 };
@@ -441,17 +475,10 @@ export const ChapterSection: React.FC<{
       id={id}
       className={`${styles.flowSection} ${chapterToneClass[tone]}`}
     >
-      <div
+      <button
+        type="button"
         className={styles.flowHeader}
         onClick={handleToggle}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            handleToggle();
-          }
-        }}
       >
         <div className={styles.flowTitleRow}>
           <h3 className={styles.flowTitle}>{title}</h3>
@@ -460,7 +487,12 @@ export const ChapterSection: React.FC<{
               {meta}
             </span>
           )}
-          {lineDelta && <LineDeltaBadge lineDelta={lineDelta} className={styles.flowLineDelta} />}
+          {lineDelta && (
+            <LineDeltaBadge
+              lineDelta={lineDelta}
+              className={styles.flowLineDelta}
+            />
+          )}
           <Chevron open={!isCollapsed} className={styles.flowChevron} />
         </div>
 
@@ -468,12 +500,12 @@ export const ChapterSection: React.FC<{
 
         {signals && signals.length > 0 && (
           <div className={styles.signalRow}>
-            {signals.map((sig, i) => (
-              <SignalPill key={i} signal={sig} />
+            {signals.map((sig) => (
+              <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
             ))}
           </div>
         )}
-      </div>
+      </button>
 
       {!isCollapsed && <div className={styles.flowBody}>{children}</div>}
     </section>
@@ -520,7 +552,8 @@ const FlowSectionBlock: React.FC<{
   onOpenNeighborhood,
   onLoadContext,
 }) => {
-  const scopeText = flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
+  const scopeText =
+    flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
   const { primary, secondary } = splitFlowTitle(scopeText);
   const summaryText = summaryState?.text ?? flow.cluster.summary;
   const summaryLoading = Boolean(summaryState?.loading && !summaryText);
@@ -550,6 +583,7 @@ const FlowSectionBlock: React.FC<{
         ) : summaryLoading ? (
           <div
             className={styles.flowIntentShimmer}
+            role="status"
             aria-label="Generating group summary"
           />
         ) : null
@@ -568,10 +602,12 @@ const FlowSectionBlock: React.FC<{
     >
       {flow.sharedFoundations.length > 0 && (
         <div className={styles.sharedFoundationsBox}>
-          <div className={styles.sharedFoundationsLabel}>Shared in this group</div>
-          {groupConsecutiveStepsByFile(flow.sharedFoundations).map((fg, idx) => (
+          <div className={styles.sharedFoundationsLabel}>
+            Shared in this group
+          </div>
+          {groupConsecutiveStepsByFile(flow.sharedFoundations).map((fg) => (
             <FileStepBlock
-              key={`shared:${fg.file}:${idx}`}
+              key={`shared:${fg.file}:${fg.steps[0]?.node.id ?? ""}`}
               file={fg.file}
               shortFile={fg.shortFile}
               allCreated={fg.allCreated}
@@ -583,15 +619,15 @@ const FlowSectionBlock: React.FC<{
               onToggleNode={onToggleNode}
               onJumpToNode={onJumpToNode}
               onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
+              onLoadContext={onLoadContext}
             />
           ))}
         </div>
       )}
 
-      {groupConsecutiveStepsByFile(flow.steps).map((fg, idx) => (
+      {groupConsecutiveStepsByFile(flow.steps).map((fg) => (
         <FileStepBlock
-          key={`${fg.file}:${idx}`}
+          key={`${fg.file}:${fg.steps[0]?.node.id ?? ""}`}
           file={fg.file}
           shortFile={fg.shortFile}
           allCreated={fg.allCreated}
@@ -603,7 +639,7 @@ const FlowSectionBlock: React.FC<{
           onToggleNode={onToggleNode}
           onJumpToNode={onJumpToNode}
           onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
+          onLoadContext={onLoadContext}
         />
       ))}
     </ChapterSection>
@@ -651,7 +687,7 @@ const StandaloneFileBlock: React.FC<{
       onToggleNode={onToggleNode}
       onJumpToNode={onJumpToNode}
       onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
+      onLoadContext={onLoadContext}
     />
   );
 };
@@ -705,31 +741,21 @@ export const FileStepBlock: React.FC<{
   const fileName = lastSlash >= 0 ? shortFile.slice(lastSlash + 1) : shortFile;
 
   return (
-    <div
-      id={id}
-      className={styles.fileStepBlock}
-    >
-      <div
+    <div id={id} className={styles.fileStepBlock}>
+      <button
+        type="button"
         className={styles.fileStepBlockHeader}
         onClick={() => setCollapsed((v) => !v)}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setCollapsed((v) => !v);
-          }
-        }}
       >
         <div className={styles.fileStepBlockTitleRow}>
           <Chevron open={!collapsed} />
           <span className={styles.fileStepBlockName} title={file}>
-            {dirPrefix && <span className={styles.fileStepDir}>{dirPrefix}</span>}
+            {dirPrefix && (
+              <span className={styles.fileStepDir}>{dirPrefix}</span>
+            )}
             <span className={styles.fileStepBasename}>{fileName}</span>
           </span>
-          {showNewFileBadge && (
-            <Pill tone="green">new</Pill>
-          )}
+          {showNewFileBadge && <Pill tone="green">new</Pill>}
           <span className={styles.fileStepBlockCount}>
             {steps.length} {steps.length === 1 ? "symbol" : "symbols"}
           </span>
@@ -746,12 +772,12 @@ export const FileStepBlock: React.FC<{
         </div>
         {signals && signals.length > 0 && (
           <div className={styles.signalRow}>
-            {signals.map((sig, i) => (
-              <SignalPill key={i} signal={sig} />
+            {signals.map((sig) => (
+              <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
             ))}
           </div>
         )}
-      </div>
+      </button>
 
       {!collapsed && (
         <div className={styles.fileStepBlockBody}>
@@ -771,7 +797,7 @@ export const FileStepBlock: React.FC<{
               onToggle={(cur) => onToggleNode(step.node.id, cur)}
               onJumpToNode={onJumpToNode}
               onOpenNeighborhood={onOpenNeighborhood}
-                  onLoadContext={onLoadContext}
+              onLoadContext={onLoadContext}
             />
           ))}
         </div>
@@ -783,7 +809,7 @@ export const FileStepBlock: React.FC<{
 const edgeRelClass: Record<string, string> = {
   added: styles.edgeRelAdded,
   removed: styles.edgeRelRemoved,
-  neutral: styles.edgeRelNeutral,
+  neutral: "",
 };
 
 const opTone: Record<string, PillTone> = {
@@ -820,7 +846,17 @@ const FlowStepCard: React.FC<{
   onOpenNeighborhood,
   onLoadContext,
 }) => {
-  const { node, depth, relation, edgeChange, isSharedHub, hubCallerCount, crossRefs, signals, lineDelta } = step;
+  const {
+    node,
+    depth,
+    relation,
+    edgeChange,
+    isSharedHub,
+    hubCallerCount,
+    crossRefs,
+    signals,
+    lineDelta,
+  } = step;
   const [localRaw, setLocalRaw] = useState(false);
 
   const isCollapsedByDefault =
@@ -848,8 +884,9 @@ const FlowStepCard: React.FC<{
   });
 
   const estimatedHeight = isExpanded
-    ? 64 + (lineDelta.added + lineDelta.removed + 6) * 18
-    : 38;
+    ? STEP_CARD_EXPANDED_BASE_PX +
+      (lineDelta.added + lineDelta.removed + 6) * DIFF_LINE_HEIGHT_PX
+    : STEP_CARD_COLLAPSED_HEIGHT_PX;
 
   const wrapperStyle: React.CSSProperties = {
     "--step-intrinsic-h": `${estimatedHeight}px`,
@@ -863,49 +900,46 @@ const FlowStepCard: React.FC<{
       style={wrapperStyle}
     >
       <article
-        className={`${styles.stepCard} ${embedded ? styles.stepCardEmbedded : ""} ${isSharedHub ? styles.stepCardHub : ""} ${!isExpanded ? styles.stepCardCompact : ""}`}
+        className={`${styles.stepCard} ${embedded ? styles.stepCardEmbedded : ""} ${isSharedHub ? styles.stepCardHub : ""}`}
       >
-        <div
-          className={styles.stepCardHeader}
-          onClick={() => onToggle(isExpanded)}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onToggle(isExpanded);
-            }
-          }}
-        >
+        <div className={styles.stepCardHeader}>
           <div className={styles.stepHeaderLeft}>
-            <Chevron open={isExpanded} />
-            {relation && (
-              <span
-                className={`${styles.stepRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
-                title={treeRelationTooltip(relation, edgeChange)}
-              >
-                <CornerDownRight
-                  size={12}
-                  className={styles.stepEdgeArrow}
-                  aria-hidden="true"
-                />
-                {relation}
+            <button
+              type="button"
+              className={styles.stepHeaderToggle}
+              onClick={() => onToggle(isExpanded)}
+            >
+              <Chevron open={isExpanded} />
+              {relation && (
+                <span
+                  className={`${styles.stepRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
+                  title={treeRelationTooltip(relation, edgeChange)}
+                >
+                  <CornerDownRight
+                    size={ICON_SIZE.xs}
+                    className={styles.stepEdgeArrow}
+                    aria-hidden="true"
+                  />
+                  {relation}
+                </span>
+              )}
+              <span className={styles.stepSymbolName}>
+                {node.qualified_name}
               </span>
-            )}
-            <span className={styles.stepSymbolName}>{node.qualified_name}</span>
-            {isSharedHub && hubCallerCount && (
-              <Pill tone="purple">shared · {hubCallerCount} callers</Pill>
-            )}
-            {!embedded && (
-              <span className={styles.stepFileChip} title={file}>
-                {compactFileLabel(file)}
-              </span>
-            )}
-            {visibleOps.map((op) => (
-              <Pill key={op} tone={opTone[op] ?? "accent"}>
-                {shortOp(op)}
-              </Pill>
-            ))}
+              {isSharedHub && hubCallerCount && (
+                <Pill tone="purple">shared · {hubCallerCount} callers</Pill>
+              )}
+              {!embedded && (
+                <span className={styles.stepFileChip} title={file}>
+                  {compactFileLabel(file)}
+                </span>
+              )}
+              {visibleOps.map((op) => (
+                <Pill key={op} tone={opTone[op] ?? "accent"}>
+                  {shortOp(op)}
+                </Pill>
+              ))}
+            </button>
             {extractedFrom &&
               (extractedFrom.in_delta ? (
                 <button
@@ -915,18 +949,13 @@ const FlowStepCard: React.FC<{
                     e.stopPropagation();
                     onJumpToNode(extractedFrom.id);
                   }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.stopPropagation();
-                    }
-                  }}
                   title={`Jump to ${extractedFrom.name}`}
                 >
                   <span>
                     Extracted from <strong>{extractedFrom.name}</strong>
                   </span>
                   <ArrowUpRight
-                    size={14}
+                    size={ICON_SIZE.sm}
                     className={styles.extractedFromArrow}
                     aria-hidden="true"
                   />
@@ -951,24 +980,22 @@ const FlowStepCard: React.FC<{
             )}
           </div>
 
-          <div
-            className={styles.stepHeaderRight}
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className={styles.stepHeaderRight}>
             {signals
               .filter((sig) => sig.kind !== "impact")
-              .map((sig, i) => (
-                <SignalPill key={i} signal={sig} />
+              .map((sig) => (
+                <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
               ))}
             {unchangedCallerCount > 0 && (
               <button
+                type="button"
                 className={`${styles.signalPill} ${styles.signalImpact} ${styles.signalBtn}`}
                 onClick={() => onOpenNeighborhood(node.id)}
                 title={`Inspect ${unchangedCallerCount} unchanged ${unchangedCallerCount === 1 ? "caller" : "callers"} in the repository`}
               >
                 {unchangedCallerCount}{" "}
                 {unchangedCallerCount === 1 ? "caller" : "callers"}
-                <ArrowUpRight size={14} aria-hidden="true" />
+                <ArrowUpRight size={ICON_SIZE.sm} aria-hidden="true" />
               </button>
             )}
             {isExpanded && hasViewToggle && (
@@ -994,6 +1021,7 @@ const FlowStepCard: React.FC<{
           <div className={styles.stepCrossrefs}>
             {crossRefs.map((ref) => (
               <button
+                type="button"
                 key={ref.targetId}
                 className={`${styles.crossrefChip} ${
                   ref.scope === "shared" ? styles.crossrefShared : ""
@@ -1008,18 +1036,18 @@ const FlowStepCard: React.FC<{
                 title={`${crossRefTooltip(ref.relation, ref.name, ref.change)} Jump to ${ref.name}`}
               >
                 <span className={styles.crossrefLabel}>
-                  <ArrowRight size={12} aria-hidden="true" />
+                  <ArrowRight size={ICON_SIZE.xs} aria-hidden="true" />
                   {ref.relation} <strong>{ref.name}</strong>
                 </span>
                 {ref.scope === "shared" ? (
                   <ArrowUp
-                    size={14}
+                    size={ICON_SIZE.sm}
                     className={styles.crossrefArrow}
                     aria-hidden="true"
                   />
                 ) : (
                   <ArrowUpRight
-                    size={14}
+                    size={ICON_SIZE.sm}
                     className={styles.crossrefArrow}
                     aria-hidden="true"
                   />
@@ -1059,42 +1087,47 @@ export const UnmappedCard: React.FC<{
   const fileName = lastSlash >= 0 ? raw.file.slice(lastSlash + 1) : raw.file;
 
   const estimatedHeight = expanded
-    ? Math.max(80, 48 + (raw.added_lines + raw.removed_lines + 6) * 18)
-    : 32;
+    ? Math.max(
+        UNMAPPED_CARD_EXPANDED_MIN_PX,
+        UNMAPPED_CARD_EXPANDED_BASE_PX +
+          (raw.added_lines + raw.removed_lines + 6) * DIFF_LINE_HEIGHT_PX,
+      )
+    : UNMAPPED_CARD_COLLAPSED_HEIGHT_PX;
 
   return (
     <div
       id={`${anchorPrefix ?? ""}${unmappedAnchorId(raw.file)}`}
       className={`${styles.fileStepBlock} ${styles.unmappedCard}`}
-      style={{ "--step-intrinsic-h": `${estimatedHeight}px` } as React.CSSProperties}
+      style={
+        { "--step-intrinsic-h": `${estimatedHeight}px` } as React.CSSProperties
+      }
     >
-      <div
+      <button
+        type="button"
         className={styles.fileStepBlockHeader}
         onClick={() => setExpanded((v) => !v)}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setExpanded((v) => !v);
-          }
-        }}
       >
         <div className={styles.fileStepBlockTitleRow}>
           <Chevron open={expanded} />
           <span className={styles.fileStepBlockName} title={raw.file}>
-            {dirPrefix && <span className={styles.fileStepDir}>{dirPrefix}</span>}
+            {dirPrefix && (
+              <span className={styles.fileStepDir}>{dirPrefix}</span>
+            )}
             <span className={styles.fileStepBasename}>{fileName}</span>
           </span>
           <Pill>{raw.reason}</Pill>
-          <span className={`${styles.fileStepBlockCount} ${styles.stepLineDelta}`}>
+          <span
+            className={`${styles.fileStepBlockCount} ${styles.stepLineDelta}`}
+          >
             <span className={styles.deltaAdd}>+{raw.added_lines}</span>
             <span className={styles.deltaDel}>-{raw.removed_lines}</span>
           </span>
         </div>
-      </div>
+      </button>
       {expanded && (
-        <div className={`${styles.fileStepBlockBody} ${styles.unmappedDiffBody}`}>
+        <div
+          className={`${styles.fileStepBlockBody} ${styles.unmappedDiffBody}`}
+        >
           <UnifiedDiffBlock diff={raw.unified_diff} filePath={raw.file} />
         </div>
       )}
@@ -1110,9 +1143,7 @@ const signalKindClass: Record<ChangeSignal["kind"], string> = {
   impact: styles.signalImpact,
 };
 
-export const SignalPill: React.FC<{ signal: ChangeSignal }> = ({
-  signal,
-}) => (
+export const SignalPill: React.FC<{ signal: ChangeSignal }> = ({ signal }) => (
   <span
     className={`${styles.signalPill} ${signalKindClass[signal.kind]}`}
     title={signal.title ?? signal.label}

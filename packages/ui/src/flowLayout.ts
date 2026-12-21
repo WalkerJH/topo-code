@@ -1,7 +1,4 @@
 import {
-  nodeExtractedFrom,
-  nodeFile,
-  nodeUnchangedCallerCount,
   type AggregateSignal,
   type Cluster,
   type EdgeChange,
@@ -9,6 +6,9 @@ import {
   type EdgeKind,
   type NodeDelta,
   type NodeSignal,
+  nodeExtractedFrom,
+  nodeFile,
+  nodeUnchangedCallerCount,
   type RawFileDiff,
   type RelatedSymbol,
   type SystemDelta,
@@ -86,7 +86,6 @@ export function crossRefTooltip(
           : `Existing relation to ${targetName}.`;
   }
 }
-
 
 export interface FlowStep {
   node: NodeDelta;
@@ -168,7 +167,10 @@ const moduleNarrativeCache = new WeakMap<
   }
 >();
 const edgesByFromCache = new WeakMap<SystemDelta, Map<string, EdgeDelta[]>>();
-const fileSignalsCache = new WeakMap<SystemDelta, Map<string, ChangeSignal[]>>();
+const fileSignalsCache = new WeakMap<
+  SystemDelta,
+  Map<string, ChangeSignal[]>
+>();
 
 function getFileSignals(delta: SystemDelta): Map<string, ChangeSignal[]> {
   const cached = fileSignalsCache.get(delta);
@@ -214,7 +216,9 @@ export function fileAnchorId(file: string): string {
   return `topo-code-file-${encodeURIComponent(file)}`;
 }
 
-export function groupConsecutiveStepsByFile(steps: FlowStep[]): FileStepGroup[] {
+export function groupConsecutiveStepsByFile(
+  steps: FlowStep[],
+): FileStepGroup[] {
   const groups: FileStepGroup[] = [];
   for (const step of steps) {
     const file = nodeFile(step.node) || "(unknown)";
@@ -228,7 +232,8 @@ export function groupConsecutiveStepsByFile(steps: FlowStep[]): FileStepGroup[] 
       groups.push({
         file,
         shortFile: compactFileLabel(file),
-        allCreated: step.node.ops.length === 1 && step.node.ops[0] === "created",
+        allCreated:
+          step.node.ops.length === 1 && step.node.ops[0] === "created",
         steps: [step],
       });
     }
@@ -260,10 +265,17 @@ export function buildModuleNarrative(delta: SystemDelta): {
         ? `${parts[0]}/${parts[1]}`
         : parts[0];
 
-    if (!pkgMap.has(pkg)) pkgMap.set(pkg, new Map());
-    const fileMap = pkgMap.get(pkg)!;
-    if (!fileMap.has(file)) fileMap.set(file, []);
-    fileMap.get(file)!.push(n);
+    let fileMap = pkgMap.get(pkg);
+    if (!fileMap) {
+      fileMap = new Map();
+      pkgMap.set(pkg, fileMap);
+    }
+    let fileNodes = fileMap.get(file);
+    if (!fileNodes) {
+      fileNodes = [];
+      fileMap.set(file, fileNodes);
+    }
+    fileNodes.push(n);
   }
 
   const packages: ModulePackageGroup[] = Array.from(pkgMap.entries())
@@ -276,7 +288,9 @@ export function buildModuleNarrative(delta: SystemDelta): {
           const sortedNodes = [...fileNodes].sort((a, b) => {
             const lineA = (a.after_span ?? a.before_span)?.start_line ?? 0;
             const lineB = (b.after_span ?? b.before_span)?.start_line ?? 0;
-            return lineA - lineB || a.qualified_name.localeCompare(b.qualified_name);
+            return (
+              lineA - lineB || a.qualified_name.localeCompare(b.qualified_name)
+            );
           });
           const fileMemberSet = new Set(sortedNodes.map((n) => n.id));
           const steps: FlowStep[] = sortedNodes.map((node) => ({
@@ -330,7 +344,9 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
   if (cached) return cached;
 
   const edgesByFrom = getEdgesByFrom(delta);
-  const nodeById = new Map<string, NodeDelta>(delta.nodes.map((n) => [n.id, n]));
+  const nodeById = new Map<string, NodeDelta>(
+    delta.nodes.map((n) => [n.id, n]),
+  );
 
   // Unchanged-caller counts are shared node facts computed once in Rust.
   const contextCallerCountByNode = new Map<string, number>();
@@ -398,8 +414,12 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
       continue;
     }
     const file = nodeFile(node) || "(unknown)";
-    if (!standaloneByFile.has(file)) standaloneByFile.set(file, []);
-    standaloneByFile.get(file)!.push(node);
+    let fileNodes = standaloneByFile.get(file);
+    if (!fileNodes) {
+      fileNodes = [];
+      standaloneByFile.set(file, fileNodes);
+    }
+    fileNodes.push(node);
   }
 
   sharedNodes.sort(
@@ -431,7 +451,8 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
 
   // Sort standalone file groups: files with signals first, then alphabetically
   standaloneGroups.sort(
-    (a, b) => b.signals.length - a.signals.length || a.file.localeCompare(b.file),
+    (a, b) =>
+      b.signals.length - a.signals.length || a.file.localeCompare(b.file),
   );
 
   const mechanicalNodes: NodeDelta[] = delta.clusters
@@ -512,7 +533,9 @@ function buildFlowSection(
   const sharedFoundations: FlowStep[] = Array.from(sharedHubIds)
     .map((id) => nodeById.get(id))
     .filter((n): n is NodeDelta => Boolean(n))
-    .sort((a, b) => (callInDegree.get(b.id) ?? 0) - (callInDegree.get(a.id) ?? 0))
+    .sort(
+      (a, b) => (callInDegree.get(b.id) ?? 0) - (callInDegree.get(a.id) ?? 0),
+    )
     .map((node) => ({
       node,
       depth: 0,
@@ -544,25 +567,31 @@ function buildFlowSection(
     for (const e of outEdges) {
       if (!treeMemberSet.has(e.to)) continue;
       if (e.kind === "calls") {
+        const list = children.get(e.from);
+        if (!list) continue;
         const rel =
           e.change === "added"
             ? "new call"
             : e.change === "removed"
               ? "call removed"
               : "calls";
-        children.get(e.from)!.push({ id: e.to, rel, change: e.change });
+        list.push({ id: e.to, rel, change: e.change });
         inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
       } else if (e.kind === "references_type") {
+        const list = children.get(e.from);
+        if (!list) continue;
         const rel =
           e.change === "added"
             ? "new type ref"
             : e.change === "removed"
               ? "type ref removed"
               : "type ref";
-        children.get(e.from)!.push({ id: e.to, rel, change: e.change });
+        list.push({ id: e.to, rel, change: e.change });
         inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
       } else if (e.kind === "member_of") {
-        children.get(e.to)!.push({ id: e.from, rel: "method", change: e.change });
+        const list = children.get(e.to);
+        if (!list) continue;
+        list.push({ id: e.from, rel: "method", change: e.change });
         inDegree.set(e.from, (inDegree.get(e.from) ?? 0) + 1);
       }
     }
@@ -573,11 +602,13 @@ function buildFlowSection(
     const node = nodeById.get(id);
     const srcId = node ? nodeExtractedFrom(node)?.id : undefined;
     if (srcId && treeMemberSet.has(srcId) && srcId !== id) {
-      const existing = children.get(srcId)!.find((c) => c.id === id);
+      const list = children.get(srcId);
+      if (!list) continue;
+      const existing = list.find((c) => c.id === id);
       if (existing) {
         existing.rel = "extracted";
       } else {
-        children.get(srcId)!.push({ id, rel: "extracted" });
+        list.push({ id, rel: "extracted" });
         inDegree.set(id, (inDegree.get(id) ?? 0) + 1);
       }
     }
@@ -599,9 +630,8 @@ function buildFlowSection(
   // Bias DFS child ordering toward same-file children first (then grouped by target file)
   // so consecutive steps from the same file stay together in cohesive file blocks.
   for (const [parentId, list] of children.entries()) {
-    const parentFile = nodeById.get(parentId)
-      ? nodeFile(nodeById.get(parentId)!)
-      : "";
+    const parentNode = nodeById.get(parentId);
+    const parentFile = parentNode ? nodeFile(parentNode) : "";
     list.sort((a, b) => {
       const na = nodeById.get(a.id);
       const nb = nodeById.get(b.id);

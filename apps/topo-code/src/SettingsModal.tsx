@@ -1,16 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Trash2 } from "lucide-react";
 import {
   Button,
   Chevron,
   EmptyState,
   ErrorBanner,
   Field,
+  ICON_SIZE,
   Input,
   Modal,
   Popover,
   Select,
 } from "@topo-code/ui";
+import { Trash2 } from "lucide-react";
+import type React from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   activateModelProvider,
   activateSearchProvider,
@@ -26,15 +28,15 @@ import {
   fetchModelProviders,
   fetchSearchProviders,
   installLanguagePack,
-  removeLanguagePack,
-  updateAgentSettings,
-  upsertModelProvider,
-  upsertSearchProvider,
   type LanguagePackInfo,
   type MappedRepoInfo,
   type ModelInfo,
   type ModelProvider,
+  removeLanguagePack,
   type SearchProvider,
+  updateAgentSettings,
+  upsertModelProvider,
+  upsertSearchProvider,
 } from "./client";
 import { ModelSelect } from "./ModelSelect";
 import styles from "./SettingsModal.module.css";
@@ -171,7 +173,9 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
                           {!item.complete ? " · partial" : ""}
                         </span>
                       </div>
-                      <div className={styles.dropdownItemPath}>{item.repo_key}</div>
+                      <div className={styles.dropdownItemPath}>
+                        {item.repo_key}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -181,7 +185,7 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
                       aria-label={`Delete ${item.repo_key}`}
                       title="Delete saved repo index"
                     >
-                      <Trash2 size={15} aria-hidden="true" />
+                      <Trash2 size={ICON_SIZE.md} aria-hidden="true" />
                     </button>
                   </div>
                 );
@@ -234,7 +238,9 @@ export function SettingsModal({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchModels, setSearchModels] = useState<ModelInfo[]>([]);
   const [searchModelsLoading, setSearchModelsLoading] = useState(false);
-  const [searchModelsError, setSearchModelsError] = useState<string | null>(null);
+  const [searchModelsError, setSearchModelsError] = useState<string | null>(
+    null,
+  );
 
   // General Settings
   const [summaryModel, setSummaryModel] = useState("");
@@ -245,7 +251,9 @@ export function SettingsModal({
   // Language Servers
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
   const [languagePacksDir, setLanguagePacksDir] = useState("");
-  const [languagePacksError, setLanguagePacksError] = useState<string | null>(null);
+  const [languagePacksError, setLanguagePacksError] = useState<string | null>(
+    null,
+  );
   const [languagePackBusy, setLanguagePackBusy] = useState<string | null>(null);
 
   const loadLanguagePacks = useCallback(async () => {
@@ -326,18 +334,21 @@ export function SettingsModal({
     [searchProviders],
   );
 
-  const loadModels = async (profileId?: string, refresh = false) => {
-    setModelsLoading(true);
-    setModelsError(null);
-    try {
-      const res = await fetchAgentModels({ profileId, refresh });
-      setModels(res.models);
-    } catch (err) {
-      setModelsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setModelsLoading(false);
-    }
-  };
+  const loadModels = useCallback(
+    async (profileId?: string, refresh = false) => {
+      setModelsLoading(true);
+      setModelsError(null);
+      try {
+        const res = await fetchAgentModels({ profileId, refresh });
+        setModels(res.models);
+      } catch (err) {
+        setModelsError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setModelsLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -365,7 +376,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, loadModels]);
 
   if (!open) return null;
 
@@ -423,7 +434,9 @@ export function SettingsModal({
     try {
       if (!val) {
         await deactivateModelProviders();
-        setModelProviders((prev) => prev.map((p) => ({ ...p, is_active: false })));
+        setModelProviders((prev) =>
+          prev.map((p) => ({ ...p, is_active: false })),
+        );
       } else {
         const activated = await activateModelProvider(val);
         setModelProviders((prev) =>
@@ -601,416 +614,400 @@ export function SettingsModal({
     >
       <div className={styles.body}>
         {/* 1. Model Provider */}
-          <section className={styles.section}>
-            <div className={styles.sectionHeader}>
-              <h3 className={styles.sectionTitle}>Model Provider</h3>
-              <Button variant="link" onClick={openNewModelForm}>
-                + New model provider
-              </Button>
-            </div>
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>Model Provider</h3>
+            <Button variant="link" onClick={openNewModelForm}>
+              + New model provider
+            </Button>
+          </div>
 
-            <div className={styles.selectRow}>
-              <Select
-                value={activeModelProvider?.id ?? ""}
-                onChange={(e) => {
-                  void handleSelectModelProvider(e.target.value);
-                }}
-              >
-                <option value="">None</option>
-                {modelProviders.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                    {p.api_key_preview ? ` (${p.api_key_preview})` : " (env key)"}
-                  </option>
-                ))}
-              </Select>
-              {activeModelProvider && (
-                <>
-                  <Button onClick={() => openEditModelForm(activeModelProvider)}>
-                    Edit
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      void handleDeleteModelProvider(activeModelProvider.id);
-                    }}
-                  >
-                    Delete
-                  </Button>
-                </>
-              )}
-            </div>
-
-            {!activeModelProvider && (
-              <div className={styles.hint}>
-                {envFallbackAvailable
-                  ? "Model Provider is set to None (OPENROUTER_API_KEY env var is available as fallback)."
-                  : "No Model Provider selected. Add and select one to run the coding agent."}
-              </div>
-            )}
-
-            {modelError && <ErrorBanner variant="text">{modelError}</ErrorBanner>}
-
-            {showModelForm && (
-              <form className={styles.form} onSubmit={handleSaveModelProvider}>
-                <Field label="Name" htmlFor="model-provider-name">
-                  <Input
-                    id="model-provider-name"
-                    value={modelName}
-                    onChange={(e) => setModelName(e.target.value)}
-                    placeholder="Personal OpenRouter"
-                  />
-                </Field>
-                <Field
-                  htmlFor="model-provider-api-key"
-                  label={
-                    <>
-                      API Key{" "}
-                      {editingModelId &&
-                      modelProviders.find((p) => p.id === editingModelId)?.api_key_preview
-                        ? `(saved: ${modelProviders.find((p) => p.id === editingModelId)?.api_key_preview} - leave blank to keep)`
-                        : "(OpenRouter API key)"}
-                    </>
-                  }
+          <div className={styles.selectRow}>
+            <Select
+              value={activeModelProvider?.id ?? ""}
+              onChange={(e) => {
+                void handleSelectModelProvider(e.target.value);
+              }}
+            >
+              <option value="">None</option>
+              {modelProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {p.api_key_preview ? ` (${p.api_key_preview})` : " (env key)"}
+                </option>
+              ))}
+            </Select>
+            {activeModelProvider && (
+              <>
+                <Button onClick={() => openEditModelForm(activeModelProvider)}>
+                  Edit
+                </Button>
+                <Button
+                  onClick={() => {
+                    void handleDeleteModelProvider(activeModelProvider.id);
+                  }}
                 >
-                  <Input
-                    id="model-provider-api-key"
-                    type="password"
-                    value={modelApiKey}
-                    onChange={(e) => setModelApiKey(e.target.value)}
-                    placeholder="sk-or-v1-..."
-                  />
-                </Field>
-                <Field label="Base URL (optional)" htmlFor="model-provider-base-url">
-                  <Input
-                    id="model-provider-base-url"
-                    value={modelBaseUrl}
-                    onChange={(e) => setModelBaseUrl(e.target.value)}
-                    placeholder="https://openrouter.ai/api/v1"
-                  />
-                </Field>
-                <div className={styles.formActions}>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={modelSaving}
-                  >
-                    {modelSaving ? "Saving…" : "Save Model Provider"}
-                  </Button>
-                  <Button onClick={() => setShowModelForm(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </form>
+                  Delete
+                </Button>
+              </>
             )}
-          </section>
+          </div>
 
-          {/* 2. Search Provider */}
-          <section className={styles.section}>
-            <div className={styles.sectionHeader}>
-              <h3 className={styles.sectionTitle}>Search Provider</h3>
-              <Button variant="link" onClick={openNewSearchForm}>
-                + New search provider
-              </Button>
-            </div>
-
-            <div className={styles.selectRow}>
-              <Select
-                value={activeSearchProvider?.id ?? ""}
-                onChange={(e) => {
-                  void handleSelectSearchProvider(e.target.value);
-                }}
-              >
-                <option value="">None (web search disabled)</option>
-                {searchProviders.map((sp) => (
-                  <option key={sp.id} value={sp.id}>
-                    {sp.name} [{sp.provider}]
-                    {sp.api_key_preview ? ` (${sp.api_key_preview})` : " (env key)"}
-                  </option>
-                ))}
-              </Select>
-              {activeSearchProvider && (
-                <>
-                  <Button onClick={() => openEditSearchForm(activeSearchProvider)}>
-                    Edit
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      void handleDeleteSearchProvider(activeSearchProvider.id);
-                    }}
-                  >
-                    Delete
-                  </Button>
-                </>
-              )}
-            </div>
-
-            {!activeSearchProvider && (
-              <div className={styles.hint}>
-                Web search and fetch tools are disabled when Search Provider is set to None.
-              </div>
-            )}
-
-            {searchError && <ErrorBanner variant="text">{searchError}</ErrorBanner>}
-
-            {showSearchForm && (
-              <form className={styles.form} onSubmit={handleSaveSearchProvider}>
-                <Field label="Name" htmlFor="search-provider-name">
-                  <Input
-                    id="search-provider-name"
-                    value={searchName}
-                    onChange={(e) => setSearchName(e.target.value)}
-                    placeholder="OpenRouter Search"
-                  />
-                </Field>
-                <Field label="Provider" htmlFor="search-provider-type">
-                  <Select
-                    id="search-provider-type"
-                    value={searchProviderType}
-                    onChange={(e) => {
-                      const provider = e.target.value;
-                      setSearchProviderType(provider);
-                      void loadSearchModels(editingSearchId ?? undefined, provider);
-                    }}
-                  >
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="exa">Exa</option>
-                    <option value="tinyfish">TinyFish (free)</option>
-                  </Select>
-                </Field>
-                <Field
-                  htmlFor="search-provider-api-key"
-                  label={
-                    <>
-                      API Key{" "}
-                      {editingSearchId &&
-                      searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview
-                        ? `(saved: ${searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview} - leave blank to keep)`
-                        : "(or set provider env var)"}
-                    </>
-                  }
-                >
-                  <Input
-                    id="search-provider-api-key"
-                    type="password"
-                    value={searchApiKey}
-                    onChange={(e) => setSearchApiKey(e.target.value)}
-                    placeholder="sk-or-... / exa-... / TinyFish API key"
-                  />
-                </Field>
-                <Field label="Default Mode" htmlFor="search-provider-mode">
-                  <Select
-                    id="search-provider-mode"
-                    value={searchMode}
-                    onChange={(e) => setSearchMode(e.target.value)}
-                  >
-                    <option value="fast">Fast (low token cost)</option>
-                    <option value="deep">Deep (broader coverage)</option>
-                  </Select>
-                </Field>
-                {searchProviderType === "openrouter" && (
-                  <Field label="Search Model (optional)">
-                    <ModelSelect
-                      scenario="search"
-                      value={searchModel}
-                      onChange={(next) => setSearchModel(next)}
-                      models={searchModels}
-                      modelsLoading={searchModelsLoading}
-                      modelsError={searchModelsError}
-                      onRefresh={() => {
-                        void loadSearchModels(editingSearchId ?? undefined, searchProviderType, true);
-                      }}
-                      allowEmpty
-                      emptyLabel="Default"
-                      defaultToolsOnly={false}
-                      fullWidth
-                    />
-                  </Field>
-                )}
-                <Field label="Base URL (optional)" htmlFor="search-provider-base-url">
-                  <Input
-                    id="search-provider-base-url"
-                    value={searchBaseUrl}
-                    onChange={(e) => setSearchBaseUrl(e.target.value)}
-                    placeholder="Leave blank for default endpoint"
-                  />
-                </Field>
-                <div className={styles.hint}>
-                  Search fees are billed by the provider and included in the Agent cost total.
-                </div>
-                <div className={styles.formActions}>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={searchSaving}
-                  >
-                    {searchSaving ? "Saving…" : "Save Search Provider"}
-                  </Button>
-                  <Button onClick={() => setShowSearchForm(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            )}
-          </section>
-
-          {/* 3. General Settings */}
-          <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>General</h3>
-
-            <Field label="Summary model">
-              <ModelSelect
-                scenario="summary"
-                value={summaryModel}
-                onChange={(next) => {
-                  void handleSummaryModelChange(next);
-                }}
-                models={models}
-                modelsLoading={modelsLoading}
-                modelsError={modelsError}
-                onRefresh={() => {
-                  void loadModels(activeModelProvider?.id, true);
-                }}
-                allowEmpty
-                emptyLabel="None"
-                defaultToolsOnly={false}
-                fullWidth
-              />
-            </Field>
-          </section>
-
-          {/* 4. Language Servers */}
-          <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>Language Servers</h3>
+          {!activeModelProvider && (
             <div className={styles.hint}>
-              Add deeper code analysis for specific languages.
+              {envFallbackAvailable
+                ? "Model Provider is set to None (OPENROUTER_API_KEY env var is available as fallback)."
+                : "No Model Provider selected. Add and select one to run the coding agent."}
             </div>
-            {languagePacksError && <ErrorBanner variant="text">{languagePacksError}</ErrorBanner>}
-            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
-              {languagePacks.map((pack) => {
-                const missingPrereqs = pack.prerequisites.filter((prereq) => !prereq.found);
-                return (
-                  <div
-                    key={pack.id}
-                    style={{
-                      border: "1px solid var(--neutral-border)",
-                      borderRadius: "var(--radius-lg)",
-                      padding: 10,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
+          )}
+
+          {modelError && <ErrorBanner variant="text">{modelError}</ErrorBanner>}
+
+          {showModelForm && (
+            <form className={styles.form} onSubmit={handleSaveModelProvider}>
+              <Field label="Name" htmlFor="model-provider-name">
+                <Input
+                  id="model-provider-name"
+                  value={modelName}
+                  onChange={(e) => setModelName(e.target.value)}
+                  placeholder="Personal OpenRouter"
+                />
+              </Field>
+              <Field
+                htmlFor="model-provider-api-key"
+                label={
+                  <>
+                    API Key{" "}
+                    {editingModelId &&
+                    modelProviders.find((p) => p.id === editingModelId)
+                      ?.api_key_preview
+                      ? `(saved: ${modelProviders.find((p) => p.id === editingModelId)?.api_key_preview} - leave blank to keep)`
+                      : "(OpenRouter API key)"}
+                  </>
+                }
+              >
+                <Input
+                  id="model-provider-api-key"
+                  type="password"
+                  value={modelApiKey}
+                  onChange={(e) => setModelApiKey(e.target.value)}
+                  placeholder="sk-or-v1-..."
+                />
+              </Field>
+              <Field
+                label="Base URL (optional)"
+                htmlFor="model-provider-base-url"
+              >
+                <Input
+                  id="model-provider-base-url"
+                  value={modelBaseUrl}
+                  onChange={(e) => setModelBaseUrl(e.target.value)}
+                  placeholder="https://openrouter.ai/api/v1"
+                />
+              </Field>
+              <div className={styles.formActions}>
+                <Button type="submit" variant="primary" disabled={modelSaving}>
+                  {modelSaving ? "Saving…" : "Save Model Provider"}
+                </Button>
+                <Button onClick={() => setShowModelForm(false)}>Cancel</Button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        {/* 2. Search Provider */}
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>Search Provider</h3>
+            <Button variant="link" onClick={openNewSearchForm}>
+              + New search provider
+            </Button>
+          </div>
+
+          <div className={styles.selectRow}>
+            <Select
+              value={activeSearchProvider?.id ?? ""}
+              onChange={(e) => {
+                void handleSelectSearchProvider(e.target.value);
+              }}
+            >
+              <option value="">None (web search disabled)</option>
+              {searchProviders.map((sp) => (
+                <option key={sp.id} value={sp.id}>
+                  {sp.name} [{sp.provider}]
+                  {sp.api_key_preview
+                    ? ` (${sp.api_key_preview})`
+                    : " (env key)"}
+                </option>
+              ))}
+            </Select>
+            {activeSearchProvider && (
+              <>
+                <Button
+                  onClick={() => openEditSearchForm(activeSearchProvider)}
+                >
+                  Edit
+                </Button>
+                <Button
+                  onClick={() => {
+                    void handleDeleteSearchProvider(activeSearchProvider.id);
+                  }}
+                >
+                  Delete
+                </Button>
+              </>
+            )}
+          </div>
+
+          {!activeSearchProvider && (
+            <div className={styles.hint}>
+              Web search and fetch tools are disabled when Search Provider is
+              set to None.
+            </div>
+          )}
+
+          {searchError && (
+            <ErrorBanner variant="text">{searchError}</ErrorBanner>
+          )}
+
+          {showSearchForm && (
+            <form className={styles.form} onSubmit={handleSaveSearchProvider}>
+              <Field label="Name" htmlFor="search-provider-name">
+                <Input
+                  id="search-provider-name"
+                  value={searchName}
+                  onChange={(e) => setSearchName(e.target.value)}
+                  placeholder="OpenRouter Search"
+                />
+              </Field>
+              <Field label="Provider" htmlFor="search-provider-type">
+                <Select
+                  id="search-provider-type"
+                  value={searchProviderType}
+                  onChange={(e) => {
+                    const provider = e.target.value;
+                    setSearchProviderType(provider);
+                    void loadSearchModels(
+                      editingSearchId ?? undefined,
+                      provider,
+                    );
+                  }}
+                >
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="exa">Exa</option>
+                  <option value="tinyfish">TinyFish (free)</option>
+                </Select>
+              </Field>
+              <Field
+                htmlFor="search-provider-api-key"
+                label={
+                  <>
+                    API Key{" "}
+                    {editingSearchId &&
+                    searchProviders.find((p) => p.id === editingSearchId)
+                      ?.api_key_preview
+                      ? `(saved: ${searchProviders.find((p) => p.id === editingSearchId)?.api_key_preview} - leave blank to keep)`
+                      : "(or set provider env var)"}
+                  </>
+                }
+              >
+                <Input
+                  id="search-provider-api-key"
+                  type="password"
+                  value={searchApiKey}
+                  onChange={(e) => setSearchApiKey(e.target.value)}
+                  placeholder="sk-or-... / exa-... / TinyFish API key"
+                />
+              </Field>
+              <Field label="Default Mode" htmlFor="search-provider-mode">
+                <Select
+                  id="search-provider-mode"
+                  value={searchMode}
+                  onChange={(e) => setSearchMode(e.target.value)}
+                >
+                  <option value="fast">Fast (low token cost)</option>
+                  <option value="deep">Deep (broader coverage)</option>
+                </Select>
+              </Field>
+              {searchProviderType === "openrouter" && (
+                <Field label="Search Model (optional)">
+                  <ModelSelect
+                    scenario="search"
+                    value={searchModel}
+                    onChange={(next) => setSearchModel(next)}
+                    models={searchModels}
+                    modelsLoading={searchModelsLoading}
+                    modelsError={searchModelsError}
+                    onRefresh={() => {
+                      void loadSearchModels(
+                        editingSearchId ?? undefined,
+                        searchProviderType,
+                        true,
+                      );
                     }}
+                    allowEmpty
+                    emptyLabel="Default"
+                    defaultToolsOnly={false}
+                    fullWidth
+                  />
+                </Field>
+              )}
+              <Field
+                label="Base URL (optional)"
+                htmlFor="search-provider-base-url"
+              >
+                <Input
+                  id="search-provider-base-url"
+                  value={searchBaseUrl}
+                  onChange={(e) => setSearchBaseUrl(e.target.value)}
+                  placeholder="Leave blank for default endpoint"
+                />
+              </Field>
+              <div className={styles.hint}>
+                Search fees are billed by the provider and included in the Agent
+                cost total.
+              </div>
+              <div className={styles.formActions}>
+                <Button type="submit" variant="primary" disabled={searchSaving}>
+                  {searchSaving ? "Saving…" : "Save Search Provider"}
+                </Button>
+                <Button onClick={() => setShowSearchForm(false)}>Cancel</Button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        {/* 3. General Settings */}
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>General</h3>
+
+          <Field label="Summary model">
+            <ModelSelect
+              scenario="summary"
+              value={summaryModel}
+              onChange={(next) => {
+                void handleSummaryModelChange(next);
+              }}
+              models={models}
+              modelsLoading={modelsLoading}
+              modelsError={modelsError}
+              onRefresh={() => {
+                void loadModels(activeModelProvider?.id, true);
+              }}
+              allowEmpty
+              emptyLabel="None"
+              defaultToolsOnly={false}
+              fullWidth
+            />
+          </Field>
+        </section>
+
+        {/* 4. Language Servers */}
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>Language Servers</h3>
+          <div className={styles.hint}>
+            Add deeper code analysis for specific languages.
+          </div>
+          {languagePacksError && (
+            <ErrorBanner variant="text">{languagePacksError}</ErrorBanner>
+          )}
+          <div className={styles.packList}>
+            {languagePacks.map((pack) => {
+              const missingPrereqs = pack.prerequisites.filter(
+                (prereq) => !prereq.found,
+              );
+              return (
+                <div key={pack.id} className={styles.packCard}>
+                  <div className={styles.packCardHeader}>
+                    <div className={styles.packCardTitle}>
+                      <strong>{pack.name}</strong>
+                      <span
+                        className={styles.packStatus}
+                        style={{ color: packStatusColor(pack) }}
+                      >
+                        {packStatusLabel(pack)}
+                      </span>
+                    </div>
+                    {pack.installed ? (
+                      <Button
+                        onClick={() => void handleRemovePack(pack.id)}
+                        disabled={languagePackBusy === pack.id}
+                      >
+                        {languagePackBusy === pack.id ? "Removing…" : "Remove"}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        onClick={() => void handleInstallPack(pack.id)}
+                        disabled={
+                          languagePackBusy === pack.id || !pack.can_install
+                        }
+                      >
+                        {languagePackBusy === pack.id
+                          ? "Installing…"
+                          : "Install"}
+                      </Button>
+                    )}
+                  </div>
+                  {missingPrereqs.length > 0 && (
+                    <div className={styles.packPrereqWarning}>
+                      Requires: {missingPrereqs.map((p) => p.name).join(", ")}
+                    </div>
+                  )}
+                  <details
+                    open={pack.diagnostics.length > 0}
+                    className={styles.packDetails}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <strong>{pack.name}</strong>
-                        <span
-                          style={{
-                            fontSize: "0.75rem",
-                            fontWeight: 600,
-                            color: packStatusColor(pack),
-                          }}
-                        >
-                          {packStatusLabel(pack)}
-                        </span>
+                    <summary className={styles.packDetailsSummary}>
+                      Details
+                    </summary>
+                    <div className={styles.packDetailsBody}>
+                      <div>
+                        Language server: {pack.server}
+                        {pack.server_path ? ` (${pack.server_path})` : ""} ·{" "}
+                        {pack.distribution}
                       </div>
-                      {pack.installed ? (
-                        <Button
-                          onClick={() => void handleRemovePack(pack.id)}
-                          disabled={languagePackBusy === pack.id}
-                        >
-                          {languagePackBusy === pack.id ? "Removing…" : "Remove"}
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="primary"
-                          onClick={() => void handleInstallPack(pack.id)}
-                          disabled={languagePackBusy === pack.id || !pack.can_install}
-                        >
-                          {languagePackBusy === pack.id ? "Installing…" : "Install"}
-                        </Button>
+                      <div className={styles.packPrereqList}>
+                        {pack.prerequisites.map((prereq) => (
+                          <span
+                            key={prereq.name}
+                            title={prereq.path ?? "Not found on PATH"}
+                            className={`${styles.packPrereqChip} ${
+                              prereq.found
+                                ? styles.packPrereqFound
+                                : styles.packPrereqMissing
+                            }`}
+                          >
+                            {prereq.found ? "✓" : "✗"} {prereq.name}
+                          </span>
+                        ))}
+                      </div>
+                      {pack.diagnostics.length > 0 && (
+                        <pre className={styles.packDiagnostics}>
+                          {pack.diagnostics.join("\n")}
+                        </pre>
                       )}
                     </div>
-                    {missingPrereqs.length > 0 && (
-                      <div style={{ fontSize: "0.75rem", color: "var(--amber)" }}>
-                        Requires: {missingPrereqs.map((p) => p.name).join(", ")}
-                      </div>
-                    )}
-                    <details
-                      open={pack.diagnostics.length > 0}
-                      style={{ fontSize: "0.75rem", opacity: 0.85 }}
-                    >
-                      <summary style={{ cursor: "pointer", userSelect: "none" }}>
-                        Details
-                      </summary>
-                      <div
-                        style={{
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 6,
-                          marginTop: 6,
-                        }}
-                      >
-                        <div>
-                          Language server: {pack.server}
-                          {pack.server_path ? ` (${pack.server_path})` : ""} · {pack.distribution}
-                        </div>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                          {pack.prerequisites.map((prereq) => (
-                            <span
-                              key={prereq.name}
-                              title={prereq.path ?? "Not found on PATH"}
-                              style={{
-                                fontSize: "0.72rem",
-                                padding: "1px 6px",
-                                borderRadius: "var(--radius-pill)",
-                                border: "1px solid var(--neutral-border)",
-                                color: prereq.found ? "var(--green)" : "var(--red)",
-                              }}
-                            >
-                              {prereq.found ? "✓" : "✗"} {prereq.name}
-                            </span>
-                          ))}
-                        </div>
-                        {pack.diagnostics.length > 0 && (
-                          <pre
-                            style={{
-                              margin: 0,
-                              padding: 6,
-                              borderRadius: "var(--radius-md)",
-                              background: "var(--bg-code)",
-                              fontSize: "0.7rem",
-                              overflowX: "auto",
-                              maxHeight: 120,
-                            }}
-                          >
-                            {pack.diagnostics.join("\n")}
-                          </pre>
-                        )}
-                      </div>
-                    </details>
-                  </div>
-                );
-              })}
+                  </details>
+                </div>
+              );
+            })}
+          </div>
+          {languagePacksDir && (
+            <div className={`${styles.hint} ${styles.packStorageHint}`}>
+              Stored in {languagePacksDir}
             </div>
-            {languagePacksDir && (
-              <div className={styles.hint} style={{ marginTop: 8, fontSize: "0.72rem", opacity: 0.7 }}>
-                Stored in {languagePacksDir}
-              </div>
-            )}
-          </section>
+          )}
+        </section>
 
-          {/* 5. Data */}
-          <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>Data</h3>
-            <MappedReposMenu currentRepo={currentRepo} onSelectRepo={onSelectRepo} />
-          </section>
+        {/* 5. Data */}
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>Data</h3>
+          <MappedReposMenu
+            currentRepo={currentRepo}
+            onSelectRepo={onSelectRepo}
+          />
+        </section>
       </div>
     </Modal>
   );

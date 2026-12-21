@@ -1,6 +1,4 @@
 .narrativeMain {
-  --toolbar-h: 46px;
-  --narrative-max-w: 1180px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -10,42 +8,42 @@
 .toolbar {
   position: sticky;
   top: 0;
-  z-index: 10;
-  height: var(--toolbar-h);
+  z-index: var(--z-toolbar);
+  height: var(--pane-header-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   width: 100%;
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w-thin) solid var(--border);
 }
 
 .toolbarRight {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: var(--space-12);
   width: 100%;
   max-width: var(--narrative-max-w);
-  padding: 0 24px;
+  padding: 0 var(--space-24);
 }
 
 .scopeTitle {
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: var(--space-12);
 }
 
 .stats {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
 .densityButtons {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-6);
 }
 
 .densityButtons button {
@@ -55,45 +53,45 @@
 }
 
 .stream {
-  padding: 0 24px;
+  padding: 0 var(--space-24);
   display: flex;
   flex-direction: column;
-  gap: 52px;
+  gap: var(--space-48);
   width: 100%;
   max-width: var(--narrative-max-w);
 }
 
 /* Chapters */
 .flowSection {
-  scroll-margin-top: 56px;
+  scroll-margin-top: var(--scroll-offset-section);
 }
 
 .flowHeader {
   position: sticky;
-  top: calc(var(--toolbar-h));
-  z-index: 5;
+  top: var(--pane-header-h);
+  z-index: var(--z-sticky);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 0 10px;
+  gap: var(--space-6);
+  padding: var(--space-12) 0 var(--space-8);
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w-thin) solid var(--border);
   cursor: pointer;
 }
 
 .flowTitlePrimary {
   color: var(--text-strong);
-  transition: color 0.15s ease;
+  transition: color var(--duration-normal) var(--ease-default);
 }
 
 .flowTitleSecondary {
   color: var(--muted);
   font-weight: 500;
-  font-size: 1rem;
+  font-size: var(--text-md);
 }
 
 .flowChevron {
-  margin-left: 2px;
+  margin-left: var(--space-2);
 }
 
 .flowHeader:hover .flowTitlePrimary {
@@ -107,15 +105,15 @@
 .flowTitleRow {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-8);
 }
 
 .flowTitle {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: var(--text-lg);
   font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-tight);
   color: var(--text-strong);
 }
 
@@ -123,19 +121,19 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-8);
 }
 
 .archetypeBadge {
   display: inline-flex;
   align-items: center;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   font-weight: 600;
   letter-spacing: 0.02em;
-  line-height: 1;
-  padding: 4px 8px;
+  line-height: var(--leading-none);
+  padding: var(--space-4) var(--space-8);
   border-radius: var(--radius-pill);
-  border: 1px solid transparent;
+  border: var(--border-w-thin) solid transparent;
   white-space: nowrap;
 }
 
@@ -189,23 +187,23 @@
 
 .flowScopeText {
   font-family: var(--font-mono);
-  font-size: 0.9375rem;
+  font-size: var(--text-md);
   font-weight: 500;
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-tight);
 }
 
 .flowIntentSubtitle {
-  margin: 0 0 0 20px;
-  font-size: 0.8125rem;
+  margin: 0 0 0 var(--space-24);
+  font-size: var(--text-sm);
   font-weight: 400;
-  line-height: 1.45;
+  line-height: var(--leading-snug);
   color: var(--text-soft);
 }
 
 .flowIntentShimmer {
-  margin: 2px 0 0 20px;
-  height: 14px;
-  width: min(360px, 60%);
+  margin: var(--space-2) 0 0 var(--space-24);
+  height: var(--shimmer-h);
+  width: min(var(--shimmer-w), 60%);
   border-radius: var(--radius-sm);
   background: linear-gradient(
     90deg,
@@ -214,7 +212,7 @@
     var(--neutral-bg) 75%
   );
   background-size: 200% 100%;
-  animation: topoCodeShimmer 1.4s ease-in-out infinite;
+  animation: topoCodeShimmer var(--duration-shimmer) ease-in-out infinite;
 }
 
 @keyframes topoCodeShimmer {
@@ -241,7 +239,7 @@
 }
 
 .chapterToneMuted .flowTitle {
-  font-size: 1rem;
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--text-soft);
 }
@@ -251,26 +249,26 @@
 }
 
 .flowMeta {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--muted);
   margin-left: auto;
 }
 
 .flowLineDelta {
-  margin-left: 10px;
-  font-size: 0.75rem;
+  margin-left: var(--space-8);
+  font-size: var(--text-xs);
 }
 
 .flowBody {
-  padding: 16px 0 0;
+  padding: var(--space-16) 0 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-16);
 }
 
 .flowSection > .flowBody {
   position: relative;
-  padding-top: 16px;
+  padding-top: var(--space-16);
 }
 
 .chapterToneShared > .flowBody {
@@ -290,34 +288,34 @@
 }
 
 .unmappedDiffBody {
-  padding: 8px;
+  padding: var(--space-8);
 }
 
 /* Shared definitions rail */
 .sharedFoundationsBox {
   border: none;
-  border-left: 2px solid var(--purple-border-strong);
+  border-left: var(--border-w-accent) solid var(--purple-border-strong);
   border-radius: 0;
-  padding: 2px 0 2px 14px;
+  padding: var(--space-2) 0 var(--space-2) var(--space-12);
   background: transparent;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 4px;
+  gap: var(--space-12);
+  margin-bottom: var(--space-4);
 }
 
 .sharedFoundationsLabel {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-wide);
   color: var(--purple);
 }
 
 /* Symbol rows & depth rail */
 .stepWrapper {
   position: relative;
-  scroll-margin-top: 96px;
+  scroll-margin-top: var(--scroll-offset-item);
   content-visibility: auto;
   contain-intrinsic-block-size: auto var(--step-intrinsic-h, 160px);
 }
@@ -325,8 +323,8 @@
 .stepRelInline {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 0.75rem;
+  gap: var(--space-4);
+  font-size: var(--text-xs);
   font-family: var(--font-mono);
   color: var(--muted);
 }
@@ -357,35 +355,38 @@
 }
 
 .stepCard {
-  border: 1px solid var(--border-subtle);
+  border: var(--border-w-thin) solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--bg);
   overflow: hidden;
-  transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.15s ease;
+  transition:
+    border-color var(--duration-slow) var(--ease-default),
+    box-shadow var(--duration-slow) var(--ease-default),
+    background var(--duration-normal) var(--ease-default);
 }
 
 .stepCardHub:not(.stepCardEmbedded) {
-  border-left: 2px solid var(--purple-border-strong);
+  border-left: var(--border-w-accent) solid var(--purple-border-strong);
 }
 
 .stepHighlighted .stepCard {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-line);
+  box-shadow: 0 0 0 var(--border-w-accent) var(--accent-line);
 }
 
 /* File blocks */
 .fileStepBlock {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  scroll-margin-top: 96px;
+  gap: var(--space-6);
+  scroll-margin-top: var(--scroll-offset-item);
 }
 
 .fileStepBlockHeader {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 2px 4px;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4);
   background: transparent;
   cursor: pointer;
   user-select: none;
@@ -394,7 +395,7 @@
 .fileStepBasename {
   color: var(--text-soft);
   font-weight: 600;
-  transition: color 0.15s ease;
+  transition: color var(--duration-normal) var(--ease-default);
 }
 
 .fileStepBlockHeader:hover .fileStepBasename {
@@ -404,14 +405,14 @@
 .fileStepBlockTitleRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-6);
   flex-wrap: wrap;
 }
 
 .fileStepBlockName {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
-  letter-spacing: -0.01em;
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-tight);
 }
 
 .fileStepDir {
@@ -420,7 +421,7 @@
 }
 
 .fileStepBlockCount {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--muted);
   opacity: 0.85;
   margin-left: auto;
@@ -433,7 +434,7 @@
 }
 
 .stepWrapperEmbedded {
-  border-top: 1px solid var(--border-faint);
+  border-top: var(--border-w-thin) solid var(--border-faint);
 }
 
 .stepWrapperEmbedded:first-child {
@@ -441,15 +442,15 @@
 }
 
 .stepWrapperEmbedded.depthNested {
-  padding-left: calc(var(--step-depth, 1) * 18px);
+  padding-left: calc(var(--step-depth, 1) * var(--tree-indent));
 }
 
 .stepCardHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 14px 0 14px 8px;
+  gap: var(--space-12);
+  padding: var(--space-12) 0 var(--space-12) var(--space-8);
   background: transparent;
   cursor: pointer;
   flex-wrap: wrap;
@@ -470,7 +471,7 @@
 }
 
 .stepHighlighted .stepCardEmbedded {
-  box-shadow: inset 3px 0 0 var(--accent);
+  box-shadow: inset var(--border-w-accent) 0 0 var(--accent);
   background: var(--accent-bg-subtle);
 }
 
@@ -478,14 +479,17 @@
 .stepHeaderRight {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--space-6);
   flex-wrap: wrap;
   min-width: 0;
 }
 
 .stepGhostBtn {
   opacity: 0.65;
-  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition:
+    opacity var(--duration-normal) var(--ease-default),
+    background var(--duration-normal) var(--ease-default),
+    color var(--duration-normal) var(--ease-default);
 }
 
 .stepCardHeader:hover .stepGhostBtn,
@@ -494,26 +498,26 @@
 }
 
 .stepSymbolName {
-  font-size: 0.875rem;
+  font-size: var(--text-base);
   font-weight: 600;
   color: var(--text-strong);
 }
 
 .stepFileChip {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
 .extractedFromBadge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.75rem;
-  line-height: 1.3;
-  padding: 2px 8px;
+  gap: var(--space-4);
+  font-size: var(--text-xs);
+  line-height: var(--leading-tight);
+  padding: var(--space-2) var(--space-8);
   border-radius: var(--radius-pill);
-  border: 1px solid var(--purple-border);
+  border: var(--border-w-thin) solid var(--purple-border);
   background: var(--purple-bg);
   color: var(--purple);
   font-family: inherit;
@@ -527,7 +531,10 @@
 
 .extractedFromClickable {
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition:
+    background var(--duration-normal) var(--ease-default),
+    border-color var(--duration-normal) var(--ease-default),
+    color var(--duration-normal) var(--ease-default);
 }
 
 .extractedFromClickable:hover {
@@ -547,9 +554,9 @@
 
 .stepLineDelta {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--space-4);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
 }
 
 .deltaAdd {
@@ -563,8 +570,8 @@
 .stepCrossrefs {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 0 14px 6px 32px;
+  gap: var(--space-8);
+  padding: 0 var(--space-12) var(--space-6) var(--space-32);
   border-top: none;
   background: transparent;
 }
@@ -572,9 +579,9 @@
 .crossrefChip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.75rem;
-  padding: 1px 5px;
+  gap: var(--space-4);
+  font-size: var(--text-xs);
+  padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-sm);
   border: none;
   background: transparent;
@@ -632,7 +639,7 @@
 .crossrefLabel {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-4);
 }
 
 .crossrefArrow {
@@ -641,21 +648,21 @@
 }
 
 .stepCardBody {
-  padding: 2px 0 14px 14px;
+  padding: var(--space-2) 0 var(--space-12) var(--space-12);
   border-top: none;
 }
 
 .signalRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding-left: 20px;
+  gap: var(--space-6);
+  padding-left: var(--space-24);
 }
 
 .signalPill {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   font-weight: 600;
-  padding: 1px 7px;
+  padding: var(--space-2) var(--space-8);
   border-radius: var(--radius-pill);
   border: none;
 }
@@ -678,10 +685,12 @@
 .signalBtn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--space-4);
   cursor: pointer;
   font-family: inherit;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition:
+    background var(--duration-normal) var(--ease-default),
+    color var(--duration-normal) var(--ease-default);
 }
 
 .signalBtn:hover {
@@ -692,11 +701,11 @@
 .structuralList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-8);
 }
 
 .unmappedCard {
-  scroll-margin-top: 96px;
+  scroll-margin-top: var(--scroll-offset-item);
   content-visibility: auto;
   contain-intrinsic-block-size: auto var(--step-intrinsic-h, 240px);
 }

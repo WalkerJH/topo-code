@@ -40,7 +40,9 @@ export async function fetchHealth(): Promise<HealthStatus> {
   return res.json();
 }
 
-export async function loadRepo(repo: string): Promise<HealthStatus & { repo: string }> {
+export async function loadRepo(
+  repo: string,
+): Promise<HealthStatus & { repo: string }> {
   const res = await apiFetch("/api/repo/load", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -163,11 +165,7 @@ export async function deleteMappedRepo(repoKey: string): Promise<void> {
 }
 
 export type AgentStatus =
-  | "idle"
-  | "running"
-  | "completed"
-  | "cancelled"
-  | "error";
+  "idle" | "running" | "completed" | "cancelled" | "error";
 
 export interface TokenUsage {
   prompt_tokens: number;
@@ -672,7 +670,9 @@ export function subscribeServerEvents(
       es = new EventSource(`${base}/api/events`);
       es.addEventListener("delta_updated", (ev) => {
         try {
-          const data = JSON.parse((ev as MessageEvent).data) as { repo?: string };
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            repo?: string;
+          };
           onDeltaUpdated(data.repo ?? ".");
         } catch {
           onDeltaUpdated(".");
@@ -724,10 +724,7 @@ export function subscribeServerEvents(
 }
 
 export type LanguagePackStatus =
-  | "ready"
-  | "missing_prerequisite"
-  | "not_installed"
-  | "error";
+  "ready" | "missing_prerequisite" | "not_installed" | "error";
 
 export interface PrerequisiteStatus {
   name: string;
@@ -780,9 +777,12 @@ export async function configureLanguagePacks(
 export async function installLanguagePack(
   id: string,
 ): Promise<LanguagePackInfo> {
-  const res = await apiFetch(`/api/language-packs/${encodeURIComponent(id)}/install`, {
-    method: "POST",
-  });
+  const res = await apiFetch(
+    `/api/language-packs/${encodeURIComponent(id)}/install`,
+    {
+      method: "POST",
+    },
+  );
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
@@ -798,12 +798,7 @@ export async function removeLanguagePack(
 }
 
 export type LspServerState =
-  | "stopped"
-  | "starting"
-  | "idle"
-  | "indexing"
-  | "ready"
-  | "error";
+  "stopped" | "starting" | "idle" | "indexing" | "ready" | "error";
 
 export interface LspProgress {
   percentage?: number | null;

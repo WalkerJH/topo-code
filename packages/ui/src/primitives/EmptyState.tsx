@@ -1,8 +1,7 @@
-import React from "react";
+import type React from "react";
 import styles from "./EmptyState.module.css";
 
-export interface EmptyStateProps
-  extends React.ComponentPropsWithoutRef<"div"> {
+export interface EmptyStateProps extends React.ComponentPropsWithoutRef<"div"> {
   as?: "div" | "main";
   fill?: boolean;
   compact?: boolean;

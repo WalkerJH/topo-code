@@ -1,16 +1,10 @@
-import React from "react";
+import type React from "react";
 import styles from "./Pill.module.css";
 
 export type PillTone =
-  | "neutral"
-  | "accent"
-  | "green"
-  | "red"
-  | "amber"
-  | "purple";
+  "neutral" | "accent" | "green" | "red" | "amber" | "purple";
 
-export interface PillProps
-  extends React.ComponentPropsWithoutRef<"span"> {
+export interface PillProps extends React.ComponentPropsWithoutRef<"span"> {
   tone?: PillTone;
   bordered?: boolean;
 }

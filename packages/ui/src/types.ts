@@ -65,7 +65,9 @@ export function archetypeLabel(archetype?: ClusterArchetype): string {
   }
 }
 
-export function clusterTitle(cluster: Pick<Cluster, "archetype" | "scope">): string {
+export function clusterTitle(
+  cluster: Pick<Cluster, "archetype" | "scope">,
+): string {
   const label = archetypeLabel(cluster.archetype);
   return cluster.scope ? `${label} · ${cluster.scope}` : label;
 }

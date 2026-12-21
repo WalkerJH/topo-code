@@ -1,9 +1,8 @@
-import React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
+import type React from "react";
 import styles from "./Chevron.module.css";
 
-export interface ChevronProps
-  extends React.ComponentPropsWithoutRef<"span"> {
+export interface ChevronProps extends React.ComponentPropsWithoutRef<"span"> {
   open?: boolean;
 }
 

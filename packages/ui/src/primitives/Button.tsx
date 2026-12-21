@@ -1,13 +1,8 @@
-import React from "react";
+import type React from "react";
 import styles from "./Button.module.css";
 
 export type ButtonVariant =
-  | "default"
-  | "primary"
-  | "active"
-  | "ghost"
-  | "danger"
-  | "link";
+  "default" | "primary" | "active" | "ghost" | "danger" | "link";
 
 export type ButtonSize = "md" | "xs";
 

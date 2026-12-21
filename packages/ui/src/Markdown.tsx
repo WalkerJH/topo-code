@@ -1,8 +1,8 @@
 import React, { createContext, useContext, useMemo } from "react";
-import { Streamdown, type Components } from "streamdown";
-import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
-import { CodeBlock } from "./primitives/CodeBlock";
+import { type Components, Streamdown } from "streamdown";
 import styles from "./Markdown.module.css";
+import { CodeBlock } from "./primitives/CodeBlock";
+import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
 
 const InPreContext = createContext(false);
 
@@ -35,7 +35,12 @@ function FencedCodeBlock({
 }) {
   const lines = useMemo(() => {
     const trimmed = code.endsWith("\n") ? code.slice(0, -1) : code;
-    return trimmed.split("\n");
+    let offset = 0;
+    return trimmed.split("\n").map((text) => {
+      const lineKey = `${offset}-${text.length}`;
+      offset += text.length + 1;
+      return { key: lineKey, text };
+    });
   }, [code]);
 
   return (
@@ -47,9 +52,9 @@ function FencedCodeBlock({
       preClassName={styles.codePre}
     >
       <code>
-        {lines.map((line, idx) => (
-          <span key={idx} className={styles.codeLine}>
-            {renderHighlightedCode(line, language, undefined, undefined)}
+        {lines.map((line) => (
+          <span key={line.key} className={styles.codeLine}>
+            {renderHighlightedCode(line.text, language, undefined, undefined)}
           </span>
         ))}
       </code>
@@ -57,27 +62,34 @@ function FencedCodeBlock({
   );
 }
 
+const MarkdownCode: NonNullable<Components["code"]> = ({
+  className,
+  children,
+}) => {
+  const inPre = useContext(InPreContext);
+  if (!inPre) {
+    return <code className={styles.inlineCode}>{children}</code>;
+  }
+  const match = /language-([^\s]+)/.exec(className ?? "");
+  const rawLanguage = match?.[1]?.toLowerCase();
+  const language = resolveLanguage(className);
+  const code = extractText(children);
+  return (
+    <FencedCodeBlock
+      code={code}
+      language={language}
+      rawLanguage={rawLanguage}
+    />
+  );
+};
+
 const markdownComponents: Components = {
   pre({ children }) {
-    return <InPreContext.Provider value={true}>{children}</InPreContext.Provider>;
-  },
-  code({ className, children }) {
-    const inPre = useContext(InPreContext);
-    if (!inPre) {
-      return <code className={styles.inlineCode}>{children}</code>;
-    }
-    const match = /language-([^\s]+)/.exec(className ?? "");
-    const rawLanguage = match?.[1]?.toLowerCase();
-    const language = resolveLanguage(className);
-    const code = extractText(children);
     return (
-      <FencedCodeBlock
-        code={code}
-        language={language}
-        rawLanguage={rawLanguage}
-      />
+      <InPreContext.Provider value={true}>{children}</InPreContext.Provider>
     );
   },
+  code: MarkdownCode,
   a({ href, children, ...rest }) {
     return (
       <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>

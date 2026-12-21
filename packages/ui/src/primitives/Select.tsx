@@ -1,6 +1,6 @@
-import React from "react";
-import styles from "./Form.module.css";
+import type React from "react";
 import { Chevron } from "./Chevron";
+import styles from "./Form.module.css";
 import type { FormControlSize } from "./Input";
 
 export interface SelectProps
@@ -26,10 +26,7 @@ export const Select: React.FC<SelectProps> = ({
     .join(" ");
 
   return (
-    <span
-      className={wrapperClasses}
-      data-disabled={disabled ? "" : undefined}
-    >
+    <span className={wrapperClasses} data-disabled={disabled ? "" : undefined}>
       <select className={classes} disabled={disabled} {...rest} />
       <Chevron className={styles.selectChevron} />
     </span>

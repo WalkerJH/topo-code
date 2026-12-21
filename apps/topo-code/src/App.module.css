@@ -8,25 +8,25 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-16);
   flex-shrink: 0;
-  height: 36px;
-  padding: 0 12px;
+  height: var(--topbar-h);
+  padding: 0 var(--space-12);
   background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--border-w-thin) solid var(--border);
 }
 
 .topActions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-8);
 }
 
 .logo {
   display: block;
-  width: 30px;
-  height: 30px;
-  border-radius: 5px;
+  width: var(--control-h-lg);
+  height: var(--control-h-lg);
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
   user-select: none;
 }
@@ -35,25 +35,25 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 16px;
+  gap: var(--space-16);
   flex-shrink: 0;
-  height: 28px;
-  padding: 0 12px;
+  height: var(--statusbar-h);
+  padding: 0 var(--space-12);
   background: var(--bg-elevated);
-  border-top: 1px solid var(--border);
+  border-top: var(--border-w-thin) solid var(--border);
 }
 
 .statusItems {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-12);
 }
 
 .statusItem {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.72rem;
+  gap: var(--space-4);
+  font-size: var(--text-2xs);
   font-weight: 500;
   white-space: nowrap;
   color: var(--muted);
@@ -62,12 +62,12 @@
 .statusButton {
   background: transparent;
   border: none;
-  padding: 2px 5px;
-  margin: 0 -5px;
-  border-radius: 4px;
+  padding: var(--space-2) var(--space-6);
+  margin: 0 calc(-1 * var(--space-6));
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font: inherit;
-  line-height: 1;
+  line-height: var(--leading-none);
 }
 
 .statusButton:hover {
@@ -84,7 +84,7 @@
 }
 
 .statusSpinner {
-  animation: statusSpin 0.8s linear infinite;
+  animation: statusSpin var(--duration-spin) linear infinite;
 }
 
 @keyframes statusSpin {
@@ -96,14 +96,14 @@
 .repoPicker {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-8);
 }
 
 button.repoPickerButton {
   display: inline-flex;
   align-items: center;
-  gap: 1ch;
-  max-width: 300px;
+  gap: var(--space-6);
+  max-width: var(--repo-picker-max-w);
   min-width: 0;
 }
 
@@ -118,7 +118,7 @@ button.repoPickerButton {
 }
 
 .repoPickerSpinner {
-  animation: statusSpin 0.8s linear infinite;
+  animation: statusSpin var(--duration-spin) linear infinite;
 }
 
 .workspace {
@@ -129,8 +129,8 @@ button.repoPickerButton {
 
 .agentWrap {
   flex-shrink: 0;
-  width: 680px;
-  max-width: 680px;
+  width: var(--agent-pane-w);
+  max-width: var(--agent-pane-w);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -173,25 +173,73 @@ button.repoPickerButton {
   align-items: center;
   justify-content: center;
   flex: 1;
-  gap: 16px;
-  padding: 24px;
+  gap: var(--space-16);
+  padding: var(--space-24);
   text-align: center;
 }
 
 .welcomeText {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-md);
   color: var(--text);
 }
 
 .modalTitle {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-md);
 }
 
 .modalBody {
   margin: 0;
-  font-size: 0.85rem;
-  line-height: 1.45;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
   color: var(--muted);
+}
+
+.packBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-4) var(--space-12);
+  font-size: var(--text-xs);
+  background: var(--neutral-bg);
+  border-bottom: var(--border-w-thin) solid var(--neutral-border);
+}
+
+.packSetupBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.packSetupIntro {
+  margin: 0;
+  font-size: var(--text-sm);
+  opacity: 0.85;
+}
+
+.packOption {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  padding: var(--space-8);
+  border-radius: var(--radius-lg);
+  border: var(--border-w-thin) solid var(--neutral-border);
+}
+
+.packOptionText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.packOptionDesc {
+  font-size: var(--text-xs);
+  opacity: 0.8;
+}
+
+.packSetupActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-8);
 }

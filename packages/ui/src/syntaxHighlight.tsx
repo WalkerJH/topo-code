@@ -1,4 +1,3 @@
-import React from "react";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -19,6 +18,7 @@ import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import React from "react";
 
 hljs.registerLanguage("bash", bash);
 hljs.registerLanguage("c", c);
@@ -118,9 +118,9 @@ function parseHljsHtml(html: string): SyntaxToken[] {
   const stack: string[] = [];
   const tagRe = /<span class="([^"]+)">|<\/span>/g;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
+  let match = tagRe.exec(html);
 
-  while ((match = tagRe.exec(html)) !== null) {
+  while (match !== null) {
     if (match.index > lastIndex) {
       const text = decodeEntities(html.slice(lastIndex, match.index));
       if (text) {
@@ -134,6 +134,7 @@ function parseHljsHtml(html: string): SyntaxToken[] {
       stack.pop();
     }
     lastIndex = tagRe.lastIndex;
+    match = tagRe.exec(html);
   }
 
   if (lastIndex < html.length) {
@@ -199,15 +200,18 @@ export function renderHighlightedCode(
   }
 
   if (!inlineRange || !inlineClassName) {
-    return tokens.map((tok, i) =>
-      tok.className ? (
-        <span key={i} className={tok.className}>
+    let offset = 0;
+    return tokens.map((tok) => {
+      const tokKey = `${offset}-${tok.className ?? ""}`;
+      offset += tok.text.length;
+      return tok.className ? (
+        <span key={tokKey} className={tok.className}>
           {tok.text}
         </span>
       ) : (
-        <React.Fragment key={i}>{tok.text}</React.Fragment>
-      ),
-    );
+        <React.Fragment key={tokKey}>{tok.text}</React.Fragment>
+      );
+    });
   }
 
   const [hlStart, hlEnd] = inlineRange;

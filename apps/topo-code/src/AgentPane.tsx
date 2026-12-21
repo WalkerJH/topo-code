@@ -1,28 +1,29 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Ellipsis, Plus, Trash2, X } from "lucide-react";
 import {
   Button,
   Chevron,
   EmptyState,
   ErrorBanner,
+  ICON_SIZE,
   Markdown,
   Modal,
   Popover,
   Select,
   Textarea,
 } from "@topo-code/ui";
-import { ModelSelect } from "./ModelSelect";
+import { Ellipsis, Plus, Trash2, X } from "lucide-react";
+import type React from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./AgentPane.module.css";
 import {
+  type AgentEvent,
+  type AgentStatus,
+  type ChatMessage,
   deleteAgentSession,
   fetchAgentModels,
   fetchAgentSessions,
   fetchAgentStates,
   fetchModelProviders,
   loadAgentSession,
-  type AgentEvent,
-  type AgentStatus,
-  type ChatMessage,
   type ModelInfo,
   type ModelProvider,
   type PromptTimings,
@@ -30,6 +31,7 @@ import {
   type SessionSnapshot,
   type TokenUsage,
 } from "./client";
+import { ModelSelect } from "./ModelSelect";
 
 const MAX_CACHED_IDLE_SESSIONS = 6;
 const MAX_RETAINED_PROMPT_TIMINGS = 32;
@@ -177,7 +179,10 @@ function snapshotToView(snap: SessionSnapshot): SessionViewState {
   };
 }
 
-function createEmptySessionView(sessionId: string, model = ""): SessionViewState {
+function createEmptySessionView(
+  sessionId: string,
+  model = "",
+): SessionViewState {
   return {
     sessionId,
     status: "idle",
@@ -479,7 +484,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
 
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>(
+    {},
+  );
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [liveTurnMs, setLiveTurnMs] = useState(0);
 
@@ -487,28 +494,28 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const lastAccessedRef = useRef<Map<string, number>>(new Map());
   const accessSeqRef = useRef(0);
 
-  const touchSession = (id: string) => {
+  const touchSession = useCallback((id: string) => {
     accessSeqRef.current += 1;
     lastAccessedRef.current.set(id, accessSeqRef.current);
-  };
+  }, []);
 
-  const cleanupSessionUiState = (
-    sessionIds: string[],
-    itemIds: string[],
-  ) => {
-    for (const id of sessionIds) {
-      lastAccessedRef.current.delete(id);
-      liveEventSessionIdsRef.current.delete(id);
-    }
-    if (itemIds.length > 0) {
-      const idSet = new Set(itemIds);
-      setExpandedTools((prev) => pruneRecordKeys(prev, idSet));
-      setExpandedRuns((prev) => pruneRecordKeys(prev, idSet));
-    }
-  };
+  const cleanupSessionUiState = useCallback(
+    (sessionIds: string[], itemIds: string[]) => {
+      for (const id of sessionIds) {
+        lastAccessedRef.current.delete(id);
+        liveEventSessionIdsRef.current.delete(id);
+      }
+      if (itemIds.length > 0) {
+        const idSet = new Set(itemIds);
+        setExpandedTools((prev) => pruneRecordKeys(prev, idSet));
+        setExpandedRuns((prev) => pruneRecordKeys(prev, idSet));
+      }
+    },
+    [],
+  );
 
   const activeSession = activeSessionId
-    ? sessionsById[activeSessionId] ?? null
+    ? (sessionsById[activeSessionId] ?? null)
     : null;
   const status: AgentStatus = activeSession ? activeSession.status : "idle";
   const model = activeSession ? activeSession.model : draftModel;
@@ -562,20 +569,23 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  const loadModels = async (profileId?: string, refresh = false) => {
-    setModelsLoading(true);
-    setModelsError(null);
-    try {
-      const res = await fetchAgentModels({ profileId, refresh });
-      if (res.models.length > 0) {
-        setModels(res.models);
+  const loadModels = useCallback(
+    async (profileId?: string, refresh = false) => {
+      setModelsLoading(true);
+      setModelsError(null);
+      try {
+        const res = await fetchAgentModels({ profileId, refresh });
+        if (res.models.length > 0) {
+          setModels(res.models);
+        }
+      } catch (err) {
+        setModelsError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setModelsLoading(false);
       }
-    } catch (err) {
-      setModelsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setModelsLoading(false);
-    }
-  };
+    },
+    [],
+  );
 
   // Load saved live sessions, model providers, and model catalog on mount
   useEffect(() => {
@@ -630,7 +640,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadModels]);
 
   useEffect(() => {
     if (settingsVersion === 0) return;
@@ -650,7 +660,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [settingsVersion]);
+  }, [settingsVersion, loadModels]);
 
   // Close sessions dropdown on outside click or Escape
   useEffect(() => {
@@ -704,7 +714,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     if (activeSessionId) {
       touchSession(activeSessionId);
     }
-  }, [activeSessionId]);
+  }, [activeSessionId, touchSession]);
 
   // Bound in-memory idle sessions in the UI; running sessions and the active tab are never evicted.
   useEffect(() => {
@@ -727,7 +737,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       let changed = false;
       const next: Record<string, SessionViewState> = {};
       for (const [id, sess] of Object.entries(prev)) {
-        if (evictedSet.has(id) && id !== activeSessionId && sess.status !== "running") {
+        if (
+          evictedSet.has(id) &&
+          id !== activeSessionId &&
+          sess.status !== "running"
+        ) {
           changed = true;
         } else {
           next[id] = sess;
@@ -739,7 +753,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       const next = prev.filter((id) => !evictedSet.has(id));
       return next.length === prev.length ? prev : next;
     });
-  }, [sessionsById, activeSessionId]);
+  }, [sessionsById, activeSessionId, cleanupSessionUiState]);
 
   // Subscribe to SSE agent events and route each event strictly by ev.session_id
   useEffect(() => {
@@ -756,7 +770,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       });
       setSessionOrder((prev) => (prev.includes(sid) ? prev : [...prev, sid]));
     });
-  }, [subscribeAgentEvents]);
+  }, [subscribeAgentEvents, touchSession]);
 
   // Group consecutive reasoning/tool items into collapsible runs.
   const segments = useMemo<TimelineSegment[]>(() => {
@@ -822,10 +836,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
     if (item.kind !== "tool") return null;
     const isExpanded = Boolean(expandedTools[item.id]);
-    const cardCls = [
-      styles.toolCard,
-      item.isError ? styles.toolCardError : "",
-    ]
+    const cardCls = [styles.toolCard, item.isError ? styles.toolCardError : ""]
       .filter(Boolean)
       .join(" ");
     return (
@@ -923,7 +934,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       return;
     }
     const tick = () => {
-      setLiveTurnMs(Math.max(0, Math.round(performance.now() - activeTurnStartedAt)));
+      setLiveTurnMs(
+        Math.max(0, Math.round(performance.now() - activeTurnStartedAt)),
+      );
     };
     tick();
     const id = window.setInterval(tick, 1000);
@@ -973,10 +986,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     }
   };
 
-  const handleCloseTab = async (
-    e: React.MouseEvent,
-    sessionId: string,
-  ) => {
+  const handleCloseTab = async (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation();
     await closeSessionTab(sessionId);
   };
@@ -984,7 +994,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const handleSubmit = async (e?: React.SubmitEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || submitting || isRunning || !hasModelProvider || !hasSelectedModel) {
+    if (
+      !trimmed ||
+      submitting ||
+      isRunning ||
+      !hasModelProvider ||
+      !hasSelectedModel
+    ) {
       return;
     }
 
@@ -1044,7 +1060,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         // Preserve live events that may have already arrived via SSE; ensure the
         // optimistic user message is present at the start for a newly created session.
         const hasThisUserMsg = existing.timeline.some(
-          (item) => item.id === userMsgId || (item.kind === "user" && item.text === trimmed),
+          (item) =>
+            item.id === userMsgId ||
+            (item.kind === "user" && item.text === trimmed),
         );
         return {
           ...prev,
@@ -1053,11 +1071,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             model: snap.model || existing.model,
             reasoningEffort: snap.reasoning_effort ?? existing.reasoningEffort,
             summary: existing.summary ?? snap.summary ?? null,
-            status:
-              existing.status === "idle" ? snap.status : existing.status,
+            status: existing.status === "idle" ? snap.status : existing.status,
             timeline:
               !targetSessionId && !hasThisUserMsg
-                ? [{ kind: "user", id: userMsgId, text: trimmed }, ...existing.timeline]
+                ? [
+                    { kind: "user", id: userMsgId, text: trimmed },
+                    ...existing.timeline,
+                  ]
                 : existing.timeline,
           },
         };
@@ -1119,7 +1139,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     try {
       const snap = await loadAgentSession(sessionId);
       setSessionsById((prev) => {
-        if (prev[snap.session_id] && liveEventSessionIdsRef.current.has(snap.session_id)) {
+        if (
+          prev[snap.session_id] &&
+          liveEventSessionIdsRef.current.has(snap.session_id)
+        ) {
           return prev;
         }
         return {
@@ -1215,57 +1238,58 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   return (
     <aside className={styles.pane} aria-label="Agent Session">
       <div className={styles.sessionBar}>
-        <div
-          className={styles.sessionTabsList}
-          role="tablist"
-          aria-label="Open agent sessions"
-        >
-          {openTabs.map((sess) => {
-            const isActive = sess.sessionId === activeSessionId;
-            const label = sess.summary || "New session";
-            return (
+        <div className={styles.sessionTabs}>
+          <div
+            className={styles.sessionTabsList}
+            role="tablist"
+            aria-label="Open agent sessions"
+          >
+            {openTabs.map((sess) => {
+              const isActive = sess.sessionId === activeSessionId;
+              const label = sess.summary || "New session";
+              return (
+                <div
+                  key={sess.sessionId}
+                  className={`${styles.sessionTab} ${isActive ? styles.sessionTabActive : ""}`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={styles.sessionTabBtn}
+                    onClick={() => setActiveSessionId(sess.sessionId)}
+                    title={`${label} (${sess.status})`}
+                  >
+                    <span className={styles.sessionTabTitle}>{label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.sessionTabClose}
+                    onClick={(e) => void handleCloseTab(e, sess.sessionId)}
+                    aria-label={`Close session ${label}`}
+                    title={
+                      sess.status === "running"
+                        ? "Stop and close tab"
+                        : "Close tab"
+                    }
+                  >
+                    <X size={ICON_SIZE.md} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+            {activeSessionId === null && (
               <div
-                key={sess.sessionId}
-                className={`${styles.sessionTab} ${isActive ? styles.sessionTabActive : ""}`}
+                className={`${styles.sessionTab} ${styles.sessionTabActive}`}
                 role="tab"
-                aria-selected={isActive}
+                aria-selected={true}
+                tabIndex={0}
               >
-                <button
-                  type="button"
-                  className={styles.sessionTabBtn}
-                  onClick={() => setActiveSessionId(sess.sessionId)}
-                  title={`${label} (${sess.status})`}
-                >
-                  <span className={styles.sessionTabTitle}>{label}</span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.sessionTabClose}
-                  onClick={(e) => void handleCloseTab(e, sess.sessionId)}
-                  aria-label={`Close session ${label}`}
-                  title={
-                    sess.status === "running"
-                      ? "Stop and close tab"
-                      : "Close tab"
-                  }
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
+                <span className={styles.sessionTabTitle}>New session</span>
               </div>
-            );
-          })}
-          {activeSessionId === null && (
-            <div
-              className={`${styles.sessionTab} ${styles.sessionTabActive}`}
-              role="tab"
-              aria-selected={true}
-            >
-              <span className={styles.sessionTabTitle}>New session</span>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
 
-        <div className={styles.sessionBarActions}>
           <button
             type="button"
             className={styles.newTabBtn}
@@ -1273,9 +1297,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             title="New session"
             aria-label="New session"
           >
-            <Plus size={15} aria-hidden="true" />
+            <Plus size={ICON_SIZE.md} aria-hidden="true" />
           </button>
+        </div>
 
+        <div className={styles.sessionBarActions}>
           <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
             <button
               type="button"
@@ -1291,7 +1317,10 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             </button>
 
             {sessionsOpen && (
-              <Popover placement="bottom-end" className={styles.sessionsPopover}>
+              <Popover
+                placement="bottom-end"
+                className={styles.sessionsPopover}
+              >
                 <div className={styles.sessionsPopoverHeader}>
                   <span>Sessions</span>
                 </div>
@@ -1360,7 +1389,9 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                           <button
                             type="button"
                             className={styles.sessionSelectBtn}
-                            onClick={() => void handleSelectSession(s.session_id)}
+                            onClick={() =>
+                              void handleSelectSession(s.session_id)
+                            }
                           >
                             <div className={styles.sessionOptionTitle}>
                               {summary}
@@ -1395,7 +1426,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                                 : "Permanently delete saved session"
                             }
                           >
-                            <Trash2 size={15} aria-hidden="true" />
+                            <Trash2 size={ICON_SIZE.md} aria-hidden="true" />
                           </button>
                         </div>
                       );
@@ -1409,74 +1440,72 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       </div>
 
       <div className={styles.statusBar}>
-          <span
-            className={styles.contextLabel}
-            title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
-          >
-            {contextRemainingPct}% Context Remaining
-          </span>
-          <span className={styles.metricsSep} aria-hidden="true">
-            ·
-          </span>
-          <span
-            className={styles.costValue}
-            title="Total session cost (AI + web search)"
-          >
-            ${usage.cost_usd.toFixed(4)}
-          </span>
-          <span className={styles.metricsSep} aria-hidden="true">
-            ·
-          </span>
-          <span
-            className={styles.timeValue}
-            title="Total working time across the session"
-          >
-            {workingTimeLabel}
-          </span>
+        <span
+          className={styles.contextLabel}
+          title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
+        >
+          {contextRemainingPct}% Context Remaining
+        </span>
+        <span className={styles.metricsSep} aria-hidden="true">
+          ·
+        </span>
+        <span
+          className={styles.costValue}
+          title="Total session cost (AI + web search)"
+        >
+          ${usage.cost_usd.toFixed(4)}
+        </span>
+        <span className={styles.metricsSep} aria-hidden="true">
+          ·
+        </span>
+        <span
+          className={styles.timeValue}
+          title="Total working time across the session"
+        >
+          {workingTimeLabel}
+        </span>
 
-          {activeSession && (
-            <div className={styles.moreMenuWrap} ref={moreMenuRef}>
-              <button
-                type="button"
-                className={`${styles.moreMenuBtn} ${moreMenuOpen ? styles.iconBtnActive : ""}`}
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                aria-label="Session actions"
-                aria-expanded={moreMenuOpen}
-                title="Session actions"
-              >
-                <Ellipsis size={15} aria-hidden="true" />
-              </button>
-              {moreMenuOpen && (
-                <Popover placement="bottom-end" className={styles.morePopover}>
-                  <button
-                    type="button"
-                    className={styles.moreMenuItem}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      void closeSessionTab(activeSession.sessionId);
-                    }}
-                  >
-                    <span className={styles.moreMenuIcon} aria-hidden="true">
-                      <X size={15} />
-                    </span>
-                    <span>
-                      {isRunning ? "Stop & close tab" : "Close tab"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.moreMenuItem} ${styles.moreMenuItemDanger}`}
-                    onClick={handleRequestDeleteActive}
-                  >
-                    <span className={styles.moreMenuIcon} aria-hidden="true">
-                      <Trash2 size={15} />
-                    </span>
-                    <span>Delete session…</span>
-                  </button>
-                </Popover>
-              )}
-            </div>
-          )}
+        {activeSession && (
+          <div className={styles.moreMenuWrap} ref={moreMenuRef}>
+            <button
+              type="button"
+              className={`${styles.moreMenuBtn} ${moreMenuOpen ? styles.iconBtnActive : ""}`}
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              aria-label="Session actions"
+              aria-expanded={moreMenuOpen}
+              title="Session actions"
+            >
+              <Ellipsis size={ICON_SIZE.md} aria-hidden="true" />
+            </button>
+            {moreMenuOpen && (
+              <Popover placement="bottom-end" className={styles.morePopover}>
+                <button
+                  type="button"
+                  className={styles.moreMenuItem}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void closeSessionTab(activeSession.sessionId);
+                  }}
+                >
+                  <span className={styles.moreMenuIcon} aria-hidden="true">
+                    <X size={ICON_SIZE.md} />
+                  </span>
+                  <span>{isRunning ? "Stop & close tab" : "Close tab"}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.moreMenuItem} ${styles.moreMenuItemDanger}`}
+                  onClick={handleRequestDeleteActive}
+                >
+                  <span className={styles.moreMenuIcon} aria-hidden="true">
+                    <Trash2 size={ICON_SIZE.md} />
+                  </span>
+                  <span>Delete session…</span>
+                </button>
+              </Popover>
+            )}
+          </div>
+        )}
       </div>
 
       <div className={styles.timeline}>
@@ -1727,8 +1756,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
             ) : (
               <>
                 Permanently delete{" "}
-                <strong>&ldquo;{pendingDeleteSession.summary}&rdquo;</strong> and
-                its saved history? This cannot be undone.
+                <strong>&ldquo;{pendingDeleteSession.summary}&rdquo;</strong>{" "}
+                and its saved history? This cannot be undone.
               </>
             )}
           </p>
@@ -1747,7 +1776,13 @@ function formatArgPreview(raw: string): string {
   try {
     const obj = JSON.parse(raw) as Record<string, unknown>;
     const first =
-      obj.path ?? obj.file ?? obj.name ?? obj.symbol ?? obj.pattern ?? obj.command ?? obj.package;
+      obj.path ??
+      obj.file ??
+      obj.name ??
+      obj.symbol ??
+      obj.pattern ??
+      obj.command ??
+      obj.package;
     if (typeof first === "string") return first;
   } catch {
     // Fallback to raw
@@ -1774,4 +1809,3 @@ function formatRelativeTime(epochMs: number): string {
   if (diffDays < 30) return `${diffDays}d ago`;
   return new Date(epochMs).toLocaleDateString();
 }
-

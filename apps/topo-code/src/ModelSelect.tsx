@@ -1,18 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
 import {
   Chevron,
   EmptyState,
   ErrorBanner,
+  ICON_SIZE,
   Input,
   Popover,
   type PopoverPlacement,
 } from "@topo-code/ui";
-import {
-  fetchRecentModels,
-  recordRecentModel,
-  type ModelInfo,
-} from "./client";
+import { Loader2, RefreshCw } from "lucide-react";
+import type React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchRecentModels, type ModelInfo, recordRecentModel } from "./client";
 import styles from "./ModelSelect.module.css";
 
 export interface ModelSelectProps {
@@ -107,9 +105,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
     const matches = models.filter((m) => {
       if (toolsOnly && !m.supports_tools) return false;
       if (!q) return true;
-      return (
-        m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
-      );
+      return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
     });
     if (recentOrder.size === 0) return matches;
     const recent: ModelInfo[] = [];
@@ -176,7 +172,9 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
         className={`${styles.selectBtn} ${fullWidth ? styles.selectBtnFull : ""}`}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        title={title ?? (displayLabel ? `Model: ${displayLabel}` : "Select a model")}
+        title={
+          title ?? (displayLabel ? `Model: ${displayLabel}` : "Select a model")
+        }
       >
         <span
           className={`${styles.selectLabel} ${!value && displayLabel ? styles.selectLabelEmpty : ""}`}
@@ -214,12 +212,12 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
               >
                 {modelsLoading ? (
                   <Loader2
-                    size={15}
+                    size={ICON_SIZE.md}
                     className={styles.spin}
                     aria-hidden="true"
                   />
                 ) : (
-                  <RefreshCw size={15} aria-hidden="true" />
+                  <RefreshCw size={ICON_SIZE.md} aria-hidden="true" />
                 )}
               </button>
             )}
@@ -274,7 +272,8 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
 
             {visibleModels.length === 0 && !showEmptyOption ? (
               <EmptyState compact>
-                No matching models. Press Enter to use &ldquo;{query.trim()}&rdquo;.
+                No matching models. Press Enter to use &ldquo;{query.trim()}
+                &rdquo;.
               </EmptyState>
             ) : (
               visibleModels.map((m) => {

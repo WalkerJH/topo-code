@@ -1,10 +1,9 @@
-import React from "react";
+import type React from "react";
 import styles from "./Popover.module.css";
 
 export type PopoverPlacement = "bottom-start" | "bottom-end" | "top-start";
 
-export interface PopoverProps
-  extends React.ComponentPropsWithoutRef<"div"> {
+export interface PopoverProps extends React.ComponentPropsWithoutRef<"div"> {
   placement?: PopoverPlacement;
 }
 

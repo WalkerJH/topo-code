@@ -6,6 +6,6 @@
   height: 1em;
   flex-shrink: 0;
   color: var(--muted);
-  font-size: 0.75rem;
-  line-height: 1;
+  font-size: var(--text-xs);
+  line-height: var(--leading-none);
 }

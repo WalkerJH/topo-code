@@ -1,11 +1,11 @@
 .errorBanner {
-  padding: 8px 10px;
+  padding: var(--space-8) var(--space-12);
   border-radius: var(--radius-lg);
   background: var(--red-bg);
-  border: 1px solid var(--red-border-strong);
+  border: var(--border-w-thin) solid var(--red-border-strong);
   color: var(--red);
-  font-size: 0.75rem;
-  line-height: 1.4;
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
   word-break: break-word;
 }
 
@@ -16,17 +16,17 @@
 }
 
 .strip {
-  padding: 8px 16px;
+  padding: var(--space-8) var(--space-16);
   border: none;
   border-radius: 0;
-  border-bottom: 1px solid var(--red);
-  font-size: 0.8125rem;
+  border-bottom: var(--border-w-thin) solid var(--red);
+  font-size: var(--text-sm);
 }
 
 .warning.strip {
-  padding: 5px 8px;
-  border-bottom: 1px solid var(--border);
-  font-size: 0.75rem;
+  padding: var(--space-4) var(--space-8);
+  border-bottom: var(--border-w-thin) solid var(--border);
+  font-size: var(--text-xs);
 }
 
 .text {
@@ -34,5 +34,5 @@
   border: none;
   border-radius: 0;
   background: transparent;
-  font-size: 0.78rem;
+  font-size: var(--text-xs);
 }

@@ -1,4 +1,3 @@
-import React, { useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -6,18 +5,20 @@ import {
   ChevronsUpDown,
   Ellipsis,
 } from "lucide-react";
+import React, { useMemo, useState } from "react";
 import styles from "./DiffPane.module.css";
-import shared from "./shared.module.css";
 import { Button } from "./primitives/Button";
-import { Pill } from "./primitives/Pill";
+import { Chevron } from "./primitives/Chevron";
 import { CodeBlock } from "./primitives/CodeBlock";
 import { EmptyState } from "./primitives/EmptyState";
-import { Chevron } from "./primitives/Chevron";
+import { Pill } from "./primitives/Pill";
+import shared from "./shared.module.css";
 import { languageFromPath, renderHighlightedCode } from "./syntaxHighlight";
+import { ICON_SIZE } from "./tokens";
 import {
+  type NodeDelta,
   nodeExtractedFrom,
   nodeFile,
-  type NodeDelta,
   type RawFileDiff,
   type StructuralHunk,
 } from "./types";
@@ -48,7 +49,6 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   node,
   unmapped,
   impactedCallerCount,
-  nodeById,
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
@@ -67,7 +67,10 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
             </Pill>
           </div>
         </div>
-        <UnifiedDiffBlock diff={unmapped.unified_diff} filePath={unmapped.file} />
+        <UnifiedDiffBlock
+          diff={unmapped.unified_diff}
+          filePath={unmapped.file}
+        />
       </main>
     );
   }
@@ -119,7 +122,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                   <span>
                     Extracted from <strong>{extractedFrom.name}</strong>
                   </span>
-                  <ArrowUpRight size={15} aria-hidden="true" />
+                  <ArrowUpRight size={ICON_SIZE.md} aria-hidden="true" />
                 </button>
               ) : (
                 <span
@@ -203,6 +206,23 @@ function extractFoldedRanges(hunks: StructuralHunk[]): FoldedRange[] {
   return ranges;
 }
 
+function structuralHunkKey(hunk: StructuralHunk): string {
+  switch (hunk.op) {
+    case "wrapper":
+      return `wrapper-${hunk.wrapper_kind}-${hunk.outer_lines[0]}-${hunk.outer_lines[1]}`;
+    case "unwrapper":
+      return `unwrapper-${hunk.removed_wrapper_kind}-${hunk.preserved_before_lines[0]}-${hunk.preserved_after_lines[0]}`;
+    case "unchanged_block":
+      return `unchanged-${hunk.before_lines[0]}-${hunk.before_lines[1]}-${hunk.after_lines[0]}-${hunk.after_lines[1]}`;
+    case "inserted":
+      return `inserted-${hunk.after_lines[0]}-${hunk.after_lines[1]}`;
+    case "deleted":
+      return `deleted-${hunk.before_lines[0]}-${hunk.before_lines[1]}`;
+    case "literal_diff":
+      return `literal-${hunk.node_kind}-${hunk.before_lines[0]}-${hunk.after_lines[0]}-${hunk.after_lines[1]}`;
+  }
+}
+
 export const NodeDiffContent: React.FC<{
   node: NodeDelta;
   useRaw: boolean;
@@ -211,7 +231,9 @@ export const NodeDiffContent: React.FC<{
   const hunks = node.structural_hunks;
   const file = nodeFile(node);
   const hasStructural =
-    !useRaw && node.recommended_view === "structural" && (hunks?.length ?? 0) > 0;
+    !useRaw &&
+    node.recommended_view === "structural" &&
+    (hunks?.length ?? 0) > 0;
   const useSplit = !useRaw && node.recommended_view === "replacement";
   const afterSpan = node.after_span;
   const symbolSpan: SymbolLineSpan | undefined = useMemo(
@@ -253,8 +275,12 @@ export const NodeDiffContent: React.FC<{
 
   return (
     <div className={styles.structuralList}>
-      {hunks.map((hunk, i) => (
-        <StructuralHunkCard key={i} hunk={hunk} filePath={file} />
+      {hunks.map((hunk) => (
+        <StructuralHunkCard
+          key={structuralHunkKey(hunk)}
+          hunk={hunk}
+          filePath={file}
+        />
       ))}
       {!hunksEmbedFullDiff(hunks) && node.text_diff && (
         <UnifiedDiffBlock
@@ -277,11 +303,14 @@ export const StructuralHunkCard: React.FC<{
   switch (hunk.op) {
     case "wrapper":
       return (
-        <div className={`${styles.hunkCard} ${styles.hunkWrapper}`}>
+        <div className={`${styles.hunkCard}`}>
           <div className={styles.hunkLabel}>
-            <span className={`${styles.hunkBadge} ${styles.hunkBadgeWrapper}`}>Wrapped</span>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeWrapper}`}>
+              Wrapped
+            </span>
             <span className={styles.hunkMeta}>
-              <code>{hunk.wrapper_kind}</code> · {formatLineRange(hunk.outer_lines)}
+              <code>{hunk.wrapper_kind}</code> ·{" "}
+              {formatLineRange(hunk.outer_lines)}
             </span>
           </div>
           <div className={styles.hunkUnchangedPill}>
@@ -294,9 +323,11 @@ export const StructuralHunkCard: React.FC<{
       );
     case "unwrapper":
       return (
-        <div className={`${styles.hunkCard} ${styles.hunkWrapper}`}>
+        <div className={`${styles.hunkCard}`}>
           <div className={styles.hunkLabel}>
-            <span className={`${styles.hunkBadge} ${styles.hunkBadgeWrapper}`}>Unwrapped</span>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeWrapper}`}>
+              Unwrapped
+            </span>
             <span className={styles.hunkMeta}>
               <code>{hunk.removed_wrapper_kind}</code>
             </span>
@@ -316,31 +347,42 @@ export const StructuralHunkCard: React.FC<{
       );
     case "inserted":
       return (
-        <div className={`${styles.hunkCard} ${styles.hunkInserted}`}>
+        <div className={`${styles.hunkCard}`}>
           <div className={styles.hunkLabel}>
-            <span className={`${styles.hunkBadge} ${styles.hunkBadgeInserted}`}>Inserted</span>
-            <span className={styles.hunkMeta}>{formatLineRange(hunk.after_lines)}</span>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeInserted}`}>
+              Inserted
+            </span>
+            <span className={styles.hunkMeta}>
+              {formatLineRange(hunk.after_lines)}
+            </span>
           </div>
           <CodeBlock code={hunk.snippet} />
         </div>
       );
     case "deleted":
       return (
-        <div className={`${styles.hunkCard} ${styles.hunkDeleted}`}>
+        <div className={`${styles.hunkCard}`}>
           <div className={styles.hunkLabel}>
-            <span className={`${styles.hunkBadge} ${styles.hunkBadgeDeleted}`}>Deleted</span>
-            <span className={styles.hunkMeta}>{formatLineRange(hunk.before_lines)}</span>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeDeleted}`}>
+              Deleted
+            </span>
+            <span className={styles.hunkMeta}>
+              {formatLineRange(hunk.before_lines)}
+            </span>
           </div>
           <CodeBlock code={hunk.snippet} />
         </div>
       );
     case "literal_diff":
       return (
-        <div className={`${styles.hunkCard} ${styles.hunkLiteral}`}>
+        <div className={`${styles.hunkCard}`}>
           <div className={styles.hunkLabel}>
-            <span className={`${styles.hunkBadge} ${styles.hunkBadgeLiteral}`}>Literal diff</span>
+            <span className={`${styles.hunkBadge} ${styles.hunkBadgeLiteral}`}>
+              Literal diff
+            </span>
             <span className={styles.hunkMeta}>
-              {formatLiteralKind(hunk.node_kind)} · {formatLineRange(hunk.after_lines)}
+              {formatLiteralKind(hunk.node_kind)} ·{" "}
+              {formatLineRange(hunk.after_lines)}
             </span>
           </div>
           {hunk.context_diff ? (
@@ -653,7 +695,12 @@ interface FoldExpandedRow {
 }
 
 type DisplayItem =
-  | { type: "row"; rowIndex: number; row: ParsedDiffRow; dimmedReindent?: boolean }
+  | {
+      type: "row";
+      rowIndex: number;
+      row: ParsedDiffRow;
+      dimmedReindent?: boolean;
+    }
   | {
       type: "fold";
       id: string;
@@ -669,7 +716,10 @@ function isNonTrivialLine(text: string): boolean {
   return trimmed.length > 0 && !/^[{}()[\];,]+$/.test(trimmed);
 }
 
-function findTrimmedSubslice(haystack: CodeDiffRow[], needle: CodeDiffRow[]): number {
+function findTrimmedSubslice(
+  haystack: CodeDiffRow[],
+  needle: CodeDiffRow[],
+): number {
   if (needle.length === 0 || needle.length > haystack.length) return -1;
   for (let start = 0; start <= haystack.length - needle.length; start += 1) {
     let matches = true;
@@ -821,7 +871,9 @@ function buildDisplayItems(
           (d, k) => d.text.trim() === addRows[k].text.trim(),
         );
         if (allTrimmedEqual) {
-          const nonTrivial = delRows.filter((d) => isNonTrivialLine(d.text)).length;
+          const nonTrivial = delRows.filter((d) =>
+            isNonTrivialLine(d.text),
+          ).length;
           if (delRows.length >= 3 && nonTrivial >= 2) {
             for (const idx of delIndices) suppressed.add(idx);
             const anchor = addIndices[0];
@@ -843,8 +895,11 @@ function buildDisplayItems(
           }
         }
       } else if (delRows.length >= 3 && addRows.length > delRows.length) {
-        const nonTrivial = delRows.filter((d) => isNonTrivialLine(d.text)).length;
-        const pos = nonTrivial >= 2 ? findTrimmedSubslice(addRows, delRows) : -1;
+        const nonTrivial = delRows.filter((d) =>
+          isNonTrivialLine(d.text),
+        ).length;
+        const pos =
+          nonTrivial >= 2 ? findTrimmedSubslice(addRows, delRows) : -1;
         if (pos !== -1) {
           const matchedAddIndices = addIndices.slice(pos, pos + delRows.length);
           const matchedAddRows = addRows.slice(pos, pos + delRows.length);
@@ -864,8 +919,11 @@ function buildDisplayItems(
           });
         }
       } else if (addRows.length >= 3 && delRows.length > addRows.length) {
-        const nonTrivial = addRows.filter((a) => isNonTrivialLine(a.text)).length;
-        const pos = nonTrivial >= 2 ? findTrimmedSubslice(delRows, addRows) : -1;
+        const nonTrivial = addRows.filter((a) =>
+          isNonTrivialLine(a.text),
+        ).length;
+        const pos =
+          nonTrivial >= 2 ? findTrimmedSubslice(delRows, addRows) : -1;
         if (pos !== -1) {
           const matchedDelIndices = delIndices.slice(pos, pos + addRows.length);
           const matchedDelRows = delRows.slice(pos, pos + addRows.length);
@@ -925,457 +983,454 @@ export const UnifiedDiffBlock: React.FC<{
   symbolSpan,
   onLoadContext,
 }) {
-    const language = languageFromPath(filePath ?? symbolSpan?.file);
-    const {
-      rows,
-      hasOld,
-      hasNew,
-      isStructured,
-      maxLineDigits,
-      firstOldLine,
-      firstNewLine,
-      lastOldNext,
-      lastNewNext,
-      inlineHighlights,
-    } = getParsedDiff(diff);
-    const [foldState, setFoldState] = useState<{
-      diff: string;
-      open: Record<string, boolean>;
-    }>({ diff, open: {} });
-    const [contextState, setContextState] = useState<{
-      diff: string;
-      lines: Record<number, string>;
-      loadingKey: string | null;
-    }>({ diff, lines: {}, loadingKey: null });
+  const language = languageFromPath(filePath ?? symbolSpan?.file);
+  const {
+    rows,
+    hasOld,
+    hasNew,
+    isStructured,
+    maxLineDigits,
+    firstOldLine,
+    firstNewLine,
+    lastOldNext,
+    lastNewNext,
+    inlineHighlights,
+  } = getParsedDiff(diff);
+  const [foldState, setFoldState] = useState<{
+    diff: string;
+    open: Record<string, boolean>;
+  }>({ diff, open: {} });
+  const [contextState, setContextState] = useState<{
+    diff: string;
+    lines: Record<number, string>;
+    loadingKey: string | null;
+  }>({ diff, lines: {}, loadingKey: null });
 
-    const expandedFolds = foldState.diff === diff ? foldState.open : {};
-    const loadedLines = contextState.diff === diff ? contextState.lines : {};
-    const loadingKey = contextState.diff === diff ? contextState.loadingKey : null;
+  const expandedFolds = foldState.diff === diff ? foldState.open : {};
+  const loadedLines = contextState.diff === diff ? contextState.lines : {};
+  const loadingKey =
+    contextState.diff === diff ? contextState.loadingKey : null;
 
-    const displayItems = useMemo(
-      () =>
-        isStructured
-          ? buildDisplayItems(rows, foldedRanges, foldReindents)
-          : [],
-      [isStructured, rows, foldedRanges, foldReindents],
+  const displayItems = useMemo(
+    () =>
+      isStructured ? buildDisplayItems(rows, foldedRanges, foldReindents) : [],
+    [isStructured, rows, foldedRanges, foldReindents],
+  );
+
+  if (!isStructured) {
+    return (
+      <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>
+        {diff}
+      </pre>
     );
+  }
 
-    if (!isStructured) {
-      return (
-        <pre className={`${styles.unifiedDiff} ${styles.unifiedDiffPlain}`}>
-          {diff}
-        </pre>
-      );
-    }
+  const showOld = hasOld;
+  const showNew = hasNew || !hasOld;
+  const effectiveMaxDigits = Math.max(
+    maxLineDigits,
+    symbolSpan ? String(symbolSpan.endLine).length : 0,
+  );
+  const rowLayoutClass =
+    showOld && showNew ? styles.diffRowTwoLn : styles.diffRowOneLn;
 
-    const showOld = hasOld;
-    const showNew = hasNew || !hasOld;
-    const effectiveMaxDigits = Math.max(
-      maxLineDigits,
-      symbolSpan ? String(symbolSpan.endLine).length : 0,
-    );
-    const rowLayoutClass =
-      showOld && showNew ? styles.diffRowTwoLn : styles.diffRowOneLn;
+  const toggleFold = (id: string) => {
+    setFoldState((prev) => {
+      const current = prev.diff === diff ? prev.open : {};
+      return { diff, open: { ...current, [id]: !current[id] } };
+    });
+  };
 
-    const toggleFold = (id: string) => {
-      setFoldState((prev) => {
-        const current = prev.diff === diff ? prev.open : {};
-        return { diff, open: { ...current, [id]: !current[id] } };
+  const loadContextRange = async (
+    key: string,
+    startLine: number,
+    endLine: number,
+  ) => {
+    if (!onLoadContext || !symbolSpan || startLine > endLine) return;
+    setContextState((prev) => ({
+      diff,
+      lines: prev.diff === diff ? prev.lines : {},
+      loadingKey: key,
+    }));
+    try {
+      const fetched = await onLoadContext(symbolSpan.file, startLine, endLine);
+      setContextState((prev) => {
+        const base = prev.diff === diff ? prev.lines : {};
+        const next = { ...base };
+        fetched.forEach((line, idx) => {
+          next[startLine + idx] = line;
+        });
+        return { diff, lines: next, loadingKey: null };
       });
-    };
-
-    const loadContextRange = async (
-      key: string,
-      startLine: number,
-      endLine: number,
-    ) => {
-      if (!onLoadContext || !symbolSpan || startLine > endLine) return;
+    } catch {
       setContextState((prev) => ({
         diff,
         lines: prev.diff === diff ? prev.lines : {},
-        loadingKey: key,
+        loadingKey: null,
       }));
-      try {
-        const fetched = await onLoadContext(symbolSpan.file, startLine, endLine);
-        setContextState((prev) => {
-          const base = prev.diff === diff ? prev.lines : {};
-          const next = { ...base };
-          fetched.forEach((line, idx) => {
-            next[startLine + idx] = line;
-          });
-          return { diff, lines: next, loadingKey: null };
-        });
-      } catch {
-        setContextState((prev) => ({
-          diff,
-          lines: prev.diff === diff ? prev.lines : {},
-          loadingKey: null,
-        }));
-      }
-    };
+    }
+  };
 
-    const renderExpandableGap = (
-      gapKey: string,
-      newStart: number,
-      newEnd: number,
-      oldStart: number | null,
-      direction: "up" | "down" | "between",
-      trailingContext?: string,
-    ): React.ReactNode => {
-      if (newEnd < newStart) return null;
+  const renderExpandableGap = (
+    gapKey: string,
+    newStart: number,
+    newEnd: number,
+    oldStart: number | null,
+    direction: "up" | "down" | "between",
+    trailingContext?: string,
+  ): React.ReactNode => {
+    if (newEnd < newStart) return null;
 
-      // Partition [newStart..newEnd] into contiguous loaded vs unloaded segments.
-      const segments: Array<
-        | { kind: "loaded"; lines: number[] }
-        | { kind: "unloaded"; start: number; end: number }
-      > = [];
+    // Partition [newStart..newEnd] into contiguous loaded vs unloaded segments.
+    const segments: Array<
+      | { kind: "loaded"; lines: number[] }
+      | { kind: "unloaded"; start: number; end: number }
+    > = [];
 
-      let n = newStart;
-      while (n <= newEnd) {
-        if (Object.prototype.hasOwnProperty.call(loadedLines, n)) {
-          const lines: number[] = [];
-          while (
-            n <= newEnd &&
-            Object.prototype.hasOwnProperty.call(loadedLines, n)
-          ) {
-            lines.push(n);
-            n += 1;
-          }
-          segments.push({ kind: "loaded", lines });
-        } else {
-          const start = n;
-          while (
-            n <= newEnd &&
-            !Object.prototype.hasOwnProperty.call(loadedLines, n)
-          ) {
-            n += 1;
-          }
-          segments.push({ kind: "unloaded", start, end: n - 1 });
+    let n = newStart;
+    while (n <= newEnd) {
+      if (Object.hasOwn(loadedLines, n)) {
+        const lines: number[] = [];
+        while (n <= newEnd && Object.hasOwn(loadedLines, n)) {
+          lines.push(n);
+          n += 1;
         }
+        segments.push({ kind: "loaded", lines });
+      } else {
+        const start = n;
+        while (n <= newEnd && !Object.hasOwn(loadedLines, n)) {
+          n += 1;
+        }
+        segments.push({ kind: "unloaded", start, end: n - 1 });
       }
+    }
 
-      const canLoad = Boolean(onLoadContext && symbolSpan);
+    const canLoad = Boolean(onLoadContext && symbolSpan);
 
-      return segments.map((seg, segIdx) => {
-        if (seg.kind === "loaded") {
-          return seg.lines.map((lineNum) => {
-            const oldNum =
-              oldStart !== null ? oldStart + (lineNum - newStart) : null;
-            return (
-              <div
-                key={`${gapKey}-ctx-${lineNum}`}
-                className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffCtx} ${styles.diffExpandedCtx}`}
-              >
-                {showOld && (
-                  <span className={styles.diffLn}>{oldNum ?? ""}</span>
+    return segments.map((seg) => {
+      if (seg.kind === "loaded") {
+        return seg.lines.map((lineNum) => {
+          const oldNum =
+            oldStart !== null ? oldStart + (lineNum - newStart) : null;
+          return (
+            <div
+              key={`${gapKey}-ctx-${lineNum}`}
+              className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffExpandedCtx}`}
+            >
+              {showOld && <span className={styles.diffLn}>{oldNum ?? ""}</span>}
+              {showNew && <span className={styles.diffLn}>{lineNum}</span>}
+              <span className={styles.diffSign}> </span>
+              <span className={styles.diffCode}>
+                {renderDiffCode(
+                  loadedLines[lineNum] ?? "",
+                  undefined,
+                  "ctx",
+                  language,
                 )}
-                {showNew && <span className={styles.diffLn}>{lineNum}</span>}
-                <span className={styles.diffSign}> </span>
-                <span className={styles.diffCode}>
-                  {renderDiffCode(
-                    loadedLines[lineNum] ?? "",
-                    undefined,
-                    "ctx",
-                    language,
-                  )}
-                </span>
-              </div>
-            );
-          });
-        }
-
-        const count = seg.end - seg.start + 1;
-        const subKey = `${gapKey}-${seg.start}-${seg.end}`;
-        const isLoading = loadingKey === subKey;
-
-        if (!canLoad) {
-          if (direction !== "between") return null;
-          return (
-            <div key={`${subKey}-${segIdx}`} className={styles.diffGapCell}>
-              <Ellipsis
-                size={15}
-                className={styles.diffGapDots}
-                aria-hidden="true"
-              />
-              {trailingContext && (
-                <span className={styles.diffGapContext}>{trailingContext}</span>
-              )}
+              </span>
             </div>
           );
-        }
+        });
+      }
 
-        const icon =
-          direction === "up" ? (
-            <ArrowUp size={15} aria-hidden="true" />
-          ) : direction === "down" ? (
-            <ArrowDown size={15} aria-hidden="true" />
-          ) : (
-            <ChevronsUpDown size={15} aria-hidden="true" />
-          );
-        const noun = count === 1 ? "line" : "lines";
+      const count = seg.end - seg.start + 1;
+      const subKey = `${gapKey}-${seg.start}-${seg.end}`;
+      const isLoading = loadingKey === subKey;
 
-        if (count <= CONTEXT_DIRECT_EXPAND_MAX) {
-          const label =
-            direction === "up"
-              ? `Show ${count} ${noun} above`
-              : direction === "down"
-                ? `Show ${count} ${noun} below`
-                : `Show ${count} ${noun}`;
-          return (
-            <div key={`${subKey}-${segIdx}`} className={styles.diffExpandBar}>
-              <button
-                type="button"
-                className={styles.diffExpandBtn}
-                disabled={isLoading}
-                onClick={() => loadContextRange(subKey, seg.start, seg.end)}
-              >
-                <span className={styles.diffExpandIcon}>{icon}</span>
-                <span>{isLoading ? "Loading…" : label}</span>
-                <span className={styles.diffExpandRange}>
-                  ({formatLineRange([seg.start, seg.end])})
-                </span>
-              </button>
-              {trailingContext && (
-                <span className={styles.diffGapContext}>{trailingContext}</span>
-              )}
-            </div>
-          );
-        }
-
-        const chunkStart =
-          direction === "up"
-            ? Math.max(seg.start, seg.end - CONTEXT_EXPAND_CHUNK + 1)
-            : seg.start;
-        const chunkEnd =
-          direction === "up"
-            ? seg.end
-            : Math.min(seg.end, seg.start + CONTEXT_EXPAND_CHUNK - 1);
-
-        const chunkLabel =
-          direction === "up"
-            ? `Show ${CONTEXT_EXPAND_CHUNK} lines above`
-            : direction === "down"
-              ? `Show ${CONTEXT_EXPAND_CHUNK} lines below`
-              : `Show ${CONTEXT_EXPAND_CHUNK} lines`;
-
+      if (!canLoad) {
+        if (direction !== "between") return null;
         return (
-          <div key={`${subKey}-${segIdx}`} className={styles.diffExpandBar}>
+          <div key={subKey} className={styles.diffGapCell}>
+            <Ellipsis
+              size={ICON_SIZE.md}
+              className={styles.diffGapDots}
+              aria-hidden="true"
+            />
+            {trailingContext && (
+              <span className={styles.diffGapContext}>{trailingContext}</span>
+            )}
+          </div>
+        );
+      }
+
+      const icon =
+        direction === "up" ? (
+          <ArrowUp size={ICON_SIZE.md} aria-hidden="true" />
+        ) : direction === "down" ? (
+          <ArrowDown size={ICON_SIZE.md} aria-hidden="true" />
+        ) : (
+          <ChevronsUpDown size={ICON_SIZE.md} aria-hidden="true" />
+        );
+      const noun = count === 1 ? "line" : "lines";
+
+      if (count <= CONTEXT_DIRECT_EXPAND_MAX) {
+        const label =
+          direction === "up"
+            ? `Show ${count} ${noun} above`
+            : direction === "down"
+              ? `Show ${count} ${noun} below`
+              : `Show ${count} ${noun}`;
+        return (
+          <div key={subKey} className={styles.diffExpandBar}>
             <button
               type="button"
               className={styles.diffExpandBtn}
               disabled={isLoading}
-              onClick={() => loadContextRange(subKey, chunkStart, chunkEnd)}
-            >
-              <span className={styles.diffExpandIcon}>{icon}</span>
-              <span>{isLoading ? "Loading…" : chunkLabel}</span>
-            </button>
-            <button
-              type="button"
-              className={styles.diffExpandBtnSecondary}
-              disabled={isLoading}
               onClick={() => loadContextRange(subKey, seg.start, seg.end)}
             >
-              Show all {count}
+              <span className={styles.diffExpandIcon}>{icon}</span>
+              <span>{isLoading ? "Loading…" : label}</span>
+              <span className={styles.diffExpandRange}>
+                ({formatLineRange([seg.start, seg.end])})
+              </span>
             </button>
             {trailingContext && (
               <span className={styles.diffGapContext}>{trailingContext}</span>
             )}
           </div>
         );
-      });
-    };
+      }
 
-    const leadingGap =
-      symbolSpan &&
-      onLoadContext &&
-      firstNewLine !== null &&
-      firstNewLine > symbolSpan.startLine
-        ? (() => {
-            const count = firstNewLine - symbolSpan.startLine;
-            const oldStart =
-              hasOld && firstOldLine !== null && firstOldLine > count
-                ? firstOldLine - count
-                : null;
-            return renderExpandableGap(
-              "leading",
-              symbolSpan.startLine,
-              firstNewLine - 1,
-              oldStart,
-              "up",
-            );
-          })()
-        : null;
+      const chunkStart =
+        direction === "up"
+          ? Math.max(seg.start, seg.end - CONTEXT_EXPAND_CHUNK + 1)
+          : seg.start;
+      const chunkEnd =
+        direction === "up"
+          ? seg.end
+          : Math.min(seg.end, seg.start + CONTEXT_EXPAND_CHUNK - 1);
 
-    const trailingGap =
-      symbolSpan &&
-      onLoadContext &&
-      lastNewNext > 0 &&
-      symbolSpan.endLine >= lastNewNext
-        ? renderExpandableGap(
-            "trailing",
-            lastNewNext,
-            symbolSpan.endLine,
-            hasOld ? lastOldNext : null,
-            "down",
-          )
-        : null;
+      const chunkLabel =
+        direction === "up"
+          ? `Show ${CONTEXT_EXPAND_CHUNK} lines above`
+          : direction === "down"
+            ? `Show ${CONTEXT_EXPAND_CHUNK} lines below`
+            : `Show ${CONTEXT_EXPAND_CHUNK} lines`;
 
-    const expandedContextCount = Object.keys(loadedLines).length;
-    const hasOpenFolds = Object.values(expandedFolds).some(Boolean);
-    const hasExpandedState = expandedContextCount > 0 || hasOpenFolds;
+      return (
+        <div key={subKey} className={styles.diffExpandBar}>
+          <button
+            type="button"
+            className={styles.diffExpandBtn}
+            disabled={isLoading}
+            onClick={() => loadContextRange(subKey, chunkStart, chunkEnd)}
+          >
+            <span className={styles.diffExpandIcon}>{icon}</span>
+            <span>{isLoading ? "Loading…" : chunkLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={styles.diffExpandBtnSecondary}
+            disabled={isLoading}
+            onClick={() => loadContextRange(subKey, seg.start, seg.end)}
+          >
+            Show all {count}
+          </button>
+          {trailingContext && (
+            <span className={styles.diffGapContext}>{trailingContext}</span>
+          )}
+        </div>
+      );
+    });
+  };
 
-    const resetExpanded = () => {
-      setContextState({ diff, lines: {}, loadingKey: null });
-      setFoldState({ diff, open: {} });
-    };
+  const leadingGap =
+    symbolSpan &&
+    onLoadContext &&
+    firstNewLine !== null &&
+    firstNewLine > symbolSpan.startLine
+      ? (() => {
+          const count = firstNewLine - symbolSpan.startLine;
+          const oldStart =
+            hasOld && firstOldLine !== null && firstOldLine > count
+              ? firstOldLine - count
+              : null;
+          return renderExpandableGap(
+            "leading",
+            symbolSpan.startLine,
+            firstNewLine - 1,
+            oldStart,
+            "up",
+          );
+        })()
+      : null;
 
-    return (
-      <div className={styles.unifiedDiff}>
-        {hasExpandedState && (
-          <div className={styles.diffResetBar}>
-            <span className={styles.diffResetMeta}>
-              {expandedContextCount > 0
-                ? `${expandedContextCount} context ${expandedContextCount === 1 ? "line" : "lines"} expanded`
-                : "Expanded"}
-            </span>
-            <button
-              type="button"
-              className={styles.diffExpandBtn}
-              onClick={resetExpanded}
-            >
-              Collapse
-            </button>
-          </div>
-        )}
-        <div
-          className={styles.unifiedDiffRows}
-          style={{ "--ln-ch": effectiveMaxDigits } as React.CSSProperties}
-        >
-          {leadingGap}
-          {displayItems.map((item) => {
-            if (item.type === "fold") {
-              const isExpanded = Boolean(expandedFolds[item.id]);
-              const rangeMeta =
-                item.beforeLines && item.afterLines
-                  ? ` · lines ${item.beforeLines[0]}–${item.beforeLines[1]} → ${item.afterLines[0]}–${item.afterLines[1]}`
-                  : "";
-              return (
-                <React.Fragment key={item.id}>
-                  <button
-                    type="button"
-                    className={styles.diffFoldBtn}
-                    onClick={() => toggleFold(item.id)}
-                    aria-expanded={isExpanded}
-                  >
-                    <Chevron
-                      open={isExpanded}
-                      className={styles.diffFoldChevron}
-                    />
-                    <span className={styles.diffFoldCount}>
-                      {item.lineCount} unchanged{" "}
-                      {item.lineCount === 1 ? "line" : "lines"}
-                    </span>
-                    <span className={styles.diffFoldLabel}>
-                      {item.label}
-                      {rangeMeta}
-                    </span>
-                  </button>
-                  {isExpanded &&
-                    item.expandedRows.map((er, k) => (
-                      <div
-                        key={`${item.id}-${k}`}
-                        className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffReindent}`}
-                      >
-                        {showOld && (
-                          <span className={styles.diffLn}>
-                            {er.oldNum ?? ""}
-                          </span>
-                        )}
-                        {showNew && (
-                          <span className={styles.diffLn}>
-                            {er.newNum ?? ""}
-                          </span>
-                        )}
-                        <span className={styles.diffSign}>{er.sign}</span>
-                        <span className={styles.diffCode}>
-                          {renderDiffCode(er.text, undefined, "ctx", language)}
-                        </span>
-                      </div>
-                    ))}
-                </React.Fragment>
-              );
-            }
+  const trailingGap =
+    symbolSpan &&
+    onLoadContext &&
+    lastNewNext > 0 &&
+    symbolSpan.endLine >= lastNewNext
+      ? renderExpandableGap(
+          "trailing",
+          lastNewNext,
+          symbolSpan.endLine,
+          hasOld ? lastOldNext : null,
+          "down",
+        )
+      : null;
 
-            const { row, rowIndex, dimmedReindent } = item;
+  const expandedContextCount = Object.keys(loadedLines).length;
+  const hasOpenFolds = Object.values(expandedFolds).some(Boolean);
+  const hasExpandedState = expandedContextCount > 0 || hasOpenFolds;
 
-            if (row.kind === "gap") {
-              return (
-                <React.Fragment key={rowIndex}>
-                  {renderExpandableGap(
-                    `gap-${rowIndex}`,
-                    row.newStart,
-                    row.newEnd,
-                    hasOld ? row.oldStart : null,
-                    "between",
-                    row.context,
-                  )}
-                </React.Fragment>
-              );
-            }
+  const resetExpanded = () => {
+    setContextState({ diff, lines: {}, loadingKey: null });
+    setFoldState({ diff, open: {} });
+  };
 
-            if (row.kind === "meta") {
-              return (
-                <div key={rowIndex} className={styles.diffMetaCell}>
-                  {row.text}
-                </div>
-              );
-            }
-
-            const cls =
-              row.kind === "add"
-                ? styles.diffAdd
-                : row.kind === "del"
-                  ? styles.diffDel
-                  : styles.diffCtx;
-
+  return (
+    <div className={styles.unifiedDiff}>
+      {hasExpandedState && (
+        <div className={styles.diffResetBar}>
+          <span className={styles.diffResetMeta}>
+            {expandedContextCount > 0
+              ? `${expandedContextCount} context ${expandedContextCount === 1 ? "line" : "lines"} expanded`
+              : "Expanded"}
+          </span>
+          <button
+            type="button"
+            className={styles.diffExpandBtn}
+            onClick={resetExpanded}
+          >
+            Collapse
+          </button>
+        </div>
+      )}
+      <div
+        className={styles.unifiedDiffRows}
+        style={{ "--ln-ch": effectiveMaxDigits } as React.CSSProperties}
+      >
+        {leadingGap}
+        {displayItems.map((item) => {
+          if (item.type === "fold") {
+            const isExpanded = Boolean(expandedFolds[item.id]);
+            const rangeMeta =
+              item.beforeLines && item.afterLines
+                ? ` · lines ${item.beforeLines[0]}–${item.beforeLines[1]} → ${item.afterLines[0]}–${item.afterLines[1]}`
+                : "";
             return (
-              <div
-                key={rowIndex}
-                className={`${styles.diffRow} ${rowLayoutClass} ${cls} ${dimmedReindent ? styles.diffDimmed : ""}`}
-              >
-                {showOld && (
-                  <span className={styles.diffLn}>{row.oldNum ?? ""}</span>
+              <React.Fragment key={item.id}>
+                <button
+                  type="button"
+                  className={styles.diffFoldBtn}
+                  onClick={() => toggleFold(item.id)}
+                  aria-expanded={isExpanded}
+                >
+                  <Chevron
+                    open={isExpanded}
+                    className={styles.diffFoldChevron}
+                  />
+                  <span className={styles.diffFoldCount}>
+                    {item.lineCount} unchanged{" "}
+                    {item.lineCount === 1 ? "line" : "lines"}
+                  </span>
+                  <span className={styles.diffFoldLabel}>
+                    {item.label}
+                    {rangeMeta}
+                  </span>
+                </button>
+                {isExpanded &&
+                  item.expandedRows.map((er) => (
+                    <div
+                      key={`${item.id}-${er.oldNum ?? "x"}-${er.newNum ?? "x"}-${er.sign}`}
+                      className={`${styles.diffRow} ${rowLayoutClass} ${styles.diffReindent}`}
+                    >
+                      {showOld && (
+                        <span className={styles.diffLn}>{er.oldNum ?? ""}</span>
+                      )}
+                      {showNew && (
+                        <span className={styles.diffLn}>{er.newNum ?? ""}</span>
+                      )}
+                      <span className={styles.diffSign}>{er.sign}</span>
+                      <span className={styles.diffCode}>
+                        {renderDiffCode(er.text, undefined, "ctx", language)}
+                      </span>
+                    </div>
+                  ))}
+              </React.Fragment>
+            );
+          }
+
+          const { row, rowIndex, dimmedReindent } = item;
+
+          if (row.kind === "gap") {
+            return (
+              <React.Fragment key={rowIndex}>
+                {renderExpandableGap(
+                  `gap-${rowIndex}`,
+                  row.newStart,
+                  row.newEnd,
+                  hasOld ? row.oldStart : null,
+                  "between",
+                  row.context,
                 )}
-                {showNew && (
-                  <span className={styles.diffLn}>{row.newNum ?? ""}</span>
-                )}
-                <span className={styles.diffSign}>{row.sign}</span>
-                <span className={styles.diffCode}>
-                  {renderDiffCode(
-                    row.text,
-                    dimmedReindent ? undefined : inlineHighlights.get(rowIndex),
-                    row.kind,
-                    language,
-                  )}
-                </span>
+              </React.Fragment>
+            );
+          }
+
+          if (row.kind === "meta") {
+            return (
+              <div key={rowIndex} className={styles.diffMetaCell}>
+                {row.text}
               </div>
             );
-          })}
-          {trailingGap}
-        </div>
+          }
+
+          const cls =
+            row.kind === "add"
+              ? styles.diffAdd
+              : row.kind === "del"
+                ? styles.diffDel
+                : "";
+
+          return (
+            <div
+              key={rowIndex}
+              className={`${styles.diffRow} ${rowLayoutClass} ${cls} ${dimmedReindent ? styles.diffDimmed : ""}`}
+            >
+              {showOld && (
+                <span className={styles.diffLn}>{row.oldNum ?? ""}</span>
+              )}
+              {showNew && (
+                <span className={styles.diffLn}>{row.newNum ?? ""}</span>
+              )}
+              <span className={styles.diffSign}>{row.sign}</span>
+              <span className={styles.diffCode}>
+                {renderDiffCode(
+                  row.text,
+                  dimmedReindent ? undefined : inlineHighlights.get(rowIndex),
+                  row.kind,
+                  language,
+                )}
+              </span>
+            </div>
+          );
+        })}
+        {trailingGap}
       </div>
-    );
-  },
-);
+    </div>
+  );
+});
 
 type SplitRow =
   | {
+      key: string;
       type: "pair";
-      left: { num: number | null; text: string; kind: "del" | "ctx"; highlight?: [number, number] } | null;
-      right: { num: number | null; text: string; kind: "add" | "ctx"; highlight?: [number, number] } | null;
+      left: {
+        num: number | null;
+        text: string;
+        kind: "del" | "ctx";
+        highlight?: [number, number];
+      } | null;
+      right: {
+        num: number | null;
+        text: string;
+        kind: "add" | "ctx";
+        highlight?: [number, number];
+      } | null;
     }
-  | { type: "gap"; context: string }
-  | { type: "meta"; text: string };
+  | { key: string; type: "gap"; context: string }
+  | { key: string; type: "meta"; text: string };
 
 function buildSplitRows(
   rows: ParsedDiffRow[],
@@ -1387,17 +1442,18 @@ function buildSplitRows(
   while (i < rows.length) {
     const row = rows[i];
     if (row.kind === "gap") {
-      out.push({ type: "gap", context: row.context });
+      out.push({ key: `gap-${i}`, type: "gap", context: row.context });
       i += 1;
       continue;
     }
     if (row.kind === "meta") {
-      out.push({ type: "meta", text: row.text });
+      out.push({ key: `meta-${i}`, type: "meta", text: row.text });
       i += 1;
       continue;
     }
     if (row.kind === "ctx") {
       out.push({
+        key: `ctx-${row.oldNum ?? "x"}-${row.newNum ?? "x"}-${i}`,
         type: "pair",
         left: { num: row.oldNum, text: row.text, kind: "ctx" },
         right: { num: row.newNum, text: row.text, kind: "ctx" },
@@ -1429,6 +1485,7 @@ function buildSplitRows(
       const d = delRows[k];
       const a = addRows[k];
       out.push({
+        key: `pair-${d?.idx ?? "x"}-${a?.idx ?? "x"}`,
         type: "pair",
         left: d
           ? {
@@ -1484,12 +1541,12 @@ export const SplitDiffBlock: React.FC<{
         <span className={styles.splitHeaderCell}>After</span>
       </div>
       <div className={styles.splitBody}>
-        {splitRows.map((item, i) => {
+        {splitRows.map((item) => {
           if (item.type === "gap") {
             return (
-              <div key={i} className={styles.diffGapCell}>
+              <div key={item.key} className={styles.diffGapCell}>
                 <Ellipsis
-                  size={15}
+                  size={ICON_SIZE.md}
                   className={styles.diffGapDots}
                   aria-hidden="true"
                 />
@@ -1502,7 +1559,7 @@ export const SplitDiffBlock: React.FC<{
 
           if (item.type === "meta") {
             return (
-              <div key={i} className={styles.diffMetaCell}>
+              <div key={item.key} className={styles.diffMetaCell}>
                 {item.text}
               </div>
             );
@@ -1511,16 +1568,16 @@ export const SplitDiffBlock: React.FC<{
           const leftCls = item.left
             ? item.left.kind === "del"
               ? styles.diffDel
-              : styles.diffCtx
+              : ""
             : styles.splitEmpty;
           const rightCls = item.right
             ? item.right.kind === "add"
               ? styles.diffAdd
-              : styles.diffCtx
+              : ""
             : styles.splitEmpty;
 
           return (
-            <div key={i} className={styles.splitRow}>
+            <div key={item.key} className={styles.splitRow}>
               <div className={`${styles.splitSide} ${leftCls}`}>
                 <span className={styles.diffLn}>{item.left?.num ?? ""}</span>
                 <span className={styles.diffSign}>
@@ -1537,7 +1594,9 @@ export const SplitDiffBlock: React.FC<{
                     : " "}
                 </span>
               </div>
-              <div className={`${styles.splitSide} ${styles.splitRight} ${rightCls}`}>
+              <div
+                className={`${styles.splitSide} ${styles.splitRight} ${rightCls}`}
+              >
                 <span className={styles.diffLn}>{item.right?.num ?? ""}</span>
                 <span className={styles.diffSign}>
                   {item.right ? (item.right.kind === "add" ? "+" : " ") : ""}

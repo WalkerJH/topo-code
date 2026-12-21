@@ -1,4 +1,4 @@
-import React from "react";
+import type React from "react";
 import styles from "./Form.module.css";
 
 export interface FieldProps extends React.HTMLAttributes<HTMLDivElement> {

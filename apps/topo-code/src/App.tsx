@@ -1,19 +1,9 @@
-import React, {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { CircleAlert, Folder, Loader2, Map as MapIcon } from "lucide-react";
-import appLogo from "../src-tauri/icons/64x64.png";
-import styles from "./App.module.css";
 import {
   Button,
   ClusterView,
   EmptyState,
   ErrorBanner,
+  ICON_SIZE,
   ImpactOutline,
   Modal,
   ModuleView,
@@ -24,30 +14,42 @@ import {
   type SidebarMode,
   type SystemDelta,
 } from "@topo-code/ui";
-import { AgentPane } from "./AgentPane";
-import { SettingsModal } from "./SettingsModal";
+import { CircleAlert, Folder, Loader2, Map as MapIcon } from "lucide-react";
+import type React from "react";
 import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import appLogo from "../src-tauri/icons/64x64.png";
+import { AgentPane } from "./AgentPane";
+import styles from "./App.module.css";
+import {
+  type AgentEvent,
   configureLanguagePacks,
+  fetchAgentStates,
   fetchDelta,
   fetchFileLines,
-  fetchAgentStates,
   fetchHealth,
   fetchLanguagePacks,
-  fetchSemanticStatus,
-  loadRepo,
   fetchNeighborhood,
-  pickRepoFolder,
-  resetAgent,
-  sendAgentPrompt,
-  stopAgent,
-  subscribeServerEvents,
-  type AgentEvent,
+  fetchSemanticStatus,
   type HealthStatus,
   type LanguagePackInfo,
   type LspServerState,
   type LspTargetStatus,
+  loadRepo,
+  pickRepoFolder,
+  resetAgent,
   type SemanticProgressEvent,
+  sendAgentPrompt,
+  stopAgent,
+  subscribeServerEvents,
 } from "./client";
+import { SettingsModal } from "./SettingsModal";
 
 function repoBasename(repoKey: string): string {
   const trimmed = repoKey.replace(/[\\/]+$/, "");
@@ -92,16 +94,16 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
         className={styles.repoPickerButton}
         onClick={() => void handlePick()}
         disabled={loading || picking}
-        title={`${repo} - click to choose another folder`}
+        title="Click to choose another folder"
       >
         {picking ? (
           <Loader2
-            size={14}
+            size={ICON_SIZE.sm}
             className={styles.repoPickerSpinner}
             aria-hidden="true"
           />
         ) : (
-          <Folder size={14} aria-hidden="true" />
+          <Folder size={ICON_SIZE.sm} aria-hidden="true" />
         )}
         <span className={styles.repoPickerLabel}>
           {picking ? "Picking…" : repoBasename(repo)}
@@ -231,9 +233,7 @@ function lspStatusTitle(
   loading: LspTargetStatus[],
 ): string {
   const rootLabels = (targets: LspTargetStatus[]) =>
-    targets
-      .map((target) => target.root)
-      .filter((root) => root && root !== ".");
+    targets.map((target) => target.root).filter((root) => root && root !== ".");
   if (status === "error") {
     const failed = errors.find((target) => target.error || target.message);
     const detail = failed?.error ?? failed?.message;
@@ -246,7 +246,8 @@ function lspStatusTitle(
     const roots = rootLabels(loading);
     const where = roots.length > 0 ? ` in ${roots.join(", ")}` : "";
     const progressTarget = loading.find(
-      (target) => target.progress?.title || target.progress?.message || target.message,
+      (target) =>
+        target.progress?.title || target.progress?.message || target.message,
     );
     const progressText =
       progressTarget?.progress?.title ??
@@ -339,7 +340,7 @@ const TopBar: React.FC<TopBarProps> = ({
   onOpenSettings,
 }) => {
   return (
-    <header className={styles.topbar} aria-label="Workspace toolbar">
+    <header className={styles.topbar}>
       <div className={styles.topActions}>
         <img
           src={appLogo}
@@ -356,7 +357,7 @@ const TopBar: React.FC<TopBarProps> = ({
         <Button
           variant={settingsOpen ? "active" : "default"}
           onClick={onOpenSettings}
-          title="App, Model & Search Settings"
+          title="Open settings for Topo Code"
         >
           Settings
         </Button>
@@ -368,14 +369,12 @@ const TopBar: React.FC<TopBarProps> = ({
 interface StatusBarProps {
   codeMap: CodeMapStatusState;
   lspItems: LspStatusItem[];
-  settingsOpen: boolean;
   onOpenSettings: () => void;
 }
 
 const StatusBar: React.FC<StatusBarProps> = ({
   codeMap,
   lspItems,
-  settingsOpen,
   onOpenSettings,
 }) => {
   const secs = (codeMap.elapsedMs / 1000).toFixed(1);
@@ -395,7 +394,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
           : "Mapping repository…";
 
   return (
-    <footer className={styles.statusbar} aria-label="Workspace status">
+    <footer className={styles.statusbar}>
       <div className={styles.statusItems}>
         {lspItems.map((item) => (
           <button
@@ -408,32 +407,33 @@ const StatusBar: React.FC<StatusBarProps> = ({
           >
             {item.status === "loading" && (
               <Loader2
-                size={12}
+                size={ICON_SIZE.xs}
                 className={styles.statusSpinner}
                 aria-hidden="true"
               />
             )}
             {item.status === "error" && (
-              <CircleAlert size={12} aria-hidden="true" />
+              <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />
             )}
             <span>{item.label}</span>
           </button>
         ))}
         <span
           className={`${styles.statusItem} ${codeMap.status === "error" ? styles.statusError : ""}`}
+          role="status"
           title={codeMapTitle}
           aria-label={codeMapTitle}
         >
           {codeMap.status === "loading" ? (
             <Loader2
-              size={15}
+              size={ICON_SIZE.md}
               className={styles.statusSpinner}
               aria-hidden="true"
             />
           ) : codeMap.status === "error" ? (
-            <CircleAlert size={15} aria-hidden="true" />
+            <CircleAlert size={ICON_SIZE.md} aria-hidden="true" />
           ) : (
-            <MapIcon size={15} aria-hidden="true" />
+            <MapIcon size={ICON_SIZE.md} aria-hidden="true" />
           )}
         </span>
       </div>
@@ -458,11 +458,15 @@ export const App: React.FC = () => {
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [snapshotReady, setSnapshotReady] = useState(false);
-  const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(null);
+  const [pendingSwitchRepo, setPendingSwitchRepo] = useState<string | null>(
+    null,
+  );
   const [codeMapState, setCodeMapState] = useState<CodeMapStatusState>(
     INITIAL_CODE_MAP_STATE,
   );
-  const [lspTargets, setLspTargets] = useState<Record<string, LspTargetStatus>>({});
+  const [lspTargets, setLspTargets] = useState<Record<string, LspTargetStatus>>(
+    {},
+  );
   const lspEventSeqRef = useRef(0);
   const lspTargetEventSeqRef = useRef<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
@@ -473,11 +477,16 @@ export const App: React.FC = () => {
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
   const [packSetupOpen, setPackSetupOpen] = useState(false);
   const [packSetupPacks, setPackSetupPacks] = useState<LanguagePackInfo[]>([]);
-  const [packSetupSelected, setPackSetupSelected] = useState<Set<string>>(new Set());
+  const [packSetupSelected, setPackSetupSelected] = useState<Set<string>>(
+    new Set(),
+  );
   const [packSetupSaving, setPackSetupSaving] = useState(false);
   const [packSetupError, setPackSetupError] = useState<string | null>(null);
-  const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(new Set());
+  const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(
+    new Set(),
+  );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-fetch language packs when settings change
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -528,10 +537,10 @@ export const App: React.FC = () => {
   );
   const [neighborLoading, setNeighborLoading] = useState(false);
 
-  const nextSeq = () => {
+  const nextSeq = useCallback(() => {
     scrollSeqRef.current += 1;
     return scrollSeqRef.current;
-  };
+  }, []);
 
   if (deferredMode === "module" && !hasVisitedModule) {
     setHasVisitedModule(true);
@@ -579,7 +588,10 @@ export const App: React.FC = () => {
         if (prev?.type === "node" && d.nodes.some((n) => n.id === prev.id)) {
           return prev;
         }
-        if (prev?.type === "unmapped" && d.unmapped_hunks.some((u) => u.file === prev.file)) {
+        if (
+          prev?.type === "unmapped" &&
+          d.unmapped_hunks.some((u) => u.file === prev.file)
+        ) {
           return prev;
         }
         const firstChanged = d.nodes.find((n) => n.role === "changed");
@@ -680,20 +692,22 @@ export const App: React.FC = () => {
         }
       },
       (prog: SemanticProgressEvent) => {
-        if (!prog.pack_id) return;
+        const packId = prog.pack_id;
+        if (!packId) return;
         if (prog.repo && prog.repo !== repo) return;
         const root = prog.root ?? ".";
         const state = prog.state ?? (prog.phase as LspServerState | undefined);
         if (!state) return;
-        const key = lspTargetKey(prog.pack_id!, root);
-        const seq = (lspEventSeqRef.current += 1);
+        const key = lspTargetKey(packId, root);
+        lspEventSeqRef.current += 1;
+        const seq = lspEventSeqRef.current;
         lspTargetEventSeqRef.current[key] = seq;
         setLspTargets((prev) => {
           const previous = prev[key];
           return {
             ...prev,
             [key]: {
-              pack_id: prog.pack_id!,
+              pack_id: packId,
               root,
               state,
               phase: state,
@@ -709,6 +723,7 @@ export const App: React.FC = () => {
     );
   }, [repo, refreshDelta]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-fetch semantic status when settings change
   useEffect(() => {
     if (!repo || !snapshotReady) return;
     let cancelled = false;
@@ -774,12 +789,15 @@ export const App: React.FC = () => {
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
-  const handleJumpToNode = useCallback((nodeId: string) => {
-    setSelection({ type: "node", id: nodeId });
-    const target: ScrollTarget = { type: "node", id: nodeId, seq: nextSeq() };
-    const active = modeRef.current;
-    setScrollTargets((prev) => ({ ...prev, [active]: target }));
-  }, []);
+  const handleJumpToNode = useCallback(
+    (nodeId: string) => {
+      setSelection({ type: "node", id: nodeId });
+      const target: ScrollTarget = { type: "node", id: nodeId, seq: nextSeq() };
+      const active = modeRef.current;
+      setScrollTargets((prev) => ({ ...prev, [active]: target }));
+    },
+    [nextSeq],
+  );
 
   const handleOpenNeighborhood = useCallback(
     async (nodeId: string) => {
@@ -884,7 +902,11 @@ export const App: React.FC = () => {
     pack.languages.some((lang) => {
       const normalized = lang.toLowerCase();
       if (langKey === "ts") {
-        return normalized === "typescript" || normalized === "tsx" || normalized === "ts";
+        return (
+          normalized === "typescript" ||
+          normalized === "tsx" ||
+          normalized === "ts"
+        );
       }
       return normalized === langKey;
     });
@@ -938,20 +960,10 @@ export const App: React.FC = () => {
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
 
       {missingPackLanguages.length > 0 && repo && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "4px 12px",
-            fontSize: "0.78rem",
-            background: "var(--neutral-bg)",
-            borderBottom: "1px solid var(--neutral-border)",
-          }}
-        >
+        <div className={styles.packBanner}>
           <span>
-            Deeper indexing isn&apos;t set up for {missingPackLanguages.join(", ")}.
-            {" "}Using basic analysis.
+            Deeper indexing isn&apos;t set up for{" "}
+            {missingPackLanguages.join(", ")}. Using basic analysis.
           </span>
           <Button variant="link" onClick={() => setShowSettingsModal(true)}>
             Open Language Servers
@@ -1065,7 +1077,6 @@ export const App: React.FC = () => {
       <StatusBar
         codeMap={codeMapState}
         lspItems={lspStatusItems}
-        settingsOpen={showSettingsModal}
         onOpenSettings={() => setShowSettingsModal(true)}
       />
 
@@ -1079,9 +1090,7 @@ export const App: React.FC = () => {
           }
           actions={
             <>
-              <Button onClick={() => setPendingSwitchRepo(null)}>
-                Cancel
-              </Button>
+              <Button onClick={() => setPendingSwitchRepo(null)}>Cancel</Button>
               <Button
                 variant="primary"
                 onClick={() => void confirmSwitchRepo()}
@@ -1092,9 +1101,10 @@ export const App: React.FC = () => {
           }
         >
           <p className={styles.modalBody}>
-            One or more agent sessions are running in <code>{repo}</code>. Switching to{" "}
-            <code>{pendingSwitchRepo}</code> will stop all in-flight turns and clear
-            active session bindings. Persisted session history remains.
+            One or more agent sessions are running in <code>{repo}</code>.
+            Switching to <code>{pendingSwitchRepo}</code> will stop all
+            in-flight turns and clear active session bindings. Persisted session
+            history remains.
           </p>
         </Modal>
       )}
@@ -1113,24 +1123,16 @@ export const App: React.FC = () => {
           header={<h3 className={styles.modalTitle}>Choose your languages</h3>}
           onClose={() => setPackSetupOpen(false)}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.85 }}>
-              Pick the languages you use for deeper code analysis.
-              Basic navigation works out of the box.
+          <div className={styles.packSetupBody}>
+            <p className={styles.packSetupIntro}>
+              Pick the languages you use for deeper code analysis. Basic
+              navigation works out of the box.
             </p>
-            {packSetupError && <ErrorBanner variant="text">{packSetupError}</ErrorBanner>}
+            {packSetupError && (
+              <ErrorBanner variant="text">{packSetupError}</ErrorBanner>
+            )}
             {packSetupPacks.map((pack) => (
-              <label
-                key={pack.id}
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: 8,
-                  padding: 8,
-                  borderRadius: "var(--radius-lg)",
-                  border: "1px solid var(--neutral-border)",
-                }}
-              >
+              <label key={pack.id} className={styles.packOption}>
                 <input
                   type="checkbox"
                   checked={packSetupSelected.has(pack.id)}
@@ -1143,16 +1145,19 @@ export const App: React.FC = () => {
                     });
                   }}
                 />
-                <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <span className={styles.packOptionText}>
                   <strong>{pack.name}</strong>
-                  <span style={{ fontSize: "0.75rem", opacity: 0.8 }}>
+                  <span className={styles.packOptionDesc}>
                     {pack.description}
                   </span>
                 </span>
               </label>
             ))}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <Button onClick={() => void handleSavePackSetup()} disabled={packSetupSaving}>
+            <div className={styles.packSetupActions}>
+              <Button
+                onClick={() => void handleSavePackSetup()}
+                disabled={packSetupSaving}
+              >
                 {packSetupSaving ? "Installing…" : "Continue"}
               </Button>
             </div>

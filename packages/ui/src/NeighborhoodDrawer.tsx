@@ -1,10 +1,11 @@
-import React from "react";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
+import type React from "react";
 import styles from "./NeighborhoodDrawer.module.css";
-import shared from "./shared.module.css";
 import { Button } from "./primitives/Button";
-import { Pill } from "./primitives/Pill";
 import { CodeBlock } from "./primitives/CodeBlock";
+import { Pill } from "./primitives/Pill";
+import shared from "./shared.module.css";
+import { ICON_SIZE } from "./tokens";
 import type { NeighborEntry, NeighborhoodResponse } from "./types";
 
 interface NeighborhoodDrawerProps {
@@ -36,11 +37,12 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
       onJumpToNode && (!changedNodeIds || changedNodeIds.has(n.id)),
     );
     const canInspect = Boolean(onInspectNeighbor);
-    const handleNameClick = canJump
-      ? () => onJumpToNode!(n.id)
-      : canInspect
-        ? () => onInspectNeighbor!(n.id)
-        : undefined;
+    const handleJump =
+      canJump && onJumpToNode ? () => onJumpToNode(n.id) : undefined;
+    const handleInspect = onInspectNeighbor
+      ? () => onInspectNeighbor(n.id)
+      : undefined;
+    const handleNameClick = handleJump ?? handleInspect;
 
     return (
       <div key={`${n.direction}-${n.id}-${idx}`} className={styles.card}>
@@ -71,25 +73,21 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
         {n.snippet && <CodeBlock code={n.snippet} />}
         {(canJump || canInspect) && (
           <div className={styles.actions}>
-            {canJump && (
-              <Button
-                size="xs"
-                className={styles.iconBtn}
-                onClick={() => onJumpToNode!(n.id)}
-              >
+            {handleJump && (
+              <Button size="xs" className={styles.iconBtn} onClick={handleJump}>
                 Jump to diff
-                <ArrowUpRight size={15} aria-hidden="true" />
+                <ArrowUpRight size={ICON_SIZE.md} aria-hidden="true" />
               </Button>
             )}
-            {canInspect && (
+            {handleInspect && (
               <Button
                 size="xs"
                 variant="ghost"
                 className={styles.iconBtn}
-                onClick={() => onInspectNeighbor!(n.id)}
+                onClick={handleInspect}
               >
                 Neighbors
-                <ArrowRight size={15} aria-hidden="true" />
+                <ArrowRight size={ICON_SIZE.md} aria-hidden="true" />
               </Button>
             )}
           </div>
@@ -117,9 +115,12 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
 
       {loading && <div className={styles.muted}>Loading neighbors…</div>}
 
-      {!loading && neighborhood && callers.length === 0 && callees.length === 0 && (
-        <div className={styles.muted}>No callers or callees found.</div>
-      )}
+      {!loading &&
+        neighborhood &&
+        callers.length === 0 &&
+        callees.length === 0 && (
+          <div className={styles.muted}>No callers or callees found.</div>
+        )}
 
       {!loading && callers.length > 0 && (
         <div className={styles.section}>
