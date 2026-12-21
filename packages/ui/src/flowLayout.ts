@@ -216,6 +216,50 @@ export function fileAnchorId(file: string): string {
   return `topo-code-file-${encodeURIComponent(file)}`;
 }
 
+export interface FlowStepTreeNode {
+  step: FlowStep;
+  stickyDepth: number;
+  children: FlowStepTreeNode[];
+}
+
+/**
+ * Restructures a flat DFS-ordered sequence of steps (within a single file block)
+ * into a forest based on `step.depth`. Because `buildFlowSection` already clamps
+ * `step.depth` to `MAX_VISUAL_DEPTH`, nodes deeper than `MAX_VISUAL_DEPTH` share
+ * the same `depth` and naturally become siblings instead of nesting further.
+ */
+export function nestStepsByDepth(steps: FlowStep[]): FlowStepTreeNode[] {
+  const roots: FlowStepTreeNode[] = [];
+  const stack: FlowStepTreeNode[] = [];
+
+  for (const step of steps) {
+    while (
+      stack.length > 0 &&
+      stack[stack.length - 1].step.depth >= step.depth
+    ) {
+      stack.pop();
+    }
+
+    const parent = stack[stack.length - 1];
+    const node: FlowStepTreeNode = {
+      step,
+      stickyDepth: parent
+        ? Math.min(parent.stickyDepth + 1, MAX_VISUAL_DEPTH)
+        : 0,
+      children: [],
+    };
+
+    if (parent) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+    stack.push(node);
+  }
+
+  return roots;
+}
+
 export function groupConsecutiveStepsByFile(
   steps: FlowStep[],
 ): FileStepGroup[] {

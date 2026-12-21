@@ -66,12 +66,6 @@
   flex: 1;
 }
 
-.tierCount {
-  font-size: var(--text-sm);
-  color: var(--muted);
-  font-weight: 400;
-}
-
 .tierContent {
   padding-left: var(--space-8);
   margin-top: var(--space-2);
@@ -192,15 +186,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.clusterSignalDot,
-.nodeWarnDot {
-  width: var(--dot-size);
-  height: var(--dot-size);
-  border-radius: var(--radius-pill);
-  background: var(--amber);
-  flex-shrink: 0;
 }
 
 .nodeList,

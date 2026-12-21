@@ -459,7 +459,6 @@
   margin: auto;
   text-align: center;
   line-height: var(--leading-normal);
-  max-width: var(--empty-state-max-w);
 }
 
 .userMsg {

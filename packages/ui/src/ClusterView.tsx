@@ -26,10 +26,12 @@ import {
   crossRefTooltip,
   type FlowSection,
   type FlowStep,
+  type FlowStepTreeNode,
   fileAnchorId,
   flowAnchorId,
   groupConsecutiveStepsByFile,
   type LineDelta,
+  nestStepsByDepth,
   nodeAnchorId,
   type StandaloneFileGroup,
   shortOp,
@@ -44,15 +46,7 @@ import { Chevron } from "./primitives/Chevron";
 import { EmptyState } from "./primitives/EmptyState";
 import { Pill, type PillTone } from "./primitives/Pill";
 import shared from "./shared.module.css";
-import {
-  DIFF_LINE_HEIGHT_PX,
-  ICON_SIZE,
-  STEP_CARD_COLLAPSED_HEIGHT_PX,
-  STEP_CARD_EXPANDED_BASE_PX,
-  UNMAPPED_CARD_COLLAPSED_HEIGHT_PX,
-  UNMAPPED_CARD_EXPANDED_BASE_PX,
-  UNMAPPED_CARD_EXPANDED_MIN_PX,
-} from "./tokens";
+import { ICON_SIZE } from "./tokens";
 import {
   archetypeLabel,
   type ClusterArchetype,
@@ -502,19 +496,25 @@ export const ChapterSection: React.FC<{
           )}
           <Chevron open={!isCollapsed} className={styles.flowChevron} />
         </div>
-
-        {subtitle}
-
-        {signals && signals.length > 0 && (
-          <div className={styles.signalRow}>
-            {signals.map((sig) => (
-              <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
-            ))}
-          </div>
-        )}
       </button>
 
-      {!isCollapsed && <div className={styles.flowBody}>{children}</div>}
+      {!isCollapsed && (
+        <div className={styles.flowBody}>
+          {(subtitle || (signals && signals.length > 0)) && (
+            <div className={styles.flowBodyMeta}>
+              {subtitle}
+              {signals && signals.length > 0 && (
+                <div className={styles.signalRow}>
+                  {signals.map((sig) => (
+                    <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {children}
+        </div>
+      )}
     </section>
   );
 };
@@ -576,7 +576,7 @@ const FlowSectionBlock: React.FC<{
           <span className={`${styles.archetypeBadge} ${badgeClass}`}>
             {archetypeLabel(flow.cluster.archetype)}
           </span>
-          <span className={styles.flowScopeText}>
+          <span className={styles.flowScopeText} title={scopeText}>
             <span className={styles.flowTitlePrimary}>{primary}</span>
             {secondary && (
               <span className={styles.flowTitleSecondary}> {secondary}</span>
@@ -749,6 +749,31 @@ export const FileStepBlock: React.FC<{
   const lastSlash = shortFile.lastIndexOf("/");
   const dirPrefix = lastSlash >= 0 ? shortFile.slice(0, lastSlash + 1) : "";
   const fileName = lastSlash >= 0 ? shortFile.slice(lastSlash + 1) : shortFile;
+  const stepTree = useMemo(() => nestStepsByDepth(steps), [steps]);
+
+  const renderStepNode = (treeNode: FlowStepTreeNode): React.ReactNode => {
+    const { step, stickyDepth, children } = treeNode;
+    return (
+      <FlowStepCard
+        key={step.node.id}
+        step={step}
+        stickyDepth={stickyDepth}
+        anchorPrefix={anchorPrefix}
+        density={density}
+        embedded
+        hideRedundantNew={showNewFileBadge}
+        expandedOverride={expandedNodes[step.node.id]}
+        highlighted={highlightedId === step.node.id}
+        unchangedCallerCount={contextCallerCountByNode.get(step.node.id) ?? 0}
+        onToggle={(cur) => onToggleNode(step.node.id, cur)}
+        onJumpToNode={onJumpToNode}
+        onOpenNeighborhood={onOpenNeighborhood}
+        onLoadContext={onLoadContext}
+      >
+        {children.length > 0 ? children.map(renderStepNode) : undefined}
+      </FlowStepCard>
+    );
+  };
 
   return (
     <div id={id} className={styles.fileStepBlock}>
@@ -780,36 +805,18 @@ export const FileStepBlock: React.FC<{
             </span>
           )}
         </div>
-        {signals && signals.length > 0 && (
-          <div className={styles.signalRow}>
-            {signals.map((sig) => (
-              <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
-            ))}
-          </div>
-        )}
       </button>
 
       {!collapsed && (
         <div className={styles.fileStepBlockBody}>
-          {steps.map((step) => (
-            <FlowStepCard
-              key={step.node.id}
-              step={step}
-              anchorPrefix={anchorPrefix}
-              density={density}
-              embedded
-              hideRedundantNew={showNewFileBadge}
-              expandedOverride={expandedNodes[step.node.id]}
-              highlighted={highlightedId === step.node.id}
-              unchangedCallerCount={
-                contextCallerCountByNode.get(step.node.id) ?? 0
-              }
-              onToggle={(cur) => onToggleNode(step.node.id, cur)}
-              onJumpToNode={onJumpToNode}
-              onOpenNeighborhood={onOpenNeighborhood}
-              onLoadContext={onLoadContext}
-            />
-          ))}
+          {signals && signals.length > 0 && (
+            <div className={`${styles.signalRow} ${styles.fileSignalRow}`}>
+              {signals.map((sig) => (
+                <SignalPill key={`${sig.kind}:${sig.label}`} signal={sig} />
+              ))}
+            </div>
+          )}
+          {stepTree.map(renderStepNode)}
         </div>
       )}
     </div>
@@ -831,6 +838,7 @@ const opTone: Record<string, PillTone> = {
 
 const FlowStepCard: React.FC<{
   step: FlowStep;
+  stickyDepth?: number;
   anchorPrefix?: string;
   density: ViewDensity;
   embedded?: boolean;
@@ -842,8 +850,10 @@ const FlowStepCard: React.FC<{
   onJumpToNode: (nodeId: string) => void;
   onOpenNeighborhood: (nodeId: string) => void;
   onLoadContext?: LoadContextFn;
+  children?: React.ReactNode;
 }> = ({
   step,
+  stickyDepth = 0,
   anchorPrefix,
   density,
   embedded = false,
@@ -855,6 +865,7 @@ const FlowStepCard: React.FC<{
   onJumpToNode,
   onOpenNeighborhood,
   onLoadContext,
+  children,
 }) => {
   const {
     node,
@@ -893,19 +904,13 @@ const FlowStepCard: React.FC<{
     return true;
   });
 
-  const estimatedHeight = isExpanded
-    ? STEP_CARD_EXPANDED_BASE_PX +
-      (lineDelta.added + lineDelta.removed + 6) * DIFF_LINE_HEIGHT_PX
-    : STEP_CARD_COLLAPSED_HEIGHT_PX;
-
-  const wrapperStyle: React.CSSProperties = {
-    "--step-intrinsic-h": `${estimatedHeight}px`,
-    ...(depth > 0 ? { "--step-depth": depth } : {}),
-  } as React.CSSProperties;
+  const wrapperStyle: React.CSSProperties | undefined =
+    depth > 0 ? ({ "--step-depth": depth } as React.CSSProperties) : undefined;
 
   return (
     <div
       id={`${anchorPrefix ?? ""}${nodeAnchorId(node.id)}`}
+      data-sticky-depth={stickyDepth}
       className={`${styles.stepWrapper} ${embedded ? styles.stepWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""} ${highlighted ? styles.stepHighlighted : ""}`}
       style={wrapperStyle}
     >
@@ -933,7 +938,10 @@ const FlowStepCard: React.FC<{
                   {relation}
                 </span>
               )}
-              <span className={styles.stepSymbolName}>
+              <span
+                className={styles.stepSymbolName}
+                title={node.qualified_name}
+              >
                 {node.qualified_name}
               </span>
               {isSharedHub && hubCallerCount && (
@@ -1076,6 +1084,8 @@ const FlowStepCard: React.FC<{
             />
           </div>
         )}
+
+        {children && <div className={styles.stepChildren}>{children}</div>}
       </article>
     </div>
   );
@@ -1098,21 +1108,10 @@ export const UnmappedCard: React.FC<{
   const dirPrefix = lastSlash >= 0 ? raw.file.slice(0, lastSlash + 1) : "";
   const fileName = lastSlash >= 0 ? raw.file.slice(lastSlash + 1) : raw.file;
 
-  const estimatedHeight = expanded
-    ? Math.max(
-        UNMAPPED_CARD_EXPANDED_MIN_PX,
-        UNMAPPED_CARD_EXPANDED_BASE_PX +
-          (raw.added_lines + raw.removed_lines + 6) * DIFF_LINE_HEIGHT_PX,
-      )
-    : UNMAPPED_CARD_COLLAPSED_HEIGHT_PX;
-
   return (
     <div
       id={`${anchorPrefix ?? ""}${unmappedAnchorId(raw.file)}`}
       className={`${styles.fileStepBlock} ${styles.unmappedCard}`}
-      style={
-        { "--step-intrinsic-h": `${estimatedHeight}px` } as React.CSSProperties
-      }
     >
       <button
         type="button"

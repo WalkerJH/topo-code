@@ -1765,8 +1765,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       <div className={styles.timeline}>
         {timeline.length === 0 && !lastError && (
           <EmptyState fill={false} className={styles.emptyState}>
-            Ask Topo Code to implement a change in <strong>{repo}</strong>.
-            <br />
+            Ask the AI agent to implement, brainstorm, or research.
           </EmptyState>
         )}
 

@@ -3,7 +3,6 @@ import type React from "react";
 import { useMemo, useState } from "react";
 import {
   buildFlowDocument,
-  type ChangeSignal,
   compactFileLabel,
   type FlowSection,
   type FlowStep,
@@ -92,7 +91,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {doc.sharedNodes.length > 0 && (
             <TierGroup
               title="Shared Across Groups"
-              count={doc.sharedNodes.length}
               open={openTiers.shared}
               onToggle={() => toggleTier("shared")}
             >
@@ -105,7 +103,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                     relation="shared"
                     edgeChange={step.edgeChange}
                     showFile
-                    signals={step.signals}
                     active={
                       selection?.type === "node" &&
                       selection.id === step.node.id
@@ -122,7 +119,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {doc.flows.length > 0 && (
             <TierGroup
               title="Groups"
-              count={doc.flows.length}
               open={openTiers.flows}
               onToggle={() => toggleTier("flows")}
             >
@@ -148,10 +144,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {doc.standaloneGroups.length > 0 && (
             <TierGroup
               title="Ungrouped"
-              count={doc.standaloneGroups.reduce(
-                (sum, g) => sum + g.steps.length,
-                0,
-              )}
               open={openTiers.standalone}
               onToggle={() => toggleTier("standalone")}
             >
@@ -167,7 +159,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                         node={step.node}
                         depth={0}
                         edgeChange={step.edgeChange}
-                        signals={step.signals}
                         active={
                           selection?.type === "node" &&
                           selection.id === step.node.id
@@ -186,7 +177,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {doc.importEdges.length > 0 && (
             <TierGroup
               title="Imports"
-              count={doc.importEdges.length}
               open={openTiers.topology}
               onToggle={() => toggleTier("topology")}
             >
@@ -228,7 +218,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {doc.mechanicalNodes.length > 0 && (
             <TierGroup
               title="Cosmetic"
-              count={doc.mechanicalNodes.length}
               open={openTiers.mechanical}
               onToggle={() => toggleTier("mechanical")}
             >
@@ -252,7 +241,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {doc.unmappedHunks.length > 0 && (
             <TierGroup
               title="Unmapped"
-              count={doc.unmappedHunks.length}
               open={openTiers.unmapped}
               onToggle={() => toggleTier("unmapped")}
             >
@@ -278,7 +266,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
           {delta.unmapped_hunks.length > 0 && (
             <TierGroup
               title="Unmapped"
-              count={delta.unmapped_hunks.length}
               open={openTiers.unmapped}
               onToggle={() => toggleTier("unmapped")}
             >
@@ -297,16 +284,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 
 const TierGroup: React.FC<{
   title: string;
-  count: number;
   open: boolean;
   onToggle: () => void;
   children: React.ReactNode;
-}> = ({ title, count, open, onToggle, children }) => (
+}> = ({ title, open, onToggle, children }) => (
   <section className={styles.tierGroup}>
     <button type="button" className={styles.tierHeader} onClick={onToggle}>
       <Chevron open={open} />
       <span className={styles.tierTitle}>{title}</span>
-      <span className={styles.tierCount}>{count}</span>
     </button>
     {open && <div className={styles.tierContent}>{children}</div>}
   </section>
@@ -348,7 +333,6 @@ const FlowOutlineGroup: React.FC<{
       relation={step.isSharedHub ? "shared" : step.relation}
       edgeChange={step.edgeChange}
       showFile
-      signals={step.signals}
       active={selection?.type === "node" && selection.id === step.node.id}
       onSelect={() => onSelectNode(step.node.id)}
     />
@@ -393,12 +377,6 @@ const FlowOutlineGroup: React.FC<{
               <span className={styles.clusterTitleSub}>{summaryText}</span>
             )}
           </span>
-          {flow.signals.length > 0 && (
-            <span
-              className={styles.clusterSignalDot}
-              title={flow.signals.map((s) => s.label).join(" · ")}
-            />
-          )}
         </button>
       </div>
       {open && (
@@ -422,7 +400,6 @@ const PackageGroup: React.FC<{
   onSelect: (sel: Selection) => void;
 }> = ({ pkg, selection, onSelect }) => {
   const [open, setOpen] = useState(true);
-  const total = pkg.files.reduce((s, f) => s + f.nodes.length, 0);
 
   return (
     <section className={styles.tierGroup}>
@@ -433,7 +410,6 @@ const PackageGroup: React.FC<{
       >
         <Chevron open={open} />
         <span className={styles.tierTitle}>{pkg.name}</span>
-        <span className={styles.tierCount}>{total}</span>
       </button>
       {open && (
         <div className={styles.tierContent}>
@@ -478,22 +454,9 @@ const NodeRow: React.FC<{
   relation?: string;
   edgeChange?: EdgeDelta["change"];
   showFile?: boolean;
-  signals?: ChangeSignal[];
   active: boolean;
   onSelect: () => void;
-}> = ({
-  node,
-  depth,
-  relation,
-  edgeChange,
-  showFile,
-  signals,
-  active,
-  onSelect,
-}) => {
-  const signalTooltip = signals
-    ?.map((signal) => signal.title ?? signal.label)
-    .join(" · ");
+}> = ({ node, depth, relation, edgeChange, showFile, active, onSelect }) => {
   const file = nodeFile(node);
   const relChangeClass =
     edgeChange === "added"
@@ -540,9 +503,6 @@ const NodeRow: React.FC<{
               </span>
             )}
             <span className={styles.nodeName}>{node.qualified_name}</span>
-            {signalTooltip && (
-              <span className={styles.nodeWarnDot} title={signalTooltip} />
-            )}
             <span className={styles.nodeOpTag}>
               {shortOp(
                 node.ops.includes("extracted_from")

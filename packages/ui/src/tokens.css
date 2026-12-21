@@ -151,9 +151,18 @@
   --topbar-h: 36px;
   --statusbar-h: 28px;
   --pane-header-h: 46px;
+  --sticky-group-h: 44px;
+  --sticky-sublabel-h: 28px;
+  --sticky-file-h: 32px;
+  --sticky-step-h: 38px;
+  --sticky-hunk-h: 30px;
   --tab-h: 36px;
-  --scroll-offset-section: calc(var(--pane-header-h) + var(--space-12));
-  --scroll-offset-item: calc(var(--pane-header-h) * 2 + var(--space-4));
+  --scroll-offset-section: var(--pane-header-h);
+  --scroll-offset-item: calc(
+    var(--pane-header-h) +
+    var(--sticky-group-h) +
+    var(--sticky-file-h)
+  );
 
   --agent-pane-w: 680px;
   --outline-sidebar-w: 330px;
@@ -187,7 +196,6 @@
   --control-h-md: 26px;
   --control-h-lg: 30px;
   --select-chevron-offset: 24px;
-  --dot-size: 6px;
   --tree-indent: 12px;
 
   --icon-xs: 12px;
@@ -200,8 +208,8 @@
   --diff-sign-w: 20px;
 
   /* Z-index */
-  --z-sticky: 5;
-  --z-toolbar: 10;
+  --z-sticky: 15;
+  --z-toolbar: 20;
   --z-popover: 40;
   --z-modal: 1000;
 

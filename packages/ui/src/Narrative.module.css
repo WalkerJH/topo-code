@@ -3,6 +3,16 @@
   display: flex;
   flex-direction: column;
   overflow-anchor: none;
+  --sticky-top-group: var(--pane-header-h);
+  --sticky-top-sublabel: calc(var(--sticky-top-group) + var(--sticky-group-h));
+  --sticky-top-file: calc(var(--sticky-top-group) + var(--sticky-group-h));
+  --sticky-top-step-base: calc(var(--sticky-top-group) + var(--sticky-group-h));
+  --sticky-step-depth: 0;
+  --sticky-z-step: 12;
+  --sticky-z-hunk: 11;
+  --hunk-label-position: sticky;
+  --hunk-label-bg: var(--bg);
+  --hunk-label-h: var(--sticky-hunk-h);
 }
 
 .toolbar {
@@ -68,13 +78,14 @@
 
 .flowHeader {
   position: sticky;
-  top: var(--pane-header-h);
+  top: var(--sticky-top-group);
   z-index: var(--z-sticky);
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  justify-content: center;
   width: 100%;
-  padding: var(--space-12) 0 var(--space-8);
+  height: var(--sticky-group-h);
+  padding: 0;
   border: none;
   border-bottom: var(--border-w-thin) solid var(--border);
   background: var(--bg);
@@ -97,6 +108,7 @@
 
 .flowChevron {
   margin-left: var(--space-2);
+  flex-shrink: 0;
 }
 
 .flowHeader:hover .flowTitlePrimary {
@@ -110,7 +122,10 @@
 .flowTitleRow {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: var(--space-8);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .flowTitle {
@@ -120,18 +135,25 @@
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
   color: var(--text-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .flowTitleComposite {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: var(--space-8);
+  max-width: 100%;
+  min-width: 0;
 }
 
 .archetypeBadge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -195,6 +217,16 @@
   font-size: var(--text-md);
   font-weight: 500;
   letter-spacing: var(--tracking-tight);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flowBodyMeta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
 }
 
 .flowIntentSubtitle {
@@ -257,11 +289,15 @@
   font-size: var(--text-sm);
   color: var(--muted);
   margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .flowLineDelta {
   margin-left: var(--space-8);
   font-size: var(--text-sm);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .flowBody {
@@ -307,22 +343,67 @@
   flex-direction: column;
   gap: var(--space-12);
   margin-bottom: var(--space-4);
+  --sticky-top-file: calc(
+    var(--sticky-top-sublabel) +
+    var(--sticky-sublabel-h)
+  );
 }
 
 .sharedFoundationsLabel {
+  position: sticky;
+  top: var(--sticky-top-sublabel);
+  z-index: 14;
+  height: var(--sticky-sublabel-h);
+  display: flex;
+  align-items: center;
+  background: var(--bg);
   font-size: var(--text-sm);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
   color: var(--purple);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Symbol rows & depth rail */
 .stepWrapper {
   position: relative;
-  scroll-margin-top: var(--scroll-offset-item);
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto var(--step-intrinsic-h, 160px);
+  --sticky-top-hunk: calc(
+    var(--sticky-top-step-base) +
+    (var(--sticky-step-depth, 0) + 1) *
+    var(--sticky-step-h)
+  );
+  scroll-margin-top: calc(
+    var(--sticky-top-step-base) +
+    var(--sticky-step-depth, 0) *
+    var(--sticky-step-h)
+  );
+}
+
+.stepWrapper[data-sticky-depth="0"] {
+  --sticky-step-depth: 0;
+  --sticky-z-step: 12;
+  --sticky-z-hunk: 11;
+}
+
+.stepWrapper[data-sticky-depth="1"] {
+  --sticky-step-depth: 1;
+  --sticky-z-step: 10;
+  --sticky-z-hunk: 9;
+}
+
+.stepWrapper[data-sticky-depth="2"] {
+  --sticky-step-depth: 2;
+  --sticky-z-step: 8;
+  --sticky-z-hunk: 7;
+}
+
+.stepWrapper[data-sticky-depth="3"] {
+  --sticky-step-depth: 3;
+  --sticky-z-step: 6;
+  --sticky-z-hunk: 5;
 }
 
 .stepRelInline {
@@ -363,7 +444,7 @@
   border: var(--border-w-thin) solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--bg);
-  overflow: hidden;
+  overflow: clip;
   transition:
     border-color var(--duration-slow) var(--ease-default),
     box-shadow var(--duration-slow) var(--ease-default),
@@ -384,17 +465,23 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  scroll-margin-top: var(--scroll-offset-item);
+  scroll-margin-top: var(--sticky-top-file);
+  --sticky-top-step-base: calc(var(--sticky-top-file) + var(--sticky-file-h));
 }
 
 .fileStepBlockHeader {
+  position: sticky;
+  top: var(--sticky-top-file);
+  z-index: 13;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  justify-content: center;
   width: 100%;
-  padding: var(--space-2) var(--space-4);
+  height: var(--sticky-file-h);
+  padding: 0 var(--space-4);
   border: none;
-  background: transparent;
+  border-bottom: var(--border-w-thin) solid var(--border-faint);
+  background: var(--bg);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -415,14 +502,25 @@
 .fileStepBlockTitleRow {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: var(--space-6);
-  flex-wrap: wrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.fileStepBlockTitleRow > * {
+  flex-shrink: 0;
 }
 
 .fileStepBlockName {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   letter-spacing: var(--tracking-tight);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fileStepDir {
@@ -435,38 +533,54 @@
   color: var(--muted);
   opacity: 0.85;
   margin-left: auto;
+  white-space: nowrap;
+}
+
+.fileSignalRow {
+  padding-top: var(--space-4);
+  padding-bottom: var(--space-4);
 }
 
 .fileStepBlockBody {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
 
 .stepWrapperEmbedded {
   border-top: var(--border-w-thin) solid var(--border-faint);
 }
 
-.stepWrapperEmbedded:first-child {
+.fileStepBlockBody > .stepWrapperEmbedded:first-child {
   border-top: none;
 }
 
-.stepWrapperEmbedded.depthNested {
-  padding-left: calc(var(--step-depth, 1) * var(--tree-indent));
+.stepChildren {
+  display: flex;
+  flex-direction: column;
 }
 
 .stepCardHeader {
+  position: sticky;
+  top: calc(
+    var(--sticky-top-step-base) +
+    var(--sticky-step-depth, 0) *
+    var(--sticky-step-h)
+  );
+  z-index: var(--sticky-z-step, 12);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: var(--space-12);
-  padding: var(--space-12) 0 var(--space-12) var(--space-8);
-  background: transparent;
-  flex-wrap: wrap;
+  height: var(--sticky-step-h);
+  padding: 0 var(--space-8) 0
+    calc(var(--step-depth, 0) * var(--tree-indent) + var(--space-8));
+  border-bottom: var(--border-w-thin) solid var(--border-faint);
+  background: var(--bg);
 }
 
 .stepCardCompact .stepCardHeader {
-  background: transparent;
+  background: var(--bg);
 }
 
 .stepCardEmbedded {
@@ -476,10 +590,17 @@
 }
 
 .stepCardEmbedded.stepCardCompact .stepCardHeader {
-  background: transparent;
+  background: var(--bg);
 }
 
-.stepHighlighted .stepCardEmbedded {
+.stepHighlighted > .stepCardEmbedded > .stepCardHeader {
+  box-shadow: inset var(--border-w-accent) 0 0 var(--accent);
+  background:
+    linear-gradient(var(--accent-bg-subtle), var(--accent-bg-subtle)), var(--bg);
+}
+
+.stepHighlighted > .stepCardEmbedded > .stepCrossrefs,
+.stepHighlighted > .stepCardEmbedded > .stepCardBody {
   box-shadow: inset var(--border-w-accent) 0 0 var(--accent);
   background: var(--accent-bg-subtle);
 }
@@ -488,17 +609,32 @@
 .stepHeaderRight {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: var(--space-6);
-  flex-wrap: wrap;
   min-width: 0;
+}
+
+.stepHeaderLeft {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.stepHeaderLeft > * {
+  flex-shrink: 0;
+}
+
+.stepHeaderRight {
+  flex-shrink: 0;
 }
 
 .stepHeaderToggle {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: var(--space-6);
-  flex-wrap: wrap;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
   padding: 0;
   border: none;
   background: transparent;
@@ -506,6 +642,10 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.stepHeaderToggle > * {
+  flex-shrink: 0;
 }
 
 .stepGhostBtn {
@@ -525,6 +665,11 @@
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--text-strong);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stepFileChip {
@@ -595,7 +740,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-8);
-  padding: 0 var(--space-12) var(--space-6) var(--space-32);
+  padding: var(--space-4) var(--space-12) var(--space-6)
+    calc(var(--step-depth, 0) * var(--tree-indent) + var(--space-32));
   border-top: none;
   background: transparent;
 }
@@ -672,7 +818,8 @@
 }
 
 .stepCardBody {
-  padding: var(--space-2) 0 var(--space-12) var(--space-12);
+  padding: var(--space-8) 0 var(--space-12)
+    calc(var(--step-depth, 0) * var(--tree-indent) + var(--space-12));
   border-top: none;
 }
 
@@ -729,7 +876,5 @@
 }
 
 .unmappedCard {
-  scroll-margin-top: var(--scroll-offset-item);
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto var(--step-intrinsic-h, 240px);
+  scroll-margin-top: var(--sticky-top-file);
 }

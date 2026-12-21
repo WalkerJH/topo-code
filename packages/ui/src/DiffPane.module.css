@@ -114,10 +114,17 @@
 }
 
 .hunkLabel {
+  position: var(--hunk-label-position, static);
+  top: var(--sticky-top-hunk, auto);
+  z-index: var(--sticky-z-hunk, auto);
+  height: var(--hunk-label-h, auto);
   display: flex;
   align-items: center;
   gap: var(--space-8);
   margin-bottom: var(--space-6);
+  background: var(--hunk-label-bg, transparent);
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .hunkBadge {
