@@ -3,58 +3,58 @@
   background: var(--bg-code);
   border: none;
   overflow: hidden;
-}
 
-.framed {
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-lg);
-}
+  &.framed {
+    border: var(--border-w-thin) solid var(--border);
+    border-radius: var(--radius-lg);
+  }
 
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
-  padding: var(--space-4) var(--space-12);
-  background: var(--bg-elevated);
-  border-bottom: var(--border-w-thin) solid var(--border-subtle);
-  font-size: var(--text-sm);
-  color: var(--muted);
-}
+  & .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    padding: var(--space-4) var(--space-12);
+    background: var(--bg-elevated);
+    border-bottom: var(--border-w-thin) solid var(--border-subtle);
+    font-size: var(--text-sm);
+    color: var(--muted);
 
-.headerLabel {
-  font-family: var(--font-mono);
-  text-transform: lowercase;
-}
+    & .headerLabel {
+      font-family: var(--font-mono);
+      text-transform: lowercase;
+    }
 
-.copyBtn {
-  appearance: none;
-  border: var(--border-w-thin) solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-6);
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition:
-    color var(--duration-fast) var(--ease-default),
-    border-color var(--duration-fast) var(--ease-default),
-    background var(--duration-fast) var(--ease-default);
-}
+    & .copyBtn {
+      appearance: none;
+      border: var(--border-w-thin) solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      border-radius: var(--radius-sm);
+      padding: var(--space-2) var(--space-6);
+      font-size: var(--text-sm);
+      cursor: pointer;
+      transition:
+        color var(--duration-fast) var(--ease-default),
+        border-color var(--duration-fast) var(--ease-default),
+        background var(--duration-fast) var(--ease-default);
 
-.copyBtn:hover {
-  color: var(--text);
-  border-color: var(--border);
-  background: var(--bg-hover);
-}
+      &:hover {
+        color: var(--text);
+        border-color: var(--border);
+        background: var(--bg-hover);
+      }
+    }
+  }
 
-.pre {
-  margin: 0;
-  padding: var(--space-12);
-  overflow-x: auto;
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: var(--leading-normal);
-  color: var(--text);
-  tab-size: 2;
+  & .pre {
+    margin: 0;
+    padding: var(--space-12);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: var(--leading-normal);
+    color: var(--text);
+    tab-size: 2;
+  }
 }

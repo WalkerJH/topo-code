@@ -146,12 +146,10 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
           <div className={styles.toolbarRight}>
             <span className={styles.scopeTitle}>
               <span className={styles.stats}>
-                {doc.groups.length > 0 && (
-                  <span>
-                    {doc.groups.length}{" "}
-                    {doc.groups.length === 1 ? "group" : "groups"}
-                  </span>
-                )}
+                <span>
+                  {doc.groups.length}{" "}
+                  {doc.groups.length === 1 ? "group" : "groups"}
+                </span>
                 <span>
                   {doc.totalFiles} {doc.totalFiles === 1 ? "file" : "files"}
                 </span>

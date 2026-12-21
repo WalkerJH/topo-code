@@ -13,24 +13,24 @@
   gap: var(--space-4);
   padding: 0 var(--space-12);
   border-bottom: var(--border-w-thin) solid var(--border);
-}
 
-.modeTab {
-  flex: 1;
-  padding: var(--space-4) var(--space-8);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
+  & .modeTab {
+    flex: 1;
+    padding: var(--space-4) var(--space-8);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    border: var(--border-w-thin) solid var(--border);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
 
-.modeTabActive {
-  background: var(--accent-bg-strong);
-  border-color: var(--accent-border-strong);
-  color: var(--text);
+    &.modeTabActive {
+      background: var(--accent-bg-strong);
+      border-color: var(--accent-border-strong);
+      color: var(--text);
+    }
+  }
 }
 
 .sidebarBody {
@@ -41,39 +41,35 @@
 
 .tierGroup {
   margin-bottom: var(--space-12);
-}
 
-.tierHeader {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  padding: var(--space-4);
-  background: transparent;
-  border: none;
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-}
+  & .tierHeader {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    padding: var(--space-4);
+    background: transparent;
+    border: none;
+    color: var(--text);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
 
-.tierHeader:hover {
-  color: var(--text-strong);
-}
+    &:hover {
+      color: var(--text-strong);
+    }
 
-.tierTitle {
-  flex: 1;
-}
+    & .tierTitle {
+      flex: 1;
+    }
+  }
 
-.tierContent {
-  padding-left: var(--space-8);
-  margin-top: var(--space-2);
-  margin-left: var(--space-6);
-}
-
-.groupItem {
-  margin-bottom: var(--space-8);
+  & .tierContent {
+    padding-left: var(--space-8);
+    margin-top: var(--space-2);
+    margin-left: var(--space-6);
+  }
 }
 
 .groupHeaderRow {
@@ -81,10 +77,18 @@
   align-items: center;
   border-radius: var(--radius-md);
   transition: background var(--duration-fast) var(--ease-default);
-}
 
-.groupHeaderRow:hover {
-  background: var(--bg-hover);
+  &:hover {
+    background: var(--bg-hover);
+  }
+
+  & .groupChevronBtn {
+    background: transparent;
+    border: none;
+    padding: var(--space-4) var(--space-2) var(--space-4) var(--space-4);
+    cursor: pointer;
+    color: var(--muted);
+  }
 }
 
 .groupHeader {
@@ -100,125 +104,101 @@
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+
+  &:hover {
+    color: var(--text-strong);
+  }
+
+  & .groupTitleStack {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+
+    & .groupArchetypeTag {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      flex-shrink: 0;
+
+      &.archetypeApi {
+        color: var(--archetype-api);
+      }
+
+      &.archetypeNewCode {
+        color: var(--archetype-feature);
+      }
+
+      &.archetypeRemoval {
+        color: var(--archetype-removal);
+      }
+
+      &.archetypeRestructure {
+        color: var(--purple);
+      }
+
+      &.archetypeWiring {
+        color: var(--archetype-wiring);
+      }
+
+      &.archetypeTests {
+        color: var(--archetype-tests);
+      }
+
+      &.archetypeLogic {
+        color: var(--muted);
+      }
+
+      &.archetypeCosmetic {
+        color: var(--muted);
+      }
+    }
+
+    & .groupTitleText {
+      flex: 1;
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    & .groupTitleSub {
+      font-size: var(--text-sm);
+      font-weight: 400;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
 }
 
-.groupHeader:hover {
-  color: var(--text-strong);
+.groupItem {
+  margin-bottom: var(--space-8);
+
+  &.groupFocused > .groupHeaderRow {
+    background: var(--accent-bg-strong);
+
+    & .groupHeader {
+      color: var(--text-strong);
+    }
+  }
 }
 
-.groupFocused > .groupHeaderRow {
-  background: var(--accent-bg-strong);
-}
-
-.groupFocused > .groupHeaderRow .groupHeader {
-  color: var(--text-strong);
-}
-
-.groupChevronBtn {
-  background: transparent;
-  border: none;
-  padding: var(--space-4) var(--space-2) var(--space-4) var(--space-4);
-  cursor: pointer;
-  color: var(--muted);
-}
-
-.groupTitleStack {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.groupTitleText {
-  flex: 1;
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.groupArchetypeTag {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  flex-shrink: 0;
-}
-
-.archetypeApi {
-  color: var(--archetype-api);
-}
-
-.archetypeNewCode {
-  color: var(--archetype-feature);
-}
-
-.archetypeRemoval {
-  color: var(--archetype-removal);
-}
-
-.archetypeRestructure {
-  color: var(--purple);
-}
-
-.archetypeWiring {
-  color: var(--archetype-wiring);
-}
-
-.archetypeTests {
-  color: var(--archetype-tests);
-}
-
-.archetypeLogic {
-  color: var(--muted);
-}
-
-.archetypeCosmetic {
-  color: var(--muted);
-}
-
-.groupTitleSub {
-  font-size: var(--text-sm);
-  font-weight: 400;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.symbolList,
-.edgeList {
+.symbolList {
   list-style: none;
   padding: 0;
   margin: 0;
 }
 
-.symbolItem {
-  padding-left: calc(var(--tree-depth, 0) * var(--tree-indent));
-}
-
-.treeBranch {
-  padding-left: var(--space-8);
-  margin-left: var(--space-6);
-}
-
-.treeConnector {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-}
-
-.relAdded {
-  color: var(--green);
-}
-
-.relRemoved {
-  color: var(--red);
+.symbolList {
+  &.treeBranch {
+    padding-left: var(--space-8);
+    margin-left: var(--space-6);
+  }
 }
 
 .fileSectionGroup {
@@ -233,26 +213,47 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  &.fileSectionLabelBtn {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bg-hover);
+      color: var(--text);
+    }
+
+    &.fileSectionLabelBtnActive {
+      background: var(--accent-bg-strong);
+      color: var(--text-strong);
+    }
+  }
 }
 
-.fileSectionLabelBtn {
-  display: block;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+.symbolItem {
+  padding-left: calc(var(--tree-depth, 0) * var(--tree-indent));
 }
 
-.fileSectionLabelBtn:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
+.treeConnector {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 
-.fileSectionLabelBtnActive {
-  background: var(--accent-bg-strong);
-  color: var(--text-strong);
+  &.relAdded {
+    color: var(--green);
+  }
+
+  &.relRemoved {
+    color: var(--red);
+  }
 }
 
 .symbolBtn {
@@ -268,15 +269,27 @@
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
-}
 
-.symbolBtn:hover {
-  background: var(--bg-hover);
-}
+  &:hover {
+    background: var(--bg-hover);
+  }
 
-.symbolBtnActive {
-  background: var(--accent-bg-strong);
-  color: var(--text-strong);
+  &.symbolBtnActive {
+    background: var(--accent-bg-strong);
+    color: var(--text-strong);
+  }
+
+  & .symbolName {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .symbolOpTag {
+    font-size: var(--text-sm);
+    color: var(--muted);
+  }
 }
 
 .symbolRowContent {
@@ -285,80 +298,31 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
 
-.symbolRowMain {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  min-width: 0;
-}
+  & .symbolRowMain {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    min-width: 0;
 
-.symbolRowFile {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  color: var(--muted);
-  opacity: 0.8;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+    & .symbolRelTag {
+      font-size: var(--text-sm);
+      color: var(--accent);
+      opacity: 0.8;
 
-.symbolName {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+      &.relShared {
+        color: var(--purple);
+      }
+    }
+  }
 
-.symbolRelTag {
-  font-size: var(--text-sm);
-  color: var(--accent);
-  opacity: 0.8;
-}
-
-.relShared {
-  color: var(--purple);
-}
-
-.symbolOpTag {
-  font-size: var(--text-sm);
-  color: var(--muted);
-}
-
-.edgeItem {
-  display: flex;
-  gap: var(--space-6);
-  font-size: var(--text-sm);
-  font-family: var(--font-mono);
-  padding: var(--space-2) var(--space-4);
-  overflow: hidden;
-}
-
-.edgeAdded .edgeSign {
-  color: var(--green);
-}
-
-.edgeRemoved .edgeSign {
-  color: var(--red);
-}
-
-.edgeText {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-width: 0;
-  overflow: hidden;
-}
-
-.edgePath {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.edgeArrow {
-  flex-shrink: 0;
-  opacity: 0.7;
+  & .symbolRowFile {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--muted);
+    opacity: 0.8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }

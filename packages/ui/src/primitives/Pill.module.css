@@ -9,40 +9,40 @@
   background: var(--pill-bg, var(--bg-chip));
   color: var(--pill-fg, var(--muted));
   white-space: nowrap;
-}
 
-.bordered {
-  border: var(--border-w-thin) solid var(--pill-border, var(--border));
-  background: var(--pill-bg, var(--bg));
-  font-weight: 600;
-}
+  &.bordered {
+    border: var(--border-w-thin) solid var(--pill-border, var(--border));
+    background: var(--pill-bg, var(--bg));
+    font-weight: 600;
+  }
 
-.accent {
-  --pill-fg: var(--accent);
-  --pill-bg: var(--accent-bg);
-  --pill-border: var(--accent-border);
-}
+  &.accent {
+    --pill-fg: var(--accent);
+    --pill-bg: var(--accent-bg);
+    --pill-border: var(--accent-border);
+  }
 
-.green {
-  --pill-fg: var(--green);
-  --pill-bg: var(--green-bg);
-  --pill-border: var(--green-border);
-}
+  &.green {
+    --pill-fg: var(--green);
+    --pill-bg: var(--green-bg);
+    --pill-border: var(--green-border);
+  }
 
-.red {
-  --pill-fg: var(--red);
-  --pill-bg: var(--red-bg);
-  --pill-border: var(--red-border);
-}
+  &.red {
+    --pill-fg: var(--red);
+    --pill-bg: var(--red-bg);
+    --pill-border: var(--red-border);
+  }
 
-.amber {
-  --pill-fg: var(--amber);
-  --pill-bg: var(--amber-bg);
-  --pill-border: var(--amber-border);
-}
+  &.amber {
+    --pill-fg: var(--amber);
+    --pill-bg: var(--amber-bg);
+    --pill-border: var(--amber-border);
+  }
 
-.purple {
-  --pill-fg: var(--purple);
-  --pill-bg: var(--purple-bg);
-  --pill-border: var(--purple-border);
+  &.purple {
+    --pill-fg: var(--purple);
+    --pill-bg: var(--purple-bg);
+    --pill-border: var(--purple-border);
+  }
 }

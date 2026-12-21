@@ -6,6 +6,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
+
+  & .muted {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
 }
 
 .header {
@@ -14,31 +19,31 @@
   align-items: center;
   padding-bottom: var(--space-8);
   border-bottom: var(--border-w-thin) solid var(--border);
-}
 
-.headerTitle {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-}
+  & .headerTitle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
 
-.countsPill {
-  gap: var(--space-8);
+    & .countsPill {
+      gap: var(--space-8);
+    }
+  }
 }
 
 .section {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-}
 
-.sectionLabel {
-  font-size: var(--text-sm);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
-  color: var(--muted);
-  margin-top: var(--space-2);
+  & .sectionLabel {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-wide);
+    color: var(--muted);
+    margin-top: var(--space-2);
+  }
 }
 
 .card {
@@ -49,46 +54,41 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-}
 
-.meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-6);
-  font-size: var(--text-sm);
-}
+  & .meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-6);
+    font-size: var(--text-sm);
 
-.nameBtn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--text);
-  font: inherit;
-  font-weight: 700;
-  text-align: left;
-  cursor: pointer;
-}
+    & .nameBtn {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--text);
+      font: inherit;
+      font-weight: 700;
+      text-align: left;
+      cursor: pointer;
 
-.nameBtn:hover {
-  color: var(--accent);
-  text-decoration: underline;
-}
+      &:hover {
+        color: var(--accent);
+        text-decoration: underline;
+      }
+    }
+  }
 
-.actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  margin-top: var(--space-2);
-}
+  & .actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    margin-top: var(--space-2);
 
-.iconBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-
-.muted {
-  color: var(--muted);
-  font-size: var(--text-sm);
+    & .iconBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-4);
+    }
+  }
 }

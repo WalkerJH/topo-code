@@ -7,71 +7,71 @@
   background: var(--bg-elevated);
   color: var(--text);
   white-space: nowrap;
-}
 
-.btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+  &:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
 
-.xs {
-  padding: var(--space-2) var(--space-6);
-}
+  &.xs {
+    padding: var(--space-2) var(--space-6);
+  }
 
-.primary {
-  background: var(--primary);
-  border-color: var(--primary-border);
-  color: var(--on-primary);
-}
+  &.primary {
+    background: var(--primary);
+    border-color: var(--primary-border);
+    color: var(--on-primary);
 
-.primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
+    &:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+  }
 
-.active {
-  background: var(--accent-bg-strong);
-  border-color: var(--accent-border-strong);
-  color: var(--accent);
-}
+  &.active {
+    background: var(--accent-bg-strong);
+    border-color: var(--accent-border-strong);
+    color: var(--accent);
 
-.active:hover:not(:disabled) {
-  background: var(--accent-bg-strong);
-}
+    &:hover:not(:disabled) {
+      background: var(--accent-bg-strong);
+    }
+  }
 
-.ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
+  &.ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
 
-.ghost:hover:not(:disabled) {
-  background: var(--bg-hover-strong);
-  color: var(--text);
-}
+    &:hover:not(:disabled) {
+      background: var(--bg-hover-strong);
+      color: var(--text);
+    }
+  }
 
-.danger {
-  background: var(--red-bg);
-  border-color: var(--red-border-strong);
-  color: var(--red);
-  font-weight: 600;
-}
+  &.danger {
+    background: var(--red-bg);
+    border-color: var(--red-border-strong);
+    color: var(--red);
+    font-weight: 600;
 
-.danger:hover:not(:disabled) {
-  background: var(--red-bg-hover);
-}
+    &:hover:not(:disabled) {
+      background: var(--red-bg-hover);
+    }
+  }
 
-.link {
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  padding: 0;
-}
+  &.link {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    padding: 0;
 
-.link:hover:not(:disabled) {
-  background: transparent;
-  text-decoration: underline;
+    &:hover:not(:disabled) {
+      background: transparent;
+      text-decoration: underline;
+    }
+  }
 }

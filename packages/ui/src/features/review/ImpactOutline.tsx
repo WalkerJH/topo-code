@@ -1,4 +1,4 @@
-import { ArrowRight, CornerDownRight } from "lucide-react";
+import { CornerDownRight } from "lucide-react";
 import type React from "react";
 import { useMemo, useState } from "react";
 import { Chevron } from "../../primitives/Chevron";
@@ -19,8 +19,6 @@ import {
   compactFileLabel,
   type GroupSectionData,
   type GroupSymbol,
-  shortPath,
-  stripPrefix,
   treeRelationTooltip,
 } from "./groupLayout";
 import styles from "./ImpactOutline.module.css";
@@ -55,7 +53,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
     groups: true,
     shared: true,
     ungrouped: true,
-    topology: false,
     cosmetic: false,
     files: true,
   });
@@ -162,47 +159,6 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                       onSelect({ type: "symbol", id: item.symbol.id })
                     }
                   />
-                ))}
-              </ul>
-            </TierGroup>
-          )}
-
-          {doc.importEdges.length > 0 && (
-            <TierGroup
-              title="Imports"
-              open={openTiers.topology}
-              onToggle={() => toggleTier("topology")}
-            >
-              <ul className={styles.edgeList}>
-                {doc.importEdges.map((e) => (
-                  <li
-                    key={`${e.from}->${e.to}:${e.change}`}
-                    className={`${styles.edgeItem} ${
-                      e.change === "added"
-                        ? styles.edgeAdded
-                        : styles.edgeRemoved
-                    }`}
-                  >
-                    <span className={styles.edgeSign}>
-                      {e.change === "added" ? "+" : "-"}
-                    </span>
-                    <span
-                      className={styles.edgeText}
-                      title={`${e.from} -> ${e.to}`}
-                    >
-                      <span className={styles.edgePath}>
-                        {shortPath(stripPrefix(e.from))}
-                      </span>
-                      <ArrowRight
-                        size={ICON_SIZE.xs}
-                        className={styles.edgeArrow}
-                        aria-hidden="true"
-                      />
-                      <span className={styles.edgePath}>
-                        {stripPrefix(e.to)}
-                      </span>
-                    </span>
-                  </li>
                 ))}
               </ul>
             </TierGroup>

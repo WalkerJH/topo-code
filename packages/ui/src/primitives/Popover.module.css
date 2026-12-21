@@ -7,20 +7,20 @@
   box-shadow: var(--shadow-popover);
   display: flex;
   flex-direction: column;
-}
 
-.bottomStart {
-  top: calc(100% + var(--space-6));
-  left: 0;
-}
+  &.bottomStart {
+    top: calc(100% + var(--space-6));
+    left: 0;
+  }
 
-.bottomEnd {
-  top: calc(100% + var(--space-6));
-  right: 0;
-}
+  &.bottomEnd {
+    top: calc(100% + var(--space-6));
+    right: 0;
+  }
 
-.topStart {
-  bottom: calc(100% + var(--space-6));
-  left: 0;
-  box-shadow: var(--shadow-popover-top);
+  &.topStart {
+    bottom: calc(100% + var(--space-6));
+    left: 0;
+    box-shadow: var(--shadow-popover-top);
+  }
 }

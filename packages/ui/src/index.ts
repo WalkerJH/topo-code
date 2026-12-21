@@ -35,8 +35,6 @@ export type { ScrollTarget } from "./features/review/scrollTarget";
 export { SettingsModal } from "./features/settings/SettingsModal";
 export type { MarkdownProps } from "./Markdown";
 export { Markdown } from "./Markdown";
-export type { ModelSelectProps } from "./ModelSelect";
-export { ModelSelect } from "./ModelSelect";
 export type {
   ButtonProps,
   ButtonSize,
@@ -61,6 +59,8 @@ export type { FormControlSize, InputProps } from "./primitives/Input";
 export { Input } from "./primitives/Input";
 export type { ModalProps, ModalSize } from "./primitives/Modal";
 export { Modal } from "./primitives/Modal";
+export type { ModelSelectProps } from "./primitives/ModelSelect";
+export { ModelSelect } from "./primitives/ModelSelect";
 export type { PillProps, PillTone } from "./primitives/Pill";
 export { Pill } from "./primitives/Pill";
 export type { PopoverPlacement, PopoverProps } from "./primitives/Popover";

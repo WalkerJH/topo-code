@@ -1,14 +1,18 @@
 import { Loader2, RefreshCw } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchRecentModels, type ModelInfo, recordRecentModel } from "./client";
+import {
+  fetchRecentModels,
+  type ModelInfo,
+  recordRecentModel,
+} from "../client";
+import { ICON_SIZE } from "../tokens";
+import { Chevron } from "./Chevron";
+import { EmptyState } from "./EmptyState";
+import { ErrorBanner } from "./ErrorBanner";
+import { Input } from "./Input";
 import styles from "./ModelSelect.module.css";
-import { Chevron } from "./primitives/Chevron";
-import { EmptyState } from "./primitives/EmptyState";
-import { ErrorBanner } from "./primitives/ErrorBanner";
-import { Input } from "./primitives/Input";
-import { Popover, type PopoverPlacement } from "./primitives/Popover";
-import { ICON_SIZE } from "./tokens";
+import { Popover, type PopoverPlacement } from "./Popover";
 
 export interface ModelSelectProps {
   value: string;

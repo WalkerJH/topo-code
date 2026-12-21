@@ -131,7 +131,6 @@ export interface GroupDocument {
   ungroupedSymbols: GroupSymbol[];
   cosmeticSymbols: SymbolDelta[];
   files: FileDiff[];
-  importEdges: EdgeDelta[];
   symbolById: Map<string, SymbolDelta>;
   groupIdBySymbolId: Map<string, string>;
   contextCallerCountBySymbol: Map<string, number>;
@@ -361,10 +360,6 @@ export function buildGroupDocument(delta: SystemDelta): GroupDocument {
     if (count > 0) contextCallerCountBySymbol.set(symbol.id, count);
   }
 
-  const importEdges = delta.edges.filter(
-    (e) => e.kind === "imports" && e.change !== "unchanged_impacted",
-  );
-
   const substantiveGroups = delta.groups.filter(
     (c) => c.category === "boundary" || c.category === "logic",
   );
@@ -480,7 +475,6 @@ export function buildGroupDocument(delta: SystemDelta): GroupDocument {
     ungroupedSymbols,
     cosmeticSymbols,
     files: delta.files,
-    importEdges,
     symbolById,
     groupIdBySymbolId,
     contextCallerCountBySymbol,
@@ -892,15 +886,6 @@ export function splitGroupTitle(title: string): {
     }
   }
   return { primary: title };
-}
-
-export function stripPrefix(id: string): string {
-  return id.replace(/^(mod:|sym:|file:)/, "");
-}
-
-export function shortPath(p: string): string {
-  const parts = p.split("/");
-  return parts.length > 2 ? parts.slice(-2).join("/") : p;
 }
 
 export function compactFileLabel(file: string): string {

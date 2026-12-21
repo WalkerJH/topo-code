@@ -19,12 +19,12 @@ import {
   type TokenUsage,
 } from "../../client";
 import { Markdown } from "../../Markdown";
-import { ModelSelect } from "../../ModelSelect";
 import { Button } from "../../primitives/Button";
 import { Chevron } from "../../primitives/Chevron";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { Modal } from "../../primitives/Modal";
+import { ModelSelect } from "../../primitives/ModelSelect";
 import { Popover } from "../../primitives/Popover";
 import { Select } from "../../primitives/Select";
 import { Textarea } from "../../primitives/Textarea";

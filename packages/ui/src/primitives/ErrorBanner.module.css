@@ -7,32 +7,32 @@
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   word-break: break-word;
-}
 
-.warning {
-  background: var(--amber-bg);
-  border-color: var(--amber-border-strong);
-  color: var(--amber);
-}
+  &.warning {
+    background: var(--amber-bg);
+    border-color: var(--amber-border-strong);
+    color: var(--amber);
+  }
 
-.strip {
-  padding: var(--space-8) var(--space-16);
-  border: none;
-  border-radius: 0;
-  border-bottom: var(--border-w-thin) solid var(--red);
-  font-size: var(--text-sm);
-}
+  &.strip {
+    padding: var(--space-8) var(--space-16);
+    border: none;
+    border-radius: 0;
+    border-bottom: var(--border-w-thin) solid var(--red);
+    font-size: var(--text-sm);
+  }
 
-.warning.strip {
-  padding: var(--space-4) var(--space-8);
-  border-bottom: var(--border-w-thin) solid var(--border);
-  font-size: var(--text-sm);
-}
+  &.warning.strip {
+    padding: var(--space-4) var(--space-8);
+    border-bottom: var(--border-w-thin) solid var(--border);
+    font-size: var(--text-sm);
+  }
 
-.text {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  font-size: var(--text-sm);
+  &.text {
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    font-size: var(--text-sm);
+  }
 }

@@ -4,15 +4,15 @@
   justify-content: center;
   color: var(--muted);
   font-size: var(--text-base);
-}
 
-.fill {
-  flex: 1;
-}
+  &.fill {
+    flex: 1;
+  }
 
-.compact {
-  display: block;
-  padding: var(--space-12) var(--space-8);
-  font-size: var(--text-sm);
-  text-align: center;
+  &.compact {
+    display: block;
+    padding: var(--space-12) var(--space-8);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
 }

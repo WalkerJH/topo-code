@@ -8,26 +8,49 @@
   padding: var(--space-4) var(--space-8);
   font-family: inherit;
   font-size: var(--text-sm);
-}
 
-.control:focus {
-  outline: none;
-  border-color: var(--accent);
-}
+  &:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
 
-.control:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
 
-.md {
-  padding: var(--space-6) var(--space-12);
-  font-size: var(--text-sm);
-}
+  &.md {
+    padding: var(--space-6) var(--space-12);
+    font-size: var(--text-sm);
+  }
 
-.sm {
-  padding: var(--space-4) var(--space-8);
-  font-size: var(--text-sm);
+  &.sm {
+    padding: var(--space-4) var(--space-8);
+    font-size: var(--text-sm);
+  }
+
+  &.select {
+    cursor: pointer;
+    appearance: none;
+    padding-right: var(--select-chevron-offset);
+
+    &:hover:not(:disabled) {
+      background: var(--bg-hover);
+    }
+
+    & option {
+      background: var(--bg-elevated);
+      color: var(--text);
+    }
+  }
+
+  &.textarea {
+    resize: vertical;
+    min-height: var(--textarea-min-h);
+    padding: var(--space-8) var(--space-12);
+    font-size: var(--text-base);
+    line-height: var(--leading-snug);
+  }
 }
 
 .selectWrap {
@@ -35,54 +58,31 @@
   display: inline-flex;
   min-width: 0;
   max-width: 100%;
-}
 
-.selectWrap .select {
-  width: 100%;
-}
+  & .select {
+    width: 100%;
+  }
 
-.select {
-  cursor: pointer;
-  appearance: none;
-  padding-right: var(--select-chevron-offset);
-}
+  & .selectChevron {
+    position: absolute;
+    top: 50%;
+    right: var(--space-8);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
 
-.select:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.select option {
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-
-.selectChevron {
-  position: absolute;
-  top: 50%;
-  right: var(--space-8);
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-
-.selectWrap[data-disabled] .selectChevron {
-  opacity: 0.5;
-}
-
-.textarea {
-  resize: vertical;
-  min-height: var(--textarea-min-h);
-  padding: var(--space-8) var(--space-12);
-  font-size: var(--text-base);
-  line-height: var(--leading-snug);
+  &[data-disabled] .selectChevron {
+    opacity: 0.5;
+  }
 }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-}
 
-.label {
-  font-size: var(--text-sm);
-  color: var(--muted);
+  & .label {
+    font-size: var(--text-sm);
+    color: var(--muted);
+  }
 }
