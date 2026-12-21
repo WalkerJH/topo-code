@@ -250,7 +250,7 @@ async fn prepare_server(
         .route("/api/repo/load", post(handle_repo_load))
         .route("/api/delta", get(handle_delta))
         .route("/api/neighborhood", get(handle_neighborhood))
-        .route("/api/node", get(handle_node_detail))
+        .route("/api/symbol", get(handle_symbol_detail))
         .route("/api/file-lines", get(handle_file_lines))
         .route(
             "/api/index/repos",
@@ -1365,8 +1365,8 @@ async fn handle_neighborhood(
             "`base`/`head` parameters are not supported; deltas always compare the working snapshot to current HEAD"
         ));
     }
-    let Some(node_id) = params.get("node_id").cloned() else {
-        return json_err(anyhow::anyhow!("missing node_id"));
+    let Some(symbol_id) = params.get("symbol_id").cloned() else {
+        return json_err(anyhow::anyhow!("missing symbol_id"));
     };
     let direction = params
         .get("direction")
@@ -1375,13 +1375,13 @@ async fn handle_neighborhood(
 
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let delta = get_worktree_delta(&state, &repo)?;
-        let mut r = change_analysis::get_neighborhood(&delta, &repo, &node_id, &direction)?;
+        let mut r = change_analysis::get_neighborhood(&delta, &repo, &symbol_id, &direction)?;
         if let Some(target) = r.target.as_mut() {
             state
                 .index_cache
                 .lock()
                 .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-                .materialize_node_projection(&repo, target)?;
+                .materialize_symbol_projection(&repo, target)?;
         }
         Ok(serde_json::to_string(&r)?)
     })
@@ -1395,7 +1395,7 @@ async fn handle_neighborhood(
     }
 }
 
-async fn handle_node_detail(
+async fn handle_symbol_detail(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
@@ -1409,23 +1409,23 @@ async fn handle_node_detail(
     };
     if params.contains_key("base") || params.contains_key("head") {
         return json_err(anyhow::anyhow!(
-            "`base`/`head` parameters are not supported; node detail always compares the working snapshot to current HEAD"
+            "`base`/`head` parameters are not supported; symbol detail always compares the working snapshot to current HEAD"
         ));
     }
-    let Some(node_id) = params.get("node_id").cloned() else {
-        return json_err(anyhow::anyhow!("missing node_id"));
+    let Some(symbol_id) = params.get("symbol_id").cloned() else {
+        return json_err(anyhow::anyhow!("missing symbol_id"));
     };
     let res = tokio::task::spawn_blocking(move || -> Result<String> {
         let delta = get_worktree_delta(&state, &repo)?;
-        let mut node = change_analysis::find_node(&delta, &node_id)
-            .ok_or_else(|| anyhow::anyhow!("node '{node_id}' not found in delta"))?
+        let mut symbol = change_analysis::find_symbol(&delta, &symbol_id)
+            .ok_or_else(|| anyhow::anyhow!("symbol '{symbol_id}' not found in delta"))?
             .clone();
         state
             .index_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("index cache poisoned"))?
-            .materialize_node_projection(&repo, &mut node)?;
-        Ok(serde_json::to_string(&node)?)
+            .materialize_symbol_projection(&repo, &mut symbol)?;
+        Ok(serde_json::to_string(&symbol)?)
     })
     .await
     .map_err(|e| anyhow::anyhow!("task join error: {e}"))
@@ -2502,7 +2502,7 @@ mod tests {
         assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
 
         let mut hood_params = params.clone();
-        hood_params.insert("node_id".to_string(), "n1".to_string());
+        hood_params.insert("symbol_id".to_string(), "n1".to_string());
         let resp = handle_neighborhood(State(state.clone()), Query(hood_params)).await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
@@ -2696,7 +2696,7 @@ mod tests {
         let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let first = response_json(resp).await;
-        assert!(first["nodes"]
+        assert!(first["symbols"]
             .as_array()
             .unwrap()
             .iter()
@@ -2712,7 +2712,7 @@ mod tests {
         let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let second = response_json(resp).await;
-        assert!(second["nodes"].as_array().unwrap().is_empty(), "{second}");
+        assert!(second["symbols"].as_array().unwrap().is_empty(), "{second}");
         assert!(events.try_recv().is_ok(), "expected delta_updated refresh event");
 
         // Branch switch to another ref at the same commit is also detected/refreshed.
@@ -3010,12 +3010,12 @@ mod tests {
         let resp = handle_delta(State(state.clone()), Query(params)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let delta = response_json(resp).await;
-        assert!(delta["nodes"]
+        assert!(delta["symbols"]
             .as_array()
             .unwrap()
             .iter()
             .any(|n| n["name"] == "second_fn"));
-        let nodes = delta["nodes"].as_array().unwrap();
+        let nodes = delta["symbols"].as_array().unwrap();
         assert!(nodes.iter().any(|n| n["name"] == "hello_v2"));
         let hello = nodes
             .iter()
@@ -3029,8 +3029,8 @@ mod tests {
         let handle = hello["handle"].as_str().unwrap().to_string();
         let mut detail_params = HashMap::new();
         detail_params.insert("repo".to_string(), repo.to_string_lossy().to_string());
-        detail_params.insert("node_id".to_string(), handle.clone());
-        let detail = handle_node_detail(State(state.clone()), Query(detail_params.clone())).await;
+        detail_params.insert("symbol_id".to_string(), handle.clone());
+        let detail = handle_symbol_detail(State(state.clone()), Query(detail_params.clone())).await;
         assert_eq!(detail.status(), StatusCode::OK);
         let detail_body = response_json(detail).await;
         assert!(detail_body["text_diff"]

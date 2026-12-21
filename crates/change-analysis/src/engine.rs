@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use change_model::{
-    AggregateSignal, Cluster, ClusterArchetype, ClusterCategory, ClusterStats, CrossRef,
-    EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity, FileSummary, NodeDelta, NodeKind,
-    NodeRole, NodeSignal, RawFileDiff, RecommendedView, RelatedKind, RelatedSymbol, Resolution,
+    AggregateSignal, Group, GroupArchetype, GroupCategory, GroupStats, CrossRef,
+    EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity, FileSummary, SymbolDelta, NodeKind,
+    SymbolRole, SymbolSignal, FileDiff, RecommendedView, RelatedKind, RelatedSymbol, Resolution,
     SourceSpan, SystemDelta, Visibility,
 };
 
@@ -44,9 +44,9 @@ pub fn compute_delta(
 
     // Enrich with unchanged callers from the rest of the repository
     let changed_names: HashSet<String> = delta
-        .nodes
+        .symbols
         .iter()
-        .filter(|n| n.role == NodeRole::Changed)
+        .filter(|n| n.role == SymbolRole::Changed)
         .map(|n| n.name.clone())
         .collect();
     if !changed_names.is_empty() {
@@ -111,7 +111,7 @@ pub fn compute_delta_with_index(
     let mut delta =
         compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)?;
 
-    if delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
+    if delta.symbols.iter().any(|n| n.role == SymbolRole::Changed) {
         let exclude: HashSet<String> = changed_files.iter().map(|f| f.path.clone()).collect();
         enrich_delta_excluding(index, &mut delta, &exclude);
     }
@@ -161,12 +161,12 @@ pub(crate) struct PreparedInputs {
     pub(crate) after_parsed: HashMap<String, Arc<ParsedFile>>,
     pub(crate) renamed_files: HashMap<String, String>,
     pub(crate) fidelity: BTreeMap<String, Fidelity>,
-    pub(crate) unmapped_hunks: Vec<RawFileDiff>,
+    pub(crate) files: Vec<FileDiff>,
 }
 
 /// Changed-node analysis output before edge computation, diff conservation, and final assembly.
 pub(crate) struct NodeAnalysis {
-    pub(crate) nodes: Vec<NodeDelta>,
+    pub(crate) nodes: Vec<SymbolDelta>,
     pub(crate) projection_keys: ProjectionKeys,
     pub(crate) covered_before_lines: HashMap<String, Vec<(usize, usize)>>,
     pub(crate) covered_after_lines: HashMap<String, Vec<(usize, usize)>>,
@@ -182,7 +182,7 @@ pub(crate) fn prepare_inputs(
     let mut fidelity: BTreeMap<String, Fidelity> = BTreeMap::new();
     let mut before_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
     let mut after_parsed: HashMap<String, Arc<ParsedFile>> = HashMap::new();
-    let mut unmapped_hunks: Vec<RawFileDiff> = Vec::new();
+    let mut files: Vec<FileDiff> = Vec::new();
     let mut renamed_files: HashMap<String, String> = HashMap::new();
 
     let parse_opts = ParseOptions {
@@ -290,7 +290,7 @@ pub(crate) fn prepare_inputs(
             if let Some(old_p) = &cf.before_path {
                 renamed_files.insert(old_p.clone(), cf.path.clone());
             }
-            unmapped_hunks.push(make_decode_error_diff(cf));
+            files.push(make_decode_error_diff(cf));
             continue;
         }
         let before_pf = if let Some(src) = info.before_src {
@@ -300,7 +300,7 @@ pub(crate) fn prepare_inputs(
                     if let Some(old_p) = &cf.before_path {
                         renamed_files.insert(old_p.clone(), cf.path.clone());
                     }
-                    unmapped_hunks.push(make_raw_file_diff(cf, "parse_error"));
+                    files.push(make_file_diff(cf, "parse_error"));
                     continue;
                 }
             }
@@ -314,7 +314,7 @@ pub(crate) fn prepare_inputs(
                     if let Some(old_p) = &cf.before_path {
                         renamed_files.insert(old_p.clone(), cf.path.clone());
                     }
-                    unmapped_hunks.push(make_raw_file_diff(cf, "parse_error"));
+                    files.push(make_file_diff(cf, "parse_error"));
                     continue;
                 }
             }
@@ -338,7 +338,7 @@ pub(crate) fn prepare_inputs(
         after_parsed,
         renamed_files,
         fidelity,
-        unmapped_hunks,
+        files,
     }
 }
 
@@ -352,7 +352,7 @@ pub(crate) fn build_matched_node(
     moved: bool,
     renamed: bool,
     include_projection: bool,
-) -> Option<NodeDelta> {
+) -> Option<SymbolDelta> {
     let b_text = slice_span(&b_pf.source, &before_symbol.span);
     let a_text = slice_span(&a_pf.source, &after_symbol.span);
     if !moved && !renamed && b_text == a_text {
@@ -420,7 +420,7 @@ pub(crate) fn build_matched_node(
         diff_res.recommended_view
     };
 
-    Some(NodeDelta {
+    Some(SymbolDelta {
         handle: String::new(),
         id: a.canonical_id(),
         kind: a.kind,
@@ -428,7 +428,7 @@ pub(crate) fn build_matched_node(
         name: a.name.clone(),
         qualified_name: a.qualified_name.clone(),
         visibility: a.visibility,
-        role: NodeRole::Changed,
+        role: SymbolRole::Changed,
         ops,
         signals: Vec::new(),
         related_symbols,
@@ -457,7 +457,7 @@ pub(crate) fn build_created_node(
     after_pf: &ParsedFile,
     extracted_from: Option<&ExtractedSymbol>,
     include_projection: bool,
-) -> NodeDelta {
+) -> SymbolDelta {
     let mut ops = vec![EditOp::Created];
     let mut related_symbols = Vec::new();
     if let Some(source_symbol) = extracted_from {
@@ -468,7 +468,7 @@ pub(crate) fn build_created_node(
         ));
     }
 
-    NodeDelta {
+    SymbolDelta {
         handle: String::new(),
         id: after_symbol.canonical_id(),
         kind: after_symbol.kind,
@@ -476,7 +476,7 @@ pub(crate) fn build_created_node(
         name: after_symbol.name.clone(),
         qualified_name: after_symbol.qualified_name.clone(),
         visibility: after_symbol.visibility,
-        role: NodeRole::Changed,
+        role: SymbolRole::Changed,
         ops,
         signals: Vec::new(),
         related_symbols,
@@ -512,7 +512,7 @@ pub(crate) fn build_deleted_node(
     before_pf: &ParsedFile,
     consolidated_into: Option<&ExtractedSymbol>,
     include_projection: bool,
-) -> NodeDelta {
+) -> SymbolDelta {
     build_deleted_node_with_target_id(
         before_symbol,
         before_pf,
@@ -527,7 +527,7 @@ pub(crate) fn build_deleted_node_with_target_id(
     before_pf: &ParsedFile,
     consolidated_target_id: Option<String>,
     include_projection: bool,
-) -> NodeDelta {
+) -> SymbolDelta {
     let mut related_symbols = Vec::new();
     if let Some(target_id) = consolidated_target_id {
         related_symbols.push(make_related_symbol(
@@ -536,7 +536,7 @@ pub(crate) fn build_deleted_node_with_target_id(
         ));
     }
 
-    NodeDelta {
+    SymbolDelta {
         handle: String::new(),
         id: before_symbol.canonical_id(),
         kind: before_symbol.kind,
@@ -544,7 +544,7 @@ pub(crate) fn build_deleted_node_with_target_id(
         name: before_symbol.name.clone(),
         qualified_name: before_symbol.qualified_name.clone(),
         visibility: before_symbol.visibility,
-        role: NodeRole::Changed,
+        role: SymbolRole::Changed,
         ops: vec![EditOp::Deleted],
         signals: Vec::new(),
         related_symbols,
@@ -576,7 +576,7 @@ pub(crate) fn build_deleted_node_with_target_id(
 
 /// Stage 2: match before/after symbols, detect extracted functions, and produce changed nodes
 /// plus line-coverage and projection-key metadata.
-pub(crate) fn analyze_changed_nodes(
+pub(crate) fn analyze_changed_symbols(
     inputs: &PreparedInputs,
     package_roots: &[String],
     include_projection: bool,
@@ -630,7 +630,7 @@ pub(crate) fn analyze_changed_nodes(
         package_roots,
     );
 
-    let mut nodes: Vec<NodeDelta> = Vec::new();
+    let mut nodes: Vec<SymbolDelta> = Vec::new();
     let mut projection_keys = ProjectionKeys::default();
     // Track which lines in each after/before file are covered by changed nodes (for conservation of diff)
     let mut covered_after_lines: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
@@ -747,7 +747,7 @@ pub(crate) fn compute_uncovered_hunks(
     changed_files: &[ChangedFile],
     inputs: &PreparedInputs,
     analysis: &NodeAnalysis,
-) -> Vec<RawFileDiff> {
+) -> Vec<FileDiff> {
     let mut uncovered = Vec::new();
     for cf in changed_files {
         let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
@@ -784,14 +784,14 @@ pub(crate) fn compute_uncovered_hunks(
     uncovered
 }
 
-/// Stage 5: deterministically sort nodes, assign handles, cluster, and finalize shared facts.
+/// Stage 5: deterministically sort symbols, assign handles, group, and finalize shared facts.
 pub(crate) fn assemble_delta(
     base_ref: &str,
     head_ref: &str,
     fidelity: BTreeMap<String, Fidelity>,
-    mut nodes: Vec<NodeDelta>,
+    mut nodes: Vec<SymbolDelta>,
     edges: Vec<EdgeDelta>,
-    unmapped_hunks: Vec<RawFileDiff>,
+    files: Vec<FileDiff>,
     package_roots: &[String],
 ) -> SystemDelta {
     // Sort nodes deterministically & assign handles (n1, n2, ...)
@@ -800,17 +800,17 @@ pub(crate) fn assemble_delta(
         n.handle = format!("n{}", idx + 1);
     }
 
-    // Cluster changed nodes into connected components
-    let clusters = build_clusters(&nodes, &edges, package_roots);
+    // Group changed nodes into connected components
+    let groups = build_groups(&nodes, &edges, package_roots);
     let mut delta = SystemDelta {
         base_ref: base_ref.to_string(),
         head_ref: head_ref.to_string(),
         fidelity,
-        nodes,
+        symbols: nodes,
         edges,
-        clusters,
-        files: Vec::new(),
-        unmapped_hunks,
+        groups,
+        file_summaries: Vec::new(),
+        files,
     };
     finalize_delta_facts(&mut delta);
     delta
@@ -825,7 +825,7 @@ fn compute_delta_from_files_with_roots_cached(
     include_projection: bool,
 ) -> Result<(SystemDelta, ProjectionKeys)> {
     let prepared = prepare_inputs(changed_files, parse_cache);
-    let analysis = analyze_changed_nodes(&prepared, package_roots, include_projection);
+    let analysis = analyze_changed_symbols(&prepared, package_roots, include_projection);
     let edges = compute_edges_for_analysis(&prepared, &analysis, package_roots);
     let uncovered = compute_uncovered_hunks(changed_files, &prepared, &analysis);
 
@@ -834,10 +834,10 @@ fn compute_delta_from_files_with_roots_cached(
         after_parsed: _,
         renamed_files: _,
         fidelity,
-        unmapped_hunks: initial_unmapped,
+        files: initial_files,
     } = prepared;
-    let mut unmapped_hunks = initial_unmapped;
-    unmapped_hunks.extend(uncovered);
+    let mut files = initial_files;
+    files.extend(uncovered);
 
     let NodeAnalysis {
         nodes,
@@ -850,7 +850,7 @@ fn compute_delta_from_files_with_roots_cached(
         fidelity,
         nodes,
         edges,
-        unmapped_hunks,
+        files,
         package_roots,
     );
     Ok((delta, projection_keys))
@@ -889,17 +889,17 @@ fn span_line_count(span: Option<&SourceSpan>) -> usize {
         .unwrap_or(0)
 }
 
-fn compute_node_signals(node: &NodeDelta, unchanged_caller_count: usize) -> Vec<NodeSignal> {
+fn compute_symbol_signals(node: &SymbolDelta, unchanged_caller_count: usize) -> Vec<SymbolSignal> {
     let mut signals = Vec::new();
-    if node.role != NodeRole::Changed {
+    if node.role != SymbolRole::Changed {
         return signals;
     }
 
     if node.ops.contains(&EditOp::VisibilityChanged) && node.visibility == Visibility::Public {
-        signals.push(NodeSignal::VisibilityWidened);
+        signals.push(SymbolSignal::VisibilityWidened);
     }
     if node.ops.contains(&EditOp::SignatureChanged) && node.visibility == Visibility::Public {
-        signals.push(NodeSignal::PublicSignatureChanged);
+        signals.push(SymbolSignal::PublicSignatureChanged);
     }
 
     let before_lines = span_line_count(node.before_span.as_ref());
@@ -909,7 +909,7 @@ fn compute_node_signals(node: &NodeDelta, unchanged_caller_count: usize) -> Vec<
         && before_lines > 0
         && net_growth >= 40
     {
-        signals.push(NodeSignal::FunctionGrowth {
+        signals.push(SymbolSignal::FunctionGrowth {
             before_lines,
             after_lines,
             net_growth: net_growth as usize,
@@ -917,7 +917,7 @@ fn compute_node_signals(node: &NodeDelta, unchanged_caller_count: usize) -> Vec<
     }
 
     if unchanged_caller_count > 0 {
-        signals.push(NodeSignal::UnchangedCallerImpact {
+        signals.push(SymbolSignal::UnchangedCallerImpact {
             count: unchanged_caller_count,
         });
     }
@@ -973,17 +973,17 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
     delta: &mut SystemDelta,
     caller_overrides: Option<&HashMap<String, HashSet<String>>>,
 ) {
-    let context_node_ids: HashSet<String> = delta
-        .nodes
+    let context_symbol_ids: HashSet<String> = delta
+        .symbols
         .iter()
-        .filter(|n| n.role == NodeRole::Context)
+        .filter(|n| n.role == SymbolRole::Context)
         .map(|n| n.id.clone())
         .collect();
     let mut context_callers_by_target: HashMap<String, HashSet<String>> = HashMap::new();
     for edge in &delta.edges {
         if edge.change == EdgeChange::UnchangedImpacted
             && matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
-            && context_node_ids.contains(&edge.from)
+            && context_symbol_ids.contains(&edge.from)
         {
             context_callers_by_target
                 .entry(edge.to.clone())
@@ -999,20 +999,20 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
                 .extend(callers.iter().cloned());
         }
     }
-    let node_caller_counts: HashMap<String, usize> = context_callers_by_target
+    let symbol_caller_counts: HashMap<String, usize> = context_callers_by_target
         .iter()
         .map(|(target, callers)| (target.clone(), callers.len()))
         .collect();
 
-    let node_info: HashMap<String, (String, String)> = delta
-        .nodes
+    let symbol_info: HashMap<String, (String, String)> = delta
+        .symbols
         .iter()
         .map(|n| (n.id.clone(), (n.qualified_name.clone(), n.handle.clone())))
         .collect();
 
-    for node in &mut delta.nodes {
+    for node in &mut delta.symbols {
         for rel in &mut node.related_symbols {
-            if let Some((name, handle)) = node_info.get(&rel.id) {
+            if let Some((name, handle)) = symbol_info.get(&rel.id) {
                 rel.name = name.clone();
                 rel.in_delta = true;
                 rel.handle = Some(handle.clone());
@@ -1023,87 +1023,86 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
             }
         }
         node.signals.clear();
-        if node.role == NodeRole::Changed {
-            let caller_count = node_caller_counts.get(&node.id).copied().unwrap_or(0);
-            let signals = compute_node_signals(node, caller_count);
+        if node.role == SymbolRole::Changed {
+            let caller_count = symbol_caller_counts.get(&node.id).copied().unwrap_or(0);
+            let signals = compute_symbol_signals(node, caller_count);
             node.signals = signals;
         }
     }
 
     {
-        let nodes_by_id: HashMap<&str, &NodeDelta> =
-            delta.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-        for cluster in &mut delta.clusters {
+        let symbols_by_id: HashMap<&str, &SymbolDelta> =
+            delta.symbols.iter().map(|n| (n.id.as_str(), n)).collect();
+        for group in &mut delta.groups {
             let mut visibility_count = 0usize;
             let mut contract_count = 0usize;
             let mut bloat_count = 0usize;
-            for nid in &cluster.node_ids {
-                if let Some(node) = nodes_by_id.get(nid.as_str()) {
+            for nid in &group.symbol_ids {
+                if let Some(node) = symbols_by_id.get(nid.as_str()) {
                     for signal in &node.signals {
                         match signal {
-                            NodeSignal::VisibilityWidened => visibility_count += 1,
-                            NodeSignal::PublicSignatureChanged => contract_count += 1,
-                            NodeSignal::FunctionGrowth { .. } => bloat_count += 1,
-                            NodeSignal::UnchangedCallerImpact { .. } => {}
+                            SymbolSignal::VisibilityWidened => visibility_count += 1,
+                            SymbolSignal::PublicSignatureChanged => contract_count += 1,
+                            SymbolSignal::FunctionGrowth { .. } => bloat_count += 1,
+                            SymbolSignal::UnchangedCallerImpact { .. } => {}
                         }
                     }
                 }
             }
-            cluster.signals = aggregate_signals(
+            group.signals = aggregate_signals(
                 visibility_count,
                 contract_count,
                 bloat_count,
-                cluster.stats.added_cross_module_edges,
-                cluster.stats.impacted_unchanged_callers,
+                group.stats.added_cross_module_edges,
+                group.stats.impacted_unchanged_callers,
             );
         }
     }
 
-    fn category_rank(category: ClusterCategory) -> u8 {
+    fn category_rank(category: GroupCategory) -> u8 {
         match category {
-            ClusterCategory::Boundary | ClusterCategory::Logic => 0,
-            ClusterCategory::Mechanical => 1,
-            ClusterCategory::Unmapped => 2,
+            GroupCategory::Boundary | GroupCategory::Logic => 0,
+            GroupCategory::Cosmetic => 1,
         }
     }
-    fn cluster_score(cluster: &Cluster) -> usize {
-        cluster.signals.len() * 4
-            + cluster.stats.boundary_changes * 3
-            + cluster.stats.added_cross_module_edges * 2
-            + cluster.stats.changed_nodes
+    fn group_score(group: &Group) -> usize {
+        group.signals.len() * 4
+            + group.stats.boundary_changes * 3
+            + group.stats.added_cross_module_edges * 2
+            + group.stats.changed_symbols
     }
-    delta.clusters.sort_by(|a, b| {
+    delta.groups.sort_by(|a, b| {
         let rank_a = category_rank(a.category);
         let rank_b = category_rank(b.category);
         rank_a
             .cmp(&rank_b)
             .then_with(|| {
                 if rank_a == 0 {
-                    cluster_score(b).cmp(&cluster_score(a))
+                    group_score(b).cmp(&group_score(a))
                 } else {
-                    b.stats.changed_nodes.cmp(&a.stats.changed_nodes)
+                    b.stats.changed_symbols.cmp(&a.stats.changed_symbols)
                 }
             })
             .then_with(|| a.category.cmp(&b.category))
-            .then_with(|| a.node_ids.cmp(&b.node_ids))
+            .then_with(|| a.symbol_ids.cmp(&b.symbol_ids))
     });
-    for (idx, cluster) in delta.clusters.iter_mut().enumerate() {
-        cluster.id = format!("c{}", idx + 1);
+    for (idx, group) in delta.groups.iter_mut().enumerate() {
+        group.id = format!("c{}", idx + 1);
     }
 
-    let node_roles: HashMap<String, NodeRole> = delta
-        .nodes
+    let symbol_roles: HashMap<String, SymbolRole> = delta
+        .symbols
         .iter()
         .map(|n| (n.id.clone(), n.role))
         .collect();
-    let cluster_by_node: HashMap<String, String> = delta
-        .clusters
+    let group_by_symbol: HashMap<String, String> = delta
+        .groups
         .iter()
-        .flat_map(|cluster| {
-            cluster
-                .node_ids
+        .flat_map(|group| {
+            group
+                .symbol_ids
                 .iter()
-                .map(move |nid| (nid.clone(), cluster.id.clone()))
+                .map(move |nid| (nid.clone(), group.id.clone()))
         })
         .collect();
     let mut refs_by_source: HashMap<String, Vec<CrossRef>> = HashMap::new();
@@ -1113,12 +1112,12 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
         {
             continue;
         }
-        if node_roles.get(&edge.from) != Some(&NodeRole::Changed)
-            || node_roles.get(&edge.to) != Some(&NodeRole::Changed)
+        if symbol_roles.get(&edge.from) != Some(&SymbolRole::Changed)
+            || symbol_roles.get(&edge.to) != Some(&SymbolRole::Changed)
         {
             continue;
         }
-        let Some((target_name, target_handle)) = node_info.get(&edge.to) else {
+        let Some((target_name, target_handle)) = symbol_info.get(&edge.to) else {
             continue;
         };
         let refs = refs_by_source.entry(edge.from.clone()).or_default();
@@ -1132,10 +1131,10 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
             edge_kind: edge.kind,
             change: edge.change,
             resolution: edge.resolution,
-            target_cluster_id: cluster_by_node.get(&edge.to).cloned(),
+            target_group_id: group_by_symbol.get(&edge.to).cloned(),
         });
     }
-    for node in &mut delta.nodes {
+    for node in &mut delta.symbols {
         node.cross_refs = refs_by_source.remove(&node.id).unwrap_or_default();
     }
 
@@ -1146,21 +1145,21 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
             *added_imports_by_file.entry(file.to_string()).or_insert(0) += 1;
         }
     }
-    let mut files = Vec::new();
+    let mut file_summaries = Vec::new();
     {
-        let mut nodes_by_file: BTreeMap<String, Vec<&NodeDelta>> = BTreeMap::new();
-        for node in &delta.nodes {
-            if node.role != NodeRole::Changed {
+        let mut symbols_by_file: BTreeMap<String, Vec<&SymbolDelta>> = BTreeMap::new();
+        for node in &delta.symbols {
+            if node.role != SymbolRole::Changed {
                 continue;
             }
-            if let Some(file) = node_file_path(node) {
-                nodes_by_file
+            if let Some(file) = symbol_file_path(node) {
+                symbols_by_file
                     .entry(file.to_string())
                     .or_default()
                     .push(node);
             }
         }
-        for (file, nodes) in nodes_by_file {
+        for (file, nodes) in symbols_by_file {
             let mut visibility_count = 0usize;
             let mut contract_count = 0usize;
             let mut bloat_count = 0usize;
@@ -1168,10 +1167,10 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
             for node in nodes {
                 for signal in &node.signals {
                     match signal {
-                        NodeSignal::VisibilityWidened => visibility_count += 1,
-                        NodeSignal::PublicSignatureChanged => contract_count += 1,
-                        NodeSignal::FunctionGrowth { .. } => bloat_count += 1,
-                        NodeSignal::UnchangedCallerImpact { count } => {
+                        SymbolSignal::VisibilityWidened => visibility_count += 1,
+                        SymbolSignal::PublicSignatureChanged => contract_count += 1,
+                        SymbolSignal::FunctionGrowth { .. } => bloat_count += 1,
+                        SymbolSignal::UnchangedCallerImpact { count } => {
                             if let Some(callers) = context_callers_by_target.get(&node.id) {
                                 caller_ids.extend(callers.iter().cloned());
                             } else if *count > 0 {
@@ -1188,10 +1187,10 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
                 added_imports_by_file.get(&file).copied().unwrap_or(0),
                 caller_ids.len(),
             );
-            files.push(FileSummary { file, signals });
+            file_summaries.push(FileSummary { file, signals });
         }
     }
-    delta.files = files;
+    delta.file_summaries = file_summaries;
 }
 
 /// Detects newly created functions or methods whose body matches a substantial
@@ -1480,7 +1479,7 @@ pub(crate) fn edge_deltas_from_sets(
             });
         }
     }
-    // Preserved edges between two changed nodes keep existing call chains intact in flows.
+    // Preserved edges between two changed nodes keep existing call chains intact in groups.
     for (from, to) in after_edges.intersection(before_edges) {
         if changed_ids.contains(from.as_str()) && changed_ids.contains(to.as_str()) {
             edges.push(EdgeDelta {
@@ -1528,12 +1527,12 @@ fn compute_edges(
     before_parsed: &HashMap<String, Arc<ParsedFile>>,
     after_parsed: &HashMap<String, Arc<ParsedFile>>,
     renamed_files: &HashMap<String, String>,
-    changed_nodes: &[NodeDelta],
+    changed_symbols: &[SymbolDelta],
     package_roots: &[String],
     precomputed_after_call_edges: Option<&BTreeSet<(String, String)>>,
 ) -> Vec<EdgeDelta> {
     let mut edges = compute_import_edges(before_parsed, after_parsed, renamed_files);
-    let changed_ids: HashSet<&str> = changed_nodes.iter().map(|n| n.id.as_str()).collect();
+    let changed_ids: HashSet<&str> = changed_symbols.iter().map(|n| n.id.as_str()).collect();
 
     // Intra-file & import-scoped cross-file call edges
     let before_sym_by_name = index_symbols_by_name(before_parsed);
@@ -1763,29 +1762,29 @@ fn collect_scoped_call_edges(
     edges
 }
 
-fn build_clusters(
-    nodes: &[NodeDelta],
+fn build_groups(
+    nodes: &[SymbolDelta],
     edges: &[EdgeDelta],
     package_roots: &[String],
-) -> Vec<Cluster> {
-    let changed: Vec<&NodeDelta> = nodes
+) -> Vec<Group> {
+    let changed: Vec<&SymbolDelta> = nodes
         .iter()
-        .filter(|n| n.role == NodeRole::Changed)
+        .filter(|n| n.role == SymbolRole::Changed)
         .collect();
     if changed.is_empty() {
         return Vec::new();
     }
 
-    let mut mechanical_ids = Vec::new();
+    let mut cosmetic_ids = Vec::new();
     let mut substantive_ids = Vec::new();
-    let node_map: HashMap<&str, &NodeDelta> = changed.iter().map(|n| (n.id.as_str(), *n)).collect();
+    let symbol_map: HashMap<&str, &SymbolDelta> = changed.iter().map(|n| (n.id.as_str(), *n)).collect();
 
     for n in &changed {
-        let is_mech = n.ops.iter().all(|op| {
+        let is_cosmetic = n.ops.iter().all(|op| {
             matches!(op, EditOp::Moved | EditOp::Renamed | EditOp::CosmeticOnly)
         });
-        if is_mech {
-            mechanical_ids.push(n.id.clone());
+        if is_cosmetic {
+            cosmetic_ids.push(n.id.clone());
         } else {
             substantive_ids.push(n.id.clone());
         }
@@ -1793,7 +1792,7 @@ fn build_clusters(
 
     // Build undirected adjacency among substantive changed nodes (from edges AND related symbols).
     // Guardrail: high fan-in hubs (called by >= 4 substantive changed nodes) don't bridge
-    // unrelated flows into one mega-cluster; they remain focused core clusters while callers
+    // unrelated groups into one mega-group; they remain focused core groups while callers
     // still retain directed edges to them.
     let subst_set: HashSet<&str> = substantive_ids.iter().map(|s| s.as_str()).collect();
     let mut in_degree: HashMap<&str, usize> = HashMap::new();
@@ -1806,7 +1805,7 @@ fn build_clusters(
             *in_degree.entry(edge.to.as_str()).or_insert(0) += 1;
         }
     }
-    let hub_nodes: HashSet<&str> = in_degree
+    let hub_symbols: HashSet<&str> = in_degree
         .into_iter()
         .filter(|(_, deg)| *deg >= 4)
         .map(|(id, _)| id)
@@ -1815,7 +1814,7 @@ fn build_clusters(
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in edges {
         if subst_set.contains(edge.from.as_str()) && subst_set.contains(edge.to.as_str()) {
-            if hub_nodes.contains(edge.to.as_str())
+            if hub_symbols.contains(edge.to.as_str())
                 && matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
             {
                 continue;
@@ -1836,7 +1835,7 @@ fn build_clusters(
         }
     }
 
-    // Index added import edges per file so each cluster reports new cross-module dependencies.
+    // Index added import edges per file so each group reports new cross-module dependencies.
     let mut added_imports_by_file: HashMap<&str, usize> = HashMap::new();
     for edge in edges {
         if edge.kind == EdgeKind::Imports && edge.change == EdgeChange::Added {
@@ -1871,7 +1870,7 @@ fn build_clusters(
         raw_comps.push(comp);
     }
 
-    // Re-attach single-node hubs whose consumers all belong to a single multi-node cluster.
+    // Re-attach single-symbol hubs whose consumers all belong to a single multi-symbol group.
     let mut comp_of: HashMap<String, usize> = HashMap::new();
     for (idx, comp) in raw_comps.iter().enumerate() {
         for nid in comp {
@@ -1879,10 +1878,10 @@ fn build_clusters(
         }
     }
 
-    let mut sorted_hub_nodes: Vec<&str> = hub_nodes.iter().copied().collect();
-    sorted_hub_nodes.sort_unstable();
+    let mut sorted_hub_symbols: Vec<&str> = hub_symbols.iter().copied().collect();
+    sorted_hub_symbols.sort_unstable();
 
-    for hub_id in sorted_hub_nodes {
+    for hub_id in sorted_hub_symbols {
         let Some(&hub_comp_idx) = comp_of.get(hub_id) else {
             continue;
         };
@@ -1915,7 +1914,7 @@ fn build_clusters(
         }
     }
 
-    let mut clusters: Vec<Cluster> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for mut comp in raw_comps {
         if comp.is_empty() {
             continue;
@@ -1925,7 +1924,7 @@ fn build_clusters(
         let boundary_changes = comp
             .iter()
             .filter(|nid| {
-                node_map.get(nid.as_str()).is_some_and(|n| {
+                symbol_map.get(nid.as_str()).is_some_and(|n| {
                     n.visibility == Visibility::Public
                         && n.ops.iter().any(|op| {
                             matches!(
@@ -1941,99 +1940,99 @@ fn build_clusters(
             .count();
 
         let category = if boundary_changes > 0 {
-            ClusterCategory::Boundary
+            GroupCategory::Boundary
         } else {
-            ClusterCategory::Logic
+            GroupCategory::Logic
         };
 
-        let cluster_files: HashSet<&str> = comp
+        let group_files: HashSet<&str> = comp
             .iter()
-            .filter_map(|nid| node_map.get(nid.as_str()))
+            .filter_map(|nid| symbol_map.get(nid.as_str()))
             .filter_map(|n| n.after_span.as_ref().or(n.before_span.as_ref()))
             .map(|sp| sp.file.as_str())
             .collect();
-        let added_cross_module_edges: usize = cluster_files
+        let added_cross_module_edges: usize = group_files
             .iter()
             .filter_map(|f| added_imports_by_file.get(f))
             .sum();
 
-        let (archetype, scope) = classify_cluster_with_roots(
+        let (archetype, scope) = classify_group_with_roots(
             &comp,
-            &node_map,
+            &symbol_map,
             edges,
             category,
             added_cross_module_edges,
             package_roots,
         );
 
-        clusters.push(Cluster {
+        groups.push(Group {
             id: String::new(),
             archetype,
             scope,
             summary: None,
             category,
-            stats: ClusterStats {
-                changed_nodes: comp.len(),
+            stats: GroupStats {
+                changed_symbols: comp.len(),
                 boundary_changes,
                 impacted_unchanged_callers: 0,
                 added_cross_module_edges,
             },
-            node_ids: comp,
+            symbol_ids: comp,
             signals: Vec::new(),
         });
     }
 
-    // Sort clusters: Boundary first, then Logic (largest first, then by node_ids)
-    clusters.sort_by(|a, b| {
+    // Sort groups: Boundary first, then Logic (largest first, then by symbol_ids)
+    groups.sort_by(|a, b| {
         a.category
             .cmp(&b.category)
-            .then_with(|| b.stats.changed_nodes.cmp(&a.stats.changed_nodes))
-            .then_with(|| a.node_ids.cmp(&b.node_ids))
+            .then_with(|| b.stats.changed_symbols.cmp(&a.stats.changed_symbols))
+            .then_with(|| a.symbol_ids.cmp(&b.symbol_ids))
     });
 
-    if !mechanical_ids.is_empty() {
-        mechanical_ids.sort();
-        let (archetype, scope) = classify_cluster_with_roots(
-            &mechanical_ids,
-            &node_map,
+    if !cosmetic_ids.is_empty() {
+        cosmetic_ids.sort();
+        let (archetype, scope) = classify_group_with_roots(
+            &cosmetic_ids,
+            &symbol_map,
             edges,
-            ClusterCategory::Mechanical,
+            GroupCategory::Cosmetic,
             0,
             package_roots,
         );
-        clusters.push(Cluster {
+        groups.push(Group {
             id: String::new(),
             archetype,
             scope,
             summary: None,
-            category: ClusterCategory::Mechanical,
-            stats: ClusterStats {
-                changed_nodes: mechanical_ids.len(),
+            category: GroupCategory::Cosmetic,
+            stats: GroupStats {
+                changed_symbols: cosmetic_ids.len(),
                 ..Default::default()
             },
-            node_ids: mechanical_ids,
+            symbol_ids: cosmetic_ids,
             signals: Vec::new(),
         });
     }
 
-    for (i, c) in clusters.iter_mut().enumerate() {
+    for (i, c) in groups.iter_mut().enumerate() {
         c.id = format!("c{}", i + 1);
     }
 
-    clusters
+    groups
 }
 
 #[cfg(test)]
-fn classify_cluster(
+fn classify_group(
     comp: &[String],
-    node_map: &HashMap<&str, &NodeDelta>,
+    symbol_map: &HashMap<&str, &SymbolDelta>,
     edges: &[EdgeDelta],
-    category: ClusterCategory,
+    category: GroupCategory,
     added_cross_module_edges: usize,
-) -> (ClusterArchetype, String) {
-    classify_cluster_with_roots(
+) -> (GroupArchetype, String) {
+    classify_group_with_roots(
         comp,
-        node_map,
+        symbol_map,
         edges,
         category,
         added_cross_module_edges,
@@ -2041,20 +2040,20 @@ fn classify_cluster(
     )
 }
 
-fn classify_cluster_with_roots(
+fn classify_group_with_roots(
     comp: &[String],
-    node_map: &HashMap<&str, &NodeDelta>,
+    symbol_map: &HashMap<&str, &SymbolDelta>,
     edges: &[EdgeDelta],
-    category: ClusterCategory,
+    category: GroupCategory,
     added_cross_module_edges: usize,
     package_roots: &[String],
-) -> (ClusterArchetype, String) {
-    let nodes: Vec<&NodeDelta> = comp
+) -> (GroupArchetype, String) {
+    let nodes: Vec<&SymbolDelta> = comp
         .iter()
-        .filter_map(|id| node_map.get(id.as_str()).copied())
+        .filter_map(|id| symbol_map.get(id.as_str()).copied())
         .collect();
     if nodes.is_empty() {
-        return (ClusterArchetype::LogicUpdate, String::new());
+        return (GroupArchetype::LogicUpdate, String::new());
     }
 
     let comp_set: HashSet<&str> = comp.iter().map(|s| s.as_str()).collect();
@@ -2089,7 +2088,7 @@ fn classify_cluster_with_roots(
         HashSet::new()
     };
 
-    let test_mod_spans: Vec<(&str, usize, usize)> = node_map
+    let test_mod_spans: Vec<(&str, usize, usize)> = symbol_map
         .values()
         .filter(|n| {
             n.kind == NodeKind::Module
@@ -2103,18 +2102,18 @@ fn classify_cluster_with_roots(
         })
         .collect();
 
-    let all_tests = nodes.iter().all(|n| is_test_node(n, &test_mod_spans));
+    let all_tests = nodes.iter().all(|n| is_test_symbol(n, &test_mod_spans));
 
     let files: BTreeSet<&str> = nodes
         .iter()
-        .filter_map(|n| node_file_path(n))
+        .filter_map(|n| symbol_file_path(n))
         .collect();
     let buckets: BTreeSet<String> = files
         .iter()
         .map(|f| scope_bucket(f, package_roots))
         .collect();
 
-    let archetype = derive_cluster_archetype(
+    let archetype = derive_group_archetype(
         &nodes,
         &roots,
         category,
@@ -2123,19 +2122,19 @@ fn classify_cluster_with_roots(
         files.len(),
         buckets.len(),
     );
-    let scope = derive_cluster_scope(&nodes, &comp_set, edges, package_roots);
+    let scope = derive_group_scope(&nodes, &comp_set, edges, package_roots);
 
     (archetype, scope)
 }
 
-fn node_file_path(n: &NodeDelta) -> Option<&str> {
+fn symbol_file_path(n: &SymbolDelta) -> Option<&str> {
     n.after_span
         .as_ref()
         .or(n.before_span.as_ref())
         .map(|s| s.file.as_str())
 }
 
-fn is_modified_existing(n: &NodeDelta) -> bool {
+fn is_modified_existing(n: &SymbolDelta) -> bool {
     n.ops.iter().any(|op| {
         matches!(
             op,
@@ -2147,40 +2146,40 @@ fn is_modified_existing(n: &NodeDelta) -> bool {
     })
 }
 
-fn derive_cluster_archetype(
-    nodes: &[&NodeDelta],
+fn derive_group_archetype(
+    nodes: &[&SymbolDelta],
     roots: &HashSet<&str>,
-    category: ClusterCategory,
+    category: GroupCategory,
     all_tests: bool,
     added_cross_module_edges: usize,
     distinct_files: usize,
     distinct_buckets: usize,
-) -> ClusterArchetype {
+) -> GroupArchetype {
     let total = nodes.len();
     let has_op = |op: EditOp| nodes.iter().any(|n| n.ops.contains(&op));
     let all_have_op = |op: EditOp| nodes.iter().all(|n| n.ops.contains(&op));
     let count_op = |op: EditOp| nodes.iter().filter(|n| n.ops.contains(&op)).count();
 
-    if category == ClusterCategory::Mechanical
+    if category == GroupCategory::Cosmetic
         || nodes.iter().all(|n| {
             n.ops
                 .iter()
                 .all(|op| matches!(op, EditOp::CosmeticOnly | EditOp::Moved | EditOp::Renamed))
         })
     {
-        return ClusterArchetype::Mechanical;
+        return GroupArchetype::Cosmetic;
     }
 
     if all_tests {
-        return ClusterArchetype::Tests;
+        return GroupArchetype::Tests;
     }
 
     if all_have_op(EditOp::Created) {
-        return ClusterArchetype::NewFeature;
+        return GroupArchetype::NewCode;
     }
 
     if all_have_op(EditOp::Deleted) {
-        return ClusterArchetype::Removal;
+        return GroupArchetype::Removal;
     }
 
     let has_public_contract_edit = nodes.iter().any(|n| {
@@ -2190,8 +2189,8 @@ fn derive_cluster_archetype(
                 || (matches!(n.kind, NodeKind::Type | NodeKind::Class)
                     && is_modified_existing(n)))
     });
-    if has_public_contract_edit || category == ClusterCategory::Boundary {
-        return ClusterArchetype::ApiChange;
+    if has_public_contract_edit || category == GroupCategory::Boundary {
+        return GroupArchetype::ApiChange;
     }
 
     if has_op(EditOp::ExtractedFrom)
@@ -2200,7 +2199,7 @@ fn derive_cluster_archetype(
         || has_op(EditOp::Moved)
         || has_op(EditOp::Renamed)
     {
-        return ClusterArchetype::Refactor;
+        return GroupArchetype::Restructure;
     }
 
     let has_modified_root = !roots.is_empty()
@@ -2208,25 +2207,25 @@ fn derive_cluster_archetype(
             .iter()
             .any(|n| roots.contains(n.id.as_str()) && is_modified_existing(n));
     if !has_modified_root && count_op(EditOp::Created) * 2 > total {
-        return ClusterArchetype::NewFeature;
+        return GroupArchetype::NewCode;
     }
     if !has_modified_root && count_op(EditOp::Deleted) * 2 > total {
-        return ClusterArchetype::Removal;
+        return GroupArchetype::Removal;
     }
 
     if distinct_buckets >= 2 || (added_cross_module_edges > 0 && distinct_files >= 2) {
-        return ClusterArchetype::Wiring;
+        return GroupArchetype::Wiring;
     }
 
-    ClusterArchetype::LogicUpdate
+    GroupArchetype::LogicUpdate
 }
 
-fn is_test_node(n: &NodeDelta, test_mod_spans: &[(&str, usize, usize)]) -> bool {
+fn is_test_symbol(n: &SymbolDelta, test_mod_spans: &[(&str, usize, usize)]) -> bool {
     let name_lower = n.name.to_ascii_lowercase();
     if n.kind == NodeKind::Module && matches!(name_lower.as_str(), "test" | "tests") {
         return true;
     }
-    let file = node_file_path(n).unwrap_or("");
+    let file = symbol_file_path(n).unwrap_or("");
     let file_lower = file.to_ascii_lowercase();
     if file_lower.contains("/tests/")
         || file_lower.contains("/__tests__/")
@@ -2250,15 +2249,15 @@ fn is_test_node(n: &NodeDelta, test_mod_spans: &[(&str, usize, usize)]) -> bool 
         })
 }
 
-fn derive_cluster_scope(
-    nodes: &[&NodeDelta],
+fn derive_group_scope(
+    nodes: &[&SymbolDelta],
     comp_set: &HashSet<&str>,
     edges: &[EdgeDelta],
     package_roots: &[String],
 ) -> String {
     let files: Vec<&str> = nodes
         .iter()
-        .filter_map(|n| node_file_path(n))
+        .filter_map(|n| symbol_file_path(n))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -2268,7 +2267,7 @@ fn derive_cluster_scope(
 
     let file_by_node: HashMap<&str, &str> = nodes
         .iter()
-        .filter_map(|n| node_file_path(n).map(|f| (n.id.as_str(), f)))
+        .filter_map(|n| symbol_file_path(n).map(|f| (n.id.as_str(), f)))
         .collect();
 
     if files.len() == 1 {
@@ -2391,7 +2390,7 @@ where
     }
 }
 
-fn common_type_owner(nodes: &[&NodeDelta]) -> Option<String> {
+fn common_type_owner(nodes: &[&SymbolDelta]) -> Option<String> {
     let mut owner: Option<&str> = None;
     for n in nodes {
         let cur = match n.kind {
@@ -2460,8 +2459,8 @@ fn count_lines_fast(text: &str) -> usize {
     }
 }
 
-fn make_decode_error_diff(cf: &ChangedFile) -> RawFileDiff {
-    RawFileDiff {
+fn make_decode_error_diff(cf: &ChangedFile) -> FileDiff {
+    FileDiff {
         file: cf.path.clone(),
         reason: "decode_error".to_string(),
         added_lines: 0,
@@ -2470,7 +2469,7 @@ fn make_decode_error_diff(cf: &ChangedFile) -> RawFileDiff {
     }
 }
 
-fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
+fn make_file_diff(cf: &ChangedFile, reason: &str) -> FileDiff {
     let before = cf.before_content.as_deref().unwrap_or("");
     let after = cf.after_content.as_deref().unwrap_or("");
     let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
@@ -2508,7 +2507,7 @@ fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
             "--- a/{b_path}\n+++ b/{}\n@@ -0,0 +0,0 @@\n# Diff omitted ({skip_label}: {b_lines} -> {a_lines} lines)\n",
             cf.path
         );
-        return RawFileDiff {
+        return FileDiff {
             file: cf.path.clone(),
             reason: reason.to_string(),
             added_lines: added,
@@ -2532,7 +2531,7 @@ fn make_raw_file_diff(cf: &ChangedFile, reason: &str) -> RawFileDiff {
         .header(&format!("a/{b_path}"), &format!("b/{}", cf.path))
         .to_string();
 
-    RawFileDiff {
+    FileDiff {
         file: cf.path.clone(),
         reason: reason.to_string(),
         added_lines: added,
@@ -2545,7 +2544,7 @@ pub(crate) fn find_uncovered_hunk(
     cf: &ChangedFile,
     covered_before: &[(usize, usize)],
     covered_after: &[(usize, usize)],
-) -> Option<RawFileDiff> {
+) -> Option<FileDiff> {
     let before = cf.before_content.as_deref().unwrap_or("");
     let after = cf.after_content.as_deref().unwrap_or("");
     if before == after {
@@ -2590,9 +2589,9 @@ pub(crate) fn find_uncovered_hunk(
         .header(&format!("a/{b_path}"), &format!("b/{}", cf.path))
         .to_string();
 
-    Some(RawFileDiff {
+    Some(FileDiff {
         file: cf.path.clone(),
-        reason: "top_level_unmapped".to_string(),
+        reason: "top_level".to_string(),
         added_lines: uncovered_added,
         removed_lines: uncovered_removed,
         unified_diff: unified,
@@ -2765,7 +2764,7 @@ mod tests {
 
         let mut staged_cache = ParsedStateCache::default();
         let prepared = prepare_inputs(&files, &mut staged_cache);
-        let analysis = analyze_changed_nodes(&prepared, &[], false);
+        let analysis = analyze_changed_symbols(&prepared, &[], false);
         let edges = compute_edges_for_analysis(&prepared, &analysis, &[]);
         let uncovered = compute_uncovered_hunks(&files, &prepared, &analysis);
 
@@ -2774,10 +2773,10 @@ mod tests {
             after_parsed: _,
             renamed_files: _,
             fidelity,
-            unmapped_hunks,
+            files: initial_files,
         } = prepared;
-        let mut all_unmapped = unmapped_hunks;
-        all_unmapped.extend(uncovered);
+        let mut all_files = initial_files;
+        all_files.extend(uncovered);
         let NodeAnalysis {
             nodes,
             projection_keys,
@@ -2790,7 +2789,7 @@ mod tests {
             fidelity,
             nodes,
             edges,
-            all_unmapped,
+            all_files,
             &[],
         );
         let mut projections = ProjectionCache::default();
@@ -2803,10 +2802,10 @@ mod tests {
         .unwrap();
 
         let full = compute_delta_from_files("HEAD", "working-tree", &files).unwrap();
-        assert!(staged.nodes.iter().any(|n| n.name == "alpha"));
-        assert!(staged.nodes.iter().any(|n| n.name == "gamma"));
-        assert!(staged.nodes.iter().any(|n| n.name == "fresh"));
-        assert!(staged.unmapped_hunks.iter().any(|h| h.file == "src/broken.ts"));
+        assert!(staged.symbols.iter().any(|n| n.name == "alpha"));
+        assert!(staged.symbols.iter().any(|n| n.name == "gamma"));
+        assert!(staged.symbols.iter().any(|n| n.name == "fresh"));
+        assert!(staged.files.iter().any(|h| h.file == "src/broken.ts"));
         assert!(
             staged.edges.iter().any(|e| e.from.contains("caller.ts:run")
                 && e.to.contains("api.ts:alpha"))
@@ -2818,7 +2817,7 @@ mod tests {
     }
 
     #[test]
-    fn make_raw_file_diff_omits_lockfiles_and_large_files() {
+    fn make_file_diff_omits_lockfiles_and_large_files() {
         let lock_cf = ChangedFile {
             path: "package-lock.json".to_string(),
             before_path: None,
@@ -2826,7 +2825,7 @@ mod tests {
             before_content: Some("a\nb\n".to_string()),
             after_content: Some("a\nb\nc\nd\n".to_string()),
         };
-        let lock_diff = make_raw_file_diff(&lock_cf, "unsupported_language");
+        let lock_diff = make_file_diff(&lock_cf, "unsupported_language");
         assert_eq!(lock_diff.reason, "unsupported_language");
         assert_eq!(lock_diff.added_lines, 2);
         assert_eq!(lock_diff.removed_lines, 0);
@@ -2840,11 +2839,11 @@ mod tests {
             before_content: None,
             after_content: Some(huge_text),
         };
-        let huge_diff = make_raw_file_diff(&huge_cf, "unsupported_language");
+        let huge_diff = make_file_diff(&huge_cf, "unsupported_language");
         assert!(huge_diff.unified_diff.contains("Diff omitted (large file:"));
     }
 
-    fn make_node(
+    fn make_symbol(
         id: &str,
         name: &str,
         qualified_name: &str,
@@ -2852,8 +2851,8 @@ mod tests {
         visibility: Visibility,
         ops: Vec<EditOp>,
         file: &str,
-    ) -> NodeDelta {
-        NodeDelta {
+    ) -> SymbolDelta {
+        SymbolDelta {
             handle: id.to_string(),
             id: id.to_string(),
             kind,
@@ -2861,7 +2860,7 @@ mod tests {
             name: name.to_string(),
             qualified_name: qualified_name.to_string(),
             visibility,
-            role: NodeRole::Changed,
+            role: SymbolRole::Changed,
             ops,
             signals: Vec::new(),
             related_symbols: Vec::new(),
@@ -2885,16 +2884,16 @@ mod tests {
     #[test]
     fn classifies_archetypes_and_bounding_scopes() {
         // Two files in same src/ dir -> Logic Update with file pair
-        let n1 = make_node(
+        let n1 = make_symbol(
             "n1",
-            "derive_cluster_title",
-            "derive_cluster_title",
+            "derive_group_title",
+            "derive_group_title",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::BodyEdited],
             "src/engine.rs",
         );
-        let n2 = make_node(
+        let n2 = make_symbol(
             "n2",
             "splitFlowTitle",
             "splitFlowTitle",
@@ -2906,18 +2905,18 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("n1", &n1);
         map.insert("n2", &n2);
-        let (arch, scope) = classify_cluster(
+        let (arch, scope) = classify_group(
             &["n1".into(), "n2".into()],
             &map,
             &[],
-            ClusterCategory::Logic,
+            GroupCategory::Logic,
             0,
         );
-        assert_eq!(arch, ClusterArchetype::LogicUpdate);
+        assert_eq!(arch, GroupArchetype::LogicUpdate);
         assert_eq!(scope, "src/engine.rs, src/flowLayout.ts");
 
         // Directed cross-package wiring (2 packages, private/non-boundary edits)
-        let w1 = make_node(
+        let w1 = make_symbol(
             "w1",
             "renderApp",
             "renderApp",
@@ -2926,7 +2925,7 @@ mod tests {
             vec![EditOp::BodyEdited],
             "apps/web/src/App.tsx",
         );
-        let w2 = make_node(
+        let w2 = make_symbol(
             "w2",
             "formatLabel",
             "formatLabel",
@@ -2945,21 +2944,21 @@ mod tests {
             change: EdgeChange::Added,
             resolution: Resolution::Exact,
         }];
-        let (arch, scope) = classify_cluster(
+        let (arch, scope) = classify_group(
             &["w1".into(), "w2".into()],
             &wmap,
             &wedges,
-            ClusterCategory::Logic,
+            GroupCategory::Logic,
             1,
         );
-        assert_eq!(arch, ClusterArchetype::Wiring);
+        assert_eq!(arch, GroupArchetype::Wiring);
         assert_eq!(scope, "web/App.tsx, ui/label.ts");
     }
 
     #[test]
-    fn classifies_refactor_new_feature_removal_api_and_tests() {
-        // Refactor (ExtractedFrom) in a single file
-        let ext = make_node(
+    fn classifies_restructure_new_code_removal_api_and_tests() {
+        // Restructure (ExtractedFrom) in a single file
+        let ext = make_symbol(
             "e1",
             "logEvent",
             "logEvent",
@@ -2968,7 +2967,7 @@ mod tests {
             vec![EditOp::ExtractedFrom],
             "src/logger.ts",
         );
-        let caller = make_node(
+        let caller = make_symbol(
             "e2",
             "formatLog",
             "formatLog",
@@ -2980,18 +2979,18 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("e1", &ext);
         map.insert("e2", &caller);
-        let (arch, scope) = classify_cluster(
+        let (arch, scope) = classify_group(
             &["e1".into(), "e2".into()],
             &map,
             &[],
-            ClusterCategory::Logic,
+            GroupCategory::Logic,
             0,
         );
-        assert_eq!(arch, ClusterArchetype::Refactor);
+        assert_eq!(arch, GroupArchetype::Restructure);
         assert_eq!(scope, "src/logger.ts");
 
         // Tests
-        let t1 = make_node(
+        let t1 = make_symbol(
             "t1",
             "test_login_success",
             "test_login_success",
@@ -3003,12 +3002,12 @@ mod tests {
         let mut tmap = HashMap::new();
         tmap.insert("t1", &t1);
         let (arch, scope) =
-            classify_cluster(&["t1".into()], &tmap, &[], ClusterCategory::Logic, 0);
-        assert_eq!(arch, ClusterArchetype::Tests);
+            classify_group(&["t1".into()], &tmap, &[], GroupCategory::Logic, 0);
+        assert_eq!(arch, GroupArchetype::Tests);
         assert_eq!(scope, "tests/auth_tests.rs");
 
         // All Created (even public) -> New Code
-        let nf = make_node(
+        let nf = make_symbol(
             "nf1",
             "createSession",
             "createSession",
@@ -3020,12 +3019,12 @@ mod tests {
         let mut nfmap = HashMap::new();
         nfmap.insert("nf1", &nf);
         let (arch, scope) =
-            classify_cluster(&["nf1".into()], &nfmap, &[], ClusterCategory::Boundary, 0);
-        assert_eq!(arch, ClusterArchetype::NewFeature);
+            classify_group(&["nf1".into()], &nfmap, &[], GroupCategory::Boundary, 0);
+        assert_eq!(arch, GroupArchetype::NewCode);
         assert_eq!(scope, "code-analysis/session.rs");
 
         // Public signature change -> API Change
-        let sig = make_node(
+        let sig = make_symbol(
             "s1",
             "verifyToken",
             "verifyToken",
@@ -3037,12 +3036,12 @@ mod tests {
         let mut smap = HashMap::new();
         smap.insert("s1", &sig);
         let (arch, scope) =
-            classify_cluster(&["s1".into()], &smap, &[], ClusterCategory::Boundary, 0);
-        assert_eq!(arch, ClusterArchetype::ApiChange);
+            classify_group(&["s1".into()], &smap, &[], GroupCategory::Boundary, 0);
+        assert_eq!(arch, GroupArchetype::ApiChange);
         assert_eq!(scope, "src/auth.ts");
 
         // Single-owner class/type scope
-        let m1 = make_node(
+        let m1 = make_symbol(
             "m1",
             "validate",
             "AuthSession::validate",
@@ -3051,7 +3050,7 @@ mod tests {
             vec![EditOp::SignatureChanged],
             "crates/auth/src/session.rs",
         );
-        let m2 = make_node(
+        let m2 = make_symbol(
             "m2",
             "refresh",
             "AuthSession::refresh",
@@ -3063,20 +3062,20 @@ mod tests {
         let mut mmap = HashMap::new();
         mmap.insert("m1", &m1);
         mmap.insert("m2", &m2);
-        let (arch, scope) = classify_cluster(
+        let (arch, scope) = classify_group(
             &["m1".into(), "m2".into()],
             &mmap,
             &[],
-            ClusterCategory::Boundary,
+            GroupCategory::Boundary,
             0,
         );
-        assert_eq!(arch, ClusterArchetype::ApiChange);
+        assert_eq!(arch, GroupArchetype::ApiChange);
         assert_eq!(scope, "auth/session.rs (AuthSession)");
     }
 
     #[test]
-    fn classifies_mechanical_and_multi_file_scopes() {
-        let fmt = make_node(
+    fn classifies_cosmetic_and_multi_file_scopes() {
+        let fmt = make_symbol(
             "m1",
             "get",
             "get",
@@ -3087,14 +3086,14 @@ mod tests {
         );
         let mut map = HashMap::new();
         map.insert("m1", &fmt);
-        let (arch, scope) = classify_cluster(
+        let (arch, scope) = classify_group(
             &["m1".into()],
             &map,
             &[],
-            ClusterCategory::Mechanical,
+            GroupCategory::Cosmetic,
             0,
         );
-        assert_eq!(arch, ClusterArchetype::Mechanical);
+        assert_eq!(arch, GroupArchetype::Cosmetic);
         assert_eq!(scope, "src/session_store.ts");
 
         // 4 files in one package -> "<pkg> (4 files)"
@@ -3104,10 +3103,10 @@ mod tests {
             ("f3", "crates/code-analysis/src/c.rs"),
             ("f4", "crates/code-analysis/src/d.rs"),
         ];
-        let owned: Vec<NodeDelta> = files
+        let owned: Vec<SymbolDelta> = files
             .iter()
             .map(|(id, f)| {
-                make_node(
+                make_symbol(
                     id,
                     id,
                     id,
@@ -3118,17 +3117,17 @@ mod tests {
                 )
             })
             .collect();
-        let fmap: HashMap<&str, &NodeDelta> =
+        let fmap: HashMap<&str, &SymbolDelta> =
             owned.iter().map(|n| (n.id.as_str(), n)).collect();
         let ids: Vec<String> = owned.iter().map(|n| n.id.clone()).collect();
         let (_, scope) =
-            classify_cluster(&ids, &fmap, &[], ClusterCategory::Logic, 0);
+            classify_group(&ids, &fmap, &[], GroupCategory::Logic, 0);
         assert_eq!(scope, "code-analysis (4 files)");
     }
 
     #[test]
-    fn computes_shared_node_and_aggregate_signals() {
-        let mut node = make_node(
+    fn computes_shared_symbol_and_aggregate_signals() {
+        let mut node = make_symbol(
             "n1",
             "sym:src/api.ts:syncOrders",
             "api.syncOrders",
@@ -3152,15 +3151,15 @@ mod tests {
             end_byte: 500,
         });
 
-        let signals = compute_node_signals(&node, 3);
-        assert!(signals.contains(&NodeSignal::VisibilityWidened));
-        assert!(signals.contains(&NodeSignal::PublicSignatureChanged));
-        assert!(signals.contains(&NodeSignal::FunctionGrowth {
+        let signals = compute_symbol_signals(&node, 3);
+        assert!(signals.contains(&SymbolSignal::VisibilityWidened));
+        assert!(signals.contains(&SymbolSignal::PublicSignatureChanged));
+        assert!(signals.contains(&SymbolSignal::FunctionGrowth {
             before_lines: 10,
             after_lines: 60,
             net_growth: 50,
         }));
-        assert!(signals.contains(&NodeSignal::UnchangedCallerImpact { count: 3 }));
+        assert!(signals.contains(&SymbolSignal::UnchangedCallerImpact { count: 3 }));
 
         let aggregate = aggregate_signals(1, 1, 1, 2, 4);
         assert_eq!(
@@ -3177,7 +3176,7 @@ mod tests {
 
     #[test]
     fn detects_inline_test_modules_and_modified_roots() {
-        let mut test_mod = make_node(
+        let mut test_mod = make_symbol(
             "tm",
             "tests",
             "tests",
@@ -3189,10 +3188,10 @@ mod tests {
         test_mod.after_span.as_mut().unwrap().start_byte = 500;
         test_mod.after_span.as_mut().unwrap().end_byte = 1000;
 
-        let mut inner_test = make_node(
+        let mut inner_test = make_symbol(
             "it1",
-            "derives_cluster_titles",
-            "derives_cluster_titles",
+            "derives_group_titles",
+            "derives_group_titles",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::Created],
@@ -3206,35 +3205,35 @@ mod tests {
         map.insert("it1", &inner_test);
 
         let (arch, _) =
-            classify_cluster(&["tm".into()], &map, &[], ClusterCategory::Logic, 0);
-        assert_eq!(arch, ClusterArchetype::Tests);
+            classify_group(&["tm".into()], &map, &[], GroupCategory::Logic, 0);
+        assert_eq!(arch, GroupArchetype::Tests);
         let (arch, _) =
-            classify_cluster(&["it1".into()], &map, &[], ClusterCategory::Logic, 0);
-        assert_eq!(arch, ClusterArchetype::Tests);
+            classify_group(&["it1".into()], &map, &[], GroupCategory::Logic, 0);
+        assert_eq!(arch, GroupArchetype::Tests);
 
         // Modified root with 2 created helpers -> LogicUpdate (not NewFeature)
-        let root = make_node(
+        let root = make_symbol(
             "r1",
-            "classify_cluster",
-            "classify_cluster",
+            "classify_group",
+            "classify_group",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::BodyRewritten],
             "src/engine.rs",
         );
-        let h1 = make_node(
+        let h1 = make_symbol(
             "h1",
-            "derive_cluster_archetype",
-            "derive_cluster_archetype",
+            "derive_group_archetype",
+            "derive_group_archetype",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::Created],
             "src/engine.rs",
         );
-        let h2 = make_node(
+        let h2 = make_symbol(
             "h2",
-            "derive_cluster_scope",
-            "derive_cluster_scope",
+            "derive_group_scope",
+            "derive_group_scope",
             NodeKind::Function,
             Visibility::Private,
             vec![EditOp::Created],
@@ -3260,14 +3259,14 @@ mod tests {
                 resolution: Resolution::Exact,
             },
         ];
-        let (arch, scope) = classify_cluster(
+        let (arch, scope) = classify_group(
             &["r1".into(), "h1".into(), "h2".into()],
             &rmap,
             &edges,
-            ClusterCategory::Logic,
+            GroupCategory::Logic,
             0,
         );
-        assert_eq!(arch, ClusterArchetype::LogicUpdate);
+        assert_eq!(arch, GroupArchetype::LogicUpdate);
         assert_eq!(scope, "src/engine.rs");
     }
 }

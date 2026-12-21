@@ -138,7 +138,7 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "node": { "type": "string", "description": "Node handle from a previous summary, e.g. `n1` (the value after `id:`). Omit on the first call." }
+          "symbol": { "type": "string", "description": "Symbol handle from a previous summary, e.g. `n1` (the value after `id:`). Omit on the first call." }
         }
       }
     }

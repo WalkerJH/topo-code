@@ -756,9 +756,9 @@ fn ts_string_literal(value: &str, path: &str) -> GenResult<String> {
 mod tests {
     use super::*;
     use crate::{
-        Cluster, ClusterArchetype, ClusterCategory, ClusterStats, EdgeChange, EdgeDelta, EdgeKind,
-        EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, RawFileDiff, RecommendedView, Resolution,
-        SourceSpan, StructuralHunk, SystemDelta, Visibility,
+        EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity, FileDiff, Group, GroupArchetype,
+        GroupCategory, GroupStats, NodeKind, RecommendedView, Resolution, SourceSpan,
+        StructuralHunk, SymbolDelta, SymbolRole, SystemDelta, Visibility,
     };
     use std::collections::BTreeMap;
 
@@ -779,7 +779,7 @@ mod tests {
         assert!(generated.contains("  fidelity: Record<string, Fidelity>;"));
         assert!(generated.contains("  subkind?: string;"));
         assert!(generated.contains("  related_symbols?: RelatedSymbol[];"));
-        assert!(generated.contains("export type NodeSignal ="));
+        assert!(generated.contains("export type SymbolSignal ="));
         assert!(generated.contains("export type AggregateSignal ="));
         assert!(generated.contains("export interface FileSummary {"));
         assert!(generated.contains("export interface CrossRef {"));
@@ -797,7 +797,7 @@ mod tests {
             base_ref: "HEAD".to_string(),
             head_ref: "working-tree".to_string(),
             fidelity: BTreeMap::from([("typescript".to_string(), Fidelity::Syntax)]),
-            nodes: vec![NodeDelta {
+            symbols: vec![SymbolDelta {
                 handle: "n1".to_string(),
                 id: "sym:src/a.ts:sync".to_string(),
                 kind: NodeKind::Function,
@@ -805,7 +805,7 @@ mod tests {
                 name: "sync".to_string(),
                 qualified_name: "a.sync".to_string(),
                 visibility: Visibility::Public,
-                role: NodeRole::Changed,
+                role: SymbolRole::Changed,
                 ops: vec![EditOp::BodyEdited],
                 signals: Vec::new(),
                 related_symbols: Vec::new(),
@@ -837,18 +837,18 @@ mod tests {
                 change: EdgeChange::Added,
                 resolution: Resolution::Exact,
             }],
-            clusters: vec![Cluster {
+            groups: vec![Group {
                 id: "c1".to_string(),
-                archetype: ClusterArchetype::LogicUpdate,
+                archetype: GroupArchetype::LogicUpdate,
                 scope: "src/a.ts".to_string(),
                 summary: None,
-                category: ClusterCategory::Logic,
-                node_ids: vec!["sym:src/a.ts:sync".to_string()],
-                stats: ClusterStats::default(),
+                category: GroupCategory::Logic,
+                symbol_ids: vec!["sym:src/a.ts:sync".to_string()],
+                stats: GroupStats::default(),
                 signals: Vec::new(),
             }],
-            files: Vec::new(),
-            unmapped_hunks: vec![RawFileDiff {
+            file_summaries: Vec::new(),
+            files: vec![FileDiff {
                 file: "README.md".to_string(),
                 reason: "unsupported".to_string(),
                 added_lines: 1,
@@ -862,17 +862,15 @@ mod tests {
         assert!(!text.contains("before_content_hash"));
         assert!(!text.contains("after_content_hash"));
         assert!(!text.contains("title"));
-        let node = value["nodes"].as_array().unwrap()[0].as_object().unwrap();
-        assert!(!node.contains_key("subkind"));
-        assert!(!node.contains_key("related_symbols"));
-        assert!(!node.contains_key("signals"));
-        assert!(!node.contains_key("cross_refs"));
-        assert!(!node.contains_key("structural_hunks"));
-        assert!(!node.contains_key("text_diff"));
-        let cluster = value["clusters"].as_array().unwrap()[0]
-            .as_object()
-            .unwrap();
-        assert!(!cluster.contains_key("summary"));
+        let symbol = value["symbols"].as_array().unwrap()[0].as_object().unwrap();
+        assert!(!symbol.contains_key("subkind"));
+        assert!(!symbol.contains_key("related_symbols"));
+        assert!(!symbol.contains_key("signals"));
+        assert!(!symbol.contains_key("cross_refs"));
+        assert!(!symbol.contains_key("structural_hunks"));
+        assert!(!symbol.contains_key("text_diff"));
+        let group = value["groups"].as_array().unwrap()[0].as_object().unwrap();
+        assert!(!group.contains_key("summary"));
 
         // Ensure the generated types can still describe the serialized tagged enum shape.
         let hunk = serde_json::to_value(StructuralHunk::Wrapper {

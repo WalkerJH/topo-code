@@ -8,13 +8,13 @@
 
 export interface SystemDelta {
   base_ref: string;
-  clusters: Cluster[];
   edges: EdgeDelta[];
   fidelity: Record<string, Fidelity>;
-  files: FileSummary[];
+  file_summaries: FileSummary[];
+  files: FileDiff[];
+  groups: Group[];
   head_ref: string;
-  nodes: NodeDelta[];
-  unmapped_hunks: RawFileDiff[];
+  symbols: SymbolDelta[];
 }
 
 export type AggregateSignal =
@@ -39,33 +39,11 @@ export type AggregateSignal =
       kind: "unchanged_caller_impact";
     };
 
-export interface Cluster {
-  archetype: ClusterArchetype;
-  category: ClusterCategory;
-  id: string;
-  node_ids: string[];
-  scope: string;
-  signals?: AggregateSignal[];
-  stats: ClusterStats;
-  summary?: string;
-}
-
-export type ClusterArchetype = "api_change" | "new_feature" | "removal" | "refactor" | "wiring" | "tests" | "logic_update" | "mechanical";
-
-export type ClusterCategory = "boundary" | "logic" | "mechanical" | "unmapped";
-
-export interface ClusterStats {
-  added_cross_module_edges: number;
-  boundary_changes: number;
-  changed_nodes: number;
-  impacted_unchanged_callers: number;
-}
-
 export interface CrossRef {
   change: EdgeChange;
   edge_kind: EdgeKind;
   resolution: Resolution;
-  target_cluster_id?: string;
+  target_group_id?: string;
   target_handle?: string;
   target_id: string;
   target_name: string;
@@ -87,62 +65,42 @@ export type EditOp = "created" | "deleted" | "moved" | "renamed" | "extracted_fr
 
 export type Fidelity = "syntax" | "semantic";
 
-export interface FileSummary {
-  file: string;
-  signals?: AggregateSignal[];
-}
-
-export interface NodeDelta {
-  after_span?: SourceSpan;
-  before_span?: SourceSpan;
-  cross_refs?: CrossRef[];
-  fragmentation?: number;
-  handle: string;
-  id: string;
-  kind: NodeKind;
-  name: string;
-  ops: EditOp[];
-  preservation_ratio?: number;
-  qualified_name: string;
-  recommended_view: RecommendedView;
-  related_symbols?: RelatedSymbol[];
-  role: NodeRole;
-  signals?: NodeSignal[];
-  structural_hunks?: StructuralHunk[];
-  subkind?: string;
-  text_diff?: string;
-  visibility: Visibility;
-}
-
-export type NodeKind = "module" | "type" | "class" | "function" | "method" | "variable" | "macro" | "file";
-
-export type NodeRole = "changed" | "context";
-
-export type NodeSignal =
-  | {
-      kind: "visibility_widened";
-    }
-  | {
-      kind: "public_signature_changed";
-    }
-  | {
-      after_lines: number;
-      before_lines: number;
-      kind: "function_growth";
-      net_growth: number;
-    }
-  | {
-      count: number;
-      kind: "unchanged_caller_impact";
-    };
-
-export interface RawFileDiff {
+export interface FileDiff {
   added_lines: number;
   file: string;
   reason: string;
   removed_lines: number;
   unified_diff: string;
 }
+
+export interface FileSummary {
+  file: string;
+  signals?: AggregateSignal[];
+}
+
+export interface Group {
+  archetype: GroupArchetype;
+  category: GroupCategory;
+  id: string;
+  scope: string;
+  signals?: AggregateSignal[];
+  stats: GroupStats;
+  summary?: string;
+  symbol_ids: string[];
+}
+
+export type GroupArchetype = "api_change" | "new_code" | "removal" | "restructure" | "wiring" | "tests" | "logic_update" | "cosmetic";
+
+export type GroupCategory = "boundary" | "logic" | "cosmetic";
+
+export interface GroupStats {
+  added_cross_module_edges: number;
+  boundary_changes: number;
+  changed_symbols: number;
+  impacted_unchanged_callers: number;
+}
+
+export type NodeKind = "module" | "type" | "class" | "function" | "method" | "variable" | "macro" | "file";
 
 export type RecommendedView = "structural" | "text_diff" | "replacement" | "collapsed";
 
@@ -205,6 +163,48 @@ export type StructuralHunk =
       diff: string;
       node_kind: string;
       op: "literal_diff";
+    };
+
+export interface SymbolDelta {
+  after_span?: SourceSpan;
+  before_span?: SourceSpan;
+  cross_refs?: CrossRef[];
+  fragmentation?: number;
+  handle: string;
+  id: string;
+  kind: NodeKind;
+  name: string;
+  ops: EditOp[];
+  preservation_ratio?: number;
+  qualified_name: string;
+  recommended_view: RecommendedView;
+  related_symbols?: RelatedSymbol[];
+  role: SymbolRole;
+  signals?: SymbolSignal[];
+  structural_hunks?: StructuralHunk[];
+  subkind?: string;
+  text_diff?: string;
+  visibility: Visibility;
+}
+
+export type SymbolRole = "changed" | "context";
+
+export type SymbolSignal =
+  | {
+      kind: "visibility_widened";
+    }
+  | {
+      kind: "public_signature_changed";
+    }
+  | {
+      after_lines: number;
+      before_lines: number;
+      kind: "function_growth";
+      net_growth: number;
+    }
+  | {
+      count: number;
+      kind: "unchanged_caller_impact";
     };
 
 export type Visibility = "public" | "internal" | "private";

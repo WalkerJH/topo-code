@@ -1,6 +1,6 @@
 use change_model::{
-    AggregateSignal, Cluster, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp,
-    Fidelity, NodeDelta, NodeKind, NodeRole, NodeSignal, RecommendedView, RelatedKind, Resolution,
+    AggregateSignal, Group, GroupArchetype, GroupCategory, EdgeChange, EdgeKind, EditOp,
+    Fidelity, SymbolDelta, NodeKind, SymbolRole, SymbolSignal, RecommendedView, RelatedKind, Resolution,
     StructuralHunk, SystemDelta, Visibility,
 };
 use std::collections::HashMap;
@@ -44,8 +44,8 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         );
     }
 
-    let node_by_id: HashMap<&str, &NodeDelta> =
-        delta.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let symbol_by_id: HashMap<&str, &SymbolDelta> =
+        delta.symbols.iter().map(|n| (n.id.as_str(), n)).collect();
 
     // Section 1: Boundary & Topology
     let topology_edges: Vec<_> = delta
@@ -53,11 +53,11 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         .iter()
         .filter(|e| e.kind == EdgeKind::Imports && e.change != EdgeChange::UnchangedImpacted)
         .collect();
-    let boundary_nodes: Vec<_> = delta
-        .nodes
+    let boundary_symbols: Vec<_> = delta
+        .symbols
         .iter()
         .filter(|n| {
-            n.role == NodeRole::Changed
+            n.role == SymbolRole::Changed
                 && n.visibility == Visibility::Public
                 && n.ops.iter().any(|op| {
                     matches!(
@@ -71,7 +71,7 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         })
         .collect();
 
-    if !topology_edges.is_empty() || !boundary_nodes.is_empty() {
+    if !topology_edges.is_empty() || !boundary_symbols.is_empty() {
         let _ = writeln!(out, "\n## Boundary & Topology");
         for edge in &topology_edges {
             let verb = match edge.change {
@@ -87,27 +87,29 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                 short_id(&edge.to)
             );
         }
-        for node in &boundary_nodes {
-            let verb = primary_verb(&node.ops);
-            let ops = format_ops(&node.ops);
+        for symbol in &boundary_symbols {
+            let verb = primary_verb(&symbol.ops);
+            let ops = format_ops(&symbol.ops);
             let _ = writeln!(
                 out,
                 "- {verb} {} {}: {} ({}) [id: {}]",
-                visibility_label(node.visibility),
-                kind_label(node.kind, node.subkind.as_deref()),
-                node.qualified_name,
+                visibility_label(symbol.visibility),
+                kind_label(symbol.kind, symbol.subkind.as_deref()),
+                symbol.qualified_name,
                 ops,
-                node.handle
+                symbol.handle
             );
         }
     }
 
-    // Section 1b: Warnings (Boundary nodes with shared unchanged-caller impact signal)
-    let boundary_warnings: Vec<(&NodeDelta, usize)> = boundary_nodes
+    // Section 1b: Warnings (Boundary symbols with shared unchanged-caller impact signal)
+    let boundary_warnings: Vec<(&SymbolDelta, usize)> = boundary_symbols
         .iter()
-        .filter_map(|&node| {
-            node.signals.iter().find_map(|signal| match signal {
-                NodeSignal::UnchangedCallerImpact { count } if *count > 0 => Some((node, *count)),
+        .filter_map(|&symbol| {
+            symbol.signals.iter().find_map(|signal| match signal {
+                SymbolSignal::UnchangedCallerImpact { count } if *count > 0 => {
+                    Some((symbol, *count))
+                }
                 _ => None,
             })
         })
@@ -115,29 +117,29 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
 
     if !boundary_warnings.is_empty() {
         let _ = writeln!(out, "\n## Warnings");
-        for (node, caller_count) in &boundary_warnings {
+        for (symbol, caller_count) in &boundary_warnings {
             let _ = writeln!(
                 out,
                 "- {} {}: {} [id: {}] has {} unchanged caller{}",
-                visibility_label(node.visibility),
-                kind_label(node.kind, node.subkind.as_deref()),
-                node.qualified_name,
-                node.handle,
+                visibility_label(symbol.visibility),
+                kind_label(symbol.kind, symbol.subkind.as_deref()),
+                symbol.qualified_name,
+                symbol.handle,
                 caller_count,
                 if *caller_count == 1 { "" } else { "s" }
             );
         }
     }
 
-    // Section 2: Clusters
-    for cluster in &delta.clusters {
-        match cluster.category {
-            ClusterCategory::Mechanical => {
+    // Section 2: Groups
+    for group in &delta.groups {
+        match group.category {
+            GroupCategory::Cosmetic => {
                 let mut moved = 0usize;
                 let mut renamed = 0usize;
                 let mut cosmetic = 0usize;
-                for nid in &cluster.node_ids {
-                    if let Some(n) = node_by_id.get(nid.as_str()) {
+                for nid in &group.symbol_ids {
+                    if let Some(n) = symbol_by_id.get(nid.as_str()) {
                         if n.ops.contains(&EditOp::Moved) {
                             moved += 1;
                         }
@@ -160,61 +162,60 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                     parts.push(format!("{cosmetic} cosmetic_only"));
                 }
                 if parts.is_empty() {
-                    parts.push(format!("{} mechanical", cluster.node_ids.len()));
+                    parts.push(format!("{} cosmetic", group.symbol_ids.len()));
                 }
                 let _ = writeln!(
                     out,
-                    "\n## Cluster {} [mechanical] (collapsed) [id: {}]",
-                    cluster.id, cluster.id
+                    "\n## Group {} [cosmetic] (collapsed) [id: {}]",
+                    group.id, group.id
                 );
                 let _ = writeln!(out, "- {}", parts.join(", "));
             }
-            ClusterCategory::Unmapped => {}
-            ClusterCategory::Boundary | ClusterCategory::Logic => {
-                let cat = match cluster.category {
-                    ClusterCategory::Boundary => "boundary",
-                    ClusterCategory::Logic => "logic",
+            GroupCategory::Boundary | GroupCategory::Logic => {
+                let cat = match group.category {
+                    GroupCategory::Boundary => "boundary",
+                    GroupCategory::Logic => "logic",
                     _ => "other",
                 };
                 let _ = writeln!(
                     out,
                     "\n## {} [{cat}] ({} changed, {} unchanged callers) [id: {}]",
-                    cluster_title(cluster),
-                    cluster.stats.changed_nodes,
-                    cluster.stats.impacted_unchanged_callers,
-                    cluster.id
+                    group_title(group),
+                    group.stats.changed_symbols,
+                    group.stats.impacted_unchanged_callers,
+                    group.id
                 );
-                if let Some(summary) = cluster.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                if let Some(summary) = group.summary.as_deref().filter(|s| !s.trim().is_empty()) {
                     let _ = writeln!(out, "> {summary}");
                 }
-                if !cluster.signals.is_empty() {
-                    let _ = writeln!(out, "> signals: {}", format_aggregate_signals(&cluster.signals));
+                if !group.signals.is_empty() {
+                    let _ = writeln!(out, "> signals: {}", format_aggregate_signals(&group.signals));
                 }
 
-                for nid in &cluster.node_ids {
-                    if let Some(node) = node_by_id.get(nid.as_str()) {
-                        let verb = primary_verb(&node.ops);
+                for nid in &group.symbol_ids {
+                    if let Some(symbol) = symbol_by_id.get(nid.as_str()) {
+                        let verb = primary_verb(&symbol.ops);
                         let _ = writeln!(
                             out,
                             "- {verb} {} {}: {} [id: {}]",
-                            visibility_label(node.visibility),
-                            kind_label(node.kind, node.subkind.as_deref()),
-                            node.qualified_name,
-                            node.handle
+                            visibility_label(symbol.visibility),
+                            kind_label(symbol.kind, symbol.subkind.as_deref()),
+                            symbol.qualified_name,
+                            symbol.handle
                         );
 
-                        let mut meta = vec![format!("ops: {}", format_ops(&node.ops))];
-                        if let Some(p) = node.preservation_ratio {
+                        let mut meta = vec![format!("ops: {}", format_ops(&symbol.ops))];
+                        if let Some(p) = symbol.preservation_ratio {
                             meta.push(format!("preservation: {:.0}%", p * 100.0));
                         }
-                        meta.push(format!("view: {}", view_label(node.recommended_view)));
-                        if !node.signals.is_empty() {
-                            meta.push(format!("signals: {}", format_node_signals(&node.signals)));
+                        meta.push(format!("view: {}", view_label(symbol.recommended_view)));
+                        if !symbol.signals.is_empty() {
+                            meta.push(format!("signals: {}", format_symbol_signals(&symbol.signals)));
                         }
                         let _ = writeln!(out, "  {}", meta.join(" | "));
 
-                        if !node.related_symbols.is_empty() {
-                            let rels: Vec<String> = node
+                        if !symbol.related_symbols.is_empty() {
+                            let rels: Vec<String> = symbol
                                 .related_symbols
                                 .iter()
                                 .map(|rel| format!("{}: {}", related_kind_label(rel.kind), rel.name))
@@ -222,8 +223,8 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                             let _ = writeln!(out, "  related: {}", rels.join(", "));
                         }
 
-                        // Inline added/removed call references originating from this node
-                        let node_refs: Vec<_> = node
+                        // Inline added/removed call references originating from this symbol
+                        let symbol_refs: Vec<_> = symbol
                             .cross_refs
                             .iter()
                             .filter(|r| {
@@ -231,8 +232,8 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                                     && r.change != EdgeChange::UnchangedImpacted
                             })
                             .collect();
-                        if !node_refs.is_empty() {
-                            let edge_strs: Vec<String> = node_refs
+                        if !symbol_refs.is_empty() {
+                            let edge_strs: Vec<String> = symbol_refs
                                 .iter()
                                 .map(|r| {
                                     let sign = if r.change == EdgeChange::Added {
@@ -255,10 +256,10 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         }
     }
 
-    // Section 3: Unmapped (Conservation of Diff)
-    if !delta.unmapped_hunks.is_empty() {
-        let _ = writeln!(out, "\n## Unmapped");
-        for raw in &delta.unmapped_hunks {
+    // Section 3: Files (Conservation of Diff)
+    if !delta.files.is_empty() {
+        let _ = writeln!(out, "\n## Files");
+        for raw in &delta.files {
             let _ = writeln!(
                 out,
                 "- {} (+{}/-{} lines) [{}]",
@@ -267,42 +268,42 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         }
     }
 
-    if delta.nodes.is_empty() && delta.edges.is_empty() && delta.unmapped_hunks.is_empty() {
+    if delta.symbols.is_empty() && delta.edges.is_empty() && delta.files.is_empty() {
         let _ = writeln!(out, "\nNo changes detected.");
     }
 
     out
 }
 
-/// Formats a single node's header and diff (structural or text fallback) for CLI and MCP consumers.
-pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>) -> String {
+/// Formats a single symbol's header and diff (structural or text fallback) for CLI and MCP consumers.
+pub fn format_symbol_diff(symbol: &SymbolDelta, view_override: Option<RecommendedView>) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "Node: {} ({})", node.qualified_name, node.handle);
-    let _ = writeln!(out, "  id: {}", node.id);
-    let _ = writeln!(out, "  ops: {:?}", node.ops);
-    if !node.signals.is_empty() {
-        let _ = writeln!(out, "  signals: {}", format_node_signals(&node.signals));
+    let _ = writeln!(out, "Symbol: {} ({})", symbol.qualified_name, symbol.handle);
+    let _ = writeln!(out, "  id: {}", symbol.id);
+    let _ = writeln!(out, "  ops: {:?}", symbol.ops);
+    if !symbol.signals.is_empty() {
+        let _ = writeln!(out, "  signals: {}", format_symbol_signals(&symbol.signals));
     }
-    if !node.related_symbols.is_empty() {
-        let rels: Vec<String> = node
+    if !symbol.related_symbols.is_empty() {
+        let rels: Vec<String> = symbol
             .related_symbols
             .iter()
             .map(|rel| format!("{}: {}", related_kind_label(rel.kind), rel.name))
             .collect();
         let _ = writeln!(out, "  related: {}", rels.join(", "));
     }
-    if let Some(p) = node.preservation_ratio {
+    if let Some(p) = symbol.preservation_ratio {
         let _ = writeln!(
             out,
             "  preservation: {:.0}% | fragmentation: {} | recommended_view: {:?}",
             p * 100.0,
-            node.fragmentation.unwrap_or(0),
-            node.recommended_view
+            symbol.fragmentation.unwrap_or(0),
+            symbol.recommended_view
         );
     }
 
-    let mode = view_override.unwrap_or(node.recommended_view);
-    let hunks = node.structural_hunks.as_deref().unwrap_or(&[]);
+    let mode = view_override.unwrap_or(symbol.recommended_view);
+    let hunks = symbol.structural_hunks.as_deref().unwrap_or(&[]);
     let use_structural = mode == RecommendedView::Structural && !hunks.is_empty();
 
     if use_structural {
@@ -312,7 +313,7 @@ pub fn format_node_diff(node: &NodeDelta, view_override: Option<RecommendedView>
         }
     } else {
         let _ = writeln!(out, "\n--- Text Diff ---");
-        if let Some(diff) = &node.text_diff {
+        if let Some(diff) = &symbol.text_diff {
             out.push_str(diff);
         }
     }
@@ -372,25 +373,25 @@ fn format_structural_hunk(hunk: &StructuralHunk) -> String {
     }
 }
 
-fn cluster_title(cluster: &Cluster) -> String {
-    let label = archetype_label(cluster.archetype);
-    if cluster.scope.is_empty() {
+fn group_title(group: &Group) -> String {
+    let label = archetype_label(group.archetype);
+    if group.scope.is_empty() {
         label.to_string()
     } else {
-        format!("{label} · {}", cluster.scope)
+        format!("{label} · {}", group.scope)
     }
 }
 
-fn archetype_label(archetype: ClusterArchetype) -> &'static str {
+fn archetype_label(archetype: GroupArchetype) -> &'static str {
     match archetype {
-        ClusterArchetype::ApiChange => "API Change",
-        ClusterArchetype::NewFeature => "New Code",
-        ClusterArchetype::Removal => "Removal",
-        ClusterArchetype::Refactor => "Restructure",
-        ClusterArchetype::Wiring => "Shared",
-        ClusterArchetype::Tests => "Tests",
-        ClusterArchetype::LogicUpdate => "Logic Update",
-        ClusterArchetype::Mechanical => "Mechanical",
+        GroupArchetype::ApiChange => "API Change",
+        GroupArchetype::NewCode => "New Code",
+        GroupArchetype::Removal => "Removal",
+        GroupArchetype::Restructure => "Restructure",
+        GroupArchetype::Wiring => "Wiring",
+        GroupArchetype::Tests => "Tests",
+        GroupArchetype::LogicUpdate => "Logic Update",
+        GroupArchetype::Cosmetic => "Cosmetic",
     }
 }
 
@@ -402,20 +403,20 @@ fn related_kind_label(kind: RelatedKind) -> &'static str {
     }
 }
 
-fn format_node_signals(signals: &[NodeSignal]) -> String {
+fn format_symbol_signals(signals: &[SymbolSignal]) -> String {
     signals
         .iter()
         .map(|signal| match signal {
-            NodeSignal::VisibilityWidened => "visibility widened".to_string(),
-            NodeSignal::PublicSignatureChanged => "public signature changed".to_string(),
-            NodeSignal::FunctionGrowth {
+            SymbolSignal::VisibilityWidened => "visibility widened".to_string(),
+            SymbolSignal::PublicSignatureChanged => "public signature changed".to_string(),
+            SymbolSignal::FunctionGrowth {
                 before_lines,
                 after_lines,
                 net_growth,
             } => format!(
                 "function grew from {before_lines} to {after_lines} lines (+{net_growth})"
             ),
-            NodeSignal::UnchangedCallerImpact { count } => {
+            SymbolSignal::UnchangedCallerImpact { count } => {
                 format!("{count} unchanged caller{}", if *count == 1 { "" } else { "s" })
             }
         })
@@ -534,18 +535,18 @@ fn resolution_label(r: Resolution) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use change_model::{Cluster, ClusterArchetype, ClusterStats, EdgeDelta, RelatedSymbol};
+    use change_model::{Group, GroupArchetype, GroupStats, EdgeDelta, RelatedSymbol};
     use std::collections::BTreeMap;
 
-    fn make_node(
+    fn make_symbol(
         handle: &str,
         id: &str,
         qualified_name: &str,
         visibility: Visibility,
-        role: NodeRole,
+        role: SymbolRole,
         ops: Vec<EditOp>,
-    ) -> NodeDelta {
-        NodeDelta {
+    ) -> SymbolDelta {
+        SymbolDelta {
             handle: handle.to_string(),
             id: id.to_string(),
             kind: NodeKind::Function,
@@ -568,16 +569,16 @@ mod tests {
         }
     }
 
-    fn make_delta(nodes: Vec<NodeDelta>, edges: Vec<EdgeDelta>, clusters: Vec<Cluster>) -> SystemDelta {
+    fn make_delta(symbols: Vec<SymbolDelta>, edges: Vec<EdgeDelta>, groups: Vec<Group>) -> SystemDelta {
         SystemDelta {
             base_ref: "main".to_string(),
             head_ref: "working-tree".to_string(),
             fidelity: BTreeMap::new(),
-            nodes,
+            symbols,
             edges,
-            clusters,
+            groups,
+            file_summaries: Vec::new(),
             files: Vec::new(),
-            unmapped_hunks: Vec::new(),
         }
     }
 
@@ -596,12 +597,12 @@ mod tests {
 
     #[test]
     fn render_manifest_uses_extracted_verb() {
-        let mut extracted = make_node(
+        let mut extracted = make_symbol(
             "n1",
             "sym:src/orders.ts:computeSubtotal",
             "orders.computeSubtotal",
             Visibility::Public,
-            NodeRole::Changed,
+            SymbolRole::Changed,
             vec![EditOp::Created, EditOp::ExtractedFrom],
         );
         extracted.related_symbols.push(RelatedSymbol {
@@ -612,15 +613,15 @@ mod tests {
             handle: Some("n2".to_string()),
         });
 
-        let cluster = Cluster {
+        let group = Group {
             id: "c1".to_string(),
-            archetype: ClusterArchetype::Refactor,
+            archetype: GroupArchetype::Restructure,
             scope: "src/orders.ts".to_string(),
             summary: None,
-            category: ClusterCategory::Boundary,
-            node_ids: vec![extracted.id.clone()],
-            stats: ClusterStats {
-                changed_nodes: 1,
+            category: GroupCategory::Boundary,
+            symbol_ids: vec![extracted.id.clone()],
+            stats: GroupStats {
+                changed_symbols: 1,
                 boundary_changes: 1,
                 impacted_unchanged_callers: 0,
                 added_cross_module_edges: 0,
@@ -628,7 +629,7 @@ mod tests {
             signals: Vec::new(),
         };
 
-        let delta = make_delta(vec![extracted], Vec::new(), vec![cluster]);
+        let delta = make_delta(vec![extracted], Vec::new(), vec![group]);
         let manifest = render_manifest(&delta);
 
         assert!(
@@ -648,50 +649,50 @@ mod tests {
 
     #[test]
     fn render_manifest_includes_warnings_for_boundary_with_unchanged_context_callers() {
-        let mut boundary = make_node(
+        let mut boundary = make_symbol(
             "n1",
             "sym:src/api.ts:syncOrders",
             "api.syncOrders",
             Visibility::Public,
-            NodeRole::Changed,
+            SymbolRole::Changed,
             vec![EditOp::SignatureChanged],
         );
-        boundary.signals.push(NodeSignal::UnchangedCallerImpact { count: 2 });
-        let changed_caller = make_node(
+        boundary.signals.push(SymbolSignal::UnchangedCallerImpact { count: 2 });
+        let changed_caller = make_symbol(
             "n2",
             "sym:src/api.ts:helperCaller",
             "api.helperCaller",
             Visibility::Private,
-            NodeRole::Changed,
+            SymbolRole::Changed,
             vec![EditOp::BodyEdited],
         );
-        let ctx1 = make_node(
+        let ctx1 = make_symbol(
             "ctx1",
             "sym:src/jobs.ts:nightlySync",
             "jobs.nightlySync",
             Visibility::Public,
-            NodeRole::Context,
+            SymbolRole::Context,
             Vec::new(),
         );
-        let ctx2 = make_node(
+        let ctx2 = make_symbol(
             "ctx2",
             "sym:src/cli.ts:runSync",
             "cli.runSync",
             Visibility::Public,
-            NodeRole::Context,
+            SymbolRole::Context,
             Vec::new(),
         );
-        let mut boundary_single = make_node(
+        let mut boundary_single = make_symbol(
             "n3",
             "sym:src/api.ts:OrderConfig",
             "api.OrderConfig",
             Visibility::Public,
-            NodeRole::Changed,
+            SymbolRole::Changed,
             vec![EditOp::VisibilityChanged],
         );
         boundary_single
             .signals
-            .push(NodeSignal::UnchangedCallerImpact { count: 1 });
+            .push(SymbolSignal::UnchangedCallerImpact { count: 1 });
 
         let edges = vec![
             EdgeDelta {
@@ -701,7 +702,7 @@ mod tests {
                 change: EdgeChange::UnchangedImpacted,
                 resolution: Resolution::Approximate,
             },
-            // Duplicate edge kind from same Context node should still count as 1 unique caller
+            // Duplicate edge kind from same Context symbol should still count as 1 unique caller
             EdgeDelta {
                 from: ctx1.id.clone(),
                 to: boundary.id.clone(),
@@ -724,7 +725,7 @@ mod tests {
                 change: EdgeChange::UnchangedImpacted,
                 resolution: Resolution::Approximate,
             },
-            // Single unchanged type-reference caller on second boundary node
+            // Single unchanged type-reference caller on second boundary symbol
             EdgeDelta {
                 from: ctx2.id.clone(),
                 to: boundary_single.id.clone(),
@@ -753,35 +754,35 @@ mod tests {
     }
 
     #[test]
-    fn render_manifest_omits_warnings_for_non_boundary_nodes_with_context_callers() {
-        let mut non_boundary_private = make_node(
+    fn render_manifest_omits_warnings_for_non_boundary_symbols_with_context_callers() {
+        let mut non_boundary_private = make_symbol(
             "n1",
             "sym:src/internal.ts:parseLine",
             "internal.parseLine",
             Visibility::Private,
-            NodeRole::Changed,
+            SymbolRole::Changed,
             vec![EditOp::SignatureChanged],
         );
         non_boundary_private
             .signals
-            .push(NodeSignal::UnchangedCallerImpact { count: 1 });
-        let mut non_boundary_body_only = make_node(
+            .push(SymbolSignal::UnchangedCallerImpact { count: 1 });
+        let mut non_boundary_body_only = make_symbol(
             "n2",
             "sym:src/api.ts:formatPrice",
             "api.formatPrice",
             Visibility::Public,
-            NodeRole::Changed,
+            SymbolRole::Changed,
             vec![EditOp::BodyEdited],
         );
         non_boundary_body_only
             .signals
-            .push(NodeSignal::UnchangedCallerImpact { count: 1 });
-        let ctx = make_node(
+            .push(SymbolSignal::UnchangedCallerImpact { count: 1 });
+        let ctx = make_symbol(
             "ctx1",
             "sym:src/jobs.ts:nightlySync",
             "jobs.nightlySync",
             Visibility::Public,
-            NodeRole::Context,
+            SymbolRole::Context,
             Vec::new(),
         );
 

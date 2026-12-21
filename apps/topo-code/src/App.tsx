@@ -1,18 +1,40 @@
 import {
+  type AgentEvent,
+  AgentPane,
   Button,
-  ClusterView,
+  configureLanguagePacks,
   EmptyState,
   ErrorBanner,
+  FileView,
+  fetchAgentStates,
+  fetchDelta,
+  fetchFileLines,
+  fetchHealth,
+  fetchLanguagePacks,
+  fetchNeighborhood,
+  fetchSemanticStatus,
+  GroupView,
+  type HealthStatus,
   ICON_SIZE,
   ImpactOutline,
+  type LanguagePackInfo,
+  type LspServerState,
+  type LspTargetStatus,
+  loadRepo,
   Modal,
-  ModuleView,
   NeighborhoodDrawer,
   type NeighborhoodResponse,
+  pickRepoFolder,
+  resetAgent,
   type ScrollTarget,
   type Selection,
+  type SemanticProgressEvent,
+  SettingsModal,
   type SidebarMode,
   type SystemDelta,
+  sendAgentPrompt,
+  stopAgent,
+  subscribeServerEvents,
 } from "@topo-code/ui";
 import { CircleAlert, Folder, Loader2, Map as MapIcon } from "lucide-react";
 import type React from "react";
@@ -25,31 +47,7 @@ import {
   useState,
 } from "react";
 import appLogo from "../src-tauri/icons/64x64.png";
-import { AgentPane } from "./AgentPane";
 import styles from "./App.module.css";
-import {
-  type AgentEvent,
-  configureLanguagePacks,
-  fetchAgentStates,
-  fetchDelta,
-  fetchFileLines,
-  fetchHealth,
-  fetchLanguagePacks,
-  fetchNeighborhood,
-  fetchSemanticStatus,
-  type HealthStatus,
-  type LanguagePackInfo,
-  type LspServerState,
-  type LspTargetStatus,
-  loadRepo,
-  pickRepoFolder,
-  resetAgent,
-  type SemanticProgressEvent,
-  sendAgentPrompt,
-  stopAgent,
-  subscribeServerEvents,
-} from "./client";
-import { SettingsModal } from "./SettingsModal";
 
 function repoBasename(repoKey: string): string {
   const trimmed = repoKey.replace(/[\\/]+$/, "");
@@ -445,15 +443,15 @@ export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
-  const [mode, setMode] = useState<SidebarMode>("flow");
+  const [mode, setMode] = useState<SidebarMode>("group");
   const deferredMode = useDeferredValue(mode);
-  const [hasVisitedModule, setHasVisitedModule] = useState(false);
+  const [hasVisitedFileView, setHasVisitedFileView] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
   const [scrollTargets, setScrollTargets] = useState<
     Record<SidebarMode, ScrollTarget | null>
   >({
-    flow: null,
-    module: null,
+    group: null,
+    file: null,
   });
   const scrollSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -545,25 +543,25 @@ export const App: React.FC = () => {
     return scrollSeqRef.current;
   }, []);
 
-  if (deferredMode === "module" && !hasVisitedModule) {
-    setHasVisitedModule(true);
+  if (deferredMode === "file" && !hasVisitedFileView) {
+    setHasVisitedFileView(true);
   }
 
   const loadDelta = useCallback(async (targetRepo: string) => {
     setLoading(true);
     setError(null);
     setNeighborhood(null);
-    setHasVisitedModule(false);
-    setScrollTargets({ flow: null, module: null });
+    setHasVisitedFileView(false);
+    setScrollTargets({ group: null, file: null });
     setViewEpoch((s) => s + 1);
     try {
       const { delta: d } = await fetchDelta(targetRepo);
       setDelta(d);
-      const firstChanged = d.nodes.find((n) => n.role === "changed");
+      const firstChanged = d.symbols.find((n) => n.role === "changed");
       if (firstChanged) {
-        setSelection({ type: "node", id: firstChanged.id });
-      } else if (d.unmapped_hunks.length > 0) {
-        setSelection({ type: "unmapped", file: d.unmapped_hunks[0].file });
+        setSelection({ type: "symbol", id: firstChanged.id });
+      } else if (d.files.length > 0) {
+        setSelection({ type: "file", file: d.files[0].file });
       } else {
         setSelection(null);
       }
@@ -588,19 +586,22 @@ export const App: React.FC = () => {
       setDelta(d);
       setError(null);
       setSelection((prev) => {
-        if (prev?.type === "node" && d.nodes.some((n) => n.id === prev.id)) {
-          return prev;
-        }
         if (
-          prev?.type === "unmapped" &&
-          d.unmapped_hunks.some((u) => u.file === prev.file)
+          prev?.type === "symbol" &&
+          d.symbols.some((n) => n.id === prev.id)
         ) {
           return prev;
         }
-        const firstChanged = d.nodes.find((n) => n.role === "changed");
-        if (firstChanged) return { type: "node", id: firstChanged.id };
-        if (d.unmapped_hunks.length > 0) {
-          return { type: "unmapped", file: d.unmapped_hunks[0].file };
+        if (
+          prev?.type === "file" &&
+          d.files.some((u) => u.file === prev.file)
+        ) {
+          return prev;
+        }
+        const firstChanged = d.symbols.find((n) => n.role === "changed");
+        if (firstChanged) return { type: "symbol", id: firstChanged.id };
+        if (d.files.length > 0) {
+          return { type: "file", file: d.files[0].file };
         }
         return null;
       });
@@ -764,10 +765,11 @@ export const App: React.FC = () => {
     };
   }, [repo, snapshotReady, settingsVersion, semanticVersion]);
 
-  const changedNodeIds = useMemo(
+  const changedSymbolIds = useMemo(
     () =>
       new Set(
-        delta?.nodes.filter((n) => n.role === "changed").map((n) => n.id) ?? [],
+        delta?.symbols.filter((n) => n.role === "changed").map((n) => n.id) ??
+          [],
       ),
     [delta],
   );
@@ -777,14 +779,14 @@ export const App: React.FC = () => {
     setNeighborhood(null);
     if (!sel) return;
     let target: ScrollTarget | null = null;
-    if (sel.type === "node") {
-      target = { type: "node", id: sel.id, seq: nextSeq() };
-    } else if (sel.type === "flow") {
-      target = { type: "flow", clusterId: sel.id, seq: nextSeq() };
+    if (sel.type === "symbol") {
+      target = { type: "symbol", id: sel.id, seq: nextSeq() };
+    } else if (sel.type === "group") {
+      target = { type: "group", groupId: sel.id, seq: nextSeq() };
+    } else if (sel.type === "file_section") {
+      target = { type: "file_section", file: sel.file, seq: nextSeq() };
     } else if (sel.type === "file") {
       target = { type: "file", file: sel.file, seq: nextSeq() };
-    } else if (sel.type === "unmapped") {
-      target = { type: "unmapped", file: sel.file, seq: nextSeq() };
     }
     if (target) {
       setScrollTargets((prev) => ({ ...prev, [mode]: target }));
@@ -794,10 +796,14 @@ export const App: React.FC = () => {
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
-  const handleJumpToNode = useCallback(
-    (nodeId: string) => {
-      setSelection({ type: "node", id: nodeId });
-      const target: ScrollTarget = { type: "node", id: nodeId, seq: nextSeq() };
+  const handleJumpToSymbol = useCallback(
+    (symbolId: string) => {
+      setSelection({ type: "symbol", id: symbolId });
+      const target: ScrollTarget = {
+        type: "symbol",
+        id: symbolId,
+        seq: nextSeq(),
+      };
       const active = modeRef.current;
       setScrollTargets((prev) => ({ ...prev, [active]: target }));
     },
@@ -805,11 +811,11 @@ export const App: React.FC = () => {
   );
 
   const handleOpenNeighborhood = useCallback(
-    async (nodeId: string) => {
+    async (symbolId: string) => {
       if (!repo) return;
       setNeighborLoading(true);
       try {
-        const res = await fetchNeighborhood(repo, nodeId);
+        const res = await fetchNeighborhood(repo, symbolId);
         setNeighborhood(res);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -897,8 +903,8 @@ export const App: React.FC = () => {
     await applyRepoNow(nextRepo);
   }, [pendingSwitchRepo, applyRepoNow]);
 
-  const activeMode = hasVisitedModule ? mode : deferredMode;
-  const showModule = hasVisitedModule || deferredMode === "module";
+  const activeMode = hasVisitedFileView ? mode : deferredMode;
+  const showFileView = hasVisitedFileView || deferredMode === "file";
   const lspStatusItems = useMemo(
     () => buildLspStatusItems(languagePacks, lspTargets),
     [languagePacks, lspTargets],
@@ -1028,30 +1034,30 @@ export const App: React.FC = () => {
               />
               <div className={styles.viewStack}>
                 <div
-                  className={`${styles.viewPane} ${activeMode !== "flow" ? styles.viewPaneHidden : ""}`}
-                  aria-hidden={activeMode !== "flow"}
-                  inert={activeMode !== "flow"}
+                  className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
+                  aria-hidden={activeMode !== "group"}
+                  inert={activeMode !== "group"}
                 >
-                  <ClusterView
+                  <GroupView
                     key={viewEpoch}
                     delta={delta}
-                    scrollTarget={scrollTargets.flow}
-                    onJumpToNode={handleJumpToNode}
+                    scrollTarget={scrollTargets.group}
+                    onJumpToSymbol={handleJumpToSymbol}
                     onOpenNeighborhood={handleOpenNeighborhood}
                     onLoadContext={handleLoadContext}
                   />
                 </div>
-                {showModule && (
+                {showFileView && (
                   <div
-                    className={`${styles.viewPane} ${activeMode !== "module" ? styles.viewPaneHidden : ""}`}
-                    aria-hidden={activeMode !== "module"}
-                    inert={activeMode !== "module"}
+                    className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
+                    aria-hidden={activeMode !== "file"}
+                    inert={activeMode !== "file"}
                   >
-                    <ModuleView
+                    <FileView
                       key={viewEpoch}
                       delta={delta}
-                      scrollTarget={scrollTargets.module}
-                      onJumpToNode={handleJumpToNode}
+                      scrollTarget={scrollTargets.file}
+                      onJumpToSymbol={handleJumpToSymbol}
                       onOpenNeighborhood={handleOpenNeighborhood}
                       onLoadContext={handleLoadContext}
                     />
@@ -1061,8 +1067,8 @@ export const App: React.FC = () => {
               <NeighborhoodDrawer
                 neighborhood={neighborhood}
                 loading={neighborLoading}
-                changedNodeIds={changedNodeIds}
-                onJumpToNode={handleJumpToNode}
+                changedSymbolIds={changedSymbolIds}
+                onJumpToSymbol={handleJumpToSymbol}
                 onInspectNeighbor={handleOpenNeighborhood}
                 onClose={() => setNeighborhood(null)}
               />

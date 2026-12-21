@@ -1,27 +1,27 @@
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import type React from "react";
+import { Button } from "../../primitives/Button";
+import { CodeBlock } from "../../primitives/CodeBlock";
+import { Pill } from "../../primitives/Pill";
+import shared from "../../shared.module.css";
+import { ICON_SIZE } from "../../tokens";
+import type { NeighborEntry, NeighborhoodResponse } from "../../types";
 import styles from "./NeighborhoodDrawer.module.css";
-import { Button } from "./primitives/Button";
-import { CodeBlock } from "./primitives/CodeBlock";
-import { Pill } from "./primitives/Pill";
-import shared from "./shared.module.css";
-import { ICON_SIZE } from "./tokens";
-import type { NeighborEntry, NeighborhoodResponse } from "./types";
 
 interface NeighborhoodDrawerProps {
   neighborhood: NeighborhoodResponse | null;
   loading: boolean;
-  changedNodeIds?: Set<string>;
-  onJumpToNode?: (nodeId: string) => void;
-  onInspectNeighbor?: (nodeId: string) => void;
+  changedSymbolIds?: Set<string>;
+  onJumpToSymbol?: (symbolId: string) => void;
+  onInspectNeighbor?: (symbolId: string) => void;
   onClose: () => void;
 }
 
 export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
   neighborhood,
   loading,
-  changedNodeIds,
-  onJumpToNode,
+  changedSymbolIds,
+  onJumpToSymbol,
   onInspectNeighbor,
   onClose,
 }) => {
@@ -34,11 +34,11 @@ export const NeighborhoodDrawer: React.FC<NeighborhoodDrawerProps> = ({
 
   const renderCard = (n: NeighborEntry, idx: number) => {
     const canJump = Boolean(
-      onJumpToNode && (!changedNodeIds || changedNodeIds.has(n.id)),
+      onJumpToSymbol && (!changedSymbolIds || changedSymbolIds.has(n.id)),
     );
     const canInspect = Boolean(onInspectNeighbor);
     const handleJump =
-      canJump && onJumpToNode ? () => onJumpToNode(n.id) : undefined;
+      canJump && onJumpToSymbol ? () => onJumpToSymbol(n.id) : undefined;
     const handleInspect = onInspectNeighbor
       ? () => onInspectNeighbor(n.id)
       : undefined;

@@ -7,133 +7,135 @@ import {
   CornerDownRight,
 } from "lucide-react";
 import React, { useMemo, useRef, useState } from "react";
+import { Button } from "../../primitives/Button";
+import { Chevron } from "../../primitives/Chevron";
+import { EmptyState } from "../../primitives/EmptyState";
+import { Pill, type PillTone } from "../../primitives/Pill";
+import shared from "../../shared.module.css";
+import { ICON_SIZE } from "../../tokens";
+import {
+  archetypeLabel,
+  type FileDiff,
+  type GroupArchetype,
+  type GroupSummaryState,
+  type SystemDelta,
+  symbolExtractedFrom,
+  symbolFile,
+} from "../../types";
 import {
   type LoadContextFn,
-  NodeDiffContent,
+  SymbolDiffContent,
   UnifiedDiffBlock,
-} from "./DiffPane";
+} from "./DiffBlocks";
 import {
-  buildFlowDocument,
+  buildGroupDocument,
   type ChangeSignal,
   compactFileLabel,
   computeLineDelta,
   crossRefTooltip,
-  type FlowSection,
-  type FlowStep,
-  type FlowStepTreeNode,
-  flowAnchorId,
+  fileDiffAnchorId,
+  type GroupSectionData,
+  type GroupSymbol,
+  groupAnchorId,
   type LineDelta,
-  nestStepsByDepth,
-  nodeAnchorId,
+  nestSymbolsByDepth,
+  type SymbolTreeNode,
   shortOp,
   splitFileLabel,
-  splitFlowTitle,
+  splitGroupTitle,
   sumLineDeltas,
+  symbolAnchorId,
   treeRelationTooltip,
-  unmappedAnchorId,
-} from "./flowLayout";
+} from "./groupLayout";
 import styles from "./Narrative.module.css";
-import { Button } from "./primitives/Button";
-import { Chevron } from "./primitives/Chevron";
-import { EmptyState } from "./primitives/EmptyState";
-import { Pill, type PillTone } from "./primitives/Pill";
 import {
-  type NodeFocus,
   type ScrollTarget,
+  type SymbolFocus,
   useScrollToTarget,
 } from "./scrollTarget";
-import shared from "./shared.module.css";
-import { ICON_SIZE } from "./tokens";
-import {
-  archetypeLabel,
-  type ClusterArchetype,
-  type ClusterSummaryState,
-  nodeExtractedFrom,
-  nodeFile,
-  type RawFileDiff,
-  type SystemDelta,
-} from "./types";
 
-export type ViewDensity = "code" | "skim";
+export type SymbolExpansion = "expanded" | "collapsed";
 
-interface ClusterViewProps {
+interface GroupViewProps {
   delta: SystemDelta;
   scrollTarget: ScrollTarget | null;
-  clusterSummaries?: Record<string, ClusterSummaryState>;
-  onJumpToNode: (nodeId: string) => void;
-  onOpenNeighborhood: (nodeId: string) => void;
+  groupSummaries?: Record<string, GroupSummaryState>;
+  onJumpToSymbol: (symbolId: string) => void;
+  onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
 }
 
-export const ClusterView: React.FC<ClusterViewProps> = React.memo(
-  function ClusterView({
+export const GroupView: React.FC<GroupViewProps> = React.memo(
+  function GroupView({
     delta,
     scrollTarget,
-    clusterSummaries,
-    onJumpToNode,
+    groupSummaries,
+    onJumpToSymbol,
     onOpenNeighborhood,
     onLoadContext,
   }) {
-    const [density, setDensity] = useState<ViewDensity>("code");
+    const [expansion, setExpansion] = useState<SymbolExpansion>("expanded");
     const containerRef = useRef<HTMLElement | null>(null);
 
-    const doc = useMemo(() => buildFlowDocument(delta), [delta]);
-    const focus: NodeFocus | null =
-      scrollTarget?.type === "node" ? scrollTarget : null;
-    const focusFlowId = focus ? doc.flowIdByNodeId.get(focus.id) : undefined;
-    const revealFlowId =
-      scrollTarget?.type === "flow" ? scrollTarget.clusterId : focusFlowId;
+    const doc = useMemo(() => buildGroupDocument(delta), [delta]);
+    const focus: SymbolFocus | null =
+      scrollTarget?.type === "symbol" ? scrollTarget : null;
+    const focusGroupId = focus
+      ? doc.groupIdBySymbolId.get(focus.id)
+      : undefined;
+    const revealGroupId =
+      scrollTarget?.type === "group" ? scrollTarget.groupId : focusGroupId;
     const revealSeq = scrollTarget?.seq ?? null;
-    const mechanicalRevealSeq =
-      focus && doc.mechanicalNodes.some((n) => n.id === focus.id)
+    const cosmeticRevealSeq =
+      focus && doc.cosmeticSymbols.some((n) => n.id === focus.id)
         ? focus.seq
         : null;
 
     useScrollToTarget(containerRef, scrollTarget);
 
     const sharedLineDelta = sumLineDeltas(
-      doc.sharedNodes.map((s) => s.lineDelta),
+      doc.sharedSymbols.map((s) => s.lineDelta),
     );
     const sharedFileCount = new Set(
-      doc.sharedNodes.map((s) => nodeFile(s.node)).filter(Boolean),
+      doc.sharedSymbols.map((s) => symbolFile(s.symbol)).filter(Boolean),
     ).size;
-    const standaloneLineDelta = sumLineDeltas(
-      doc.standaloneSteps.map((s) => s.lineDelta),
+    const ungroupedLineDelta = sumLineDeltas(
+      doc.ungroupedSymbols.map((s) => s.lineDelta),
     );
-    const standaloneFileCount = new Set(
-      doc.standaloneSteps.map((s) => nodeFile(s.node)).filter(Boolean),
+    const ungroupedFileCount = new Set(
+      doc.ungroupedSymbols.map((s) => symbolFile(s.symbol)).filter(Boolean),
     ).size;
-    const mechanicalSteps = useMemo<FlowStep[]>(
+    const cosmeticSymbols = useMemo<GroupSymbol[]>(
       () =>
-        doc.mechanicalNodes.map((node) => ({
-          node,
+        doc.cosmeticSymbols.map((symbol) => ({
+          symbol,
           depth: 0,
-          extractedFrom: nodeExtractedFrom(node),
+          extractedFrom: symbolExtractedFrom(symbol),
           crossRefs: [],
           signals: [],
-          lineDelta: computeLineDelta(node),
+          lineDelta: computeLineDelta(symbol),
         })),
-      [doc.mechanicalNodes],
+      [doc.cosmeticSymbols],
     );
-    const mechanicalLineDelta = sumLineDeltas(
-      mechanicalSteps.map((s) => s.lineDelta),
+    const cosmeticLineDelta = sumLineDeltas(
+      cosmeticSymbols.map((s) => s.lineDelta),
     );
-    const mechanicalFileCount = new Set(
-      doc.mechanicalNodes.map(nodeFile).filter(Boolean),
+    const cosmeticFileCount = new Set(
+      doc.cosmeticSymbols.map(symbolFile).filter(Boolean),
     ).size;
-    const unmappedLineDelta = sumLineDeltas(
-      doc.unmappedHunks.map((u) => ({
+    const filesLineDelta = sumLineDeltas(
+      doc.files.map((u) => ({
         added: u.added_lines,
         removed: u.removed_lines,
       })),
     );
 
     const isEmpty =
-      doc.flows.length === 0 &&
-      doc.sharedNodes.length === 0 &&
-      doc.standaloneSteps.length === 0 &&
-      doc.mechanicalNodes.length === 0 &&
-      doc.unmappedHunks.length === 0;
+      doc.groups.length === 0 &&
+      doc.sharedSymbols.length === 0 &&
+      doc.ungroupedSymbols.length === 0 &&
+      doc.cosmeticSymbols.length === 0 &&
+      doc.files.length === 0;
 
     return (
       <main
@@ -144,27 +146,32 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
           <div className={styles.toolbarRight}>
             <span className={styles.scopeTitle}>
               <span className={styles.stats}>
-                {doc.flows.length > 0 && (
+                {doc.groups.length > 0 && (
                   <span>
-                    {doc.flows.length}{" "}
-                    {doc.flows.length === 1 ? "group" : "groups"}
+                    {doc.groups.length}{" "}
+                    {doc.groups.length === 1 ? "group" : "groups"}
                   </span>
                 )}
-                <span>{doc.totalFiles} files</span>
-                <span>{doc.totalChangedNodes} symbols</span>
+                <span>
+                  {doc.totalFiles} {doc.totalFiles === 1 ? "file" : "files"}
+                </span>
+                <span>
+                  {doc.totalChangedSymbols}{" "}
+                  {doc.totalChangedSymbols === 1 ? "symbol" : "symbols"}
+                </span>
                 <LineDeltaBadge lineDelta={doc.totalLineDelta} />
               </span>
             </span>
-            <div className={styles.densityButtons}>
+            <div className={styles.expandButtons}>
               <Button
-                onClick={() => setDensity("code")}
+                onClick={() => setExpansion("expanded")}
                 title="Expand all symbols"
                 aria-label="Expand all symbols"
               >
                 <ChevronsUpDown size={ICON_SIZE.sm} aria-hidden="true" />
               </Button>
               <Button
-                onClick={() => setDensity("skim")}
+                onClick={() => setExpansion("collapsed")}
                 title="Collapse all symbols"
                 aria-label="Collapse all symbols"
               >
@@ -181,8 +188,8 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
         ) : (
           <div className={styles.stream}>
             {/* Shared Across Groups */}
-            {doc.sharedNodes.length > 0 && (
-              <ChapterSection
+            {doc.sharedSymbols.length > 0 && (
+              <Section
                 tone="shared"
                 title="Shared Across Groups"
                 meta={
@@ -192,126 +199,126 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
                       {sharedFileCount === 1 ? "file" : "files"}
                     </span>
                     <span>
-                      {doc.sharedNodes.length}{" "}
-                      {doc.sharedNodes.length === 1 ? "symbol" : "symbols"}
+                      {doc.sharedSymbols.length}{" "}
+                      {doc.sharedSymbols.length === 1 ? "symbol" : "symbols"}
                     </span>
                   </>
                 }
                 lineDelta={sharedLineDelta}
               >
-                <StepTreeList
-                  steps={doc.sharedNodes}
-                  density={density}
+                <SymbolTreeList
+                  symbols={doc.sharedSymbols}
+                  expansion={expansion}
                   showFile
                   focus={focus}
-                  contextCallerCountByNode={doc.contextCallerCountByNode}
-                  onJumpToNode={onJumpToNode}
+                  contextCallerCountBySymbol={doc.contextCallerCountBySymbol}
+                  onJumpToSymbol={onJumpToSymbol}
                   onOpenNeighborhood={onOpenNeighborhood}
                   onLoadContext={onLoadContext}
                 />
-              </ChapterSection>
+              </Section>
             )}
 
             {/* Groups */}
-            {doc.flows.map((flow) => (
-              <FlowSectionBlock
-                key={flow.cluster.id}
-                flow={flow}
-                lineDelta={flow.lineDelta}
-                summaryState={clusterSummaries?.[flow.cluster.id]}
-                revealSeq={revealFlowId === flow.cluster.id ? revealSeq : null}
-                density={density}
-                focus={focusFlowId === flow.cluster.id ? focus : null}
-                contextCallerCountByNode={doc.contextCallerCountByNode}
-                onJumpToNode={onJumpToNode}
+            {doc.groups.map((group) => (
+              <GroupSection
+                key={group.group.id}
+                group={group}
+                lineDelta={group.lineDelta}
+                summaryState={groupSummaries?.[group.group.id]}
+                revealSeq={revealGroupId === group.group.id ? revealSeq : null}
+                expansion={expansion}
+                focus={focusGroupId === group.group.id ? focus : null}
+                contextCallerCountBySymbol={doc.contextCallerCountBySymbol}
+                onJumpToSymbol={onJumpToSymbol}
                 onOpenNeighborhood={onOpenNeighborhood}
                 onLoadContext={onLoadContext}
               />
             ))}
 
-            {/* Ungrouped Changes */}
-            {doc.standaloneSteps.length > 0 && (
-              <ChapterSection
+            {/* Ungrouped */}
+            {doc.ungroupedSymbols.length > 0 && (
+              <Section
                 tone="muted"
-                title="Ungrouped Changes"
+                title="Ungrouped"
                 meta={
                   <>
                     <span>
-                      {standaloneFileCount}{" "}
-                      {standaloneFileCount === 1 ? "file" : "files"}
+                      {ungroupedFileCount}{" "}
+                      {ungroupedFileCount === 1 ? "file" : "files"}
                     </span>
                     <span>
-                      {doc.standaloneSteps.length}{" "}
-                      {doc.standaloneSteps.length === 1 ? "symbol" : "symbols"}
+                      {doc.ungroupedSymbols.length}{" "}
+                      {doc.ungroupedSymbols.length === 1 ? "symbol" : "symbols"}
                     </span>
                   </>
                 }
-                lineDelta={standaloneLineDelta}
+                lineDelta={ungroupedLineDelta}
               >
-                <StepTreeList
-                  steps={doc.standaloneSteps}
-                  density={density}
+                <SymbolTreeList
+                  symbols={doc.ungroupedSymbols}
+                  expansion={expansion}
                   showFile
                   focus={focus}
-                  contextCallerCountByNode={doc.contextCallerCountByNode}
-                  onJumpToNode={onJumpToNode}
+                  contextCallerCountBySymbol={doc.contextCallerCountBySymbol}
+                  onJumpToSymbol={onJumpToSymbol}
                   onOpenNeighborhood={onOpenNeighborhood}
                   onLoadContext={onLoadContext}
                 />
-              </ChapterSection>
+              </Section>
             )}
 
-            {/* Mechanical & Cosmetic */}
-            {mechanicalSteps.length > 0 && (
-              <ChapterSection
+            {/* Cosmetic */}
+            {cosmeticSymbols.length > 0 && (
+              <Section
                 tone="muted"
                 title="Cosmetic"
                 meta={
                   <>
                     <span>
-                      {mechanicalFileCount}{" "}
-                      {mechanicalFileCount === 1 ? "file" : "files"}
+                      {cosmeticFileCount}{" "}
+                      {cosmeticFileCount === 1 ? "file" : "files"}
                     </span>
                     <span>
-                      {mechanicalSteps.length}{" "}
-                      {mechanicalSteps.length === 1 ? "symbol" : "symbols"}
+                      {cosmeticSymbols.length}{" "}
+                      {cosmeticSymbols.length === 1 ? "symbol" : "symbols"}
                     </span>
                   </>
                 }
-                lineDelta={mechanicalLineDelta}
+                lineDelta={cosmeticLineDelta}
                 defaultCollapsed
-                revealSeq={mechanicalRevealSeq}
+                revealSeq={cosmeticRevealSeq}
               >
-                <StepTreeList
-                  key={density}
-                  steps={mechanicalSteps}
-                  density="skim"
+                <SymbolTreeList
+                  key={expansion}
+                  symbols={cosmeticSymbols}
+                  expansion="collapsed"
                   showFile
                   focus={focus}
-                  contextCallerCountByNode={doc.contextCallerCountByNode}
-                  onJumpToNode={onJumpToNode}
+                  contextCallerCountBySymbol={doc.contextCallerCountBySymbol}
+                  onJumpToSymbol={onJumpToSymbol}
                   onOpenNeighborhood={onOpenNeighborhood}
                   onLoadContext={onLoadContext}
                 />
-              </ChapterSection>
+              </Section>
             )}
 
-            {/* Unmapped Files */}
-            {doc.unmappedHunks.length > 0 && (
-              <ChapterSection
+            {/* Files */}
+            {doc.files.length > 0 && (
+              <Section
                 tone="muted"
-                title="Unmapped Files"
-                meta={`${doc.unmappedHunks.length} ${doc.unmappedHunks.length === 1 ? "file" : "files"}`}
-                lineDelta={unmappedLineDelta}
+                title="Files"
+                meta={`${doc.files.length} ${doc.files.length === 1 ? "file" : "files"}`}
+                lineDelta={filesLineDelta}
               >
-                {doc.unmappedHunks.map((raw) => (
-                  <UnmappedCard
-                    key={`${density}:${raw.file}:${raw.reason}`}
+                {doc.files.map((raw) => (
+                  <FileDiffCard
+                    key={`${expansion}:${raw.file}:${raw.reason}`}
                     raw={raw}
-                    defaultCollapsed={density === "skim"}
+                    defaultCollapsed={expansion === "collapsed"}
                   />
                 ))}
-              </ChapterSection>
+              </Section>
             )}
           </div>
         )}
@@ -320,12 +327,12 @@ export const ClusterView: React.FC<ClusterViewProps> = React.memo(
   },
 );
 
-export type ChapterTone = "primary" | "shared" | "muted";
+export type SectionTone = "primary" | "shared" | "muted";
 
-const chapterToneClass: Record<ChapterTone, string> = {
+const sectionToneClass: Record<SectionTone, string> = {
   primary: "",
-  shared: styles.chapterToneShared,
-  muted: styles.chapterToneMuted,
+  shared: styles.sectionToneShared,
+  muted: styles.sectionToneMuted,
 };
 
 export const LineDeltaBadge: React.FC<{
@@ -334,7 +341,7 @@ export const LineDeltaBadge: React.FC<{
 }> = ({ lineDelta, className }) => {
   if (lineDelta.added === 0 && lineDelta.removed === 0) return null;
   return (
-    <span className={`${styles.stepLineDelta} ${className ?? ""}`}>
+    <span className={`${styles.symbolLineDelta} ${className ?? ""}`}>
       <span className={styles.deltaAdd}>+{lineDelta.added}</span>
       <span className={styles.deltaDel}>-{lineDelta.removed}</span>
     </span>
@@ -358,9 +365,9 @@ function useRevealable(defaultCollapsed: boolean, revealSeq: number | null) {
   return [collapsed, setCollapsed] as const;
 }
 
-export const ChapterSection: React.FC<{
+export const Section: React.FC<{
   id?: string;
-  tone?: ChapterTone;
+  tone?: SectionTone;
   title: React.ReactNode;
   subtitle?: React.ReactNode;
   meta?: React.ReactNode;
@@ -394,31 +401,31 @@ export const ChapterSection: React.FC<{
   return (
     <section
       id={id}
-      className={`${styles.flowSection} ${chapterToneClass[tone]}`}
+      className={`${styles.groupSection} ${sectionToneClass[tone]}`}
     >
       <button
         type="button"
-        className={styles.flowHeader}
+        className={styles.groupHeader}
         onClick={() => setIsCollapsed((v) => !v)}
       >
-        <div className={styles.flowTitleRow}>
-          <h3 className={styles.flowTitle}>{title}</h3>
-          <div className={styles.flowHeaderRight}>
+        <div className={styles.groupTitleRow}>
+          <h3 className={styles.groupTitle}>{title}</h3>
+          <div className={styles.groupHeaderRight}>
             {hasMeta && (
-              <span className={styles.flowMeta} title={metaTitle}>
+              <span className={styles.groupMeta} title={metaTitle}>
                 {meta}
                 {lineDelta && <LineDeltaBadge lineDelta={lineDelta} />}
               </span>
             )}
-            <Chevron open={!isCollapsed} className={styles.flowChevron} />
+            <Chevron open={!isCollapsed} className={styles.groupChevron} />
           </div>
         </div>
       </button>
 
       {!isCollapsed && (
-        <div className={styles.flowBody}>
+        <div className={styles.groupBody}>
           {(subtitle || (signals && signals.length > 0)) && (
-            <div className={styles.flowBodyMeta}>
+            <div className={styles.groupBodyMeta}>
               {subtitle}
               {signals && signals.length > 0 && (
                 <div className={styles.signalRow}>
@@ -436,72 +443,71 @@ export const ChapterSection: React.FC<{
   );
 };
 
-const archetypeBadgeClass: Record<ClusterArchetype, string> = {
+const archetypeBadgeClass: Record<GroupArchetype, string> = {
   api_change: styles.archetypeApi,
-  new_feature: styles.archetypeFeature,
+  new_code: styles.archetypeNewCode,
   removal: styles.archetypeRemoval,
-  refactor: styles.archetypeRefactor,
+  restructure: styles.archetypeRestructure,
   wiring: styles.archetypeWiring,
   tests: styles.archetypeTests,
   logic_update: styles.archetypeLogic,
-  mechanical: styles.archetypeMechanical,
+  cosmetic: styles.archetypeCosmetic,
 };
 
-const FlowSectionBlock: React.FC<{
-  flow: FlowSection;
+const GroupSection: React.FC<{
+  group: GroupSectionData;
   lineDelta: LineDelta;
-  summaryState?: ClusterSummaryState;
+  summaryState?: GroupSummaryState;
   revealSeq: number | null;
-  density: ViewDensity;
-  focus: NodeFocus | null;
-  contextCallerCountByNode: Map<string, number>;
-  onJumpToNode: (nodeId: string) => void;
-  onOpenNeighborhood: (nodeId: string) => void;
+  expansion: SymbolExpansion;
+  focus: SymbolFocus | null;
+  contextCallerCountBySymbol: Map<string, number>;
+  onJumpToSymbol: (symbolId: string) => void;
+  onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
 }> = ({
-  flow,
+  group,
   lineDelta,
   summaryState,
   revealSeq,
-  density,
+  expansion,
   focus,
-  contextCallerCountByNode,
-  onJumpToNode,
+  contextCallerCountBySymbol,
+  onJumpToSymbol,
   onOpenNeighborhood,
   onLoadContext,
 }) => {
-  const scopeText =
-    flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
-  const { primary, secondary } = splitFlowTitle(scopeText);
-  const summaryText = summaryState?.text ?? flow.cluster.summary;
+  const scopeText = group.group.scope || archetypeLabel(group.group.archetype);
+  const { primary, secondary } = splitGroupTitle(scopeText);
+  const summaryText = summaryState?.text ?? group.group.summary;
   const summaryLoading = Boolean(summaryState?.loading && !summaryText);
   const badgeClass =
-    archetypeBadgeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
+    archetypeBadgeClass[group.group.archetype] ?? styles.archetypeLogic;
   const [sharedCollapsed, setSharedCollapsed] = useState(false);
 
   return (
-    <ChapterSection
-      id={flowAnchorId(flow.cluster.id)}
+    <Section
+      id={groupAnchorId(group.group.id)}
       tone="primary"
       title={
-        <span className={styles.flowTitleComposite}>
+        <span className={styles.groupTitleComposite}>
           <span className={`${styles.archetypeBadge} ${badgeClass}`}>
-            {archetypeLabel(flow.cluster.archetype)}
+            {archetypeLabel(group.group.archetype)}
           </span>
-          <span className={styles.flowScopeText} title={scopeText}>
-            <span className={styles.flowTitlePrimary}>{primary}</span>
+          <span className={styles.groupScopeText} title={scopeText}>
+            <span className={styles.groupTitlePrimary}>{primary}</span>
             {secondary && (
-              <span className={styles.flowTitleSecondary}> {secondary}</span>
+              <span className={styles.groupTitleSecondary}> {secondary}</span>
             )}
           </span>
         </span>
       }
       subtitle={
         summaryText ? (
-          <p className={styles.flowIntentSubtitle}>{summaryText}</p>
+          <p className={styles.groupIntentSubtitle}>{summaryText}</p>
         ) : summaryLoading ? (
           <div
-            className={styles.flowIntentShimmer}
+            className={styles.groupIntentShimmer}
             role="status"
             aria-label="Generating group summary"
           />
@@ -510,43 +516,43 @@ const FlowSectionBlock: React.FC<{
       meta={
         <>
           <span>
-            {flow.files.length} {flow.files.length === 1 ? "file" : "files"}
+            {group.files.length} {group.files.length === 1 ? "file" : "files"}
           </span>
           <span>
-            {flow.cluster.node_ids.length}{" "}
-            {flow.cluster.node_ids.length === 1 ? "symbol" : "symbols"}
+            {group.group.symbol_ids.length}{" "}
+            {group.group.symbol_ids.length === 1 ? "symbol" : "symbols"}
           </span>
         </>
       }
-      metaTitle={flow.files.join("\n")}
+      metaTitle={group.files.join("\n")}
       lineDelta={lineDelta}
-      signals={flow.signals}
+      signals={group.signals}
       revealSeq={revealSeq}
     >
-      {flow.sharedFoundations.length > 0 && (
-        <div className={styles.sharedFoundationsBlock}>
+      {group.sharedSymbols.length > 0 && (
+        <div className={styles.sharedSymbolsBlock}>
           <button
             type="button"
-            className={styles.sharedFoundationsHeader}
+            className={styles.sharedSymbolsHeader}
             onClick={() => setSharedCollapsed((v) => !v)}
           >
-            <div className={styles.fileStepBlockTitleRow}>
+            <div className={styles.fileSymbolBlockTitleRow}>
               <Chevron open={!sharedCollapsed} />
-              <span className={styles.sharedFoundationsTitle}>Shared</span>
-              <span className={styles.fileStepBlockCount}>
-                {flow.sharedFoundations.length}{" "}
-                {flow.sharedFoundations.length === 1 ? "symbol" : "symbols"}
+              <span className={styles.sharedSymbolsTitle}>Shared</span>
+              <span className={styles.fileSymbolBlockCount}>
+                {group.sharedSymbols.length}{" "}
+                {group.sharedSymbols.length === 1 ? "symbol" : "symbols"}
               </span>
             </div>
           </button>
           {!sharedCollapsed && (
-            <StepTreeList
-              steps={flow.sharedFoundations}
-              density={density}
+            <SymbolTreeList
+              symbols={group.sharedSymbols}
+              expansion={expansion}
               showFile
               focus={focus}
-              contextCallerCountByNode={contextCallerCountByNode}
-              onJumpToNode={onJumpToNode}
+              contextCallerCountBySymbol={contextCallerCountBySymbol}
+              onJumpToSymbol={onJumpToSymbol}
               onOpenNeighborhood={onOpenNeighborhood}
               onLoadContext={onLoadContext}
             />
@@ -554,87 +560,91 @@ const FlowSectionBlock: React.FC<{
         </div>
       )}
 
-      <StepTreeList
-        steps={flow.steps}
-        density={density}
+      <SymbolTreeList
+        symbols={group.symbols}
+        expansion={expansion}
         showFile
         focus={focus}
-        contextCallerCountByNode={contextCallerCountByNode}
-        onJumpToNode={onJumpToNode}
+        contextCallerCountBySymbol={contextCallerCountBySymbol}
+        onJumpToSymbol={onJumpToSymbol}
         onOpenNeighborhood={onOpenNeighborhood}
         onLoadContext={onLoadContext}
       />
-    </ChapterSection>
+    </Section>
   );
 };
 
-const StepTreeList: React.FC<{
-  steps: FlowStep[];
+const SymbolTreeList: React.FC<{
+  symbols: GroupSymbol[];
   anchorPrefix?: string;
-  density: ViewDensity;
+  expansion: SymbolExpansion;
   showFile?: boolean;
   hideRedundantNew?: boolean;
-  focus: NodeFocus | null;
-  contextCallerCountByNode: Map<string, number>;
-  onJumpToNode: (nodeId: string) => void;
-  onOpenNeighborhood: (nodeId: string) => void;
+  focus: SymbolFocus | null;
+  contextCallerCountBySymbol: Map<string, number>;
+  onJumpToSymbol: (symbolId: string) => void;
+  onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
 }> = ({
-  steps,
+  symbols,
   anchorPrefix,
-  density,
+  expansion,
   showFile = false,
   hideRedundantNew = false,
   focus,
-  contextCallerCountByNode,
-  onJumpToNode,
+  contextCallerCountBySymbol,
+  onJumpToSymbol,
   onOpenNeighborhood,
   onLoadContext,
 }) => {
-  const stepTree = useMemo(() => nestStepsByDepth(steps), [steps]);
+  const symbolTree = useMemo(() => nestSymbolsByDepth(symbols), [symbols]);
 
-  const renderStepNode = (treeNode: FlowStepTreeNode): React.ReactNode => {
-    const { step, stickyDepth, children } = treeNode;
+  const renderSymbolNode = (treeNode: SymbolTreeNode): React.ReactNode => {
+    const { symbol: item, stickyDepth, children } = treeNode;
     return (
-      <FlowStepCard
-        key={`${density}:${step.node.id}`}
-        step={step}
+      <SymbolCard
+        key={`${expansion}:${item.symbol.id}`}
+        item={item}
         stickyDepth={stickyDepth}
         anchorPrefix={anchorPrefix}
-        density={density}
+        expansion={expansion}
         embedded
         showFile={showFile}
         hideRedundantNew={hideRedundantNew}
-        focus={focus?.id === step.node.id ? focus : null}
-        unchangedCallerCount={contextCallerCountByNode.get(step.node.id) ?? 0}
-        onJumpToNode={onJumpToNode}
+        focus={focus?.id === item.symbol.id ? focus : null}
+        unchangedCallerCount={
+          contextCallerCountBySymbol.get(item.symbol.id) ?? 0
+        }
+        onJumpToSymbol={onJumpToSymbol}
         onOpenNeighborhood={onOpenNeighborhood}
         onLoadContext={onLoadContext}
       >
-        {children.length > 0 ? children.map(renderStepNode) : undefined}
-      </FlowStepCard>
+        {children.length > 0 ? children.map(renderSymbolNode) : undefined}
+      </SymbolCard>
     );
   };
 
   return (
-    <div className={styles.stepTreeList}>{stepTree.map(renderStepNode)}</div>
+    <div className={styles.symbolTreeList}>
+      {symbolTree.map(renderSymbolNode)}
+    </div>
   );
 };
 
-export const FileStepBlock: React.FC<{
+export const FileSymbolBlock: React.FC<{
   id?: string;
   anchorPrefix?: string;
   file: string;
   shortFile: string;
   allCreated: boolean;
-  steps: FlowStep[];
+  symbols: GroupSymbol[];
   signals?: ChangeSignal[];
   lineDelta?: { added: number; removed: number };
-  density: ViewDensity;
-  focus: NodeFocus | null;
-  contextCallerCountByNode: Map<string, number>;
-  onJumpToNode: (nodeId: string) => void;
-  onOpenNeighborhood: (nodeId: string) => void;
+  expansion: SymbolExpansion;
+  focus: SymbolFocus | null;
+  contextCallerCountBySymbol: Map<string, number>;
+  onJumpToSymbol: (symbolId: string) => void;
+  onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
 }> = ({
   id,
@@ -642,45 +652,45 @@ export const FileStepBlock: React.FC<{
   file,
   shortFile,
   allCreated,
-  steps,
+  symbols,
   signals,
   lineDelta,
-  density,
+  expansion,
   focus,
-  contextCallerCountByNode,
-  onJumpToNode,
+  contextCallerCountBySymbol,
+  onJumpToSymbol,
   onOpenNeighborhood,
   onLoadContext,
 }) => {
   const blockFocus =
-    focus && steps.some((s) => s.node.id === focus.id) ? focus : null;
+    focus && symbols.some((s) => s.symbol.id === focus.id) ? focus : null;
   const [collapsed, setCollapsed] = useRevealable(
     false,
     blockFocus?.seq ?? null,
   );
 
-  const showNewFileBadge = allCreated && steps.length >= 2;
+  const showNewFileBadge = allCreated && symbols.length >= 2;
   const { dir: dirPrefix, basename: fileName } = splitFileLabel(shortFile);
 
   return (
-    <div id={id} className={styles.fileStepBlock}>
+    <div id={id} className={styles.fileSymbolBlock}>
       <button
         type="button"
-        className={styles.fileStepBlockHeader}
+        className={styles.fileSymbolBlockHeader}
         onClick={() => setCollapsed((v) => !v)}
       >
-        <div className={styles.fileStepBlockTitleRow}>
+        <div className={styles.fileSymbolBlockTitleRow}>
           <Chevron open={!collapsed} />
-          <span className={styles.fileStepBlockName} title={file}>
+          <span className={styles.fileSymbolBlockName} title={file}>
             {dirPrefix}
             {fileName}
           </span>
           {showNewFileBadge && <Pill tone="green">new</Pill>}
-          <span className={styles.fileStepBlockCount}>
-            {steps.length} {steps.length === 1 ? "symbol" : "symbols"}
+          <span className={styles.fileSymbolBlockCount}>
+            {symbols.length} {symbols.length === 1 ? "symbol" : "symbols"}
           </span>
           {lineDelta && (lineDelta.added > 0 || lineDelta.removed > 0) && (
-            <span className={styles.stepLineDelta}>
+            <span className={styles.symbolLineDelta}>
               {lineDelta.added > 0 && (
                 <span className={styles.deltaAdd}>+{lineDelta.added}</span>
               )}
@@ -693,7 +703,7 @@ export const FileStepBlock: React.FC<{
       </button>
 
       {!collapsed && (
-        <div className={styles.fileStepBlockBody}>
+        <div className={styles.fileSymbolBlockBody}>
           {signals && signals.length > 0 && (
             <div className={`${styles.signalRow} ${styles.fileSignalRow}`}>
               {signals.map((sig) => (
@@ -701,14 +711,14 @@ export const FileStepBlock: React.FC<{
               ))}
             </div>
           )}
-          <StepTreeList
-            steps={steps}
+          <SymbolTreeList
+            symbols={symbols}
             anchorPrefix={anchorPrefix}
-            density={density}
+            expansion={expansion}
             hideRedundantNew={showNewFileBadge}
             focus={blockFocus}
-            contextCallerCountByNode={contextCallerCountByNode}
-            onJumpToNode={onJumpToNode}
+            contextCallerCountBySymbol={contextCallerCountBySymbol}
+            onJumpToSymbol={onJumpToSymbol}
             onOpenNeighborhood={onOpenNeighborhood}
             onLoadContext={onLoadContext}
           />
@@ -731,37 +741,37 @@ const opTone: Record<string, PillTone> = {
   visibility_changed: "amber",
 };
 
-const FlowStepCard: React.FC<{
-  step: FlowStep;
+const SymbolCard: React.FC<{
+  item: GroupSymbol;
   stickyDepth?: number;
   anchorPrefix?: string;
-  density: ViewDensity;
+  expansion: SymbolExpansion;
   embedded?: boolean;
   showFile?: boolean;
   hideRedundantNew?: boolean;
-  focus: NodeFocus | null;
+  focus: SymbolFocus | null;
   unchangedCallerCount: number;
-  onJumpToNode: (nodeId: string) => void;
-  onOpenNeighborhood: (nodeId: string) => void;
+  onJumpToSymbol: (symbolId: string) => void;
+  onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
   children?: React.ReactNode;
 }> = ({
-  step,
+  item,
   stickyDepth = 0,
   anchorPrefix,
-  density,
+  expansion,
   embedded = false,
   showFile = !embedded,
   hideRedundantNew = false,
   focus,
   unchangedCallerCount,
-  onJumpToNode,
+  onJumpToSymbol,
   onOpenNeighborhood,
   onLoadContext,
   children,
 }) => {
   const {
-    node,
+    symbol: node,
     depth,
     relation,
     edgeChange,
@@ -770,11 +780,11 @@ const FlowStepCard: React.FC<{
     crossRefs,
     signals,
     lineDelta,
-  } = step;
+  } = item;
   const [localRaw, setLocalRaw] = useState(false);
 
   const isCollapsedByDefault =
-    density === "skim" || node.recommended_view === "collapsed";
+    expansion === "collapsed" || node.recommended_view === "collapsed";
   const [isCollapsed, setIsCollapsed] = useRevealable(
     isCollapsedByDefault,
     focus?.seq ?? null,
@@ -788,9 +798,9 @@ const FlowStepCard: React.FC<{
     (node.recommended_view === "structural" &&
       (node.structural_hunks?.length ?? 0) > 0);
 
-  const file = nodeFile(node);
+  const file = symbolFile(node);
   const fileLabel = splitFileLabel(compactFileLabel(file));
-  const extractedFrom = step.extractedFrom ?? nodeExtractedFrom(node);
+  const extractedFrom = item.extractedFrom ?? symbolExtractedFrom(node);
   const visibleOps = node.ops.filter((op) => {
     if (hideRedundantNew && node.ops.length === 1 && op === "created") {
       return false;
@@ -802,43 +812,42 @@ const FlowStepCard: React.FC<{
   });
 
   const wrapperStyle: React.CSSProperties | undefined =
-    depth > 0 ? ({ "--step-depth": depth } as React.CSSProperties) : undefined;
+    depth > 0
+      ? ({ "--symbol-depth": depth } as React.CSSProperties)
+      : undefined;
 
   return (
     <div
-      id={`${anchorPrefix ?? ""}${nodeAnchorId(node.id)}`}
+      id={`${anchorPrefix ?? ""}${symbolAnchorId(node.id)}`}
       data-sticky-depth={stickyDepth}
-      className={`${styles.stepWrapper} ${embedded ? styles.stepWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""}`}
+      className={`${styles.symbolWrapper} ${embedded ? styles.symbolWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""}`}
       style={wrapperStyle}
     >
       <article
-        className={`${styles.stepCard} ${embedded ? styles.stepCardEmbedded : ""} ${isSharedHub ? styles.stepCardHub : ""}`}
+        className={`${styles.symbolCard} ${embedded ? styles.symbolCardEmbedded : ""} ${isSharedHub ? styles.symbolCardHub : ""}`}
       >
-        <div className={styles.stepCardHeader}>
-          <div className={styles.stepHeaderLeft}>
+        <div className={styles.symbolCardHeader}>
+          <div className={styles.symbolHeaderLeft}>
             <button
               type="button"
-              className={styles.stepHeaderToggle}
+              className={styles.symbolHeaderToggle}
               onClick={() => setIsCollapsed((v) => !v)}
             >
               <Chevron open={isExpanded} />
               {relation && (
                 <span
-                  className={`${styles.stepRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
+                  className={`${styles.symbolRelInline} ${edgeRelClass[edgeChange ?? "neutral"] ?? ""}`}
                   title={treeRelationTooltip(relation, edgeChange)}
                 >
                   <CornerDownRight
                     size={ICON_SIZE.xs}
-                    className={styles.stepEdgeArrow}
+                    className={styles.symbolEdgeArrow}
                     aria-hidden="true"
                   />
                   {relation}
                 </span>
               )}
-              <span
-                className={styles.stepSymbolName}
-                title={node.qualified_name}
-              >
+              <span className={styles.symbolName} title={node.qualified_name}>
                 {node.qualified_name}
               </span>
               {isSharedHub && hubCallerCount && (
@@ -848,7 +857,7 @@ const FlowStepCard: React.FC<{
                 </Pill>
               )}
               {showFile && file && (
-                <span className={styles.stepFileChip} title={file}>
+                <span className={styles.symbolFileChip} title={file}>
                   {fileLabel.dir}
                   {fileLabel.basename}
                 </span>
@@ -866,7 +875,7 @@ const FlowStepCard: React.FC<{
                   className={`${styles.extractedFromBadge} ${styles.extractedFromClickable}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onJumpToNode(extractedFrom.id);
+                    onJumpToSymbol(extractedFrom.id);
                   }}
                   title={`Jump to ${extractedFrom.name}`}
                 >
@@ -889,7 +898,7 @@ const FlowStepCard: React.FC<{
               ))}
           </div>
 
-          <div className={styles.stepHeaderRight}>
+          <div className={styles.symbolHeaderRight}>
             {signals
               .filter((sig) => sig.kind !== "impact")
               .map((sig) => (
@@ -911,7 +920,7 @@ const FlowStepCard: React.FC<{
               <Button
                 size="xs"
                 variant={useRaw ? "active" : "ghost"}
-                className={styles.stepGhostBtn}
+                className={styles.symbolGhostBtn}
                 onClick={() => setLocalRaw((v) => !v)}
               >
                 {isReplacement
@@ -924,7 +933,7 @@ const FlowStepCard: React.FC<{
               </Button>
             )}
             {(lineDelta.added > 0 || lineDelta.removed > 0) && (
-              <span className={styles.stepLineDelta}>
+              <span className={styles.symbolLineDelta}>
                 {lineDelta.added > 0 && (
                   <span className={styles.deltaAdd}>+{lineDelta.added}</span>
                 )}
@@ -937,7 +946,7 @@ const FlowStepCard: React.FC<{
         </div>
 
         {crossRefs.length > 0 && (
-          <div className={styles.stepCrossrefs}>
+          <div className={styles.symbolCrossrefs}>
             {crossRefs.map((ref) => (
               <button
                 type="button"
@@ -951,7 +960,7 @@ const FlowStepCard: React.FC<{
                       ? styles.crossrefRemoved
                       : ""
                 }`}
-                onClick={() => onJumpToNode(ref.targetId)}
+                onClick={() => onJumpToSymbol(ref.targetId)}
                 title={`${crossRefTooltip(ref.relation, ref.name, ref.change)} Jump to ${ref.name}`}
               >
                 <span className={styles.crossrefLabel}>
@@ -977,23 +986,23 @@ const FlowStepCard: React.FC<{
         )}
 
         {isExpanded && (
-          <div className={styles.stepCardBody}>
-            <NodeDiffContent
-              node={node}
+          <div className={styles.symbolCardBody}>
+            <SymbolDiffContent
+              symbol={node}
               useRaw={useRaw}
               onLoadContext={onLoadContext}
             />
           </div>
         )}
 
-        {children && <div className={styles.stepChildren}>{children}</div>}
+        {children && <div className={styles.symbolChildren}>{children}</div>}
       </article>
     </div>
   );
 };
 
-export const UnmappedCard: React.FC<{
-  raw: RawFileDiff;
+export const FileDiffCard: React.FC<{
+  raw: FileDiff;
   defaultCollapsed: boolean;
   anchorPrefix?: string;
 }> = ({ raw, defaultCollapsed, anchorPrefix }) => {
@@ -1005,23 +1014,23 @@ export const UnmappedCard: React.FC<{
 
   return (
     <div
-      id={`${anchorPrefix ?? ""}${unmappedAnchorId(raw.file)}`}
-      className={`${styles.fileStepBlock} ${styles.unmappedCard}`}
+      id={`${anchorPrefix ?? ""}${fileDiffAnchorId(raw.file)}`}
+      className={`${styles.fileSymbolBlock} ${styles.fileDiffCard}`}
     >
       <button
         type="button"
-        className={styles.fileStepBlockHeader}
+        className={styles.fileSymbolBlockHeader}
         onClick={() => setExpanded((v) => !v)}
       >
-        <div className={styles.fileStepBlockTitleRow}>
+        <div className={styles.fileSymbolBlockTitleRow}>
           <Chevron open={expanded} />
-          <span className={styles.fileStepBlockName} title={raw.file}>
+          <span className={styles.fileSymbolBlockName} title={raw.file}>
             {dirPrefix}
             {fileName}
           </span>
           <Pill>{raw.reason}</Pill>
           <span
-            className={`${styles.fileStepBlockCount} ${styles.stepLineDelta}`}
+            className={`${styles.fileSymbolBlockCount} ${styles.symbolLineDelta}`}
           >
             <span className={styles.deltaAdd}>+{raw.added_lines}</span>
             <span className={styles.deltaDel}>-{raw.removed_lines}</span>
@@ -1029,9 +1038,7 @@ export const UnmappedCard: React.FC<{
         </div>
       </button>
       {expanded && (
-        <div
-          className={`${styles.fileStepBlockBody} ${styles.unmappedDiffBody}`}
-        >
+        <div className={`${styles.fileSymbolBlockBody} ${styles.fileDiffBody}`}>
           <UnifiedDiffBlock diff={raw.unified_diff} filePath={raw.file} />
         </div>
       )}

@@ -1,17 +1,14 @@
-import {
-  Chevron,
-  EmptyState,
-  ErrorBanner,
-  ICON_SIZE,
-  Input,
-  Popover,
-  type PopoverPlacement,
-} from "@topo-code/ui";
 import { Loader2, RefreshCw } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchRecentModels, type ModelInfo, recordRecentModel } from "./client";
 import styles from "./ModelSelect.module.css";
+import { Chevron } from "./primitives/Chevron";
+import { EmptyState } from "./primitives/EmptyState";
+import { ErrorBanner } from "./primitives/ErrorBanner";
+import { Input } from "./primitives/Input";
+import { Popover, type PopoverPlacement } from "./primitives/Popover";
+import { ICON_SIZE } from "./tokens";
 
 export interface ModelSelectProps {
   value: string;

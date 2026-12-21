@@ -21,7 +21,7 @@ Expand `code-analysis` to 8 total languages:
   - `imports.scm` - module/package/header imports (`import`, `from ... import`, `#include`, `use`, `require`, `require_relative`).
   - `calls.scm` - function calls, method calls, and scoped/static calls (preserving qualifiers).
 - **Language-specific adapter hooks (`crates/code-analysis/src/lang/`):**
-  Keep diffing, matching, and clustering language-agnostic while isolating language rules:
+  Keep diffing, matching, and grouping language-agnostic while isolating language rules:
   - **Visibility mapping:** Go exported vs. package-private; Python/Ruby `_`/`__` conventions and Ruby `private`/`protected` sections; Java/Kotlin/C#/C++ access modifiers; C `static` vs. header declarations.
   - **Owner linking (`member_of`):** Go receiver methods, Kotlin extension functions, C++ out-of-line definitions (`Foo::bar()`).
   - **Import extraction & conservative fallback resolution:** Extract imports sufficiently for file signals and syntax scoping. Do not build deep per-language grouped-import, barrel/re-export, path-alias, or dispatch-resolution heuristics ahead of LSP; keep syntax resolution minimal and shared, marked `Approximate`, and let persistent LSP sessions upgrade it to `Exact` where available.
@@ -37,7 +37,7 @@ Add a code editing view to **Topo Code**, opened in place of the diff viewer, al
 - **Editor surface:** Integrate a CodeMirror-based editor with syntax highlighting for supported languages, plain-text fallback for unindexed files, binary/large-file guards, and read-only handling where editing is unsafe.
 - **File I/O & conflict safety:** Add repo file-tree, full-file read, and save endpoints to `server` (shared by browser and Tauri) with atomic writes, repo-containment checks, size/binary validation, and optimistic concurrency (hash/mtime) so external or agent edits prompt reload/keep-mine instead of silently clobbering open buffers.
 - **LSP-backed goto definition & references:** Wire the existing `/api/semantic/position` backend (persistent LSP `definition`/`references`/`hover` with live workspace buffers) into the editor so resolving the token under the cursor jumps to exact definitions and inspects references; degrade gracefully while servers warm up, on missing prerequisites, or when a language's Language Server is uninstalled/unsupported (fall back to local/approximate navigation or show a lightweight inline prompt to install in Settings rather than erroring). Keep unsaved-buffer synchronization through `didChange` as the editor lands.
-- **Shared LSP UX in the diff viewer (deferred until after the Code view):** Bring the same token-level LSP interactions-hover tooltips, go-to-definition opening a Code tab, reference inspection, and inline diagnostics on changed lines-into the diff viewer once the Code view establishes them, rather than maintaining separate per-symbol Language Server cards in the system-delta view.
+- **Shared LSP UX in the diff viewer (deferred until after the Code view):** Bring the same token-level LSP interactions-hover tooltips, go-to-definition opening a Code tab, reference inspection, and inline diagnostics on changed lines-into the diff viewer once the Code view establishes them, rather than maintaining separate per-symbol Language Server cards in the diff view.
 - **Clickable AI code links:** Make paths in agent tool cards and `path:line` / `path:line-line` references in assistant markdown open the target file in a Code tab at the relevant span; resolve symbol mentions through LSP when unambiguous.
 
 ## 3. Ecosystem Extensions

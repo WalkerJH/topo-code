@@ -15,8 +15,8 @@ pub(super) async fn tool_review_changes(
             "`review_changes` compares the indexed working snapshot to current HEAD; `base`/`head` range arguments are not supported"
         );
     }
-    let node_target = args
-        .get("node")
+    let symbol_target = args
+        .get("symbol")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -30,17 +30,17 @@ pub(super) async fn tool_review_changes(
         cache.compute_snapshot_delta(repo, "HEAD", None)?
     };
 
-    if let Some(target) = node_target {
-        let mut node = change_analysis::find_node(&delta, &target)
-            .ok_or_else(|| anyhow::anyhow!("node '{target}' not found in delta"))?
+    if let Some(target) = symbol_target {
+        let mut symbol = change_analysis::find_symbol(&delta, &target)
+            .ok_or_else(|| anyhow::anyhow!("symbol '{target}' not found in delta"))?
             .clone();
         {
             let mut cache = index_cache
                 .lock()
                 .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            cache.materialize_node_projection(repo, &mut node)?;
+            cache.materialize_symbol_projection(repo, &mut symbol)?;
         }
-        return Ok(crate::manifest::format_node_diff(&node, None));
+        return Ok(crate::manifest::format_symbol_diff(&symbol, None));
     }
 
     Ok(crate::manifest::render_manifest(&delta))

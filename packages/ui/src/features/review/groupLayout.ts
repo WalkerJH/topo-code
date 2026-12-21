@@ -1,18 +1,18 @@
 import {
   type AggregateSignal,
-  type Cluster,
   type EdgeChange,
   type EdgeDelta,
   type EdgeKind,
-  type NodeDelta,
-  type NodeSignal,
-  nodeExtractedFrom,
-  nodeFile,
-  nodeUnchangedCallerCount,
-  type RawFileDiff,
+  type FileDiff,
+  type Group,
   type RelatedSymbol,
+  type SymbolDelta,
+  type SymbolSignal,
   type SystemDelta,
-} from "./types";
+  symbolExtractedFrom,
+  symbolFile,
+  symbolUnchangedCallerCount,
+} from "../../types";
 
 export interface ChangeSignal {
   kind: "coupling" | "visibility" | "contract" | "bloat" | "impact";
@@ -20,11 +20,11 @@ export interface ChangeSignal {
   title?: string;
 }
 
-export interface FlowCrossRef {
+export interface GroupCrossRef {
   targetId: string;
   name: string;
   relation: string;
-  scope: "shared" | "other_flow";
+  scope: "shared" | "other_group";
   change?: EdgeDelta["change"];
 }
 
@@ -87,68 +87,68 @@ export function crossRefTooltip(
   }
 }
 
-export interface FlowStep {
-  node: NodeDelta;
+export interface GroupSymbol {
+  symbol: SymbolDelta;
   depth: number;
   relation?: string;
   edgeChange?: EdgeDelta["change"];
   isSharedHub?: boolean;
   hubCallerCount?: number;
   extractedFrom?: RelatedSymbol;
-  crossRefs: FlowCrossRef[];
+  crossRefs: GroupCrossRef[];
   signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
 }
 
-export interface FlowSection {
-  cluster: Cluster;
+export interface GroupSectionData {
+  group: Group;
   files: string[];
   fileSummary: string;
-  sharedFoundations: FlowStep[];
-  steps: FlowStep[];
+  sharedSymbols: GroupSymbol[];
+  symbols: GroupSymbol[];
   signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
 }
 
-export interface ModuleFileGroup {
+export interface FileLayoutGroup {
   file: string;
   shortFile: string;
   pkg: string;
   allCreated: boolean;
-  steps: FlowStep[];
+  symbols: GroupSymbol[];
   signals: ChangeSignal[];
   lineDelta: { added: number; removed: number };
 }
 
-export interface ModulePackageGroup {
+export interface PackageLayoutGroup {
   name: string;
-  files: ModuleFileGroup[];
+  files: FileLayoutGroup[];
 }
 
-export interface FlowDocument {
-  flows: FlowSection[];
-  sharedNodes: FlowStep[];
-  standaloneSteps: FlowStep[];
-  mechanicalNodes: NodeDelta[];
-  unmappedHunks: RawFileDiff[];
+export interface GroupDocument {
+  groups: GroupSectionData[];
+  sharedSymbols: GroupSymbol[];
+  ungroupedSymbols: GroupSymbol[];
+  cosmeticSymbols: SymbolDelta[];
+  files: FileDiff[];
   importEdges: EdgeDelta[];
-  nodeById: Map<string, NodeDelta>;
-  flowIdByNodeId: Map<string, string>;
-  contextCallerCountByNode: Map<string, number>;
-  totalChangedNodes: number;
+  symbolById: Map<string, SymbolDelta>;
+  groupIdBySymbolId: Map<string, string>;
+  contextCallerCountBySymbol: Map<string, number>;
+  totalChangedSymbols: number;
   totalFiles: number;
   totalLineDelta: { added: number; removed: number };
 }
 
 const MAX_VISUAL_DEPTH = 3;
 
-const flowDocumentCache = new WeakMap<SystemDelta, FlowDocument>();
-const moduleNarrativeCache = new WeakMap<
+const groupDocumentCache = new WeakMap<SystemDelta, GroupDocument>();
+const fileLayoutCache = new WeakMap<
   SystemDelta,
   {
-    packages: ModulePackageGroup[];
-    contextCallerCountByNode: Map<string, number>;
-    totalChangedNodes: number;
+    packages: PackageLayoutGroup[];
+    contextCallerCountBySymbol: Map<string, number>;
+    totalChangedSymbols: number;
     totalFiles: number;
     totalLineDelta: { added: number; removed: number };
   }
@@ -163,7 +163,7 @@ function getFileSignals(delta: SystemDelta): Map<string, ChangeSignal[]> {
   const cached = fileSignalsCache.get(delta);
   if (cached) return cached;
   const map = new Map<string, ChangeSignal[]>();
-  for (const summary of delta.files ?? []) {
+  for (const summary of delta.file_summaries ?? []) {
     map.set(summary.file, displayAggregateSignals(summary.signals));
   }
   fileSignalsCache.set(delta, map);
@@ -187,49 +187,49 @@ function getEdgesByFrom(delta: SystemDelta): Map<string, EdgeDelta[]> {
   return map;
 }
 
-export function nodeAnchorId(nodeId: string): string {
-  return `topo-code-node-${encodeURIComponent(nodeId)}`;
+export function symbolAnchorId(nodeId: string): string {
+  return `topo-code-symbol-${encodeURIComponent(nodeId)}`;
 }
 
-export function flowAnchorId(clusterId: string): string {
-  return `topo-code-flow-${encodeURIComponent(clusterId)}`;
+export function groupAnchorId(groupId: string): string {
+  return `topo-code-group-${encodeURIComponent(groupId)}`;
 }
 
-export function unmappedAnchorId(file: string): string {
-  return `topo-code-unmapped-${encodeURIComponent(file)}`;
+export function fileDiffAnchorId(file: string): string {
+  return `topo-code-file-diff-${encodeURIComponent(file)}`;
 }
 
-export function fileAnchorId(file: string): string {
+export function fileSectionAnchorId(file: string): string {
   return `topo-code-file-${encodeURIComponent(file)}`;
 }
 
-export interface FlowStepTreeNode {
-  step: FlowStep;
+export interface SymbolTreeNode {
+  symbol: GroupSymbol;
   stickyDepth: number;
-  children: FlowStepTreeNode[];
+  children: SymbolTreeNode[];
 }
 
 /**
- * Restructures a flat DFS-ordered sequence of steps into a forest based on
- * `step.depth`. Because `buildFlowSection` already clamps `step.depth` to
- * `MAX_VISUAL_DEPTH`, nodes deeper than `MAX_VISUAL_DEPTH` share the same
+ * Restructures a flat DFS-ordered sequence of symbols into a forest based on
+ * `symbol.depth`. Because `buildGroupSectionData` already clamps `symbol.depth` to
+ * `MAX_VISUAL_DEPTH`, symbols deeper than `MAX_VISUAL_DEPTH` share the same
  * `depth` and naturally become siblings instead of nesting further.
  */
-export function nestStepsByDepth(steps: FlowStep[]): FlowStepTreeNode[] {
-  const roots: FlowStepTreeNode[] = [];
-  const stack: FlowStepTreeNode[] = [];
+export function nestSymbolsByDepth(symbols: GroupSymbol[]): SymbolTreeNode[] {
+  const roots: SymbolTreeNode[] = [];
+  const stack: SymbolTreeNode[] = [];
 
-  for (const step of steps) {
+  for (const symbol of symbols) {
     while (
       stack.length > 0 &&
-      stack[stack.length - 1].step.depth >= step.depth
+      stack[stack.length - 1].symbol.depth >= symbol.depth
     ) {
       stack.pop();
     }
 
     const parent = stack[stack.length - 1];
-    const node: FlowStepTreeNode = {
-      step,
+    const treeNode: SymbolTreeNode = {
+      symbol,
       stickyDepth: parent
         ? Math.min(parent.stickyDepth + 1, MAX_VISUAL_DEPTH)
         : 0,
@@ -237,33 +237,33 @@ export function nestStepsByDepth(steps: FlowStep[]): FlowStepTreeNode[] {
     };
 
     if (parent) {
-      parent.children.push(node);
+      parent.children.push(treeNode);
     } else {
-      roots.push(node);
+      roots.push(treeNode);
     }
-    stack.push(node);
+    stack.push(treeNode);
   }
 
   return roots;
 }
 
-export function buildModuleNarrative(delta: SystemDelta): {
-  packages: ModulePackageGroup[];
-  contextCallerCountByNode: Map<string, number>;
-  totalChangedNodes: number;
+export function buildFileLayout(delta: SystemDelta): {
+  packages: PackageLayoutGroup[];
+  contextCallerCountBySymbol: Map<string, number>;
+  totalChangedSymbols: number;
   totalFiles: number;
   totalLineDelta: { added: number; removed: number };
 } {
-  const cached = moduleNarrativeCache.get(delta);
+  const cached = fileLayoutCache.get(delta);
   if (cached) return cached;
 
-  const doc = buildFlowDocument(delta);
+  const doc = buildGroupDocument(delta);
   const fileSignals = getFileSignals(delta);
 
-  const pkgMap = new Map<string, Map<string, NodeDelta[]>>();
-  for (const n of delta.nodes) {
+  const pkgMap = new Map<string, Map<string, SymbolDelta[]>>();
+  for (const n of delta.symbols) {
     if (n.role !== "changed") continue;
-    const file = nodeFile(n) || "(unknown)";
+    const file = symbolFile(n) || "(unknown)";
     const parts = file.split("/");
     const pkg =
       parts.length >= 2 &&
@@ -284,35 +284,35 @@ export function buildModuleNarrative(delta: SystemDelta): {
     fileNodes.push(n);
   }
 
-  const packages: ModulePackageGroup[] = Array.from(pkgMap.entries())
+  const packages: PackageLayoutGroup[] = Array.from(pkgMap.entries())
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, fileMap]) => ({
       name,
       files: Array.from(fileMap.entries())
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([file, fileNodes]) => {
-          const sortedNodes = [...fileNodes].sort((a, b) => {
+          const sortedSymbols = [...fileNodes].sort((a, b) => {
             const lineA = (a.after_span ?? a.before_span)?.start_line ?? 0;
             const lineB = (b.after_span ?? b.before_span)?.start_line ?? 0;
             return (
               lineA - lineB || a.qualified_name.localeCompare(b.qualified_name)
             );
           });
-          const fileMemberSet = new Set(sortedNodes.map((n) => n.id));
-          const steps: FlowStep[] = sortedNodes.map((node) => ({
-            node,
+          const fileMemberSet = new Set(sortedSymbols.map((n) => n.id));
+          const symbols: GroupSymbol[] = sortedSymbols.map((symbol) => ({
+            symbol,
             depth: 0,
-            extractedFrom: nodeExtractedFrom(node),
-            crossRefs: visibleCrossRefs(node, fileMemberSet, new Set()),
-            signals: displayNodeSignals(node.signals),
-            lineDelta: computeLineDelta(node),
+            extractedFrom: symbolExtractedFrom(symbol),
+            crossRefs: visibleCrossRefs(symbol, fileMemberSet, new Set()),
+            signals: displaySymbolSignals(symbol.signals),
+            lineDelta: computeLineDelta(symbol),
           }));
           const allCreated =
-            steps.length > 0 &&
-            steps.every(
-              (s) => s.node.ops.length === 1 && s.node.ops[0] === "created",
+            symbols.length > 0 &&
+            symbols.every(
+              (s) => s.symbol.ops.length === 1 && s.symbol.ops[0] === "created",
             );
-          const lineDelta = steps.reduce(
+          const lineDelta = symbols.reduce(
             (acc, s) => ({
               added: acc.added + s.lineDelta.added,
               removed: acc.removed + s.lineDelta.removed,
@@ -327,7 +327,7 @@ export function buildModuleNarrative(delta: SystemDelta): {
               : compactFileLabel(file),
             pkg: name,
             allCreated,
-            steps,
+            symbols,
             signals,
             lineDelta,
           };
@@ -336,64 +336,64 @@ export function buildModuleNarrative(delta: SystemDelta): {
 
   const result = {
     packages,
-    contextCallerCountByNode: doc.contextCallerCountByNode,
-    totalChangedNodes: doc.totalChangedNodes,
+    contextCallerCountBySymbol: doc.contextCallerCountBySymbol,
+    totalChangedSymbols: doc.totalChangedSymbols,
     totalFiles: doc.totalFiles,
     totalLineDelta: doc.totalLineDelta,
   };
-  moduleNarrativeCache.set(delta, result);
+  fileLayoutCache.set(delta, result);
   return result;
 }
 
-export function buildFlowDocument(delta: SystemDelta): FlowDocument {
-  const cached = flowDocumentCache.get(delta);
+export function buildGroupDocument(delta: SystemDelta): GroupDocument {
+  const cached = groupDocumentCache.get(delta);
   if (cached) return cached;
 
   const edgesByFrom = getEdgesByFrom(delta);
-  const nodeById = new Map<string, NodeDelta>(
-    delta.nodes.map((n) => [n.id, n]),
+  const symbolById = new Map<string, SymbolDelta>(
+    delta.symbols.map((n) => [n.id, n]),
   );
 
   // Unchanged-caller counts are shared node facts computed once in Rust.
-  const contextCallerCountByNode = new Map<string, number>();
-  for (const node of delta.nodes) {
-    const count = nodeUnchangedCallerCount(node);
-    if (count > 0) contextCallerCountByNode.set(node.id, count);
+  const contextCallerCountBySymbol = new Map<string, number>();
+  for (const symbol of delta.symbols) {
+    const count = symbolUnchangedCallerCount(symbol);
+    if (count > 0) contextCallerCountBySymbol.set(symbol.id, count);
   }
 
   const importEdges = delta.edges.filter(
     (e) => e.kind === "imports" && e.change !== "unchanged_impacted",
   );
 
-  const substantiveClusters = delta.clusters.filter(
+  const substantiveGroups = delta.groups.filter(
     (c) => c.category === "boundary" || c.category === "logic",
   );
-  const connectedClusters = substantiveClusters.filter(
-    (c) => c.node_ids.length >= 2,
+  const connectedGroups = substantiveGroups.filter(
+    (c) => c.symbol_ids.length >= 2,
   );
-  const singleNodeClusters = substantiveClusters.filter(
-    (c) => c.node_ids.length === 1,
+  const singleSymbolGroups = substantiveGroups.filter(
+    (c) => c.symbol_ids.length === 1,
   );
 
-  // Build connected flows in the canonical cluster order from the shared delta.
-  const flows: FlowSection[] = connectedClusters.map((cluster) =>
-    buildFlowSection(cluster, nodeById, edgesByFrom),
+  // Build connected groups in the canonical group order from the shared delta.
+  const groups: GroupSectionData[] = connectedGroups.map((group) =>
+    buildGroupSectionData(group, symbolById, edgesByFrom),
   );
-  const flowIdByNodeId = new Map<string, string>();
-  for (const cluster of connectedClusters) {
-    for (const id of cluster.node_ids) flowIdByNodeId.set(id, cluster.id);
+  const groupIdBySymbolId = new Map<string, string>();
+  for (const group of connectedGroups) {
+    for (const id of group.symbol_ids) groupIdBySymbolId.set(id, group.id);
   }
 
-  // Split single-node substantive clusters into:
-  // 1) Cross-flow shared hubs (referenced by 2+ changed nodes in other flows)
-  // 2) Truly standalone changes
+  // Split single-symbol substantive groups into:
+  // 1) Cross-group shared hubs (referenced by 2+ changed symbols in other groups)
+  // 2) Truly ungrouped changes
   const incomingChangedCount = new Map<string, number>();
   for (const e of delta.edges) {
     if (
       (e.kind === "calls" || e.kind === "references_type") &&
       e.from !== e.to
     ) {
-      const fromNode = nodeById.get(e.from);
+      const fromNode = symbolById.get(e.from);
       if (fromNode?.role === "changed") {
         incomingChangedCount.set(
           e.to,
@@ -403,111 +403,113 @@ export function buildFlowDocument(delta: SystemDelta): FlowDocument {
     }
   }
 
-  const sharedNodes: FlowStep[] = [];
-  const standaloneSteps: FlowStep[] = [];
-  for (const c of singleNodeClusters) {
-    const node = nodeById.get(c.node_ids[0]);
-    if (!node) continue;
-    const callers = incomingChangedCount.get(node.id) ?? 0;
+  const sharedSymbols: GroupSymbol[] = [];
+  const ungroupedSymbols: GroupSymbol[] = [];
+  for (const c of singleSymbolGroups) {
+    const symbol = symbolById.get(c.symbol_ids[0]);
+    if (!symbol) continue;
+    const callers = incomingChangedCount.get(symbol.id) ?? 0;
     if (callers >= 2) {
-      sharedNodes.push({
-        node,
+      sharedSymbols.push({
+        symbol,
         depth: 0,
         isSharedHub: true,
         hubCallerCount: callers,
-        extractedFrom: nodeExtractedFrom(node),
-        crossRefs: visibleCrossRefs(node, new Set([node.id]), new Set()),
-        signals: displayNodeSignals(node.signals),
-        lineDelta: computeLineDelta(node),
+        extractedFrom: symbolExtractedFrom(symbol),
+        crossRefs: visibleCrossRefs(symbol, new Set([symbol.id]), new Set()),
+        signals: displaySymbolSignals(symbol.signals),
+        lineDelta: computeLineDelta(symbol),
       });
       continue;
     }
-    standaloneSteps.push({
-      node,
+    ungroupedSymbols.push({
+      symbol,
       depth: 0,
-      extractedFrom: nodeExtractedFrom(node),
-      crossRefs: visibleCrossRefs(node, new Set([node.id]), new Set()),
-      signals: displayNodeSignals(node.signals),
-      lineDelta: computeLineDelta(node),
+      extractedFrom: symbolExtractedFrom(symbol),
+      crossRefs: visibleCrossRefs(symbol, new Set([symbol.id]), new Set()),
+      signals: displaySymbolSignals(symbol.signals),
+      lineDelta: computeLineDelta(symbol),
     });
   }
 
-  sharedNodes.sort(
+  sharedSymbols.sort(
     (a, b) =>
       (b.hubCallerCount ?? 0) - (a.hubCallerCount ?? 0) ||
-      a.node.qualified_name.localeCompare(b.node.qualified_name),
+      a.symbol.qualified_name.localeCompare(b.symbol.qualified_name),
   );
 
-  // Sort standalone steps: symbols with signals first, then by file and line
-  standaloneSteps.sort((a, b) => {
+  // Sort ungrouped symbols: symbols with signals first, then by file and line
+  ungroupedSymbols.sort((a, b) => {
     const sigDiff = b.signals.length - a.signals.length;
     if (sigDiff !== 0) return sigDiff;
-    const fileA = nodeFile(a.node) || "(unknown)";
-    const fileB = nodeFile(b.node) || "(unknown)";
+    const fileA = symbolFile(a.symbol) || "(unknown)";
+    const fileB = symbolFile(b.symbol) || "(unknown)";
     const fileDiff = fileA.localeCompare(fileB);
     if (fileDiff !== 0) return fileDiff;
-    const lineA = (a.node.after_span ?? a.node.before_span)?.start_line ?? 0;
-    const lineB = (b.node.after_span ?? b.node.before_span)?.start_line ?? 0;
+    const lineA =
+      (a.symbol.after_span ?? a.symbol.before_span)?.start_line ?? 0;
+    const lineB =
+      (b.symbol.after_span ?? b.symbol.before_span)?.start_line ?? 0;
     return (
       lineA - lineB ||
-      a.node.qualified_name.localeCompare(b.node.qualified_name)
+      a.symbol.qualified_name.localeCompare(b.symbol.qualified_name)
     );
   });
 
-  const mechanicalNodes: NodeDelta[] = delta.clusters
-    .filter((c) => c.category === "mechanical")
+  const cosmeticSymbols: SymbolDelta[] = delta.groups
+    .filter((c) => c.category === "cosmetic")
     .flatMap((c) =>
-      c.node_ids
-        .map((nid) => nodeById.get(nid))
-        .filter((n): n is NodeDelta => Boolean(n)),
+      c.symbol_ids
+        .map((nid) => symbolById.get(nid))
+        .filter((n): n is SymbolDelta => Boolean(n)),
     );
 
-  const changedNodes = delta.nodes.filter((n) => n.role === "changed");
+  const changedSymbols = delta.symbols.filter((n) => n.role === "changed");
   const allFiles = new Set<string>();
-  for (const n of changedNodes) {
-    const f = nodeFile(n);
+  for (const n of changedSymbols) {
+    const f = symbolFile(n);
     if (f) allFiles.add(f);
   }
-  for (const u of delta.unmapped_hunks) {
+  for (const u of delta.files) {
     allFiles.add(u.file);
   }
 
-  const result: FlowDocument = {
-    flows,
-    sharedNodes,
-    standaloneSteps,
-    mechanicalNodes,
-    unmappedHunks: delta.unmapped_hunks,
+  const result: GroupDocument = {
+    groups,
+    sharedSymbols,
+    ungroupedSymbols,
+    cosmeticSymbols,
+    files: delta.files,
     importEdges,
-    nodeById,
-    flowIdByNodeId,
-    contextCallerCountByNode,
-    totalChangedNodes: changedNodes.length,
+    symbolById,
+    groupIdBySymbolId,
+    contextCallerCountBySymbol,
+    totalChangedSymbols: changedSymbols.length,
     totalFiles: allFiles.size,
     totalLineDelta: sumLineDeltas([
-      ...changedNodes.map((n) => computeLineDelta(n)),
-      ...delta.unmapped_hunks.map((u) => ({
+      ...changedSymbols.map((n) => computeLineDelta(n)),
+      ...delta.files.map((u) => ({
         added: u.added_lines,
         removed: u.removed_lines,
       })),
     ]),
   };
-  flowDocumentCache.set(delta, result);
+  groupDocumentCache.set(delta, result);
   return result;
 }
 
-function buildFlowSection(
-  cluster: Cluster,
-  nodeById: Map<string, NodeDelta>,
+function buildGroupSectionData(
+  group: Group,
+  symbolById: Map<string, SymbolDelta>,
   edgesByFrom: Map<string, EdgeDelta[]>,
-): FlowSection {
-  const memberSet = new Set(cluster.node_ids);
+): GroupSectionData {
+  const memberSet = new Set(group.symbol_ids);
 
-  // Count intra-flow call in-degree to detect shared hubs (diamond fan-in)
+  // Count intra-group call in-degree to detect shared hubs (diamond fan-in)
   const callInDegree = new Map<string, number>();
-  for (const id of cluster.node_ids) callInDegree.set(id, 0);
+  for (const id of group.symbol_ids) callInDegree.set(id, 0);
 
-  for (const id of cluster.node_ids) {
+  for (const id of group.symbol_ids) {
     const outEdges = edgesByFrom.get(id);
     if (!outEdges) continue;
     for (const e of outEdges) {
@@ -520,9 +522,9 @@ function buildFlowSection(
     }
   }
 
-  // In clusters with >= 4 nodes, lift nodes called by >= 3 siblings into sharedFoundations
+  // In groups with >= 4 symbols, lift symbols called by >= 3 siblings into sharedSymbols
   const sharedHubIds = new Set<string>();
-  if (cluster.node_ids.length >= 4) {
+  if (group.symbol_ids.length >= 4) {
     for (const [id, deg] of callInDegree.entries()) {
       if (deg >= 3) {
         sharedHubIds.add(id);
@@ -530,25 +532,25 @@ function buildFlowSection(
     }
   }
 
-  const sharedFoundations: FlowStep[] = Array.from(sharedHubIds)
-    .map((id) => nodeById.get(id))
-    .filter((n): n is NodeDelta => Boolean(n))
+  const sharedSymbols: GroupSymbol[] = Array.from(sharedHubIds)
+    .map((id) => symbolById.get(id))
+    .filter((n): n is SymbolDelta => Boolean(n))
     .sort(
       (a, b) => (callInDegree.get(b.id) ?? 0) - (callInDegree.get(a.id) ?? 0),
     )
-    .map((node) => ({
-      node,
+    .map((symbol) => ({
+      symbol,
       depth: 0,
       isSharedHub: true,
-      hubCallerCount: callInDegree.get(node.id) ?? 0,
-      extractedFrom: nodeExtractedFrom(node),
-      crossRefs: visibleCrossRefs(node, memberSet, sharedHubIds),
-      signals: displayNodeSignals(node.signals),
-      lineDelta: computeLineDelta(node),
+      hubCallerCount: callInDegree.get(symbol.id) ?? 0,
+      extractedFrom: symbolExtractedFrom(symbol),
+      crossRefs: visibleCrossRefs(symbol, memberSet, sharedHubIds),
+      signals: displaySymbolSignals(symbol.signals),
+      lineDelta: computeLineDelta(symbol),
     }));
 
   // Build call/membership tree over non-hub members
-  const treeMemberIds = cluster.node_ids.filter((id) => !sharedHubIds.has(id));
+  const treeMemberIds = group.symbol_ids.filter((id) => !sharedHubIds.has(id));
   const treeMemberSet = new Set(treeMemberIds);
 
   const children = new Map<
@@ -597,10 +599,10 @@ function buildFlowSection(
     }
   }
 
-  // Also link extracted_from relationships inside the cluster
+  // Also link extracted_from relationships inside the group
   for (const id of treeMemberIds) {
-    const node = nodeById.get(id);
-    const srcId = node ? nodeExtractedFrom(node)?.id : undefined;
+    const symbol = symbolById.get(id);
+    const srcId = symbol ? symbolExtractedFrom(symbol)?.id : undefined;
     if (srcId && treeMemberSet.has(srcId) && srcId !== id) {
       const list = children.get(srcId);
       if (!list) continue;
@@ -617,8 +619,8 @@ function buildFlowSection(
   const roots = treeMemberIds
     .filter((id) => (inDegree.get(id) ?? 0) === 0)
     .sort((a, b) => {
-      const na = nodeById.get(a);
-      const nb = nodeById.get(b);
+      const na = symbolById.get(a);
+      const nb = symbolById.get(b);
       const pubA = na?.visibility === "public" ? 1 : 0;
       const pubB = nb?.visibility === "public" ? 1 : 0;
       return (
@@ -630,13 +632,13 @@ function buildFlowSection(
   // Bias DFS child ordering toward same-file children first (then grouped by target file)
   // to reduce file jumping while reading through a group.
   for (const [parentId, list] of children.entries()) {
-    const parentNode = nodeById.get(parentId);
-    const parentFile = parentNode ? nodeFile(parentNode) : "";
+    const parentNode = symbolById.get(parentId);
+    const parentFile = parentNode ? symbolFile(parentNode) : "";
     list.sort((a, b) => {
-      const na = nodeById.get(a.id);
-      const nb = nodeById.get(b.id);
-      const fa = na ? nodeFile(na) : "";
-      const fb = nb ? nodeFile(nb) : "";
+      const na = symbolById.get(a.id);
+      const nb = symbolById.get(b.id);
+      const fa = na ? symbolFile(na) : "";
+      const fb = nb ? symbolFile(nb) : "";
       const sameA = fa === parentFile ? 0 : 1;
       const sameB = fb === parentFile ? 0 : 1;
       if (sameA !== sameB) return sameA - sameB;
@@ -648,7 +650,7 @@ function buildFlowSection(
   }
 
   const visited = new Set<string>();
-  const steps: FlowStep[] = [];
+  const symbols: GroupSymbol[] = [];
 
   const dfs = (
     id: string,
@@ -657,18 +659,18 @@ function buildFlowSection(
     edgeChange?: EdgeDelta["change"],
   ) => {
     if (visited.has(id)) return;
-    const node = nodeById.get(id);
-    if (!node) return;
+    const symbol = symbolById.get(id);
+    if (!symbol) return;
     visited.add(id);
-    steps.push({
-      node,
+    symbols.push({
+      symbol,
       depth: Math.min(depth, MAX_VISUAL_DEPTH),
       relation,
       edgeChange,
-      extractedFrom: nodeExtractedFrom(node),
-      crossRefs: visibleCrossRefs(node, memberSet, sharedHubIds),
-      signals: displayNodeSignals(node.signals),
-      lineDelta: computeLineDelta(node),
+      extractedFrom: symbolExtractedFrom(symbol),
+      crossRefs: visibleCrossRefs(symbol, memberSet, sharedHubIds),
+      signals: displaySymbolSignals(symbol.signals),
+      lineDelta: computeLineDelta(symbol),
     });
     for (const child of children.get(id) ?? []) {
       dfs(child.id, depth + 1, child.rel, child.change);
@@ -685,9 +687,9 @@ function buildFlowSection(
   }
 
   const fileCounts = new Map<string, number>();
-  for (const nid of cluster.node_ids) {
-    const n = nodeById.get(nid);
-    const f = n ? nodeFile(n) : "";
+  for (const nid of group.symbol_ids) {
+    const n = symbolById.get(nid);
+    const f = n ? symbolFile(n) : "";
     if (f) fileCounts.set(f, (fileCounts.get(f) ?? 0) + 1);
   }
   const files = Array.from(fileCounts.entries())
@@ -696,16 +698,16 @@ function buildFlowSection(
 
   const fileSummary = formatFileSummary(files);
 
-  const allSteps = [...sharedFoundations, ...steps];
-  const signals = displayAggregateSignals(cluster.signals);
-  const lineDelta = sumLineDeltas(allSteps.map((s) => s.lineDelta));
+  const allSymbols = [...sharedSymbols, ...symbols];
+  const signals = displayAggregateSignals(group.signals);
+  const lineDelta = sumLineDeltas(allSymbols.map((s) => s.lineDelta));
 
   return {
-    cluster,
+    group,
     files,
     fileSummary,
-    sharedFoundations,
-    steps,
+    sharedSymbols,
+    symbols,
     signals,
     lineDelta,
   };
@@ -727,19 +729,19 @@ function crossRefRelation(edgeKind: EdgeKind, change: EdgeChange): string {
 }
 
 function visibleCrossRefs(
-  node: NodeDelta,
+  symbol: SymbolDelta,
   memberSet: Set<string>,
   sharedHubIds: Set<string>,
-): FlowCrossRef[] {
-  const refs: FlowCrossRef[] = [];
+): GroupCrossRef[] {
+  const refs: GroupCrossRef[] = [];
   const seen = new Set<string>();
-  for (const ref of node.cross_refs ?? []) {
-    if (ref.target_id === node.id || seen.has(ref.target_id)) continue;
-    let scope: "shared" | "other_flow" | null = null;
+  for (const ref of symbol.cross_refs ?? []) {
+    if (ref.target_id === symbol.id || seen.has(ref.target_id)) continue;
+    let scope: "shared" | "other_group" | null = null;
     if (sharedHubIds.has(ref.target_id)) {
       scope = "shared";
     } else if (!memberSet.has(ref.target_id)) {
-      scope = "other_flow";
+      scope = "other_group";
     }
     if (!scope) continue;
     seen.add(ref.target_id);
@@ -766,13 +768,13 @@ export function sumLineDeltas(deltas: LineDelta[]): LineDelta {
   return { added, removed };
 }
 
-export function computeLineDelta(node: NodeDelta): LineDelta {
-  if (!node.text_diff) {
-    const beforeLines = node.before_span
-      ? node.before_span.end_line - node.before_span.start_line + 1
+export function computeLineDelta(symbol: SymbolDelta): LineDelta {
+  if (!symbol.text_diff) {
+    const beforeLines = symbol.before_span
+      ? symbol.before_span.end_line - symbol.before_span.start_line + 1
       : 0;
-    const afterLines = node.after_span
-      ? node.after_span.end_line - node.after_span.start_line + 1
+    const afterLines = symbol.after_span
+      ? symbol.after_span.end_line - symbol.after_span.start_line + 1
       : 0;
     return {
       added: Math.max(0, afterLines - beforeLines),
@@ -781,14 +783,14 @@ export function computeLineDelta(node: NodeDelta): LineDelta {
   }
   let added = 0;
   let removed = 0;
-  for (const line of node.text_diff.split("\n")) {
+  for (const line of symbol.text_diff.split("\n")) {
     if (line.startsWith("+") && !line.startsWith("+++")) added++;
     else if (line.startsWith("-") && !line.startsWith("---")) removed++;
   }
   return { added, removed };
 }
 
-function formatNodeSignal(signal: NodeSignal): ChangeSignal {
+function formatSymbolSignal(signal: SymbolSignal): ChangeSignal {
   switch (signal.kind) {
     case "visibility_widened":
       return {
@@ -817,8 +819,8 @@ function formatNodeSignal(signal: NodeSignal): ChangeSignal {
   }
 }
 
-function displayNodeSignals(signals?: NodeSignal[]): ChangeSignal[] {
-  return (signals ?? []).map(formatNodeSignal);
+function displaySymbolSignals(signals?: SymbolSignal[]): ChangeSignal[] {
+  return (signals ?? []).map(formatSymbolSignal);
 }
 
 function formatAggregateSignal(signal: AggregateSignal): ChangeSignal {
@@ -876,7 +878,7 @@ export function formatFileSummary(files: string[]): string {
   return extra > 0 ? `${shown.join(", ")} +${extra}` : shown.join(", ");
 }
 
-export function splitFlowTitle(title: string): {
+export function splitGroupTitle(title: string): {
   primary: string;
   secondary?: string;
 } {

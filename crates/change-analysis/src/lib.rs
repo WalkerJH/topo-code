@@ -17,11 +17,11 @@ pub use engine::{
 pub use enrich::{enrich_cached_delta, enrich_delta, enrich_delta_excluding};
 pub use incremental::{IncrementalDelta, IncrementalDeltaStats};
 pub use projection::{
-    NodeProjection, ProjectionCache, ProjectionKey, ProjectionKeys,
-    materialize_delta_projections_with_cache, materialize_node_in_place,
-    materialize_node_projection,
+    SymbolProjection, ProjectionCache, ProjectionKey, ProjectionKeys,
+    materialize_delta_projections_with_cache, materialize_symbol_in_place,
+    materialize_symbol_projection,
 };
-pub use query::{NeighborEntry, NeighborhoodResponse, find_node, get_neighborhood};
+pub use query::{NeighborEntry, NeighborhoodResponse, find_symbol, get_neighborhood};
 pub use semantic::{
     SemanticEnricher, SemanticResolution, apply_semantic_enricher,
     apply_semantic_resolution, apply_semantic_resolution_to_edges,

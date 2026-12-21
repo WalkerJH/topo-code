@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use change_model::{EdgeChange, EdgeKind, NodeDelta, Resolution, SourceSpan, SystemDelta};
+use change_model::{EdgeChange, EdgeKind, Resolution, SourceSpan, SymbolDelta, SystemDelta};
 pub use code_analysis::read_span_snippet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,16 +24,16 @@ pub struct NeighborhoodResponse {
     pub target_handle: String,
     pub target_id: String,
     pub neighbors: Vec<NeighborEntry>,
-    /// Lazily materialized target node projection (populated by drill-down endpoints).
+    /// Lazily materialized target symbol projection (populated by drill-down endpoints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<NodeDelta>,
+    pub target: Option<SymbolDelta>,
 }
 
-pub fn find_node<'a>(delta: &'a SystemDelta, target: &str) -> Option<&'a NodeDelta> {
+pub fn find_symbol<'a>(delta: &'a SystemDelta, target: &str) -> Option<&'a SymbolDelta> {
     delta
-        .nodes
+        .symbols
         .iter()
-        .find(|n| n.handle == target || n.id == target || n.qualified_name == target)
+        .find(|s| s.handle == target || s.id == target || s.qualified_name == target)
 }
 
 pub fn get_neighborhood(
@@ -42,18 +42,19 @@ pub fn get_neighborhood(
     target: &str,
     direction: &str,
 ) -> Result<NeighborhoodResponse> {
-    let Some(node) = find_node(delta, target) else {
-        bail!("node '{target}' not found in delta");
+    let Some(symbol) = find_symbol(delta, target) else {
+        bail!("symbol '{target}' not found in delta");
     };
 
-    let by_id: HashMap<&str, &NodeDelta> = delta.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let by_id: HashMap<&str, &SymbolDelta> =
+        delta.symbols.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut neighbors = Vec::new();
 
     let include_callers = matches!(direction, "callers" | "both");
     let include_callees = matches!(direction, "callees" | "both");
 
     for edge in &delta.edges {
-        if include_callers && edge.to == node.id {
+        if include_callers && edge.to == symbol.id {
             if let Some(other) = by_id.get(edge.from.as_str()) {
                 let span = other.after_span.clone().or_else(|| other.before_span.clone());
                 let snippet = span.as_ref().and_then(|s| read_span_snippet(repo, s));
@@ -71,7 +72,7 @@ pub fn get_neighborhood(
                 });
             }
         }
-        if include_callees && edge.from == node.id {
+        if include_callees && edge.from == symbol.id {
             if let Some(other) = by_id.get(edge.to.as_str()) {
                 let span = other.after_span.clone().or_else(|| other.before_span.clone());
                 let snippet = span.as_ref().and_then(|s| read_span_snippet(repo, s));
@@ -92,9 +93,9 @@ pub fn get_neighborhood(
     }
 
     Ok(NeighborhoodResponse {
-        target_handle: node.handle.clone(),
-        target_id: node.id.clone(),
+        target_handle: symbol.handle.clone(),
+        target_id: symbol.id.clone(),
         neighbors,
-        target: Some(node.clone()),
+        target: Some(symbol.clone()),
     })
 }

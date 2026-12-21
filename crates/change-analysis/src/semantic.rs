@@ -131,8 +131,8 @@ pub fn apply_semantic_resolution_to_edges(
 /// Applies semantic evidence to a delta: upgrades approximate edges to exact, adds missing
 /// compiler-resolved edges, and collapses duplicate/conflicting edges.
 pub fn apply_semantic_resolution(resolution: &SemanticResolution, delta: &mut SystemDelta) {
-    let node_ids: HashSet<&str> = delta.nodes.iter().map(|n| n.id.as_str()).collect();
-    apply_semantic_resolution_to_edges(resolution, &mut delta.edges, &node_ids);
+    let symbol_ids: HashSet<&str> = delta.symbols.iter().map(|s| s.id.as_str()).collect();
+    apply_semantic_resolution_to_edges(resolution, &mut delta.edges, &symbol_ids);
 
     // Upgrade fidelity only for language keys already present in the delta.
     for key in &resolution.language_keys {

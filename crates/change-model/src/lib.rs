@@ -13,16 +13,16 @@ pub struct SystemDelta {
     pub head_ref: String,
     /// Per-language analysis fidelity so consumers never mistake approximations for certainty.
     pub fidelity: BTreeMap<String, Fidelity>,
-    /// Changed entities plus minimal unchanged `context` neighbors referenced by edges.
-    pub nodes: Vec<NodeDelta>,
-    /// Added, removed, and impacted relationships between nodes.
+    /// Changed symbols plus minimal unchanged `context` neighbors referenced by edges.
+    pub symbols: Vec<SymbolDelta>,
+    /// Added, removed, and impacted relationships between symbols.
     pub edges: Vec<EdgeDelta>,
-    /// Connected components of changed nodes, ordered canonically by shared impact facts.
-    pub clusters: Vec<Cluster>,
-    /// Per-file change signals aggregated from changed nodes and added imports.
-    pub files: Vec<FileSummary>,
-    /// Conservation of diff: non-code files, parse-error files, and top-level hunks outside symbols.
-    pub unmapped_hunks: Vec<RawFileDiff>,
+    /// Connected components of changed symbols, ordered canonically by shared impact facts.
+    pub groups: Vec<Group>,
+    /// Per-file change signals aggregated from changed symbols and added imports.
+    pub file_summaries: Vec<FileSummary>,
+    /// Conservation of diff: non-code files, parse-error files, and top-level changes outside symbols.
+    pub files: Vec<FileDiff>,
 }
 
 impl SystemDelta {
@@ -33,7 +33,7 @@ impl SystemDelta {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum NodeRole {
+pub enum SymbolRole {
     Changed,
     Context,
 }
@@ -65,10 +65,10 @@ pub enum RecommendedView {
     Collapsed,
 }
 
-/// Structured change signal facts for a changed node.
+/// Structured change signal facts for a changed symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum NodeSignal {
+pub enum SymbolSignal {
     VisibilityWidened,
     PublicSignatureChanged,
     FunctionGrowth {
@@ -81,7 +81,7 @@ pub enum NodeSignal {
     },
 }
 
-/// Structured aggregate change signal facts for a cluster or file.
+/// Structured aggregate change signal facts for a group or file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AggregateSignal {
@@ -100,7 +100,7 @@ pub enum RelatedKind {
     ConsolidatedInto,
 }
 
-/// Canonical reference to another symbol related to a changed node.
+/// Canonical reference to another symbol related to a changed symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelatedSymbol {
     pub kind: RelatedKind,
@@ -112,7 +112,7 @@ pub struct RelatedSymbol {
     pub handle: Option<String>,
 }
 
-/// Reference from a changed node to another changed node, independent of cluster layout.
+/// Reference from a changed symbol to another changed symbol, independent of group layout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CrossRef {
     pub target_id: String,
@@ -123,7 +123,7 @@ pub struct CrossRef {
     pub change: EdgeChange,
     pub resolution: Resolution,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_cluster_id: Option<String>,
+    pub target_group_id: Option<String>,
 }
 
 /// Per-file shared facts consumed by both UI and agent renderers.
@@ -135,7 +135,7 @@ pub struct FileSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct NodeDelta {
+pub struct SymbolDelta {
     /// Short session-scoped handle (e.g. `n1`, `n2`) for compact manifests and pull queries.
     pub handle: String,
     /// Stable canonical identifier (e.g. `sym:src/orders/sync.ts:syncOrders`).
@@ -147,21 +147,21 @@ pub struct NodeDelta {
     pub name: String,
     pub qualified_name: String,
     pub visibility: Visibility,
-    pub role: NodeRole,
+    pub role: SymbolRole,
     pub ops: Vec<EditOp>,
     /// Structured change signals computed once by analysis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub signals: Vec<NodeSignal>,
+    pub signals: Vec<SymbolSignal>,
     /// Canonicalized related-symbol relationships (including extracted-from resolution).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_symbols: Vec<RelatedSymbol>,
-    /// Outgoing references to other changed nodes, independent of cluster membership.
+    /// Outgoing references to other changed symbols, independent of group membership.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cross_refs: Vec<CrossRef>,
     /// Dice similarity (0.0..=1.0) of non-trivial AST subtrees between before and after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preservation_ratio: Option<f32>,
-    /// Count of disconnected edit islands inside the node.
+    /// Count of disconnected edit islands inside the symbol.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fragmentation: Option<usize>,
     pub recommended_view: RecommendedView,
@@ -172,7 +172,7 @@ pub struct NodeDelta {
     /// Lazily materialized structural projection (None until requested).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural_hunks: Option<Vec<StructuralHunk>>,
-    /// Lazily materialized unified diff fallback for this node's span.
+    /// Lazily materialized unified diff fallback for this symbol's span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_diff: Option<String>,
 }
@@ -235,51 +235,50 @@ pub struct EdgeDelta {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ClusterCategory {
+pub enum GroupCategory {
     Boundary,
     Logic,
-    Mechanical,
-    Unmapped,
+    Cosmetic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ClusterArchetype {
+pub enum GroupArchetype {
     ApiChange,
-    NewFeature,
+    NewCode,
     Removal,
-    Refactor,
+    Restructure,
     Wiring,
     Tests,
     LogicUpdate,
-    Mechanical,
+    Cosmetic,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct ClusterStats {
-    pub changed_nodes: usize,
+pub struct GroupStats {
+    pub changed_symbols: usize,
     pub boundary_changes: usize,
     pub impacted_unchanged_callers: usize,
     pub added_cross_module_edges: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct Cluster {
+pub struct Group {
     pub id: String,
-    pub archetype: ClusterArchetype,
+    pub archetype: GroupArchetype,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    pub category: ClusterCategory,
-    pub node_ids: Vec<String>,
-    pub stats: ClusterStats,
+    pub category: GroupCategory,
+    pub symbol_ids: Vec<String>,
+    pub stats: GroupStats,
     /// Aggregate change signals computed once by analysis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<AggregateSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct RawFileDiff {
+pub struct FileDiff {
     pub file: String,
     pub reason: String,
     pub added_lines: usize,

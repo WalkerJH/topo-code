@@ -3,7 +3,7 @@ use change_analysis::{
     compute_delta, compute_delta_from_files, compute_delta_unified_with_cache,
     compute_delta_with_index, enrich_cached_delta, enrich_delta,
 };
-use change_model::NodeRole;
+use change_model::SymbolRole;
 use code_analysis::lang::{LanguageId, ParseOptions, parse_file_with_options};
 use code_analysis::ParsedStateCache;
 use repo_git::{ChangedFile, FileStatus};
@@ -291,7 +291,7 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             &mut parsed_cache,
         )
         .unwrap();
-        assert!(!unriched.nodes.iter().any(|n| n.role == NodeRole::Context));
+        assert!(!unriched.symbols.iter().any(|n| n.role == SymbolRole::Context));
 
         // Warm index in 1-file batches
         let mut cache = RepoIndexCache::new();
@@ -310,16 +310,16 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         enrich_cached_delta(index, &mut unriched);
 
         let full = compute_delta_with_index(&repo, "HEAD", None, index).unwrap();
-        assert_eq!(unriched.nodes.len(), full.nodes.len());
+        assert_eq!(unriched.symbols.len(), full.symbols.len());
         assert!(
             unriched
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == NodeRole::Context && n.name == "run")
+                .any(|n| n.role == SymbolRole::Context && n.name == "run")
         );
         assert_eq!(
-            unriched.clusters[0].stats.impacted_unchanged_callers,
-            full.clusters[0].stats.impacted_unchanged_callers
+            unriched.groups[0].stats.impacted_unchanged_callers,
+            full.groups[0].stats.impacted_unchanged_callers
         );
 
         let _ = std::fs::remove_dir_all(&repo);
@@ -598,12 +598,12 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         // Working-tree delta degrades invalid UTF-8 to a file-level decode_error entry.
         std::fs::write(repo.join("src/new_bad.ts"), [0xff, 0xfe, 0x00]).unwrap();
         let delta = compute_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta.nodes.is_empty());
+        assert!(delta.symbols.is_empty());
         assert!(delta
-            .unmapped_hunks
+            .files
             .iter()
             .any(|u| u.file == "src/new_bad.ts" && u.reason == "decode_error"));
-        assert!(delta.unmapped_hunks.iter().all(|u| u.unified_diff.is_empty()));
+        assert!(delta.files.iter().all(|u| u.unified_diff.is_empty()));
 
         let _ = std::fs::remove_dir_all(&repo);
     }
@@ -666,8 +666,8 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .any(|f| f.symbols.iter().any(|s| s.name == "beta")));
 
         let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta.nodes.iter().any(|n| n.name == "alpha"));
-        assert!(delta.nodes.iter().any(|n| n.name == "beta"));
+        assert!(delta.symbols.iter().any(|n| n.name == "alpha"));
+        assert!(delta.symbols.iter().any(|n| n.name == "beta"));
         // After-side hit the refresh cache; before-side hit the warm cache for HEAD's content.
         assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 1);
 
@@ -680,7 +680,7 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
         assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 2);
         let delta2 = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta2.nodes.iter().any(|n| n.name == "alpha"));
+        assert!(delta2.symbols.iter().any(|n| n.name == "alpha"));
         assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parses_after_warm + 2);
 
         let _ = std::fs::remove_dir_all(&repo);
@@ -711,10 +711,10 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             let mut delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
             cache.materialize_delta_projections(&repo, &mut delta).unwrap();
             let alpha = delta
-                .nodes
+                .symbols
                 .iter()
                 .find(|n| n.name == "alpha")
-                .expect("changed alpha node");
+                .expect("changed alpha symbol");
             assert!(alpha.text_diff.is_some());
             // HEAD baseline + current working content for a.ts + unchanged b.ts.
             assert_eq!(cache.parsed_cache_len(&repo), Some(3));
@@ -738,10 +738,10 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .materialize_delta_projections(&repo, &mut deleted_delta)
             .unwrap();
         let deleted_beta = deleted_delta
-            .nodes
+            .symbols
             .iter()
             .find(|n| n.name == "beta")
-            .expect("deleted beta node");
+            .expect("deleted beta symbol");
         assert!(deleted_beta.text_diff.is_some());
         assert_eq!(cache.parsed_cache_len(&repo), Some(3));
 
@@ -759,7 +759,7 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .unwrap()
             .success());
         let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta.nodes.iter().all(|n| n.name != "beta"));
+        assert!(delta.symbols.iter().all(|n| n.name != "beta"));
         assert_eq!(cache.parsed_cache_len(&repo), Some(2));
 
         let _ = std::fs::remove_dir_all(&repo);
@@ -835,16 +835,16 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         assert!(!manifest.entries.contains_key("src/hidden.ts"));
 
         let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta.nodes.iter().any(|n| n.name == "alpha"));
+        assert!(delta.symbols.iter().any(|n| n.name == "alpha"));
         assert!(delta
-            .unmapped_hunks
+            .files
             .iter()
             .any(|u| u.file == "src/bad.ts" && u.reason == "decode_error"));
         assert!(delta
-            .unmapped_hunks
+            .files
             .iter()
             .any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
-        assert!(delta.unmapped_hunks.iter().all(|u| {
+        assert!(delta.files.iter().all(|u| {
             u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
         }));
 
@@ -931,16 +931,16 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .unwrap();
 
         let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta.nodes.iter().any(|n| {
+        assert!(delta.symbols.iter().any(|n| {
             n.name == "alpha"
                 && (n.ops.contains(&change_model::EditOp::BodyEdited)
                     || n.ops.contains(&change_model::EditOp::BodyRewritten))
         }));
-        assert!(delta.nodes.iter().any(|n| n.name == "beta" && n.ops.contains(&change_model::EditOp::Created)));
-        assert!(delta.nodes.iter().any(|n| n.name == "gone" && n.ops.contains(&change_model::EditOp::Deleted)));
-        assert!(delta.nodes.iter().any(|n| n.name == "fresh"));
-        assert!(delta.nodes.iter().any(|n| n.name == "moved"));
-        assert!(delta.unmapped_hunks.iter().all(|u| {
+        assert!(delta.symbols.iter().any(|n| n.name == "beta" && n.ops.contains(&change_model::EditOp::Created)));
+        assert!(delta.symbols.iter().any(|n| n.name == "gone" && n.ops.contains(&change_model::EditOp::Deleted)));
+        assert!(delta.symbols.iter().any(|n| n.name == "fresh"));
+        assert!(delta.symbols.iter().any(|n| n.name == "moved"));
+        assert!(delta.files.iter().all(|u| {
             u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
         }));
 
@@ -1005,20 +1005,20 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
 
         let mut delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        let node = &delta.nodes[0];
-        assert!(node.structural_hunks.is_none());
-        assert!(node.text_diff.is_none());
+        let symbol = &delta.symbols[0];
+        assert!(symbol.structural_hunks.is_none());
+        assert!(symbol.text_diff.is_none());
         let parse_count = cache.parsed_parse_count(&repo).unwrap();
 
         cache.materialize_delta_projections(&repo, &mut delta).unwrap();
-        let node = &delta.nodes[0];
-        assert!(node
+        let symbol = &delta.symbols[0];
+        assert!(symbol
             .structural_hunks
             .as_deref()
             .unwrap_or(&[])
             .iter()
             .any(|h| matches!(h, change_model::StructuralHunk::Wrapper { .. })));
-        assert!(node
+        assert!(symbol
             .text_diff
             .as_deref()
             .is_some_and(|d| d.contains("try {")));
@@ -1026,11 +1026,11 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
 
         // A new fold over the same content hashes is lazy again and reuses projection cache.
         let mut delta_again = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
-        assert!(delta_again.nodes[0].text_diff.is_none());
+        assert!(delta_again.symbols[0].text_diff.is_none());
         cache
             .materialize_delta_projections(&repo, &mut delta_again)
             .unwrap();
-        assert!(delta_again.nodes[0].text_diff.is_some());
+        assert!(delta_again.symbols[0].text_diff.is_some());
         assert_eq!(cache.parsed_parse_count(&repo).unwrap(), parse_count);
 
         let _ = std::fs::remove_dir_all(&repo);
@@ -1058,9 +1058,9 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         cache.sync_paths(&repo, &["src/a.ts".to_string()]).unwrap();
         let mut first = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
         let first_changed = first
-            .nodes
+            .symbols
             .iter()
-            .filter(|n| n.role == NodeRole::Changed)
+            .filter(|n| n.role == SymbolRole::Changed)
             .count();
         assert!(first_changed > 0);
         cache.materialize_delta_projections(&repo, &mut first).unwrap();
@@ -1077,16 +1077,16 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         assert_eq!(cache.projection_cache_len(&repo), Some(0));
         cache.materialize_delta_projections(&repo, &mut second).unwrap();
         let second_changed = second
-            .nodes
+            .symbols
             .iter()
-            .filter(|n| n.role == NodeRole::Changed)
+            .filter(|n| n.role == SymbolRole::Changed)
             .count();
         assert!(second_changed > 0);
         assert_eq!(cache.projection_cache_len(&repo), Some(second_changed));
         assert!(second
-            .nodes
+            .symbols
             .iter()
-            .filter(|n| n.role == NodeRole::Changed)
+            .filter(|n| n.role == SymbolRole::Changed)
             .all(|n| n.text_diff.is_some()));
 
         let _ = std::fs::remove_dir_all(&repo);
@@ -1139,9 +1139,9 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         );
         assert!(
             old_compute_delta
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == NodeRole::Context && n.name == "run"),
+                .any(|n| n.role == SymbolRole::Context && n.name == "run"),
             "expected initial lookup to find caller::run"
         );
 
@@ -1169,9 +1169,9 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         );
         assert!(
             !compute_delta
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == NodeRole::Context && n.name == "run")
+                .any(|n| n.role == SymbolRole::Context && n.name == "run")
         );
 
         let mut other_delta = changed("src/other.rs", other_before, other_after);
@@ -1181,9 +1181,9 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         );
         assert!(
             other_delta
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == NodeRole::Context && n.name == "run")
+                .any(|n| n.role == SymbolRole::Context && n.name == "run")
         );
 
         // Incremental result matches a fresh from-scratch index build.
@@ -1415,9 +1415,9 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         {
             let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
             let context_names: Vec<&str> = delta
-                .nodes
+                .symbols
                 .iter()
-                .filter(|n| n.role == change_model::NodeRole::Context)
+                .filter(|n| n.role == change_model::SymbolRole::Context)
                 .map(|n| n.name.as_str())
                 .collect();
             assert!(context_names.contains(&"runA"));
@@ -1437,13 +1437,13 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         {
             let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
             assert!(!delta
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == change_model::NodeRole::Context && n.name == "runA"));
+                .any(|n| n.role == change_model::SymbolRole::Context && n.name == "runA"));
             assert!(delta
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == change_model::NodeRole::Context && n.name == "runB"));
+                .any(|n| n.role == change_model::SymbolRole::Context && n.name == "runB"));
         }
 
         // 3) Reverting the caller to HEAD restores its unchanged-context contribution.
@@ -1455,9 +1455,9 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         {
             let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
             assert!(delta
-                .nodes
+                .symbols
                 .iter()
-                .any(|n| n.role == change_model::NodeRole::Context && n.name == "runA"));
+                .any(|n| n.role == change_model::SymbolRole::Context && n.name == "runA"));
         }
 
         // 4) Add, edit, and delete dirty files in sequence.
@@ -1507,10 +1507,10 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         assert_snapshot_delta_matches_full(&mut cache, &repo, "after structural ignore change");
         let delta = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
         assert!(!delta
-            .nodes
+            .symbols
             .iter()
             .any(|n| n.after_span.as_ref().is_some_and(|s| s.file == "src/b.ts")));
-        assert!(delta.nodes.iter().any(|n| n.name == "alpha"));
+        assert!(delta.symbols.iter().any(|n| n.name == "alpha"));
 
         let _ = std::fs::remove_dir_all(&repo);
     }

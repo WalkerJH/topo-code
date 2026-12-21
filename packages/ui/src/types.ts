@@ -1,75 +1,73 @@
 import type {
-  Cluster,
-  ClusterArchetype,
   EdgeChange,
   EdgeKind,
-  NodeDelta,
+  Group,
+  GroupArchetype,
   RelatedSymbol,
   Resolution,
   SourceSpan,
+  SymbolDelta,
 } from "./generated/change-model";
 
 export type {
   AggregateSignal,
-  Cluster,
-  ClusterArchetype,
-  ClusterCategory,
-  ClusterStats,
   CrossRef,
   EdgeChange,
   EdgeDelta,
   EdgeKind,
   EditOp,
   Fidelity,
+  FileDiff,
   FileSummary,
-  NodeDelta,
+  Group,
+  GroupArchetype,
+  GroupCategory,
+  GroupStats,
   NodeKind,
-  NodeRole,
-  NodeSignal,
-  RawFileDiff,
   RecommendedView,
   RelatedKind,
   RelatedSymbol,
   Resolution,
   SourceSpan,
   StructuralHunk,
+  SymbolDelta,
+  SymbolRole,
+  SymbolSignal,
   SystemDelta,
   Visibility,
 } from "./generated/change-model";
 
-export interface ClusterSummaryState {
+export interface GroupSummaryState {
   text?: string;
   loading?: boolean;
 }
 
-export function archetypeLabel(archetype?: ClusterArchetype): string {
+export function archetypeLabel(archetype?: GroupArchetype): string {
   switch (archetype) {
     case "api_change":
       return "API Change";
-    case "new_feature":
+    case "new_code":
       return "New Code";
     case "removal":
       return "Removal";
-    case "refactor":
+    case "restructure":
       return "Restructure";
     case "wiring":
-      return "Shared";
+      return "Wiring";
     case "tests":
       return "Tests";
     case "logic_update":
       return "Logic Update";
-    case "mechanical":
-      return "Mechanical";
+    case "cosmetic":
+      return "Cosmetic";
     default:
       return "Change";
   }
 }
 
-export function clusterTitle(
-  cluster: Pick<Cluster, "archetype" | "scope">,
-): string {
-  const label = archetypeLabel(cluster.archetype);
-  return cluster.scope ? `${label}\n${cluster.scope}` : label;
+export function groupTitle(group: Pick<Group, "archetype" | "scope">): string {
+  const label = archetypeLabel(group.archetype);
+  return group.scope ? `${label}\n${group.scope}` : label;
 }
 
 export interface NeighborEntry {
@@ -89,7 +87,7 @@ export interface NeighborhoodResponse {
   target_handle: string;
   target_id: string;
   neighbors: NeighborEntry[];
-  target?: NodeDelta;
+  target?: SymbolDelta;
 }
 
 export interface SemanticRange {
@@ -109,16 +107,18 @@ export interface SemanticLocation {
   column: number;
 }
 
-export function nodeFile(node: NodeDelta): string {
-  return node.after_span?.file ?? node.before_span?.file ?? "";
+export function symbolFile(symbol: SymbolDelta): string {
+  return symbol.after_span?.file ?? symbol.before_span?.file ?? "";
 }
 
-export function nodeExtractedFrom(node: NodeDelta): RelatedSymbol | undefined {
-  return node.related_symbols?.find((rel) => rel.kind === "extracted_from");
+export function symbolExtractedFrom(
+  symbol: SymbolDelta,
+): RelatedSymbol | undefined {
+  return symbol.related_symbols?.find((rel) => rel.kind === "extracted_from");
 }
 
-export function nodeUnchangedCallerCount(node: NodeDelta): number {
-  const signal = node.signals?.find(
+export function symbolUnchangedCallerCount(symbol: SymbolDelta): number {
+  const signal = symbol.signals?.find(
     (sig) => sig.kind === "unchanged_caller_impact",
   );
   return signal && "count" in signal ? signal.count : 0;

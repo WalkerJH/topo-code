@@ -1,15 +1,3 @@
-import {
-  Button,
-  Chevron,
-  EmptyState,
-  ErrorBanner,
-  Field,
-  ICON_SIZE,
-  Input,
-  Modal,
-  Popover,
-  Select,
-} from "@topo-code/ui";
 import { Trash2 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -37,8 +25,18 @@ import {
   updateAgentSettings,
   upsertModelProvider,
   upsertSearchProvider,
-} from "./client";
-import { ModelSelect } from "./ModelSelect";
+} from "../../client";
+import { ModelSelect } from "../../ModelSelect";
+import { Button } from "../../primitives/Button";
+import { Chevron } from "../../primitives/Chevron";
+import { EmptyState } from "../../primitives/EmptyState";
+import { ErrorBanner } from "../../primitives/ErrorBanner";
+import { Field } from "../../primitives/Field";
+import { Input } from "../../primitives/Input";
+import { Modal } from "../../primitives/Modal";
+import { Popover } from "../../primitives/Popover";
+import { Select } from "../../primitives/Select";
+import { ICON_SIZE } from "../../tokens";
 import styles from "./SettingsModal.module.css";
 
 interface MappedReposMenuProps {

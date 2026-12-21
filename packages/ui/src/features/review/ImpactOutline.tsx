@@ -1,45 +1,45 @@
 import { ArrowRight, CornerDownRight } from "lucide-react";
 import type React from "react";
 import { useMemo, useState } from "react";
+import { Chevron } from "../../primitives/Chevron";
+import { ICON_SIZE } from "../../tokens";
 import {
-  buildFlowDocument,
+  archetypeLabel,
+  type EdgeDelta,
+  type FileDiff,
+  type GroupArchetype,
+  type GroupSummaryState,
+  groupTitle,
+  type SymbolDelta,
+  type SystemDelta,
+  symbolFile,
+} from "../../types";
+import {
+  buildGroupDocument,
   compactFileLabel,
-  type FlowSection,
-  type FlowStep,
+  type GroupSectionData,
+  type GroupSymbol,
   shortPath,
   stripPrefix,
   treeRelationTooltip,
-} from "./flowLayout";
+} from "./groupLayout";
 import styles from "./ImpactOutline.module.css";
-import { Chevron } from "./primitives/Chevron";
-import { ICON_SIZE } from "./tokens";
-import {
-  archetypeLabel,
-  type ClusterArchetype,
-  type ClusterSummaryState,
-  clusterTitle,
-  type EdgeDelta,
-  type NodeDelta,
-  nodeFile,
-  type RawFileDiff,
-  type SystemDelta,
-} from "./types";
 
 export type Selection =
-  | { type: "node"; id: string }
-  | { type: "flow"; id: string }
+  | { type: "symbol"; id: string }
+  | { type: "group"; id: string }
+  | { type: "file_section"; file: string }
   | { type: "file"; file: string }
-  | { type: "unmapped"; file: string }
   | null;
 
-export type SidebarMode = "flow" | "module";
+export type SidebarMode = "group" | "file";
 
 interface ImpactOutlineProps {
   delta: SystemDelta;
   mode: SidebarMode;
   onModeChange: (mode: SidebarMode) => void;
   selection: Selection;
-  clusterSummaries?: Record<string, ClusterSummaryState>;
+  groupSummaries?: Record<string, GroupSummaryState>;
   onSelect: (sel: Selection) => void;
 }
 
@@ -48,66 +48,66 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
   mode,
   onModeChange,
   selection,
-  clusterSummaries,
+  groupSummaries,
   onSelect,
 }) => {
   const [openTiers, setOpenTiers] = useState<Record<string, boolean>>({
-    flows: true,
+    groups: true,
     shared: true,
-    standalone: true,
+    ungrouped: true,
     topology: false,
-    mechanical: false,
-    unmapped: true,
+    cosmetic: false,
+    files: true,
   });
 
   const toggleTier = (key: string) =>
     setOpenTiers((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  const doc = useMemo(() => buildFlowDocument(delta), [delta]);
-  const moduleTree = useMemo(() => buildModuleTree(delta.nodes), [delta.nodes]);
+  const doc = useMemo(() => buildGroupDocument(delta), [delta]);
+  const fileTree = useMemo(() => buildFileTree(delta.symbols), [delta.symbols]);
 
   return (
     <aside className={styles.sidebar}>
       <div className={styles.modeBar}>
         <button
           type="button"
-          className={`${styles.modeTab} ${mode === "flow" ? styles.modeTabActive : ""}`}
-          onClick={() => onModeChange("flow")}
+          className={`${styles.modeTab} ${mode === "group" ? styles.modeTabActive : ""}`}
+          onClick={() => onModeChange("group")}
         >
           By Group
         </button>
         <button
           type="button"
-          className={`${styles.modeTab} ${mode === "module" ? styles.modeTabActive : ""}`}
-          onClick={() => onModeChange("module")}
+          className={`${styles.modeTab} ${mode === "file" ? styles.modeTabActive : ""}`}
+          onClick={() => onModeChange("file")}
         >
           By File
         </button>
       </div>
 
-      {mode === "flow" ? (
+      {mode === "group" ? (
         <div className={styles.sidebarBody}>
-          {doc.sharedNodes.length > 0 && (
+          {doc.sharedSymbols.length > 0 && (
             <TierGroup
               title="Shared Across Groups"
               open={openTiers.shared}
               onToggle={() => toggleTier("shared")}
             >
-              <ul className={styles.nodeList}>
-                {doc.sharedNodes.map((step) => (
-                  <NodeRow
-                    key={step.node.id}
-                    node={step.node}
+              <ul className={styles.symbolList}>
+                {doc.sharedSymbols.map((item) => (
+                  <SymbolRow
+                    key={item.symbol.id}
+                    symbol={item.symbol}
                     depth={0}
                     relation="shared"
-                    edgeChange={step.edgeChange}
+                    edgeChange={item.edgeChange}
                     showFile
                     active={
-                      selection?.type === "node" &&
-                      selection.id === step.node.id
+                      selection?.type === "symbol" &&
+                      selection.id === item.symbol.id
                     }
                     onSelect={() =>
-                      onSelect({ type: "node", id: step.node.id })
+                      onSelect({ type: "symbol", id: item.symbol.id })
                     }
                   />
                 ))}
@@ -115,51 +115,51 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             </TierGroup>
           )}
 
-          {doc.flows.length > 0 && (
+          {doc.groups.length > 0 && (
             <TierGroup
               title="Groups"
-              open={openTiers.flows}
-              onToggle={() => toggleTier("flows")}
+              open={openTiers.groups}
+              onToggle={() => toggleTier("groups")}
             >
-              {doc.flows.map((flow) => (
-                <FlowOutlineGroup
-                  key={flow.cluster.id}
-                  flow={flow}
-                  summaryState={clusterSummaries?.[flow.cluster.id]}
+              {doc.groups.map((group) => (
+                <GroupOutlineItem
+                  key={group.group.id}
+                  group={group}
+                  summaryState={groupSummaries?.[group.group.id]}
                   focused={
-                    selection?.type === "flow" &&
-                    selection.id === flow.cluster.id
+                    selection?.type === "group" &&
+                    selection.id === group.group.id
                   }
                   selection={selection}
-                  onSelectFlow={() =>
-                    onSelect({ type: "flow", id: flow.cluster.id })
+                  onSelectGroup={() =>
+                    onSelect({ type: "group", id: group.group.id })
                   }
-                  onSelectNode={(id) => onSelect({ type: "node", id })}
+                  onSelectSymbol={(id) => onSelect({ type: "symbol", id })}
                 />
               ))}
             </TierGroup>
           )}
 
-          {doc.standaloneSteps.length > 0 && (
+          {doc.ungroupedSymbols.length > 0 && (
             <TierGroup
               title="Ungrouped"
-              open={openTiers.standalone}
-              onToggle={() => toggleTier("standalone")}
+              open={openTiers.ungrouped}
+              onToggle={() => toggleTier("ungrouped")}
             >
-              <ul className={styles.nodeList}>
-                {doc.standaloneSteps.map((step) => (
-                  <NodeRow
-                    key={step.node.id}
-                    node={step.node}
+              <ul className={styles.symbolList}>
+                {doc.ungroupedSymbols.map((item) => (
+                  <SymbolRow
+                    key={item.symbol.id}
+                    symbol={item.symbol}
                     depth={0}
-                    edgeChange={step.edgeChange}
+                    edgeChange={item.edgeChange}
                     showFile
                     active={
-                      selection?.type === "node" &&
-                      selection.id === step.node.id
+                      selection?.type === "symbol" &&
+                      selection.id === item.symbol.id
                     }
                     onSelect={() =>
-                      onSelect({ type: "node", id: step.node.id })
+                      onSelect({ type: "symbol", id: item.symbol.id })
                     }
                   />
                 ))}
@@ -208,37 +208,37 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             </TierGroup>
           )}
 
-          {doc.mechanicalNodes.length > 0 && (
+          {doc.cosmeticSymbols.length > 0 && (
             <TierGroup
               title="Cosmetic"
-              open={openTiers.mechanical}
-              onToggle={() => toggleTier("mechanical")}
+              open={openTiers.cosmetic}
+              onToggle={() => toggleTier("cosmetic")}
             >
-              <ul className={styles.nodeList}>
-                {doc.mechanicalNodes.map((node) => (
-                  <NodeRow
-                    key={node.id}
-                    node={node}
+              <ul className={styles.symbolList}>
+                {doc.cosmeticSymbols.map((symbol) => (
+                  <SymbolRow
+                    key={symbol.id}
+                    symbol={symbol}
                     depth={0}
                     showFile
                     active={
-                      selection?.type === "node" && selection.id === node.id
+                      selection?.type === "symbol" && selection.id === symbol.id
                     }
-                    onSelect={() => onSelect({ type: "node", id: node.id })}
+                    onSelect={() => onSelect({ type: "symbol", id: symbol.id })}
                   />
                 ))}
               </ul>
             </TierGroup>
           )}
 
-          {doc.unmappedHunks.length > 0 && (
+          {doc.files.length > 0 && (
             <TierGroup
-              title="Unmapped"
-              open={openTiers.unmapped}
-              onToggle={() => toggleTier("unmapped")}
+              title="Files"
+              open={openTiers.files}
+              onToggle={() => toggleTier("files")}
             >
-              <UnmappedList
-                hunks={doc.unmappedHunks}
+              <FileDiffList
+                files={doc.files}
                 selection={selection}
                 onSelect={onSelect}
               />
@@ -247,7 +247,7 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
         </div>
       ) : (
         <div className={styles.sidebarBody}>
-          {moduleTree.map((pkg) => (
+          {fileTree.map((pkg) => (
             <PackageGroup
               key={pkg.name}
               pkg={pkg}
@@ -256,14 +256,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             />
           ))}
 
-          {delta.unmapped_hunks.length > 0 && (
+          {delta.files.length > 0 && (
             <TierGroup
-              title="Unmapped"
-              open={openTiers.unmapped}
-              onToggle={() => toggleTier("unmapped")}
+              title="Files"
+              open={openTiers.files}
+              onToggle={() => toggleTier("files")}
             >
-              <UnmappedList
-                hunks={delta.unmapped_hunks}
+              <FileDiffList
+                files={delta.files}
                 selection={selection}
                 onSelect={onSelect}
               />
@@ -290,66 +290,65 @@ const TierGroup: React.FC<{
   </section>
 );
 
-const outlineArchetypeClass: Record<ClusterArchetype, string> = {
+const outlineArchetypeClass: Record<GroupArchetype, string> = {
   api_change: styles.archetypeApi,
-  new_feature: styles.archetypeFeature,
+  new_code: styles.archetypeNewCode,
   removal: styles.archetypeRemoval,
-  refactor: styles.archetypeRefactor,
+  restructure: styles.archetypeRestructure,
   wiring: styles.archetypeWiring,
   tests: styles.archetypeTests,
   logic_update: styles.archetypeLogic,
-  mechanical: styles.archetypeMechanical,
+  cosmetic: styles.archetypeCosmetic,
 };
 
-const FlowOutlineGroup: React.FC<{
-  flow: FlowSection;
-  summaryState?: ClusterSummaryState;
+const GroupOutlineItem: React.FC<{
+  group: GroupSectionData;
+  summaryState?: GroupSummaryState;
   focused: boolean;
   selection: Selection;
-  onSelectFlow: () => void;
-  onSelectNode: (id: string) => void;
+  onSelectGroup: () => void;
+  onSelectSymbol: (id: string) => void;
 }> = ({
-  flow,
+  group,
   summaryState,
   focused,
   selection,
-  onSelectFlow,
-  onSelectNode,
+  onSelectGroup,
+  onSelectSymbol,
 }) => {
   const [open, setOpen] = useState(true);
 
-  const renderStepRow = (step: FlowStep) => (
-    <NodeRow
-      key={step.node.id}
-      node={step.node}
-      depth={step.depth}
-      relation={step.isSharedHub ? "shared" : step.relation}
-      edgeChange={step.edgeChange}
+  const renderSymbolRow = (item: GroupSymbol) => (
+    <SymbolRow
+      key={item.symbol.id}
+      symbol={item.symbol}
+      depth={item.depth}
+      relation={item.isSharedHub ? "shared" : item.relation}
+      edgeChange={item.edgeChange}
       showFile
-      active={selection?.type === "node" && selection.id === step.node.id}
-      onSelect={() => onSelectNode(step.node.id)}
+      active={selection?.type === "symbol" && selection.id === item.symbol.id}
+      onSelect={() => onSelectSymbol(item.symbol.id)}
     />
   );
 
-  const scopeText =
-    flow.cluster.scope || archetypeLabel(flow.cluster.archetype);
-  const archetypeText = archetypeLabel(flow.cluster.archetype);
-  const summaryText = summaryState?.text ?? flow.cluster.summary;
+  const scopeText = group.group.scope || archetypeLabel(group.group.archetype);
+  const archetypeText = archetypeLabel(group.group.archetype);
+  const summaryText = summaryState?.text ?? group.group.summary;
   const archetypeClass =
-    outlineArchetypeClass[flow.cluster.archetype] ?? styles.archetypeLogic;
-  const title = clusterTitle(flow.cluster);
+    outlineArchetypeClass[group.group.archetype] ?? styles.archetypeLogic;
+  const title = groupTitle(group.group);
   const tooltip = summaryText
     ? `${title}\n${summaryText} - click to scroll to this group`
     : `${title} - click to scroll to this group`;
 
   return (
     <div
-      className={`${styles.clusterGroup} ${focused ? styles.clusterFocused : ""}`}
+      className={`${styles.groupItem} ${focused ? styles.groupFocused : ""}`}
     >
-      <div className={styles.clusterHeaderRow}>
+      <div className={styles.groupHeaderRow}>
         <button
           type="button"
-          className={styles.clusterChevronBtn}
+          className={styles.groupChevronBtn}
           onClick={() => setOpen((v) => !v)}
           aria-label={open ? "Collapse group" : "Expand group"}
         >
@@ -357,25 +356,25 @@ const FlowOutlineGroup: React.FC<{
         </button>
         <button
           type="button"
-          className={styles.clusterHeader}
-          onClick={onSelectFlow}
+          className={styles.groupHeader}
+          onClick={onSelectGroup}
           title={tooltip}
         >
-          <span className={styles.clusterTitleStack}>
-            <span className={`${styles.clusterArchetypeTag} ${archetypeClass}`}>
+          <span className={styles.groupTitleStack}>
+            <span className={`${styles.groupArchetypeTag} ${archetypeClass}`}>
               {archetypeText}
             </span>
-            <span className={styles.clusterTitleText}>{scopeText}</span>
+            <span className={styles.groupTitleText}>{scopeText}</span>
             {summaryText && (
-              <span className={styles.clusterTitleSub}>{summaryText}</span>
+              <span className={styles.groupTitleSub}>{summaryText}</span>
             )}
           </span>
         </button>
       </div>
       {open && (
-        <ul className={`${styles.nodeList} ${styles.treeBranch}`}>
-          {flow.sharedFoundations.map(renderStepRow)}
-          {flow.steps.map(renderStepRow)}
+        <ul className={`${styles.symbolList} ${styles.treeBranch}`}>
+          {group.sharedSymbols.map(renderSymbolRow)}
+          {group.symbols.map(renderSymbolRow)}
         </ul>
       )}
     </div>
@@ -384,7 +383,7 @@ const FlowOutlineGroup: React.FC<{
 
 interface PkgGroupData {
   name: string;
-  files: { file: string; shortFile: string; nodes: NodeDelta[] }[];
+  files: { file: string; shortFile: string; symbols: SymbolDelta[] }[];
 }
 
 const PackageGroup: React.FC<{
@@ -407,29 +406,30 @@ const PackageGroup: React.FC<{
       {open && (
         <div className={styles.tierContent}>
           {pkg.files.map((f) => (
-            <div key={f.file} className={styles.moduleFileGroup}>
+            <div key={f.file} className={styles.fileSectionGroup}>
               <button
                 type="button"
-                className={`${styles.moduleFileLabel} ${styles.moduleFileLabelBtn} ${
-                  selection?.type === "file" && selection.file === f.file
-                    ? styles.moduleFileLabelBtnActive
+                className={`${styles.fileSectionLabel} ${styles.fileSectionLabelBtn} ${
+                  selection?.type === "file_section" &&
+                  selection.file === f.file
+                    ? styles.fileSectionLabelBtnActive
                     : ""
                 }`}
                 title={f.file}
-                onClick={() => onSelect({ type: "file", file: f.file })}
+                onClick={() => onSelect({ type: "file_section", file: f.file })}
               >
                 {f.shortFile}
               </button>
-              <ul className={`${styles.nodeList} ${styles.treeBranch}`}>
-                {f.nodes.map((node) => (
-                  <NodeRow
-                    key={node.id}
-                    node={node}
+              <ul className={`${styles.symbolList} ${styles.treeBranch}`}>
+                {f.symbols.map((symbol) => (
+                  <SymbolRow
+                    key={symbol.id}
+                    symbol={symbol}
                     depth={0}
                     active={
-                      selection?.type === "node" && selection.id === node.id
+                      selection?.type === "symbol" && selection.id === symbol.id
                     }
-                    onSelect={() => onSelect({ type: "node", id: node.id })}
+                    onSelect={() => onSelect({ type: "symbol", id: symbol.id })}
                   />
                 ))}
               </ul>
@@ -441,16 +441,16 @@ const PackageGroup: React.FC<{
   );
 };
 
-const NodeRow: React.FC<{
-  node: NodeDelta;
+const SymbolRow: React.FC<{
+  symbol: SymbolDelta;
   depth: number;
   relation?: string;
   edgeChange?: EdgeDelta["change"];
   showFile?: boolean;
   active: boolean;
   onSelect: () => void;
-}> = ({ node, depth, relation, edgeChange, showFile, active, onSelect }) => {
-  const file = nodeFile(node);
+}> = ({ symbol, depth, relation, edgeChange, showFile, active, onSelect }) => {
+  const file = symbolFile(symbol);
   const relChangeClass =
     edgeChange === "added"
       ? styles.relAdded
@@ -459,7 +459,7 @@ const NodeRow: React.FC<{
         : "";
   return (
     <li
-      className={styles.nodeItem}
+      className={styles.symbolItem}
       style={
         depth > 0
           ? ({ "--tree-depth": depth } as React.CSSProperties)
@@ -468,12 +468,12 @@ const NodeRow: React.FC<{
     >
       <button
         type="button"
-        className={`${styles.nodeBtn} ${active ? styles.nodeBtnActive : ""}`}
+        className={`${styles.symbolBtn} ${active ? styles.symbolBtnActive : ""}`}
         onClick={onSelect}
-        title={`${node.qualified_name} (${file})`}
+        title={`${symbol.qualified_name} (${file})`}
       >
-        <div className={styles.nodeRowContent}>
-          <div className={styles.nodeRowMain}>
+        <div className={styles.symbolRowContent}>
+          <div className={styles.symbolRowMain}>
             {depth > 0 && (
               <span
                 className={`${styles.treeConnector} ${relation ? relChangeClass : ""}`}
@@ -489,16 +489,16 @@ const NodeRow: React.FC<{
             )}
             {relation && depth === 0 && (
               <span
-                className={`${styles.nodeRelTag} ${relation === "shared" ? styles.relShared : ""}`}
+                className={`${styles.symbolRelTag} ${relation === "shared" ? styles.relShared : ""}`}
                 title={treeRelationTooltip(relation, edgeChange)}
               >
                 {relation}
               </span>
             )}
-            <span className={styles.nodeName}>{node.qualified_name}</span>
+            <span className={styles.symbolName}>{symbol.qualified_name}</span>
           </div>
           {showFile && file && (
-            <div className={styles.nodeRowFile}>{compactFileLabel(file)}</div>
+            <div className={styles.symbolRowFile}>{compactFileLabel(file)}</div>
           )}
         </div>
       </button>
@@ -506,24 +506,23 @@ const NodeRow: React.FC<{
   );
 };
 
-const UnmappedList: React.FC<{
-  hunks: RawFileDiff[];
+const FileDiffList: React.FC<{
+  files: FileDiff[];
   selection: Selection;
   onSelect: (sel: Selection) => void;
-}> = ({ hunks, selection, onSelect }) => (
-  <ul className={styles.nodeList}>
-    {hunks.map((raw) => {
-      const active =
-        selection?.type === "unmapped" && selection.file === raw.file;
+}> = ({ files, selection, onSelect }) => (
+  <ul className={styles.symbolList}>
+    {files.map((raw) => {
+      const active = selection?.type === "file" && selection.file === raw.file;
       return (
         <li key={`${raw.file}:${raw.reason}`}>
           <button
             type="button"
-            className={`${styles.nodeBtn} ${active ? styles.nodeBtnActive : ""}`}
-            onClick={() => onSelect({ type: "unmapped", file: raw.file })}
+            className={`${styles.symbolBtn} ${active ? styles.symbolBtnActive : ""}`}
+            onClick={() => onSelect({ type: "file", file: raw.file })}
           >
-            <span className={styles.nodeName}>{raw.file}</span>
-            <span className={styles.nodeOpTag}>
+            <span className={styles.symbolName}>{raw.file}</span>
+            <span className={styles.symbolOpTag}>
               +{raw.added_lines}/-{raw.removed_lines}
             </span>
           </button>
@@ -533,12 +532,12 @@ const UnmappedList: React.FC<{
   </ul>
 );
 
-function buildModuleTree(nodes: NodeDelta[]): PkgGroupData[] {
-  const pkgMap = new Map<string, Map<string, NodeDelta[]>>();
+function buildFileTree(nodes: SymbolDelta[]): PkgGroupData[] {
+  const pkgMap = new Map<string, Map<string, SymbolDelta[]>>();
 
   for (const n of nodes) {
     if (n.role !== "changed") continue;
-    const file = nodeFile(n) || "(unknown)";
+    const file = symbolFile(n) || "(unknown)";
     const parts = file.split("/");
     const pkg =
       parts.length >= 2 &&
@@ -551,12 +550,12 @@ function buildModuleTree(nodes: NodeDelta[]): PkgGroupData[] {
       fileMap = new Map();
       pkgMap.set(pkg, fileMap);
     }
-    let fileNodes = fileMap.get(file);
-    if (!fileNodes) {
-      fileNodes = [];
-      fileMap.set(file, fileNodes);
+    let fileSymbols = fileMap.get(file);
+    if (!fileSymbols) {
+      fileSymbols = [];
+      fileMap.set(file, fileSymbols);
     }
-    fileNodes.push(n);
+    fileSymbols.push(n);
   }
 
   return Array.from(pkgMap.entries())
@@ -565,12 +564,12 @@ function buildModuleTree(nodes: NodeDelta[]): PkgGroupData[] {
       name,
       files: Array.from(fileMap.entries())
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([file, fileNodes]) => ({
+        .map(([file, fileSymbols]) => ({
           file,
           shortFile: file.startsWith(`${name}/`)
             ? file.slice(name.length + 1)
             : file,
-          nodes: fileNodes,
+          symbols: fileSymbols,
         })),
     }));
 }

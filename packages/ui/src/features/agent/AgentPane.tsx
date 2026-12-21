@@ -1,19 +1,6 @@
-import {
-  Button,
-  Chevron,
-  EmptyState,
-  ErrorBanner,
-  ICON_SIZE,
-  Markdown,
-  Modal,
-  Popover,
-  Select,
-  Textarea,
-} from "@topo-code/ui";
 import { Ellipsis, Plus, Trash2, X } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import styles from "./AgentPane.module.css";
 import {
   type AgentEvent,
   type AgentStatus,
@@ -30,8 +17,19 @@ import {
   type SessionListItem,
   type SessionSnapshot,
   type TokenUsage,
-} from "./client";
-import { ModelSelect } from "./ModelSelect";
+} from "../../client";
+import { Markdown } from "../../Markdown";
+import { ModelSelect } from "../../ModelSelect";
+import { Button } from "../../primitives/Button";
+import { Chevron } from "../../primitives/Chevron";
+import { EmptyState } from "../../primitives/EmptyState";
+import { ErrorBanner } from "../../primitives/ErrorBanner";
+import { Modal } from "../../primitives/Modal";
+import { Popover } from "../../primitives/Popover";
+import { Select } from "../../primitives/Select";
+import { Textarea } from "../../primitives/Textarea";
+import { ICON_SIZE } from "../../tokens";
+import styles from "./AgentPane.module.css";
 
 const MAX_CACHED_IDLE_SESSIONS = 6;
 const MAX_RETAINED_PROMPT_TIMINGS = 32;

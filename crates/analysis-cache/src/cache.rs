@@ -1,7 +1,7 @@
 use crate::delta_cache::RepoDeltaCache;
 use crate::index_store::{IndexDiskStore, default_index_cache_path};
 use anyhow::Result;
-use change_model::{NodeDelta, SystemDelta};
+use change_model::{SymbolDelta, SystemDelta};
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
 use code_analysis::snapshot::{FileStamp, ManifestPatch, SnapshotState};
@@ -429,17 +429,17 @@ impl RepoIndexCache {
             .materialize_delta_projections(&entry.snapshot, delta)
     }
 
-    /// Materializes the projection for one node in place.
-    pub fn materialize_node_projection(
+    /// Materializes the projection for one symbol in place.
+    pub fn materialize_symbol_projection(
         &mut self,
         repo: &Path,
-        node: &mut NodeDelta,
+        symbol: &mut SymbolDelta,
     ) -> Result<()> {
         let key = cache_key(repo);
         let entry = self.repos.entry(key).or_default();
         entry
             .delta
-            .materialize_node_projection(&entry.snapshot, node)
+            .materialize_symbol_projection(&entry.snapshot, symbol)
     }
 
     /// Incremental-update instrumentation from the last snapshot delta computation.

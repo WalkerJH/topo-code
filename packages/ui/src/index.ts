@@ -1,26 +1,42 @@
-export type { ChapterTone, ViewDensity } from "./ClusterView";
+export * from "./client";
+export type { TimelineItem } from "./features/agent/AgentPane";
+export { AgentPane } from "./features/agent/AgentPane";
+export type {
+  LoadContextFn,
+  SymbolLineSpan,
+} from "./features/review/DiffBlocks";
 export {
-  ChapterSection,
-  ClusterView,
-  FileStepBlock,
-  SignalPill,
-  UnmappedCard,
-} from "./ClusterView";
-export type { FoldedRange, LoadContextFn, SymbolLineSpan } from "./DiffPane";
-export {
-  DiffPane,
-  NodeDiffContent,
   SplitDiffBlock,
   StructuralHunkCard,
+  SymbolDiffContent,
   UnifiedDiffBlock,
-} from "./DiffPane";
-export * from "./flowLayout";
-export type { Selection, SidebarMode } from "./ImpactOutline";
-export { ImpactOutline } from "./ImpactOutline";
+} from "./features/review/DiffBlocks";
+export type { FoldedRange } from "./features/review/diffParsing";
+export { FileView } from "./features/review/FileView";
+export type {
+  SectionTone,
+  SymbolExpansion,
+} from "./features/review/GroupView";
+export {
+  FileDiffCard,
+  FileSymbolBlock,
+  GroupView,
+  Section,
+  SignalPill,
+} from "./features/review/GroupView";
+export * from "./features/review/groupLayout";
+export type {
+  Selection,
+  SidebarMode,
+} from "./features/review/ImpactOutline";
+export { ImpactOutline } from "./features/review/ImpactOutline";
+export { NeighborhoodDrawer } from "./features/review/NeighborhoodDrawer";
+export type { ScrollTarget } from "./features/review/scrollTarget";
+export { SettingsModal } from "./features/settings/SettingsModal";
 export type { MarkdownProps } from "./Markdown";
 export { Markdown } from "./Markdown";
-export { ModuleView } from "./ModuleView";
-export { NeighborhoodDrawer } from "./NeighborhoodDrawer";
+export type { ModelSelectProps } from "./ModelSelect";
+export { ModelSelect } from "./ModelSelect";
 export type {
   ButtonProps,
   ButtonSize,
@@ -53,6 +69,5 @@ export type { SelectProps } from "./primitives/Select";
 export { Select } from "./primitives/Select";
 export type { TextareaProps } from "./primitives/Textarea";
 export { Textarea } from "./primitives/Textarea";
-export type { ScrollTarget } from "./scrollTarget";
 export { ICON_SIZE } from "./tokens";
 export * from "./types";

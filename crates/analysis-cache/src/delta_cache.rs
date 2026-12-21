@@ -1,10 +1,10 @@
 use anyhow::Result;
 use change_analysis::{
     IncrementalDelta, IncrementalDeltaStats, ProjectionCache, ProjectionKeys, enrich_cached_delta,
-    filter_changed_files, materialize_delta_projections_with_cache, materialize_node_in_place,
+    filter_changed_files, materialize_delta_projections_with_cache, materialize_symbol_in_place,
     read_changed_files,
 };
-use change_model::{NodeDelta, SystemDelta};
+use change_model::{SymbolDelta, SystemDelta};
 use code_analysis::boundary::ContentHash;
 use code_analysis::snapshot::SnapshotState;
 use code_analysis::workspace::discover_package_roots;
@@ -231,13 +231,13 @@ impl RepoDeltaCache {
         )
     }
 
-    pub(crate) fn materialize_node_projection(
+    pub(crate) fn materialize_symbol_projection(
         &mut self,
         snapshot: &SnapshotState,
-        node: &mut NodeDelta,
+        symbol: &mut SymbolDelta,
     ) -> Result<()> {
-        materialize_node_in_place(
-            node,
+        materialize_symbol_in_place(
+            symbol,
             &self.projection_keys,
             snapshot.parsed_cache(),
             &mut self.projection_cache,
@@ -260,9 +260,9 @@ impl RepoDeltaCache {
             )?;
         self.set_projection_keys(projection_keys);
         if delta
-            .nodes
+            .symbols
             .iter()
-            .any(|node| node.role == change_model::NodeRole::Changed)
+            .any(|node| node.role == change_model::SymbolRole::Changed)
         {
             enrich_cached_delta(snapshot.index(), &mut delta);
         }

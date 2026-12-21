@@ -1,4 +1,4 @@
-import type { NeighborhoodResponse, SystemDelta } from "@topo-code/ui";
+import type { NeighborhoodResponse, SystemDelta } from "./types";
 
 declare global {
   interface Window {
@@ -115,9 +115,13 @@ export async function fetchDelta(repo: string): Promise<DeltaResponse> {
 
 export async function fetchNeighborhood(
   repo: string,
-  nodeId: string,
+  symbolId: string,
 ): Promise<NeighborhoodResponse> {
-  const q = new URLSearchParams({ repo, node_id: nodeId, direction: "both" });
+  const q = new URLSearchParams({
+    repo,
+    symbol_id: symbolId,
+    direction: "both",
+  });
   const res = await apiFetch(`/api/neighborhood?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();

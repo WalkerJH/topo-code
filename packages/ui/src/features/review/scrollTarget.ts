@@ -1,21 +1,21 @@
 import { type RefObject, useEffect } from "react";
 import {
-  fileAnchorId,
-  flowAnchorId,
-  nodeAnchorId,
-  unmappedAnchorId,
-} from "./flowLayout";
+  fileDiffAnchorId,
+  fileSectionAnchorId,
+  groupAnchorId,
+  symbolAnchorId,
+} from "./groupLayout";
 import styles from "./Narrative.module.css";
 
 export type ScrollTarget =
-  | { type: "node"; id: string; seq: number }
-  | { type: "flow"; clusterId: string; seq: number }
+  | { type: "symbol"; id: string; seq: number }
+  | { type: "group"; groupId: string; seq: number }
+  | { type: "file_section"; file: string; seq: number }
   | { type: "file"; file: string; seq: number }
-  | { type: "unmapped"; file: string; seq: number }
   | { type: "top"; seq: number };
 
-/** A node jump, forwarded to revealable chapters, file blocks and cards. */
-export type NodeFocus = { id: string; seq: number };
+/** A symbol jump, forwarded to revealable sections, file blocks and cards. */
+export type SymbolFocus = { id: string; seq: number };
 
 const HIGHLIGHT_MS = 1600;
 
@@ -23,19 +23,19 @@ function anchorIdForTarget(
   target: Exclude<ScrollTarget, { type: "top" }>,
 ): string {
   switch (target.type) {
-    case "node":
-      return nodeAnchorId(target.id);
-    case "flow":
-      return flowAnchorId(target.clusterId);
+    case "symbol":
+      return symbolAnchorId(target.id);
+    case "group":
+      return groupAnchorId(target.groupId);
+    case "file_section":
+      return fileSectionAnchorId(target.file);
     case "file":
-      return fileAnchorId(target.file);
-    case "unmapped":
-      return unmappedAnchorId(target.file);
+      return fileDiffAnchorId(target.file);
   }
 }
 
 /**
- * Smooth-scrolls to the anchor for `target` and briefly highlights node targets.
+ * Smooth-scrolls to the anchor for `target` and briefly highlights symbol targets.
  * Reveal state updates happen during render, so the anchor is in the DOM by the
  * time this effect runs.
  */
@@ -64,15 +64,15 @@ export function useScrollToTarget(
     if (!el) return;
 
     el.scrollIntoView({ behavior: "smooth", block: "start" });
-    if (target.type !== "node") return;
+    if (target.type !== "symbol") return;
 
-    el.classList.add(styles.stepHighlighted);
+    el.classList.add(styles.symbolHighlighted);
     const timer = window.setTimeout(() => {
-      el.classList.remove(styles.stepHighlighted);
+      el.classList.remove(styles.symbolHighlighted);
     }, HIGHLIGHT_MS);
     return () => {
       window.clearTimeout(timer);
-      el.classList.remove(styles.stepHighlighted);
+      el.classList.remove(styles.symbolHighlighted);
     };
   }, [containerRef, target, anchorPrefix]);
 }

@@ -6,7 +6,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use change_model::{
-    EditOp, NodeDelta, NodeRole, RelatedKind, SourceSpan, StructuralHunk, SystemDelta,
+    EditOp, RelatedKind, SourceSpan, StructuralHunk, SymbolDelta, SymbolRole, SystemDelta,
 };
 
 pub type ProjectionKey = (Option<String>, Option<String>, String);
@@ -62,7 +62,7 @@ impl ProjectionKeys {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct NodeProjection {
+pub struct SymbolProjection {
     pub structural_hunks: Vec<StructuralHunk>,
     pub text_diff: Option<String>,
 }
@@ -70,7 +70,7 @@ pub struct NodeProjection {
 /// Per-repository cache of lazily materialized projections keyed by before/after content hashes.
 #[derive(Debug, Default)]
 pub struct ProjectionCache {
-    entries: HashMap<ProjectionKey, NodeProjection>,
+    entries: HashMap<ProjectionKey, SymbolProjection>,
 }
 
 impl ProjectionCache {
@@ -86,11 +86,11 @@ impl ProjectionCache {
         self.entries.is_empty()
     }
 
-    fn get(&self, key: &ProjectionKey) -> Option<&NodeProjection> {
+    fn get(&self, key: &ProjectionKey) -> Option<&SymbolProjection> {
         self.entries.get(key)
     }
 
-    fn insert(&mut self, key: ProjectionKey, projection: NodeProjection) {
+    fn insert(&mut self, key: ProjectionKey, projection: SymbolProjection) {
         self.entries.insert(key, projection);
     }
 
@@ -137,78 +137,78 @@ fn find_symbol(
         .cloned()
 }
 
-/// Materializes a single node's structural/text diff projection from the shared parsed-state
-/// cache, keyed by the node's before/after content hashes.
-pub fn materialize_node_projection(
-    node: &NodeDelta,
+/// Materializes a single symbol's structural/text diff projection from the shared parsed-state
+/// cache, keyed by the symbol's before/after content hashes.
+pub fn materialize_symbol_projection(
+    symbol: &SymbolDelta,
     key: &ProjectionKey,
     cache: &ParsedStateCache,
-) -> Result<NodeProjection> {
+) -> Result<SymbolProjection> {
     let before_hash = key.0.as_deref();
     let after_hash = key.1.as_deref();
-    if node.role != NodeRole::Changed {
-        return Ok(NodeProjection::default());
+    if symbol.role != SymbolRole::Changed {
+        return Ok(SymbolProjection::default());
     }
-    let before_span = node.before_span.as_ref();
-    let after_span = node.after_span.as_ref();
-    let created = node.ops.contains(&EditOp::Created) || before_span.is_none();
-    let deleted = node.ops.contains(&EditOp::Deleted) || after_span.is_none();
+    let before_span = symbol.before_span.as_ref();
+    let after_span = symbol.after_span.as_ref();
+    let created = symbol.ops.contains(&EditOp::Created) || before_span.is_none();
+    let deleted = symbol.ops.contains(&EditOp::Deleted) || after_span.is_none();
 
     if created && !deleted {
         let Some(span) = after_span else {
-            return Ok(NodeProjection::default());
+            return Ok(SymbolProjection::default());
         };
         let Some(a_pf) = parsed_for(cache, &span.file, after_hash)
         else {
-            return Ok(NodeProjection::default());
+            return Ok(SymbolProjection::default());
         };
         let a_text = slice_span(&a_pf.source, span);
         let diff = unified_diff(&a_pf.path, &a_pf.path, "", a_text, 1, span.start_line);
-        return Ok(NodeProjection {
+        return Ok(SymbolProjection {
             structural_hunks: Vec::new(),
             text_diff: Some(diff),
         });
     }
     if deleted && !created {
         let Some(span) = before_span else {
-            return Ok(NodeProjection::default());
+            return Ok(SymbolProjection::default());
         };
         let Some(b_pf) = parsed_for(cache, &span.file, before_hash)
         else {
-            return Ok(NodeProjection::default());
+            return Ok(SymbolProjection::default());
         };
         let b_text = slice_span(&b_pf.source, span);
         let diff = unified_diff(&b_pf.path, &b_pf.path, b_text, "", span.start_line, 1);
-        return Ok(NodeProjection {
+        return Ok(SymbolProjection {
             structural_hunks: Vec::new(),
             text_diff: Some(diff),
         });
     }
 
     let (Some(b_span), Some(a_span)) = (before_span, after_span) else {
-        return Ok(NodeProjection::default());
+        return Ok(SymbolProjection::default());
     };
     let Some(b_pf) = parsed_for(cache, &b_span.file, before_hash) else {
-        return Ok(NodeProjection::default());
+        return Ok(SymbolProjection::default());
     };
     let Some(a_pf) = parsed_for(cache, &a_span.file, after_hash) else {
-        return Ok(NodeProjection::default());
+        return Ok(SymbolProjection::default());
     };
 
-    let before_ids: Vec<String> = node
+    let before_ids: Vec<String> = symbol
         .related_symbols
         .iter()
         .filter(|rel| rel.kind == RelatedKind::BeforeId)
         .map(|rel| rel.id.clone())
-        .chain(std::iter::once(node.id.clone()))
+        .chain(std::iter::once(symbol.id.clone()))
         .collect();
-    let after_ids = vec![node.id.clone()];
+    let after_ids = vec![symbol.id.clone()];
     let Some(mut b_sym) = find_symbol(
         &b_pf,
         &before_ids,
         b_span,
-        &node.name,
-        &node.qualified_name,
+        &symbol.name,
+        &symbol.qualified_name,
     ) else {
         let b_text = slice_span(&b_pf.source, b_span);
         let a_text = slice_span(&a_pf.source, a_span);
@@ -220,7 +220,7 @@ pub fn materialize_node_projection(
             b_span.start_line,
             a_span.start_line,
         );
-        return Ok(NodeProjection {
+        return Ok(SymbolProjection {
             structural_hunks: Vec::new(),
             text_diff: Some(diff),
         });
@@ -229,8 +229,8 @@ pub fn materialize_node_projection(
         &a_pf,
         &after_ids,
         a_span,
-        &node.name,
-        &node.qualified_name,
+        &symbol.name,
+        &symbol.qualified_name,
     ) else {
         let b_text = slice_span(&b_pf.source, b_span);
         let a_text = slice_span(&a_pf.source, a_span);
@@ -242,7 +242,7 @@ pub fn materialize_node_projection(
             b_span.start_line,
             a_span.start_line,
         );
-        return Ok(NodeProjection {
+        return Ok(SymbolProjection {
             structural_hunks: Vec::new(),
             text_diff: Some(diff),
         });
@@ -267,13 +267,13 @@ pub fn materialize_node_projection(
         a_sym.body_ast_hash,
         true,
     );
-    Ok(NodeProjection {
+    Ok(SymbolProjection {
         structural_hunks: diff_res.structural_hunks,
         text_diff: Some(diff_res.text_diff),
     })
 }
 
-/// Materializes projections for all changed nodes in `delta`, reusing content-hash-keyed cache
+/// Materializes projections for all changed symbols in `delta`, reusing content-hash-keyed cache
 /// entries so repeated folds over identical file content do not recompute projections.
 pub fn materialize_delta_projections_with_cache(
     delta: &mut SystemDelta,
@@ -281,55 +281,59 @@ pub fn materialize_delta_projections_with_cache(
     parsed_cache: &ParsedStateCache,
     projection_cache: &mut ProjectionCache,
 ) -> Result<()> {
-    for node in &mut delta.nodes {
-        if node.role != NodeRole::Changed {
+    for symbol in &mut delta.symbols {
+        if symbol.role != SymbolRole::Changed {
             continue;
         }
-        if node.structural_hunks.is_some() || node.text_diff.is_some() {
+        if symbol.structural_hunks.is_some() || symbol.text_diff.is_some() {
             continue;
         }
         let key: ProjectionKey = projection_keys
-            .get(&node.id)
+            .get(&symbol.id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("missing projection key for changed node {}", node.id))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("missing projection key for changed symbol {}", symbol.id)
+            })?;
         if let Some(proj) = projection_cache.get(&key).cloned() {
-            node.structural_hunks = Some(proj.structural_hunks);
-            node.text_diff = proj.text_diff;
+            symbol.structural_hunks = Some(proj.structural_hunks);
+            symbol.text_diff = proj.text_diff;
             continue;
         }
-        let proj = materialize_node_projection(node, &key, parsed_cache)?;
-        node.structural_hunks = Some(proj.structural_hunks.clone());
-        node.text_diff = proj.text_diff.clone();
+        let proj = materialize_symbol_projection(symbol, &key, parsed_cache)?;
+        symbol.structural_hunks = Some(proj.structural_hunks.clone());
+        symbol.text_diff = proj.text_diff.clone();
         projection_cache.insert(key, proj);
     }
     Ok(())
 }
 
-/// Materializes projections for a single node in place.
-pub fn materialize_node_in_place(
-    node: &mut NodeDelta,
+/// Materializes projections for a single symbol in place.
+pub fn materialize_symbol_in_place(
+    symbol: &mut SymbolDelta,
     projection_keys: &ProjectionKeys,
     parsed_cache: &ParsedStateCache,
     projection_cache: &mut ProjectionCache,
 ) -> Result<()> {
-    if node.role != NodeRole::Changed {
+    if symbol.role != SymbolRole::Changed {
         return Ok(());
     }
-    if node.structural_hunks.is_some() || node.text_diff.is_some() {
+    if symbol.structural_hunks.is_some() || symbol.text_diff.is_some() {
         return Ok(());
     }
     let key: ProjectionKey = projection_keys
-        .get(&node.id)
+        .get(&symbol.id)
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("missing projection key for changed node {}", node.id))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("missing projection key for changed symbol {}", symbol.id)
+        })?;
     if let Some(proj) = projection_cache.get(&key).cloned() {
-        node.structural_hunks = Some(proj.structural_hunks);
-        node.text_diff = proj.text_diff;
+        symbol.structural_hunks = Some(proj.structural_hunks);
+        symbol.text_diff = proj.text_diff;
         return Ok(());
     }
-    let proj = materialize_node_projection(node, &key, parsed_cache)?;
-    node.structural_hunks = Some(proj.structural_hunks.clone());
-    node.text_diff = proj.text_diff.clone();
+    let proj = materialize_symbol_projection(symbol, &key, parsed_cache)?;
+    symbol.structural_hunks = Some(proj.structural_hunks.clone());
+    symbol.text_diff = proj.text_diff.clone();
     projection_cache.insert(key, proj);
     Ok(())
 }

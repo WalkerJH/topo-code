@@ -1,5 +1,5 @@
 use change_model::{
-    EdgeChange, EdgeDelta, EdgeKind, EditOp, NodeDelta, NodeKind, NodeRole, RecommendedView,
+    EdgeChange, EdgeDelta, EdgeKind, EditOp, SymbolDelta, NodeKind, SymbolRole, RecommendedView,
     Resolution, SystemDelta,
 };
 use code_analysis::index::RepoIndex;
@@ -10,7 +10,7 @@ use code_analysis::lang::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Maximum unchanged callers materialized as context nodes/edges per changed target.
-/// Full impacted-caller counts remain in node, cluster, and file signals.
+/// Full impacted-caller counts remain in node, group, and file signals.
 const MAX_UNCHANGED_CALLERS_PER_TARGET: usize = 512;
 /// Maximum total unchanged-caller context edges materialized for one delta.
 const MAX_UNCHANGED_CALLER_EDGES: usize = 2048;
@@ -79,9 +79,9 @@ impl EnrichmentCache {
             return 0;
         }
         let changed_ids: HashSet<String> = delta
-            .nodes
+            .symbols
             .iter()
-            .filter(|node| node.role == NodeRole::Changed)
+            .filter(|node| node.role == SymbolRole::Changed)
             .map(|node| node.id.clone())
             .collect();
         let semantic_resolution = semantic;
@@ -141,7 +141,7 @@ impl EnrichmentCache {
         });
 
         // Track full impacted-caller counts separately from the capped materialized edges so
-        // signals and cluster stats stay accurate even when context expansion is truncated.
+        // signals and group stats stay accurate even when context expansion is truncated.
         let mut callers_per_changed: HashMap<String, HashSet<String>> = HashMap::new();
         for contribution in &contributions {
             callers_per_changed
@@ -150,14 +150,14 @@ impl EnrichmentCache {
                 .insert(contribution.caller_id.to_string());
         }
 
-        let mut existing_node_ids: HashSet<String> =
-            delta.nodes.iter().map(|n| n.id.clone()).collect();
+        let mut existing_symbol_ids: HashSet<String> =
+            delta.symbols.iter().map(|n| n.id.clone()).collect();
         let mut existing_edges: HashSet<(String, String, EdgeKind, EdgeChange)> = delta
             .edges
             .iter()
             .map(|e| (e.from.clone(), e.to.clone(), e.kind, e.change))
             .collect();
-        let mut context_nodes_by_id: BTreeMap<String, NodeDelta> = BTreeMap::new();
+        let mut context_nodes_by_id: BTreeMap<String, SymbolDelta> = BTreeMap::new();
         let mut new_edges: Vec<EdgeDelta> = Vec::new();
         let mut emitted_per_target: HashMap<&str, usize> = HashMap::new();
         let mut emitted_edges = 0usize;
@@ -183,17 +183,17 @@ impl EnrichmentCache {
                     continue;
                 }
             }
-            if !existing_node_ids.contains(contribution.caller_id) {
+            if !existing_symbol_ids.contains(contribution.caller_id) {
                 let Some(symbol) = index.symbol_by_canonical_id_in_file(
                     contribution.source_file,
                     contribution.caller_id,
                 ) else {
                     continue;
                 };
-                existing_node_ids.insert(contribution.caller_id.to_string());
+                existing_symbol_ids.insert(contribution.caller_id.to_string());
                 context_nodes_by_id.insert(
                     contribution.caller_id.to_string(),
-                    context_node_from_symbol(contribution.caller_id, symbol),
+                    context_symbol_from_symbol(contribution.caller_id, symbol),
                 );
             }
             if !edge_exists {
@@ -217,7 +217,7 @@ impl EnrichmentCache {
         if let Some(resolution) = semantic_resolution {
             for edge in &resolution.edges {
                 for endpoint in [&edge.from, &edge.to] {
-                    if existing_node_ids.contains(endpoint) {
+                    if existing_symbol_ids.contains(endpoint) {
                         continue;
                     }
                     let Some((file, symbol)) = index.symbol_by_canonical_id(endpoint) else {
@@ -226,15 +226,15 @@ impl EnrichmentCache {
                     if exclude_paths.contains(&file.path) {
                         continue;
                     }
-                    if existing_node_ids.insert(endpoint.clone()) {
+                    if existing_symbol_ids.insert(endpoint.clone()) {
                         context_nodes_by_id.insert(
                             endpoint.clone(),
-                            context_node_from_symbol(endpoint, symbol),
+                            context_symbol_from_symbol(endpoint, symbol),
                         );
                     }
                 }
                 if changed_ids.contains(&edge.to) && edge.from != edge.to
-                    && existing_node_ids.contains(&edge.from)
+                    && existing_symbol_ids.contains(&edge.from)
                 {
                     callers_per_changed
                         .entry(edge.to.clone())
@@ -244,27 +244,27 @@ impl EnrichmentCache {
             }
         }
 
-        let mut context_nodes: Vec<NodeDelta> =
+        let mut context_nodes: Vec<SymbolDelta> =
             context_nodes_by_id.into_values().collect();
         for (idx, node) in context_nodes.iter_mut().enumerate() {
             node.handle = format!("ctx{}", idx + 1);
         }
 
-        delta.nodes.extend(context_nodes);
+        delta.symbols.extend(context_nodes);
         delta.edges.extend(new_edges);
 
         if let Some(resolution) = semantic_resolution {
             apply_semantic_resolution(resolution, delta);
         }
 
-        for cluster in &mut delta.clusters {
+        for group in &mut delta.groups {
             let mut unique_callers = HashSet::new();
-            for node_id in &cluster.node_ids {
-                if let Some(callers) = callers_per_changed.get(node_id) {
+            for symbol_id in &group.symbol_ids {
+                if let Some(callers) = callers_per_changed.get(symbol_id) {
                     unique_callers.extend(callers.iter().cloned());
                 }
             }
-            cluster.stats.impacted_unchanged_callers = unique_callers.len();
+            group.stats.impacted_unchanged_callers = unique_callers.len();
         }
         if truncated_targets.is_empty() {
             crate::engine::finalize_delta_facts(delta);
@@ -289,8 +289,8 @@ fn edge_kind_rank(kind: EdgeKind) -> u8 {
 
 fn target_specs(delta: &SystemDelta) -> Vec<TargetSpec> {
     let mut specs = Vec::new();
-    for node in &delta.nodes {
-        if node.role != NodeRole::Changed {
+    for node in &delta.symbols {
+        if node.role != SymbolRole::Changed {
             continue;
         }
         // Newly created symbols didn't exist before the diff and cannot have
@@ -318,8 +318,8 @@ fn target_specs(delta: &SystemDelta) -> Vec<TargetSpec> {
 }
 
 
-fn context_node_from_symbol(caller_id: &str, symbol: &ExtractedSymbol) -> NodeDelta {
-    NodeDelta {
+fn context_symbol_from_symbol(caller_id: &str, symbol: &ExtractedSymbol) -> SymbolDelta {
+    SymbolDelta {
         handle: String::new(),
         id: caller_id.to_string(),
         kind: symbol.kind,
@@ -327,7 +327,7 @@ fn context_node_from_symbol(caller_id: &str, symbol: &ExtractedSymbol) -> NodeDe
         name: symbol.name.clone(),
         qualified_name: symbol.qualified_name.clone(),
         visibility: symbol.visibility,
-        role: NodeRole::Context,
+        role: SymbolRole::Context,
         ops: Vec::new(),
         signals: Vec::new(),
         related_symbols: Vec::new(),
@@ -456,12 +456,12 @@ pub fn enrich_delta(index: &RepoIndex, delta: &mut SystemDelta) {
 /// excluding files already represented in the delta. Avoids re-reading git and re-parsing
 /// all changed files when background index warmup completes.
 pub fn enrich_cached_delta(index: &RepoIndex, delta: &mut SystemDelta) {
-    if !delta.nodes.iter().any(|n| n.role == NodeRole::Changed) {
+    if !delta.symbols.iter().any(|n| n.role == SymbolRole::Changed) {
         return;
     }
     let mut exclude: HashSet<String> = HashSet::new();
-    for n in &delta.nodes {
-        if n.role == NodeRole::Changed {
+    for n in &delta.symbols {
+        if n.role == SymbolRole::Changed {
             if let Some(sp) = &n.after_span {
                 exclude.insert(sp.file.clone());
             }
@@ -470,7 +470,7 @@ pub fn enrich_cached_delta(index: &RepoIndex, delta: &mut SystemDelta) {
             }
         }
     }
-    for h in &delta.unmapped_hunks {
+    for h in &delta.files {
         exclude.insert(h.file.clone());
     }
     enrich_delta_excluding(index, delta, &exclude);
@@ -494,9 +494,9 @@ pub fn enrich_delta_with_enricher(
 ) {
     let resolution = semantic.resolve(
         &delta
-            .nodes
+            .symbols
             .iter()
-            .filter(|node| node.role == NodeRole::Changed)
+            .filter(|node| node.role == SymbolRole::Changed)
             .map(|node| node.id.clone())
             .collect(),
     );
@@ -508,7 +508,7 @@ pub fn enrich_delta_with_enricher(
 mod tests {
     use super::*;
     use crate::engine::compute_delta_from_files;
-    use change_model::NodeSignal;
+    use change_model::SymbolSignal;
     use repo_git::{ChangedFile, FileStatus};
     use std::fs;
     use std::path::PathBuf;
@@ -536,14 +536,14 @@ mod tests {
         }
     }
 
-    fn changed_node_signal(delta: &SystemDelta, name: &str) -> Option<usize> {
+    fn changed_symbol_signal(delta: &SystemDelta, name: &str) -> Option<usize> {
         delta
-            .nodes
+            .symbols
             .iter()
-            .find(|n| n.role == NodeRole::Changed && n.name == name)
+            .find(|n| n.role == SymbolRole::Changed && n.name == name)
             .and_then(|node| {
                 node.signals.iter().find_map(|signal| match signal {
-                    NodeSignal::UnchangedCallerImpact { count } => Some(*count),
+                    SymbolSignal::UnchangedCallerImpact { count } => Some(*count),
                     _ => None,
                 })
             })
@@ -574,7 +574,7 @@ export function callerB() { return alpha(3) + beta(2); }\n",
 
         // Two unique callers and two targets, regardless of repeated call sites.
         assert_eq!(
-            delta.nodes.iter().filter(|n| n.role == NodeRole::Context).count(),
+            delta.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
             2
         );
         let unchanged_edges: Vec<_> = delta
@@ -638,7 +638,7 @@ export function callerB() { return alpha(3) + beta(2); }\n",
 
         let total_callers = MAX_UNCHANGED_CALLERS_PER_TARGET + 40;
         assert_eq!(
-            delta.nodes.iter().filter(|n| n.role == NodeRole::Context).count(),
+            delta.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
             MAX_UNCHANGED_CALLERS_PER_TARGET
         );
         assert_eq!(
@@ -649,9 +649,9 @@ export function callerB() { return alpha(3) + beta(2); }\n",
                 .count(),
             MAX_UNCHANGED_CALLERS_PER_TARGET
         );
-        assert_eq!(changed_node_signal(&delta, "helper"), Some(total_callers));
-        assert_eq!(delta.clusters[0].stats.impacted_unchanged_callers, total_callers);
-        assert!(delta.files.iter().any(|f| {
+        assert_eq!(changed_symbol_signal(&delta, "helper"), Some(total_callers));
+        assert_eq!(delta.groups[0].stats.impacted_unchanged_callers, total_callers);
+        assert!(delta.file_summaries.iter().any(|f| {
             f.signals.contains(&change_model::AggregateSignal::UnchangedCallerImpact {
                 count: total_callers,
             })
@@ -699,10 +699,10 @@ export function e(x: number) { return x + 15; }\n";
             MAX_UNCHANGED_CALLER_EDGES
         );
         for name in ["a", "b", "c", "d", "e"] {
-            assert_eq!(changed_node_signal(&delta, name), Some(callers_count), "{name}");
+            assert_eq!(changed_symbol_signal(&delta, name), Some(callers_count), "{name}");
         }
         assert_eq!(
-            delta.clusters[0].stats.impacted_unchanged_callers,
+            delta.groups[0].stats.impacted_unchanged_callers,
             callers_count
         );
 

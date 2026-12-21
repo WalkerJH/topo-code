@@ -1590,14 +1590,14 @@ fn tool_definitions_include_review_changes() {
     let description = def["function"]["description"].as_str().unwrap();
     assert!(description.contains("commit message"));
     assert!(description.contains("structural summary"));
-    let node_description = def["function"]["parameters"]["properties"]["node"]["description"]
+    let symbol_description = def["function"]["parameters"]["properties"]["symbol"]["description"]
         .as_str()
         .unwrap();
-    assert!(node_description.contains("`n1`"));
+    assert!(symbol_description.contains("`n1`"));
     let props = def["function"]["parameters"]["properties"]
         .as_object()
         .unwrap();
-    assert!(props.contains_key("node"));
+    assert!(props.contains_key("symbol"));
 }
 
 #[test]
@@ -1635,7 +1635,7 @@ fn grep_and_glob_descriptions_explain_path_filter_semantics() {
 }
 
 #[tokio::test]
-async fn review_changes_returns_manifest_and_node_detail() {
+async fn review_changes_returns_manifest_and_symbol_detail() {
     let dir = init_temp_repo("review_changes");
     std::fs::write(
         dir.join("src/api.ts"),
@@ -1666,16 +1666,16 @@ async fn review_changes_returns_manifest_and_node_detail() {
     assert!(res.output.contains("## Warnings"), "{}", res.output);
     assert!(res.output.contains("unchanged caller"), "{}", res.output);
 
-    let node_res = execute_tool(&dir, &cache, "review_changes", r#"{"node":"n1"}"#).await;
-    assert!(!node_res.is_error, "unexpected error: {}", node_res.output);
-    assert!(node_res.output.contains("Node:"));
-    assert!(node_res.output.contains("--- "));
+    let symbol_res = execute_tool(&dir, &cache, "review_changes", r#"{"symbol":"n1"}"#).await;
+    assert!(!symbol_res.is_error, "unexpected error: {}", symbol_res.output);
+    assert!(symbol_res.output.contains("Symbol:"));
+    assert!(symbol_res.output.contains("--- "));
 
     let bad_node = execute_tool(
         &dir,
         &cache,
         "review_changes",
-        r#"{"node":"does-not-exist"}"#,
+        r#"{"symbol":"does-not-exist"}"#,
     )
     .await;
     assert!(bad_node.is_error);

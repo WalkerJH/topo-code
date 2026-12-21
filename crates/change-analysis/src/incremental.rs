@@ -11,7 +11,7 @@ use crate::enrich::EnrichmentCache;
 use crate::matcher::{match_cross_file_symbols, match_local_symbols};
 use crate::semantic::{SemanticResolution, apply_semantic_resolution_to_edges};
 use change_model::{
-    EdgeKind, EditOp, Fidelity, NodeDelta, NodeKind, NodeRole, RawFileDiff, RelatedKind,
+    EdgeKind, EditOp, Fidelity, SymbolDelta, NodeKind, SymbolRole, FileDiff, RelatedKind,
     SystemDelta,
 };
 use code_analysis::boundary::ContentHash;
@@ -41,7 +41,7 @@ pub struct IncrementalDeltaStats {
 struct FileLocalAnalysis {
     before_symbols: Vec<ExtractedSymbol>,
     after_symbols: Vec<ExtractedSymbol>,
-    local_nodes: Vec<NodeDelta>,
+    local_nodes: Vec<SymbolDelta>,
     modified_local_pairs: Vec<(usize, usize)>,
     unmatched_before: Vec<usize>,
     unmatched_after: Vec<usize>,
@@ -56,7 +56,7 @@ struct FileState {
     before_hash: Option<String>,
     after_hash: Option<String>,
     fidelity_key: Option<String>,
-    initial_unmapped: Option<RawFileDiff>,
+    initial_files: Option<FileDiff>,
     local: FileLocalAnalysis,
 }
 
@@ -107,7 +107,7 @@ struct CrossPlan {
 
 struct CrossOutput {
     signature: u64,
-    nodes: Vec<NodeDelta>,
+    nodes: Vec<SymbolDelta>,
 }
 
 struct CrossCache {
@@ -205,7 +205,7 @@ pub struct IncrementalDelta {
     files: BTreeMap<String, FileState>,
     edge_state: EdgeState,
     cross_cache: Option<CrossCache>,
-    unmapped_cache: BTreeMap<String, (u64, Option<RawFileDiff>)>,
+    file_diff_cache: BTreeMap<String, (u64, Option<FileDiff>)>,
     enrichment: EnrichmentCache,
     pending_local_analyzed: usize,
     last_stats: IncrementalDeltaStats,
@@ -224,7 +224,7 @@ impl IncrementalDelta {
             files: BTreeMap::new(),
             edge_state: EdgeState::default(),
             cross_cache: None,
-            unmapped_cache: BTreeMap::new(),
+            file_diff_cache: BTreeMap::new(),
             enrichment: EnrichmentCache::default(),
             pending_local_analyzed: 0,
             last_stats: IncrementalDeltaStats::default(),
@@ -257,7 +257,7 @@ impl IncrementalDelta {
         if self.files.remove(path).is_some() {
             self.edge_state.pending_updated.remove(path);
             self.edge_state.pending_removed.insert(path.to_string());
-            self.unmapped_cache.remove(path);
+            self.file_diff_cache.remove(path);
         }
     }
 
@@ -372,7 +372,7 @@ impl IncrementalDelta {
         let cross_nodes = &self.cross_cache.as_ref().unwrap().output.nodes;
 
         // 3. Combine cached local nodes with cross-file nodes, then apply extraction links.
-        let mut nodes: Vec<NodeDelta> = Vec::new();
+        let mut nodes: Vec<SymbolDelta> = Vec::new();
         for state in self.files.values() {
             nodes.extend(state.local.local_nodes.iter().cloned());
         }
@@ -460,10 +460,10 @@ impl IncrementalDelta {
             }
         }
 
-        let mut unmapped_hunks = Vec::new();
+        let mut files = Vec::new();
         for state in self.files.values() {
-            if let Some(raw) = &state.initial_unmapped {
-                unmapped_hunks.push(raw.clone());
+            if let Some(raw) = &state.initial_files {
+                files.push(raw.clone());
             }
         }
         let mut files_sorted: Vec<(&String, &FileState)> = self.files.iter().collect();
@@ -489,9 +489,9 @@ impl IncrementalDelta {
             }
             cov_a.sort_unstable();
             cov_b.sort_unstable();
-            let sig = unmapped_signature(state, &cov_b, &cov_a);
+            let sig = file_diff_signature(state, &cov_b, &cov_a);
             let cached = self
-                .unmapped_cache
+                .file_diff_cache
                 .get(path)
                 .filter(|(cached_sig, _)| *cached_sig == sig)
                 .map(|(_, value)| value.clone());
@@ -499,21 +499,21 @@ impl IncrementalDelta {
                 Some(value) => value,
                 None => {
                     let value = find_uncovered_hunk(&state.changed, &cov_b, &cov_a);
-                    self.unmapped_cache
+                    self.file_diff_cache
                         .insert(path.clone(), (sig, value.clone()));
                     value
                 }
             };
             if let Some(raw) = hunk {
-                unmapped_hunks.push(raw);
+                files.push(raw);
             }
         }
         // Keep only cache entries for currently dirty paths.
-        self.unmapped_cache
+        self.file_diff_cache
             .retain(|path, _| self.files.contains_key(path));
 
         // 6. Apply shared semantic resolution before assembly so exact edges participate in
-        // clustering and finalization identically to changed-file edge construction. The
+        // grouping and finalization identically to changed-file edge construction. The
         // resolution is pre-computed by the caller outside this (locked) computation.
         let mut fidelity = fidelity_map(&self.files);
         if let Some(resolution) = semantic {
@@ -534,7 +534,7 @@ impl IncrementalDelta {
             fidelity,
             nodes,
             edges,
-            unmapped_hunks,
+            files,
             &self.package_roots,
         );
         let projection_keys = projection_keys_for_delta(&delta, &self.files);
@@ -581,13 +581,13 @@ fn analyze_file_state(
         after_parsed,
         renamed_files: _,
         fidelity,
-        unmapped_hunks,
+        files,
     } = prepared;
     let b_path = cf.before_path.clone().unwrap_or_else(|| cf.path.clone());
     let before_pf = before_parsed.get(&b_path).cloned();
     let after_pf = after_parsed.get(&cf.path).cloned();
     let fidelity_key = fidelity.keys().next().cloned();
-    let initial_unmapped = unmapped_hunks.into_iter().next();
+    let initial_files = files.into_iter().next();
     let before_hash = before_pf
         .as_ref()
         .map(|pf| ContentHash::hash_bytes(pf.source.as_bytes()).to_hex());
@@ -695,7 +695,7 @@ fn analyze_file_state(
         before_hash,
         after_hash,
         fidelity_key,
-        initial_unmapped,
+        initial_files,
         local: FileLocalAnalysis {
             before_symbols,
             after_symbols,
@@ -847,7 +847,7 @@ impl FileStatusHash for repo_git::FileStatus {
     }
 }
 
-fn build_cross_output(files: &BTreeMap<String, FileState>, plan: &CrossPlan) -> Vec<NodeDelta> {
+fn build_cross_output(files: &BTreeMap<String, FileState>, plan: &CrossPlan) -> Vec<SymbolDelta> {
     let mut nodes = Vec::new();
     for matched in &plan.matched {
         let (Some(before_state), Some(after_state)) =
@@ -1549,7 +1549,7 @@ fn fidelity_map(files: &BTreeMap<String, FileState>) -> BTreeMap<String, Fidelit
     map
 }
 
-fn unmapped_signature(
+fn file_diff_signature(
     state: &FileState,
     covered_before: &[(usize, usize)],
     covered_after: &[(usize, usize)],
@@ -1583,8 +1583,8 @@ fn projection_keys_for_delta(
         }
     }
     let mut keys = crate::projection::ProjectionKeys::default();
-    for node in &delta.nodes {
-        if node.role != NodeRole::Changed {
+    for node in &delta.symbols {
+        if node.role != SymbolRole::Changed {
             continue;
         }
         let before_file = node.before_span.as_ref().map(|span| span.file.as_str());
@@ -1604,8 +1604,8 @@ fn projection_keys_for_delta(
 
 fn enrichment_exclude_paths(delta: &SystemDelta) -> HashSet<String> {
     let mut exclude = HashSet::new();
-    for node in &delta.nodes {
-        if node.role != NodeRole::Changed {
+    for node in &delta.symbols {
+        if node.role != SymbolRole::Changed {
             continue;
         }
         if let Some(span) = &node.after_span {
@@ -1615,7 +1615,7 @@ fn enrichment_exclude_paths(delta: &SystemDelta) -> HashSet<String> {
             exclude.insert(span.file.clone());
         }
     }
-    for hunk in &delta.unmapped_hunks {
+    for hunk in &delta.files {
         exclude.insert(hunk.file.clone());
     }
     exclude
@@ -2013,7 +2013,7 @@ export function duplicate(x: number) { return x + 1; }\n";
         enrich_cached_delta(&index, &mut full_v1);
         assert_delta_eq(&v1, &full_v1, "enrich before caller dirty");
         assert_eq!(
-            v1.nodes.iter().filter(|n| n.role == NodeRole::Context).count(),
+            v1.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
             2
         );
 
@@ -2024,7 +2024,7 @@ export function duplicate(x: number) { return x + 1; }\n";
         enrich_cached_delta(&index, &mut full_v2);
         assert_delta_eq(&v2, &full_v2, "enrich after caller dirty");
         assert_eq!(
-            v2.nodes.iter().filter(|n| n.role == NodeRole::Context).count(),
+            v2.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
             1
         );
 
@@ -2100,7 +2100,7 @@ export function duplicate(x: number) { return x + 1; }\n";
         enrich_cached_delta(&index, &mut full_v1);
         assert_delta_eq(&inc_v1, &full_v1, "enriched v1");
         assert_eq!(session.stats().enrichment_targets_recomputed, 1);
-        assert!(inc_v1.nodes.iter().any(|n| n.name == "run" && n.role == NodeRole::Context));
+        assert!(inc_v1.symbols.iter().any(|n| n.name == "run" && n.role == SymbolRole::Context));
 
         // Body-only edit of the same changed target: enrichment contribution is reused.
         session.upsert_file(files_v2[0].clone(), &mut parse_cache);

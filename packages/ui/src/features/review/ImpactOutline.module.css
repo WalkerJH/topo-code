@@ -72,22 +72,22 @@
   margin-left: var(--space-6);
 }
 
-.clusterGroup {
+.groupItem {
   margin-bottom: var(--space-8);
 }
 
-.clusterHeaderRow {
+.groupHeaderRow {
   display: flex;
   align-items: center;
   border-radius: var(--radius-md);
   transition: background var(--duration-fast) var(--ease-default);
 }
 
-.clusterHeaderRow:hover {
+.groupHeaderRow:hover {
   background: var(--bg-hover);
 }
 
-.clusterHeader {
+.groupHeader {
   width: 100%;
   display: flex;
   align-items: center;
@@ -102,19 +102,19 @@
   text-align: left;
 }
 
-.clusterHeader:hover {
+.groupHeader:hover {
   color: var(--text-strong);
 }
 
-.clusterFocused > .clusterHeaderRow {
+.groupFocused > .groupHeaderRow {
   background: var(--accent-bg-strong);
 }
 
-.clusterFocused > .clusterHeaderRow .clusterHeader {
+.groupFocused > .groupHeaderRow .groupHeader {
   color: var(--text-strong);
 }
 
-.clusterChevronBtn {
+.groupChevronBtn {
   background: transparent;
   border: none;
   padding: var(--space-4) var(--space-2) var(--space-4) var(--space-4);
@@ -122,7 +122,7 @@
   color: var(--muted);
 }
 
-.clusterTitleStack {
+.groupTitleStack {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -130,7 +130,7 @@
   gap: var(--space-2);
 }
 
-.clusterTitleText {
+.groupTitleText {
   flex: 1;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -140,7 +140,7 @@
   white-space: nowrap;
 }
 
-.clusterArchetypeTag {
+.groupArchetypeTag {
   font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -151,7 +151,7 @@
   color: var(--archetype-api);
 }
 
-.archetypeFeature {
+.archetypeNewCode {
   color: var(--archetype-feature);
 }
 
@@ -159,7 +159,7 @@
   color: var(--archetype-removal);
 }
 
-.archetypeRefactor {
+.archetypeRestructure {
   color: var(--purple);
 }
 
@@ -175,11 +175,11 @@
   color: var(--muted);
 }
 
-.archetypeMechanical {
+.archetypeCosmetic {
   color: var(--muted);
 }
 
-.clusterTitleSub {
+.groupTitleSub {
   font-size: var(--text-sm);
   font-weight: 400;
   color: var(--muted);
@@ -188,14 +188,14 @@
   white-space: nowrap;
 }
 
-.nodeList,
+.symbolList,
 .edgeList {
   list-style: none;
   padding: 0;
   margin: 0;
 }
 
-.nodeItem {
+.symbolItem {
   padding-left: calc(var(--tree-depth, 0) * var(--tree-indent));
 }
 
@@ -221,11 +221,11 @@
   color: var(--red);
 }
 
-.moduleFileGroup {
+.fileSectionGroup {
   margin-bottom: var(--space-8);
 }
 
-.moduleFileLabel {
+.fileSectionLabel {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   color: var(--muted);
@@ -235,7 +235,7 @@
   white-space: nowrap;
 }
 
-.moduleFileLabelBtn {
+.fileSectionLabelBtn {
   display: block;
   width: 100%;
   text-align: left;
@@ -245,17 +245,17 @@
   cursor: pointer;
 }
 
-.moduleFileLabelBtn:hover {
+.fileSectionLabelBtn:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 
-.moduleFileLabelBtnActive {
+.fileSectionLabelBtnActive {
   background: var(--accent-bg-strong);
   color: var(--text-strong);
 }
 
-.nodeBtn {
+.symbolBtn {
   width: 100%;
   display: flex;
   align-items: center;
@@ -270,16 +270,16 @@
   cursor: pointer;
 }
 
-.nodeBtn:hover {
+.symbolBtn:hover {
   background: var(--bg-hover);
 }
 
-.nodeBtnActive {
+.symbolBtnActive {
   background: var(--accent-bg-strong);
   color: var(--text-strong);
 }
 
-.nodeRowContent {
+.symbolRowContent {
   width: 100%;
   min-width: 0;
   display: flex;
@@ -287,14 +287,14 @@
   gap: var(--space-2);
 }
 
-.nodeRowMain {
+.symbolRowMain {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
 }
 
-.nodeRowFile {
+.symbolRowFile {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   color: var(--muted);
@@ -304,14 +304,14 @@
   white-space: nowrap;
 }
 
-.nodeName {
+.symbolName {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.nodeRelTag {
+.symbolRelTag {
   font-size: var(--text-sm);
   color: var(--accent);
   opacity: 0.8;
@@ -321,7 +321,7 @@
   color: var(--purple);
 }
 
-.nodeOpTag {
+.symbolOpTag {
   font-size: var(--text-sm);
   color: var(--muted);
 }

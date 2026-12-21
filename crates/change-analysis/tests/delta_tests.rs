@@ -1,12 +1,12 @@
 use change_analysis::{compute_delta, compute_delta_from_files};
 use change_model::{
-    AggregateSignal, ClusterArchetype, ClusterCategory, EdgeChange, EdgeKind, EditOp, NodeKind,
-    NodeSignal, RecommendedView, RelatedKind, StructuralHunk, Visibility,
+    AggregateSignal, GroupArchetype, GroupCategory, EdgeChange, EdgeKind, EditOp, NodeKind,
+    SymbolSignal, RecommendedView, RelatedKind, StructuralHunk, Visibility,
 };
 use code_analysis::lang::{LanguageId, ParseOptions, parse_file_with_options};
 use repo_git::{ChangedFile, FileStatus};
 
-fn related_id<'a>(node: &'a change_model::NodeDelta, kind: RelatedKind) -> Option<&'a str> {
+fn related_id<'a>(node: &'a change_model::SymbolDelta, kind: RelatedKind) -> Option<&'a str> {
     node.related_symbols
         .iter()
         .find(|rel| rel.kind == kind)
@@ -48,8 +48,8 @@ fn detects_ts_try_catch_wrapper_as_structural() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert_eq!(node.name, "syncOrders");
     assert_eq!(node.visibility, Visibility::Public);
     assert!(node.ops.contains(&EditOp::Wrapped), "ops: {:?}", node.ops);
@@ -64,7 +64,7 @@ fn detects_ts_try_catch_wrapper_as_structural() {
 }
 
 #[test]
-fn collapses_cosmetic_only_changes_into_mechanical_cluster() {
+fn collapses_cosmetic_only_changes_into_cosmetic_group() {
     let before = r#"export function add(a: number, b: number) {
   return a + b;
 }
@@ -91,12 +91,12 @@ fn collapses_cosmetic_only_changes_into_mechanical_cluster() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert_eq!(node.ops, vec![EditOp::CosmeticOnly]);
     assert_eq!(node.recommended_view, RecommendedView::Collapsed);
-    assert_eq!(delta.clusters.len(), 1);
-    assert_eq!(delta.clusters[0].category, ClusterCategory::Mechanical);
+    assert_eq!(delta.groups.len(), 1);
+    assert_eq!(delta.groups[0].category, GroupCategory::Cosmetic);
 }
 
 #[test]
@@ -133,8 +133,8 @@ fn falls_back_to_replacement_on_full_rewrite() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert!(
         node.ops.contains(&EditOp::BodyRewritten),
         "expected BodyRewritten, got {:?}",
@@ -168,8 +168,8 @@ fn detects_literal_only_diff_for_regex_and_strings() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert_eq!(node.recommended_view, RecommendedView::Structural);
     assert!(
         node.structural_hunks
@@ -232,8 +232,8 @@ fn detects_cross_file_move_and_rename() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert_eq!(node.name, "computeSalesTax");
     assert!(node.ops.contains(&EditOp::Moved));
     assert!(node.ops.contains(&EditOp::Renamed));
@@ -287,12 +287,12 @@ impl Order {
     .unwrap();
 
     // Order struct changed + Order.is_free created (total_cents unchanged and skipped)
-    assert_eq!(delta.nodes.len(), 2);
-    let order_struct = delta.nodes.iter().find(|n| n.name == "Order").unwrap();
+    assert_eq!(delta.symbols.len(), 2);
+    let order_struct = delta.symbols.iter().find(|n| n.name == "Order").unwrap();
     assert_eq!(order_struct.kind, NodeKind::Type);
     assert_eq!(order_struct.subkind.as_deref(), Some("struct"));
 
-    let is_free = delta.nodes.iter().find(|n| n.name == "is_free").unwrap();
+    let is_free = delta.symbols.iter().find(|n| n.name == "is_free").unwrap();
     assert_eq!(is_free.kind, NodeKind::Method);
     assert_eq!(is_free.qualified_name, "Order.is_free");
     assert!(is_free.ops.contains(&EditOp::Created));
@@ -360,19 +360,19 @@ func Helper() {}
     )
     .unwrap();
 
-    let order = delta.nodes.iter().find(|n| n.name == "Order").unwrap();
+    let order = delta.symbols.iter().find(|n| n.name == "Order").unwrap();
     assert_eq!(order.kind, NodeKind::Type);
     assert_eq!(order.subkind.as_deref(), Some("struct"));
     assert_eq!(order.visibility, Visibility::Public);
 
-    let is_free = delta.nodes.iter().find(|n| n.name == "IsFree").unwrap();
+    let is_free = delta.symbols.iter().find(|n| n.name == "IsFree").unwrap();
     assert_eq!(is_free.kind, NodeKind::Method);
     assert_eq!(is_free.qualified_name, "Order.IsFree");
     assert!(is_free.ops.contains(&EditOp::Created));
 
-    let helper = delta.nodes.iter().find(|n| n.name == "Helper").unwrap();
+    let helper = delta.symbols.iter().find(|n| n.name == "Helper").unwrap();
     assert!(helper.ops.contains(&EditOp::VisibilityChanged));
-    assert!(helper.signals.contains(&NodeSignal::VisibilityWidened));
+    assert!(helper.signals.contains(&SymbolSignal::VisibilityWidened));
 
     assert!(delta.edges.iter().any(|e| {
         e.kind == EdgeKind::Imports
@@ -457,7 +457,7 @@ func viaDefer(ctx Context) {
         ("viaDefer", "defer_statement"),
     ] {
         let node = delta
-            .nodes
+            .symbols
             .iter()
             .find(|n| n.name == name)
             .unwrap_or_else(|| panic!("missing {name}"));
@@ -479,7 +479,7 @@ func viaDefer(ctx Context) {
 }
 
 #[test]
-fn conserves_unsupported_and_unparseable_files_in_unmapped_hunks() {
+fn conserves_unsupported_and_unparseable_files_in_files() {
     let delta = compute_delta_from_files(
         "main",
         "working-tree",
@@ -503,9 +503,9 @@ fn conserves_unsupported_and_unparseable_files_in_unmapped_hunks() {
     .unwrap();
 
     // Unsupported files are outside the indexed boundary; parse errors still degrade to raw data.
-    assert_eq!(delta.unmapped_hunks.len(), 1);
-    assert!(delta.unmapped_hunks.iter().all(|u| u.file != "package.json"));
-    assert!(delta.unmapped_hunks.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
+    assert_eq!(delta.files.len(), 1);
+    assert!(delta.files.iter().all(|u| u.file != "package.json"));
+    assert!(delta.files.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
 }
 
 #[test]
@@ -522,10 +522,10 @@ fn decode_error_produces_distinct_raw_entry_without_textual_hunks() {
         }],
     )
     .unwrap();
-    assert!(delta.nodes.is_empty());
-    assert_eq!(delta.unmapped_hunks.len(), 1);
-    assert_eq!(delta.unmapped_hunks[0].reason, "decode_error");
-    assert!(delta.unmapped_hunks[0].unified_diff.is_empty());
+    assert!(delta.symbols.is_empty());
+    assert_eq!(delta.files.len(), 1);
+    assert_eq!(delta.files[0].reason, "decode_error");
+    assert!(delta.files[0].unified_diff.is_empty());
 }
 
 #[test]
@@ -571,10 +571,10 @@ fn enriches_delta_with_unchanged_repo_callers() {
     let delta = compute_delta(&tmp, "HEAD", None).unwrap();
 
     // Should find unchanged caller `runCheckout` as a Context node, and NOT `other`
-    let ctx_caller = delta.nodes.iter().find(|n| n.name == "runCheckout");
-    assert!(ctx_caller.is_some(), "expected unchanged caller runCheckout in delta.nodes");
-    assert_eq!(ctx_caller.unwrap().role, change_model::NodeRole::Context);
-    assert!(delta.nodes.iter().all(|n| n.name != "other"));
+    let ctx_caller = delta.symbols.iter().find(|n| n.name == "runCheckout");
+    assert!(ctx_caller.is_some(), "expected unchanged caller runCheckout in delta.symbols");
+    assert_eq!(ctx_caller.unwrap().role, change_model::SymbolRole::Context);
+    assert!(delta.symbols.iter().all(|n| n.name != "other"));
 
     assert!(delta.edges.iter().any(|e| {
         e.kind == EdgeKind::Calls
@@ -583,21 +583,21 @@ fn enriches_delta_with_unchanged_repo_callers() {
             && e.to.contains("withRetry")
     }));
 
-    assert_eq!(delta.clusters[0].stats.impacted_unchanged_callers, 1);
+    assert_eq!(delta.groups[0].stats.impacted_unchanged_callers, 1);
     let target = delta
-        .nodes
+        .symbols
         .iter()
-        .find(|n| n.name == "withRetry" && n.role == change_model::NodeRole::Changed)
+        .find(|n| n.name == "withRetry" && n.role == change_model::SymbolRole::Changed)
         .expect("changed withRetry node");
     assert!(
         target
             .signals
-            .contains(&NodeSignal::UnchangedCallerImpact { count: 1 }),
+            .contains(&SymbolSignal::UnchangedCallerImpact { count: 1 }),
         "signals: {:?}",
         target.signals
     );
-    assert!(delta.clusters[0].signals.contains(&AggregateSignal::UnchangedCallerImpact { count: 1 }));
-    assert!(delta.files.iter().any(|f| {
+    assert!(delta.groups[0].signals.contains(&AggregateSignal::UnchangedCallerImpact { count: 1 }));
+    assert!(delta.file_summaries.iter().any(|f| {
         f.file == "src/retry.ts"
             && f.signals
                 .contains(&AggregateSignal::UnchangedCallerImpact { count: 1 })
@@ -607,7 +607,7 @@ fn enriches_delta_with_unchanged_repo_callers() {
 }
 
 #[test]
-fn connects_changed_nodes_along_preserved_call_edge() {
+fn connects_changed_symbols_along_preserved_call_edge() {
     let before = r#"export function handleRequest(id: string) {
   return loadUser(id);
 }
@@ -639,8 +639,8 @@ function loadUser(id: string) {
     )
     .unwrap();
 
-    assert_eq!(delta.clusters.len(), 1, "expected both functions in one flow cluster");
-    assert_eq!(delta.clusters[0].node_ids.len(), 2);
+    assert_eq!(delta.groups.len(), 1, "expected both functions in one group");
+    assert_eq!(delta.groups[0].symbol_ids.len(), 2);
     assert!(delta.edges.iter().any(|e| {
         e.kind == EdgeKind::Calls
             && e.change == EdgeChange::UnchangedImpacted
@@ -648,12 +648,12 @@ function loadUser(id: string) {
             && e.to.contains("loadUser")
     }));
     let caller = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "handleRequest")
         .expect("handleRequest node");
     let target = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "loadUser")
         .expect("loadUser node");
@@ -666,7 +666,7 @@ function loadUser(id: string) {
 }
 
 #[test]
-fn extracts_tsx_jsx_component_composition_as_flow_edges() {
+fn extracts_tsx_jsx_component_composition_as_group_edges() {
     let before = r#"export const App = () => {
   return <div><Child label="a" /></div>;
 };
@@ -697,7 +697,7 @@ const Child = ({ label }: { label: string }) => {
     )
     .unwrap();
 
-    assert_eq!(delta.clusters.len(), 1, "expected App and Child in one flow cluster");
+    assert_eq!(delta.groups.len(), 1, "expected App and Child in one group");
     assert!(delta.edges.iter().any(|e| {
         e.kind == EdgeKind::Calls
             && e.from.contains("App")
@@ -749,13 +749,13 @@ export const App = () => {
     .unwrap();
 
     // Nested `onClick` closure must NOT be extracted as a sibling symbol
-    assert!(delta.nodes.iter().all(|n| n.name != "onClick"));
-    // Panel.tsx with bare `&` in JSX must parse cleanly (not unmapped)
-    assert!(delta.unmapped_hunks.is_empty(), "unmapped: {:?}", delta.unmapped_hunks);
-    // `@acme/ui` import must link App -> Panel into one cluster
-    assert_eq!(delta.clusters.len(), 1);
-    assert_eq!(delta.clusters[0].archetype, ClusterArchetype::ApiChange);
-    assert_eq!(delta.clusters[0].scope, "web/App.tsx, acme-ui/Panel.tsx");
+    assert!(delta.symbols.iter().all(|n| n.name != "onClick"));
+    // Panel.tsx with bare `&` in JSX must parse cleanly (not fallen back to file diff)
+    assert!(delta.files.is_empty(), "files: {:?}", delta.files);
+    // `@acme/ui` import must link App -> Panel into one group
+    assert_eq!(delta.groups.len(), 1);
+    assert_eq!(delta.groups[0].archetype, GroupArchetype::ApiChange);
+    assert_eq!(delta.groups[0].scope, "web/App.tsx, acme-ui/Panel.tsx");
 }
 
 #[test]
@@ -803,7 +803,7 @@ export function formatAmount(amount: number, currency = "USD"): string {
     .unwrap();
 
     let process = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "processOrders")
         .expect("processOrders node");
@@ -815,7 +815,7 @@ export function formatAmount(amount: number, currency = "USD"): string {
     assert!(process_diff.contains("+  const summary = buildSummary(grouped, { includeTax: true, currency: \"USD\" });"));
 
     let format = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "formatAmount")
         .expect("formatAmount node");
@@ -830,7 +830,7 @@ export function formatAmount(amount: number, currency = "USD"): string {
 #[test]
 fn treats_interface_member_addition_as_body_edit() {
     let before = r#"export interface FlowSection {
-  cluster: Cluster;
+  cluster: Group;
   files: string[];
   fileSummary: string;
   sharedFoundations: FlowStep[];
@@ -839,7 +839,7 @@ fn treats_interface_member_addition_as_body_edit() {
 }
 "#;
     let after = r#"export interface FlowSection {
-  cluster: Cluster;
+  cluster: Group;
   files: string[];
   fileSummary: string;
   sharedFoundations: FlowStep[];
@@ -862,8 +862,8 @@ fn treats_interface_member_addition_as_body_edit() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert_eq!(node.name, "FlowSection");
     assert_eq!(node.ops, vec![EditOp::BodyEdited], "ops: {:?}", node.ops);
     assert_eq!(node.recommended_view, RecommendedView::TextDiff);
@@ -902,8 +902,8 @@ fn still_flags_full_interface_member_replacement_as_rewrite() {
     )
     .unwrap();
 
-    assert_eq!(delta.nodes.len(), 1);
-    let node = &delta.nodes[0];
+    assert_eq!(delta.symbols.len(), 1);
+    let node = &delta.symbols[0];
     assert!(node.ops.contains(&EditOp::BodyRewritten), "ops: {:?}", node.ops);
     assert_eq!(node.recommended_view, RecommendedView::Replacement);
     assert!(node.preservation_ratio.unwrap() < 0.45);
@@ -935,7 +935,7 @@ fn treats_rust_struct_field_addition_as_body_edit() {
     .unwrap();
 
     let node = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "Order")
         .expect("Order node");
@@ -1004,7 +1004,7 @@ export function processOrders(orders: Order[]) {
     .unwrap();
 
     let helper = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "computeSubtotal")
         .expect("computeSubtotal node");
@@ -1027,8 +1027,8 @@ export function processOrders(orders: Order[]) {
     assert!(extracted.in_delta);
     assert!(extracted.handle.is_some());
 
-    assert_eq!(delta.clusters.len(), 1);
-    assert_eq!(delta.clusters[0].archetype, ClusterArchetype::Refactor);
+    assert_eq!(delta.groups.len(), 1);
+    assert_eq!(delta.groups[0].archetype, GroupArchetype::Restructure);
     assert!(delta.edges.iter().any(|e| {
         e.kind == EdgeKind::Calls
             && e.change == EdgeChange::Added
@@ -1094,7 +1094,7 @@ export function checkout(order: Order) {
     .unwrap();
 
     let validate = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "validateItems")
         .expect("validateItems node");
@@ -1107,7 +1107,7 @@ export function checkout(order: Order) {
         related_id(validate, RelatedKind::ExtractedFrom),
         Some("sym:src/checkout.ts:checkout")
     );
-    assert_eq!(delta.clusters.len(), 1);
+    assert_eq!(delta.groups.len(), 1);
 }
 
 #[test]
@@ -1164,7 +1164,7 @@ impl Order {
     .unwrap();
 
     let subtotal = delta
-        .nodes
+        .symbols
         .iter()
         .find(|n| n.name == "subtotal")
         .expect("Order.subtotal node");
@@ -1179,8 +1179,8 @@ impl Order {
         related_id(subtotal, RelatedKind::ExtractedFrom),
         Some("sym:src/order.rs:Order.checkout")
     );
-    assert_eq!(delta.clusters.len(), 1);
-    assert_eq!(delta.clusters[0].archetype, ClusterArchetype::Refactor);
+    assert_eq!(delta.groups.len(), 1);
+    assert_eq!(delta.groups[0].archetype, GroupArchetype::Restructure);
 }
 
 #[test]
@@ -1246,7 +1246,7 @@ export function cleanText(input: string) {
 
     for name in ["brandNewJsonParse", "uncalledDuplicate", "isTiny"] {
         let node = delta
-            .nodes
+            .symbols
             .iter()
             .find(|n| n.name == name)
             .unwrap_or_else(|| panic!("missing {name}"));

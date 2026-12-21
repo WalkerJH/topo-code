@@ -202,11 +202,11 @@ fn semantic_resolution_preserves_conservation_of_diff() {
         base_ref: "HEAD".to_string(),
         head_ref: "working-tree".to_string(),
         fidelity: BTreeMap::new(),
-        nodes: Vec::new(),
+        symbols: Vec::new(),
         edges: Vec::new(),
-        clusters: Vec::new(),
+        groups: Vec::new(),
+        file_summaries: Vec::new(),
         files: Vec::new(),
-        unmapped_hunks: Vec::new(),
     };
     let mut resolution = SemanticResolution::default();
     resolution.language_keys.insert("ts".to_string());
@@ -214,7 +214,7 @@ fn semantic_resolution_preserves_conservation_of_diff() {
     let (computed, _) = session.compute_delta_with_index(&index);
     assert!(
         computed
-            .unmapped_hunks
+            .files
             .iter()
             .any(|hunk| hunk.file == "src/broken.ts" && hunk.reason == "parse_error")
     );
