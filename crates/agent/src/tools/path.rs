@@ -63,6 +63,29 @@ pub(super) fn repo_relative_path(repo: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+pub(super) fn reject_dirty_buffer(
+    repo: &Path,
+    path: &Path,
+    raw: &str,
+    dirty_buffers: Option<&std::sync::Mutex<crate::editor::DirtyBuffers>>,
+) -> Result<()> {
+    let Some(buffers) = dirty_buffers else {
+        return Ok(());
+    };
+    let rel = repo_relative_path(repo, path);
+    let rel = if rel.is_empty() { raw.to_string() } else { rel };
+    let is_dirty = buffers
+        .lock()
+        .map(|guard| guard.is_dirty(repo, &rel))
+        .unwrap_or(false);
+    if is_dirty {
+        anyhow::bail!(
+            "file `{rel}` has unsaved changes in the Code editor; save or discard the editor buffer before the agent can modify it (no changes written)"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn reject_agent_hidden(repo: &Path, path: &Path) -> Result<()> {
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     if let Ok(rel) = path.strip_prefix(&repo_canon) {

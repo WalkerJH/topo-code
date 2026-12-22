@@ -495,6 +495,7 @@ pub struct AgentRuntime {
     cancel_txs: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     http_client: reqwest::Client,
     store: Option<Arc<Store>>,
+    dirty_buffers: Arc<Mutex<crate::editor::DirtyBuffers>>,
 }
 
 impl AgentRuntime {
@@ -515,11 +516,16 @@ impl AgentRuntime {
             cancel_txs: Arc::new(Mutex::new(HashMap::new())),
             http_client: reqwest::Client::new(),
             store,
+            dirty_buffers: Arc::new(Mutex::new(crate::editor::DirtyBuffers::new())),
         }
     }
 
     pub fn store(&self) -> Option<&Arc<Store>> {
         self.store.as_ref()
+    }
+
+    pub fn dirty_buffers(&self) -> Arc<Mutex<crate::editor::DirtyBuffers>> {
+        self.dirty_buffers.clone()
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
@@ -982,6 +988,7 @@ impl AgentRuntime {
         let store = self.store.clone();
         let cancel_txs = self.cancel_txs.clone();
         let sessions = self.sessions.clone();
+        let dirty_buffers = self.dirty_buffers.clone();
 
         tokio::spawn(async move {
             let res = run_agent_loop(
@@ -991,6 +998,7 @@ impl AgentRuntime {
                 events_tx.clone(),
                 http_client,
                 store.clone(),
+                dirty_buffers,
                 provider_kind,
                 base_url,
                 api_key,
@@ -1046,6 +1054,7 @@ struct ToolExecEnv<'a> {
     index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     http_client: &'a reqwest::Client,
     search_provider: Option<&'a ResolvedSearchProvider>,
+    dirty_buffers: &'a Mutex<crate::editor::DirtyBuffers>,
 }
 
 /// Split a model batch into execution phases. Consecutive read-only calls form one
@@ -1125,6 +1134,7 @@ async fn execute_tool_phase(
                             index_cache: env.index_cache,
                             http_client: Some(env.http_client),
                             search_provider: env.search_provider,
+                            dirty_buffers: Some(env.dirty_buffers),
                         },
                         &tc.function.name,
                         &tc.function.arguments,
@@ -1194,6 +1204,7 @@ async fn run_agent_loop(
     events_tx: broadcast::Sender<AgentEvent>,
     http_client: reqwest::Client,
     store: Option<Arc<Store>>,
+    dirty_buffers: Arc<Mutex<crate::editor::DirtyBuffers>>,
     provider_kind: ProviderKind,
     base_url: String,
     api_key: String,
@@ -1393,6 +1404,7 @@ async fn run_agent_loop(
             index_cache: index_cache.as_ref(),
             http_client: &http_client,
             search_provider: search_provider.as_ref(),
+            dirty_buffers: dirty_buffers.as_ref(),
         };
         let tools_started = Instant::now();
         for phase in tool_execution_phases(&completion.tool_calls) {
@@ -1539,11 +1551,13 @@ mod tests {
 
         let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
         let http = reqwest::Client::new();
+        let dirty_buffers = Mutex::new(crate::editor::DirtyBuffers::new());
         let env = ToolExecEnv {
             repo: &dir,
             index_cache: &cache,
             http_client: &http,
             search_provider: None,
+            dirty_buffers: &dirty_buffers,
         };
         let config = AgentConfig {
             repo: dir.clone(),

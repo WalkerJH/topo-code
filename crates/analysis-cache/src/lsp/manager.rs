@@ -165,10 +165,13 @@ fn sync_debounce_ms() -> u64 {
         .unwrap_or(50)
 }
 
+type LiveDocuments = Arc<Mutex<HashMap<(PathBuf, String), String>>>;
+
 struct SessionInner {
     key: SessionKey,
     repo: PathBuf,
     target_abs: PathBuf,
+    live_docs: LiveDocuments,
     state: Mutex<SessionInternalState>,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<RpcResult>>>>,
     connection: RpcConnection,
@@ -223,6 +226,14 @@ impl LspSession {
             .lock()
             .map(|c| c.utf8_positions)
             .unwrap_or(false)
+    }
+
+    fn live_text(&self, rel_path: &str) -> Option<String> {
+        self.inner
+            .live_docs
+            .lock()
+            .ok()
+            .and_then(|docs| docs.get(&(self.inner.repo.clone(), rel_path.to_string())).cloned())
     }
 
     fn status_event(&self, state: &SessionInternalState) -> LspStatusEvent {
@@ -358,27 +369,30 @@ impl LspSession {
     pub(crate) async fn ensure_document(&self, rel_path: &str) -> Result<DocSyncOutcome> {
         let _guard = self.inner.doc_sync_lock.lock().await;
         let abs = self.inner.repo.join(rel_path);
-        let text = match tokio::fs::read_to_string(&abs).await {
-            Ok(text) => text,
-            Err(_) => {
-                let close = {
-                    let mut open = self
-                        .inner
-                        .open_docs
-                        .lock()
-                        .map_err(|_| anyhow!("open docs poisoned"))?;
-                    open.docs.remove(rel_path).is_some()
-                };
-                if close {
-                    let uri = path_to_uri(&abs);
-                    self.notify(
-                        "textDocument/didClose",
-                        json!({ "textDocument": { "uri": uri } }),
-                    )
-                    .await?;
+        let text = match self.live_text(rel_path) {
+            Some(text) => text,
+            None => match tokio::fs::read_to_string(&abs).await {
+                Ok(text) => text,
+                Err(_) => {
+                    let close = {
+                        let mut open = self
+                            .inner
+                            .open_docs
+                            .lock()
+                            .map_err(|_| anyhow!("open docs poisoned"))?;
+                        open.docs.remove(rel_path).is_some()
+                    };
+                    if close {
+                        let uri = path_to_uri(&abs);
+                        self.notify(
+                            "textDocument/didClose",
+                            json!({ "textDocument": { "uri": uri } }),
+                        )
+                        .await?;
+                    }
+                    return Ok(DocSyncOutcome::Closed);
                 }
-                return Ok(DocSyncOutcome::Closed);
-            }
+            },
         };
         let hash = hash_text(&text);
         let uri = path_to_uri(&abs);
@@ -605,6 +619,7 @@ pub struct LspManager {
     supervisor_started: AtomicBool,
     pending_sync: Mutex<HashMap<PathBuf, BTreeSet<String>>>,
     targets: Mutex<HashMap<PathBuf, Vec<IndexTarget>>>,
+    live_docs: LiveDocuments,
 }
 
 impl LspManager {
@@ -623,6 +638,7 @@ impl LspManager {
             supervisor_started: AtomicBool::new(false),
             pending_sync: Mutex::new(HashMap::new()),
             targets: Mutex::new(HashMap::new()),
+            live_docs: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -925,6 +941,7 @@ impl LspManager {
                 spec,
                 prev_restart_count,
                 manager.status_tx.clone(),
+                manager.live_docs.clone(),
             )
             .await;
             if let Ok(mut starting) = manager.starting.lock() {
@@ -1122,6 +1139,24 @@ impl LspManager {
         });
     }
 
+    /// Stores an unsaved editor buffer and queues a live `didChange` synchronization.
+    pub fn update_document(self: &Arc<Self>, repo: &Path, file: &str, text: String) {
+        let canonical = Self::canonical_repo(repo);
+        if let Ok(mut docs) = self.live_docs.lock() {
+            docs.insert((canonical, file.to_string()), text);
+        }
+        self.sync_paths(repo, &[file.to_string()]);
+    }
+
+    /// Drops a live buffer override, falling back to the file on disk on the next sync.
+    pub fn clear_live_document(self: &Arc<Self>, repo: &Path, file: &str) {
+        let canonical = Self::canonical_repo(repo);
+        if let Ok(mut docs) = self.live_docs.lock() {
+            docs.remove(&(canonical, file.to_string()));
+        }
+        self.sync_paths(repo, &[file.to_string()]);
+    }
+
     fn is_manifest_change(path: &str) -> bool {
         manifest_pack_for_path(path).is_some()
     }
@@ -1317,8 +1352,15 @@ impl LspManager {
         let abs = canonical.join(file);
         let uri = path_to_uri(&abs);
         let utf8_positions = session.position_encoding();
-        let (request_line, request_character) =
-            request_position(&canonical, file, line, column, utf8_positions);
+        let live_source = session.live_text(file);
+        let (request_line, request_character) = request_position(
+            &canonical,
+            file,
+            line,
+            column,
+            utf8_positions,
+            live_source.as_deref(),
+        );
         let position = json!({
             "line": request_line,
             "character": request_character,
@@ -1720,6 +1762,7 @@ async fn start_session(
     spec: LspServerSpec,
     restart_count: u32,
     status_tx: broadcast::Sender<LspStatusEvent>,
+    live_docs: LiveDocuments,
 ) -> Result<Arc<LspSession>> {
     let target_abs = target.abs_dir(&repo);
     if !target_abs.is_dir() {
@@ -1756,6 +1799,7 @@ async fn start_session(
         key: key.clone(),
         repo: repo.clone(),
         target_abs: target_abs.clone(),
+        live_docs,
         state: Mutex::new(SessionInternalState {
             state: initial_state,
             error: None,
@@ -2237,14 +2281,19 @@ fn request_position(
     line: usize,
     column: usize,
     utf8: bool,
+    live_source: Option<&str>,
 ) -> (u32, u32) {
     let lsp_line = line.saturating_sub(1) as u32;
     let lsp_character = column as u32;
     if !utf8 {
         return (lsp_line, lsp_character);
     }
-    let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
-        return (lsp_line, lsp_character);
+    let source = match live_source {
+        Some(text) => text.to_string(),
+        None => match std::fs::read_to_string(repo.join(file)) {
+            Ok(text) => text,
+            Err(_) => return (lsp_line, lsp_character),
+        },
     };
     let byte = lsp_position_to_byte(&source, lsp_line, lsp_character, false);
     byte_to_lsp_position(&source, byte, true)

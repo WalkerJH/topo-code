@@ -749,3 +749,74 @@ async fn fake_lsp_lru_evicts_open_docs_and_uses_watched_files_for_bulk_edits() {
     manager.shutdown_all().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn fake_lsp_live_document_updates_and_clear() {
+    let root = std::env::temp_dir().join(format!("topo_lsp_live_doc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    let data = root.join("data");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/api.ts"), "export function greet() { return 0; }\n").unwrap();
+    let bin = data.join("language-packs/typescript/node_modules/.bin/typescript-language-server");
+    write_fake_server(&bin);
+    std::fs::create_dir_all(data.join("language-packs")).unwrap();
+    std::fs::write(
+        data.join("language-packs/state.json"),
+        r#"{"initialized":true,"installed":{"typescript":true}}"#,
+    )
+    .unwrap();
+
+    let registry = Arc::new(Mutex::new(LanguagePackRegistry::open(data).unwrap()));
+    let manager = LspManager::new(registry);
+    manager.ensure_repo_started(&repo);
+    for _ in 0..100 {
+        if manager.is_ready_for_repo(&repo) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(manager.is_ready_for_repo(&repo));
+
+    manager.update_document(
+        &repo,
+        "src/api.ts",
+        "export function greet() { return 42; }\n".to_string(),
+    );
+    let mut saw_live = false;
+    for _ in 0..80 {
+        let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
+        if log.contains("return 42;") {
+            saw_live = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_live, "expected unsaved buffer to sync via didOpen/didChange");
+
+    manager.clear_live_document(&repo, "src/api.ts");
+    let mut reverted = false;
+    for _ in 0..80 {
+        let log = std::fs::read_to_string(repo.join("fake_lsp.log")).unwrap_or_default();
+        let last_text = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|msg| {
+                msg.get("method").and_then(|v| v.as_str())
+                    == Some("textDocument/didChange")
+            })
+            .last()
+            .and_then(|msg| msg["params"]["contentChanges"][0]["text"].as_str().map(str::to_string));
+        if last_text
+            .as_deref()
+            .is_some_and(|text| text.contains("return 0;"))
+        {
+            reverted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(reverted, "expected clearing live buffer to restore disk content");
+    manager.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

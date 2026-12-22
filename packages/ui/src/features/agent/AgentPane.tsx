@@ -18,7 +18,7 @@ import {
   type SessionSnapshot,
   type TokenUsage,
 } from "../../client";
-import { Markdown } from "../../Markdown";
+import { Markdown, type ResolvedSymbol } from "../../Markdown";
 import { Button } from "../../primitives/Button";
 import { Chevron } from "../../primitives/Chevron";
 import { EmptyState } from "../../primitives/EmptyState";
@@ -409,6 +409,8 @@ interface AgentPaneProps {
   }) => Promise<SessionSnapshot>;
   onStop: (sessionId?: string) => Promise<void>;
   onReset: (sessionId?: string) => Promise<void>;
+  onOpenPath?: (file: string, line?: number, endLine?: number) => void;
+  resolveSymbol?: (symbol: string) => ResolvedSymbol | null;
 }
 
 function collectSessionItemIds(session: SessionViewState): string[] {
@@ -593,6 +595,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   onSendPrompt,
   onStop,
   onReset,
+  onOpenPath,
+  resolveSymbol,
 }) => {
   const [initialDraftId] = useState(() => createDraftSessionId());
   const [tabsState, setTabsState] = useState<TabsState>(() =>
@@ -1023,20 +1027,32 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     const cardCls = [styles.toolCard, item.isError ? styles.toolCardError : ""]
       .filter(Boolean)
       .join(" ");
+    const toolPath = extractToolFilePath(item.arguments);
+    const argPreview = formatArgPreview(item.arguments);
     return (
       <div key={item.id} className={cardCls}>
-        <button
-          type="button"
-          className={styles.toolHeader}
-          onClick={() => toggleExpandedTool(item.id)}
-        >
-          <span className={styles.toolTitle}>
+        <div className={styles.toolHeader}>
+          <button
+            type="button"
+            className={styles.toolTitle}
+            onClick={() => toggleExpandedTool(item.id)}
+            title={isExpanded ? "Collapse tool call" : "Expand tool call"}
+          >
             <Chevron open={isExpanded} />
             <span className={styles.toolName}>{item.name}</span>
-            <span className={styles.toolArgPreview}>
-              {formatArgPreview(item.arguments)}
-            </span>
-          </span>
+          </button>
+          {toolPath && onOpenPath ? (
+            <button
+              type="button"
+              className={styles.toolPathLink}
+              onClick={() => onOpenPath(toolPath)}
+              title={`Open ${toolPath} in Code`}
+            >
+              {argPreview}
+            </button>
+          ) : (
+            <span className={styles.toolArgPreview}>{argPreview}</span>
+          )}
           <span className={styles.toolMeta}>
             {item.isError && <span className={styles.errBadge}>error</span>}
             <span>
@@ -1047,7 +1063,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
                   : "done"}
             </span>
           </span>
-        </button>
+        </div>
 
         {isExpanded && (
           <div className={styles.toolBody}>
@@ -1815,7 +1831,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               status === "running" && idx === timeline.length - 1;
             return (
               <div key={item.id} className={styles.assistantMsg}>
-                <Markdown streaming={isStreamingMsg}>{item.text}</Markdown>
+                <Markdown
+                  streaming={isStreamingMsg}
+                  onOpenPath={onOpenPath}
+                  resolveSymbol={resolveSymbol}
+                >
+                  {item.text}
+                </Markdown>
               </div>
             );
           }
@@ -2013,6 +2035,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     </aside>
   );
 };
+
+function extractToolFilePath(raw: string): string | null {
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    const candidate =
+      typeof obj.path === "string"
+        ? obj.path
+        : typeof obj.file === "string"
+          ? obj.file
+          : null;
+    if (!candidate) return null;
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.endsWith("/") || /^[a-z]+:\/\//i.test(trimmed)) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
 
 function formatArgPreview(raw: string): string {
   try {

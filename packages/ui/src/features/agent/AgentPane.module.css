@@ -667,14 +667,13 @@
 .toolHeader {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: var(--space-8);
   width: 100%;
   padding: var(--space-6) var(--space-8);
   background: none;
   border: none;
   color: var(--text);
-  cursor: pointer;
   font-size: var(--text-sm);
   text-align: left;
   transition: background var(--duration-fast) var(--ease-default);
@@ -683,16 +682,25 @@
     background: var(--bg-hover);
   }
 
-  &:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
-  }
-
   & .toolTitle {
+    appearance: none;
     display: flex;
     align-items: center;
     gap: var(--space-6);
     min-width: 0;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: 0;
+      border-radius: var(--radius-xs);
+    }
 
     & .reasoningLabel {
       font-family: var(--font-mono);
@@ -708,14 +716,45 @@
       font-weight: 600;
       color: var(--accent);
     }
+  }
 
-    & .toolArgPreview {
-      color: var(--muted);
-      font-family: var(--font-mono);
-      font-size: var(--text-xs);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+  & .toolArgPreview {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  & .toolPathLink {
+    appearance: none;
+    padding: 0 3px;
+    margin: 0;
+    border: var(--border-w-thin) solid var(--accent-border);
+    border-radius: var(--radius-xs);
+    background: var(--accent-bg-faint);
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    min-width: 0;
+    transition:
+      background var(--duration-fast) var(--ease-default),
+      border-color var(--duration-fast) var(--ease-default);
+
+    &:hover {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+    }
+
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: 1px;
     }
   }
 
@@ -724,6 +763,7 @@
     align-items: center;
     gap: var(--space-6);
     flex-shrink: 0;
+    margin-left: auto;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;

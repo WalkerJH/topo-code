@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+mod files;
 use analysis_cache::lsp::{LspManager, LspServerState, map_position_result_with_index};
 use change_model::SystemDelta;
 use tower_http::cors::CorsLayer;
@@ -252,6 +253,16 @@ async fn prepare_server(
         .route("/api/neighborhood", get(handle_neighborhood))
         .route("/api/symbol", get(handle_symbol_detail))
         .route("/api/file-lines", get(handle_file_lines))
+        .route("/api/files/tree", get(handle_files_tree))
+        .route("/api/files/read", get(handle_files_read))
+        .route("/api/files/save", post(handle_files_save))
+        .route("/api/file-tree", get(handle_files_tree))
+        .route("/api/file-read", get(handle_files_read))
+        .route("/api/file-save", post(handle_files_save))
+        .route(
+            "/api/editor/buffer",
+            post(handle_editor_buffer).put(handle_editor_buffer),
+        )
         .route(
             "/api/index/repos",
             get(handle_index_repos_list).delete(handle_index_repos_delete),
@@ -361,6 +372,9 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
         && previous != &canonical
     {
         state.lsp.stop_repo(previous);
+        if let Ok(mut dirty) = state.agent.dirty_buffers().lock() {
+            dirty.clear_repo(previous);
+        }
     }
     let token = {
         let mut active = state
@@ -1482,6 +1496,203 @@ async fn handle_file_lines(
         Ok(body) => json_ok(body),
         Err(e) => json_err(e),
     }
+}
+
+async fn handle_files_tree(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let path = params.get("path").cloned();
+    let res = tokio::task::spawn_blocking(move || files::list_tree(&repo, path.as_deref()))
+        .await
+        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        .and_then(|r| r);
+    match res {
+        Ok(payload) => serialize_json(&payload),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_files_read(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let Some(file) = params.get("file").filter(|s| !s.is_empty()).cloned() else {
+        return json_err(anyhow::anyhow!("missing file"));
+    };
+    let res = tokio::task::spawn_blocking(move || files::read_file(&repo, &file))
+        .await
+        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        .and_then(|r| r);
+    match res {
+        Ok(payload) => serialize_json(&payload),
+        Err(e) => json_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveFileRequest {
+    #[serde(default)]
+    repo: Option<String>,
+    file: String,
+    content: String,
+    #[serde(default, alias = "hash", alias = "expected_hash")]
+    base_hash: Option<String>,
+    #[serde(default, alias = "base_mtime", alias = "mtime_ms")]
+    base_mtime_ms: Option<u64>,
+}
+
+async fn handle_files_save(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SaveFileRequest>,
+) -> Response {
+    let requested = req
+        .repo
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| active_repo_path(&state));
+    let Some(requested) = requested else {
+        return no_active_repo_response();
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+
+    let repo_for_save = repo.clone();
+    let file = req.file.clone();
+    let content = req.content;
+    let base_hash = req.base_hash;
+    let base_mtime_ms = req.base_mtime_ms;
+    let res = tokio::task::spawn_blocking(move || {
+        files::save_file(files::SaveInput {
+            repo: &repo_for_save,
+            file: &file,
+            content: &content,
+            base_hash: base_hash.as_deref(),
+            base_mtime_ms,
+        })
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+    .and_then(|r| r);
+
+    match res {
+        Ok(Ok(payload)) => {
+            if let Ok(mut dirty) = state.agent.dirty_buffers().lock() {
+                dirty.mark_clean(&repo, &payload.file);
+            }
+            state.lsp.clear_live_document(&repo, &payload.file);
+
+            let repo_for_sync = repo.clone();
+            let file_for_sync = payload.file.clone();
+            let state_bg = state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut cache) = state_bg.index_cache.lock() {
+                    let _ = cache.sync_paths(&repo_for_sync, &[file_for_sync]);
+                }
+            })
+            .await;
+            if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+                cache.key = None;
+                cache.delta = None;
+            }
+            let _ = state.events_tx.send(DeltaUpdatedPayload {
+                repo: repo.to_string_lossy().to_string(),
+            });
+            serialize_json(&payload)
+        }
+        Ok(Err(conflict)) => (
+            StatusCode::CONFLICT,
+            [("Content-Type", "application/json")],
+            json!({
+                "error": conflict.message,
+                "code": "conflict",
+                "current_hash": conflict.current_hash,
+                "current_mtime_ms": conflict.current_mtime_ms,
+                "current_content": conflict.current_content,
+            })
+            .to_string(),
+        )
+            .into_response(),
+        Err(e) => json_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct EditorBufferRequest {
+    #[serde(default)]
+    repo: Option<String>,
+    file: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    dirty: bool,
+}
+
+async fn handle_editor_buffer(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<EditorBufferRequest>,
+) -> Response {
+    let requested = req
+        .repo
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| active_repo_path(&state));
+    let Some(requested) = requested else {
+        return no_active_repo_response();
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let rel = match files::normalize_rel(&req.file) {
+        Ok(rel) if !rel.is_empty() => rel,
+        Ok(_) => return json_err(anyhow::anyhow!("missing file")),
+        Err(e) => return json_err(e),
+    };
+    if code_analysis::FileClassifier::new(&repo).is_agent_hidden(&rel) {
+        return json_err(anyhow::anyhow!("path is hidden by .topoagentignore: {rel}"));
+    }
+
+    match state.agent.dirty_buffers().lock() {
+        Ok(mut dirty) => {
+            if req.dirty {
+                dirty.mark_dirty(&repo, &rel);
+            } else {
+                dirty.mark_clean(&repo, &rel);
+            }
+        }
+        Err(_) => return json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "dirty buffer registry poisoned"),
+    }
+
+    if req.dirty {
+        if let Some(content) = req.content {
+            state.lsp.update_document(&repo, &rel, content);
+        }
+    } else {
+        state.lsp.clear_live_document(&repo, &rel);
+    }
+
+    serialize_json(&json!({ "file": rel, "dirty": req.dirty }))
 }
 
 async fn handle_events(
@@ -3086,6 +3297,153 @@ mod tests {
             }
         }
         assert!(saw_event, "expected newly created subdirectory file to be watched and indexed");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn files_tree_read_and_save_enforce_guards_and_optimistic_concurrency() {
+        let repo = init_temp_repo("files_api");
+        std::fs::write(repo.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::create_dir_all(repo.join("ignored")).unwrap();
+        std::fs::create_dir_all(repo.join("src/nested")).unwrap();
+        std::fs::write(repo.join("ignored/skip.rs"), "fn skip() {}\n").unwrap();
+        std::fs::write(repo.join("src/nested/mod.rs"), "pub fn nested() {}\n").unwrap();
+        std::fs::write(repo.join("bin.dat"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(
+            repo.join("big.txt"),
+            vec![b'a'; super::files::MAX_EDITOR_FILE_BYTES as usize + 1],
+        )
+        .unwrap();
+        let state = test_state(repo.clone(), true, "ready");
+
+        let mut tree_params = HashMap::new();
+        tree_params.insert("repo".to_string(), repo.to_string_lossy().to_string());
+        let tree = handle_files_tree(State(state.clone()), Query(tree_params.clone())).await;
+        assert_eq!(tree.status(), StatusCode::OK);
+        let tree_body = response_json(tree).await;
+        let root_entries = tree_body["entries"].as_array().unwrap();
+        assert!(root_entries.iter().any(|e| e["path"] == "src" && e["kind"] == "dir"));
+        assert!(!root_entries.iter().any(|e| e["path"] == ".git"));
+        assert!(!root_entries.iter().any(|e| e["path"] == "ignored"));
+
+        tree_params.insert("path".to_string(), "src".to_string());
+        let src_tree = handle_files_tree(State(state.clone()), Query(tree_params)).await;
+        let src_body = response_json(src_tree).await;
+        assert!(src_body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "src/nested" && e["kind"] == "dir"));
+        assert!(src_body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["path"] != "src/nested/mod.rs"));
+
+        let mut read_params = HashMap::new();
+        read_params.insert("repo".to_string(), repo.to_string_lossy().to_string());
+        read_params.insert("file".to_string(), "src/lib.rs".to_string());
+        let read = handle_files_read(State(state.clone()), Query(read_params.clone())).await;
+        assert_eq!(read.status(), StatusCode::OK);
+        let read_body = response_json(read).await;
+        assert_eq!(read_body["content"], "pub fn hello() {}\n");
+        assert!(!read_body["read_only"].as_bool().unwrap());
+        let original_hash = read_body["hash"].as_str().unwrap().to_string();
+
+        read_params.insert("file".to_string(), "bin.dat".to_string());
+        let bin = handle_files_read(State(state.clone()), Query(read_params.clone())).await;
+        let bin_body = response_json(bin).await;
+        assert_eq!(bin_body["binary"], true);
+        assert!(bin_body["content"].is_null());
+        assert_eq!(bin_body["read_only"], true);
+
+        read_params.insert("file".to_string(), "big.txt".to_string());
+        let big = handle_files_read(State(state.clone()), Query(read_params.clone())).await;
+        let big_body = response_json(big).await;
+        assert_eq!(big_body["too_large"], true);
+        assert!(big_body["content"].is_null());
+
+        read_params.insert("file".to_string(), "../etc/passwd".to_string());
+        let traversal = handle_files_read(State(state.clone()), Query(read_params.clone())).await;
+        assert_eq!(traversal.status(), StatusCode::BAD_REQUEST);
+        read_params.insert("file".to_string(), "/etc/passwd".to_string());
+        let absolute = handle_files_read(State(state.clone()), Query(read_params)).await;
+        assert_eq!(absolute.status(), StatusCode::BAD_REQUEST);
+
+        // External edit invalidates the stale hash and returns the current content on conflict.
+        std::fs::write(repo.join("src/lib.rs"), "pub fn external() {}\n").unwrap();
+        let conflict = handle_files_save(
+            State(state.clone()),
+            Json(SaveFileRequest {
+                repo: Some(repo.to_string_lossy().to_string()),
+                file: "src/lib.rs".to_string(),
+                content: "pub fn mine() {}\n".to_string(),
+                base_hash: Some(original_hash.clone()),
+                base_mtime_ms: None,
+            }),
+        )
+        .await;
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let conflict_body = response_json(conflict).await;
+        assert_eq!(conflict_body["code"], "conflict");
+        assert_eq!(conflict_body["current_content"], "pub fn external() {}\n");
+        let current_hash = conflict_body["current_hash"].as_str().unwrap().to_string();
+
+        let saved = handle_files_save(
+            State(state.clone()),
+            Json(SaveFileRequest {
+                repo: Some(repo.to_string_lossy().to_string()),
+                file: "src/lib.rs".to_string(),
+                content: "pub fn mine() {}\n".to_string(),
+                base_hash: Some(current_hash),
+                base_mtime_ms: None,
+            }),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved_body = response_json(saved).await;
+        assert!(saved_body["hash"].as_str().is_some());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("src/lib.rs")).unwrap(),
+            "pub fn mine() {}\n"
+        );
+
+        let dirty = handle_editor_buffer(
+            State(state.clone()),
+            Json(EditorBufferRequest {
+                repo: Some(repo.to_string_lossy().to_string()),
+                file: "src/lib.rs".to_string(),
+                content: Some("pub fn unsaved() {}\n".to_string()),
+                dirty: true,
+            }),
+        )
+        .await;
+        assert_eq!(dirty.status(), StatusCode::OK);
+        assert!(state
+            .agent
+            .dirty_buffers()
+            .lock()
+            .unwrap()
+            .is_dirty(&repo, "src/lib.rs"));
+
+        let clean = handle_editor_buffer(
+            State(state.clone()),
+            Json(EditorBufferRequest {
+                repo: Some(repo.to_string_lossy().to_string()),
+                file: "src/lib.rs".to_string(),
+                content: None,
+                dirty: false,
+            }),
+        )
+        .await;
+        assert_eq!(clean.status(), StatusCode::OK);
+        assert!(!state
+            .agent
+            .dirty_buffers()
+            .lock()
+            .unwrap()
+            .is_dirty(&repo, "src/lib.rs"));
+
         let _ = std::fs::remove_dir_all(&repo);
     }
 }

@@ -17,6 +17,7 @@ async fn execute_tool(
             index_cache,
             http_client: None,
             search_provider: None,
+            dirty_buffers: None,
         },
         name,
         args_json,
@@ -57,6 +58,62 @@ fn init_temp_repo(prefix: &str) -> PathBuf {
             .success()
     );
     dir
+}
+
+#[tokio::test]
+async fn edit_and_write_tools_reject_dirty_editor_buffers() {
+    let dir = init_temp_repo("dirty_guard");
+    std::fs::write(dir.join("src/lib.rs"), "pub fn original() {}\n").unwrap();
+    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let dirty = Mutex::new(agent::DirtyBuffers::new());
+    dirty.lock().unwrap().mark_dirty(&dir, "src/lib.rs");
+
+    let ctx = ToolContext {
+        repo: &dir,
+        index_cache: &cache,
+        http_client: None,
+        search_provider: None,
+        dirty_buffers: Some(&dirty),
+    };
+    let edit = execute_tool_with_context(
+        &ctx,
+        "edit",
+        r#"{"path":"src/lib.rs","old_string":"original","new_string":"changed"}"#,
+    )
+    .await;
+    assert!(edit.is_error);
+    assert!(edit.output.contains("unsaved changes in the Code editor"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        "pub fn original() {}\n"
+    );
+
+    let write = execute_tool_with_context(
+        &ctx,
+        "write",
+        r#"{"path":"src/lib.rs","content":"pub fn replaced() {}\n"}"#,
+    )
+    .await;
+    assert!(write.is_error);
+    assert!(write.output.contains("unsaved changes in the Code editor"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        "pub fn original() {}\n"
+    );
+
+    dirty.lock().unwrap().mark_clean(&dir, "src/lib.rs");
+    let clean_edit = execute_tool_with_context(
+        &ctx,
+        "edit",
+        r#"{"path":"src/lib.rs","old_string":"original","new_string":"changed"}"#,
+    )
+    .await;
+    assert!(!clean_edit.is_error, "{}", clean_edit.output);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        "pub fn changed() {}\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn commit_all(dir: &PathBuf, msg: &str) {

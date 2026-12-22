@@ -123,9 +123,6 @@ Every Note (`N01`, `N02`, …)—whether anchored to a target in `Changes`/`Code
 - **Unchanging tool prefix:** Because v1 uses a single unified mode with all tools, the `tools` schema prefix stays byte-identical across every turn—eliminating mode-switch cache misses and avoiding fighting model tool-use priors.
 - **Never mutate a hot KV prefix:** Inside an active Note session, earlier tool outputs and superseded file reads are **left untouched** while the prefix is live so KV prompt caching hits at full efficiency. Pruning or compacting older observations happens **only at the session's compaction boundary**, never mid-stream inside a hot prefix.
 
-### 5.3 Live Human-Edit Sync
-- Whenever the user hand-edits a file in `Code` between turns of an ongoing Note session, the next turn can append a concise `<human-edits>` delta to the end of the turn (preserving KV prefix caching) so the agent stays aware of manual work. Fresh Notes naturally read the current state on disk.
-
 ---
 
 ## 6. Omnidirectional Linking & Spatial Continuity
@@ -174,7 +171,7 @@ To keep the initial implementation fast, reliable, and uncluttered while preserv
 - **Aim Mode (Double-tap `Shift` / top-bar `⌖ Aim`)** with click-to-snap semantic targeting across `Changes` and `Code` and `↑` / `↓` scope stepping (`Esc` to exit).
 - **Pinned Notes on the main canvas:** Unified Command Aperture (single mode with all tools) spawning **floating, 1-level-deep Pinned Notes** strictly on the canvas (**at most 1 Active plate at a time**; others auto-tuck to `◎`)—with compact scrollable conversation body, local expand/collapse size toggle, collapsible inline tool trace, inline `Reply…` box, global brevity + `path:line` prompting (no bespoke output schema), debounced diff/code repainting, deterministic Scope Receipts from observed edits (`Edited N files · +X −Y`), and regex `path:line` jump chips.
 - **Two-state repo-scoped Notebook (`1 Note = 1 Session`):** Notebook Index listing Open Notes (clicking a Pinned Note jumps the main panel to its pin via Trail; clicking a Non-Pinned Note opens it in the Notebook), folded `Resolved / Earlier` history sorted by recency (no branch scoping, no git commit dividers), pinned `New Note…` composer at the bottom, and a Focused Non-Pinned Note view with a conditional live activity strip for switching between concurrent in-progress Notes without losing drafts.
-- **Calm runtime feedback & error handling:** compact in-flight note status and signal-red error/blocked states (no LSP diagnostic state in Notes, no Note-level conflict UI, no automatic test badges, no per-turn Revert), obvious anchors with graceful unanchored fallback, plus prefix-stable KV caching and live `<human-edits>` sync within each Note session. File-level `reload` / `keep-mine` conflict handling lives on the `Code` editor buffer.
+- **Calm runtime feedback & error handling:** compact in-flight note status and signal-red error/blocked states (no LSP diagnostic state in Notes, no Note-level conflict UI, no automatic test badges, no per-turn Revert), obvious anchors with graceful unanchored fallback, plus prefix-stable KV caching. File-level `reload` / `keep-mine` conflict handling lives on the `Code` editor buffer.
 - **Active / Tucked (`◎`) / Resolved** visual note lifecycle + master `Notes` layer switch.
 - **Omnidirectional linking**, non-destructive bottom **Trail**, and smooth `Changes` ↔ `Code` transitions with lightweight gutter markers and live manual-edit awareness (no inline diff overlay in `Code`, no Change Group provenance tags, no `Verify` latch).
 

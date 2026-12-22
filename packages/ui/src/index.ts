@@ -1,6 +1,7 @@
 export * from "./client";
 export type { TimelineItem } from "./features/agent/AgentPane";
 export { AgentPane } from "./features/agent/AgentPane";
+export { CodeWorkspace } from "./features/code/CodeWorkspace";
 export type { TrailBarProps } from "./features/navigation/TrailBar";
 export { TrailBar } from "./features/navigation/TrailBar";
 export * from "./features/navigation/trail";
@@ -14,6 +15,11 @@ export {
   SymbolDiffContent,
   UnifiedDiffBlock,
 } from "./features/review/DiffBlocks";
+export type {
+  DiffLspAction,
+  DiffLspContextValue,
+} from "./features/review/DiffLspContext";
+export { DiffLspContext } from "./features/review/DiffLspContext";
 export type { FoldedRange } from "./features/review/diffParsing";
 export { FileView } from "./features/review/FileView";
 export type {
@@ -33,7 +39,6 @@ export type {
   SidebarMode,
 } from "./features/review/ImpactOutline";
 export { ImpactOutline } from "./features/review/ImpactOutline";
-export { NeighborhoodDrawer } from "./features/review/NeighborhoodDrawer";
 export type { ScrollTarget } from "./features/review/scrollTarget";
 export { SettingsModal } from "./features/settings/SettingsModal";
 export type { MarkdownProps } from "./Markdown";

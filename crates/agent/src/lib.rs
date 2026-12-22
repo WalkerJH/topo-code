@@ -1,3 +1,4 @@
+pub mod editor;
 pub mod manifest;
 pub mod openrouter;
 pub mod provider;
@@ -7,6 +8,7 @@ pub mod tools;
 pub mod types;
 pub mod web_search;
 
+pub use editor::DirtyBuffers;
 pub use session::{AgentRuntime, AgentSession};
 pub use store::{
     ModelProviderView, SearchProviderConfig, SearchProviderView, Store,

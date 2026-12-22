@@ -3,8 +3,11 @@ import {
   AgentPane,
   activeTrailEntry,
   Button,
+  CodeWorkspace,
   type Coordinate,
   configureLanguagePacks,
+  type DiffLspAction,
+  DiffLspContext,
   EMPTY_TRAIL_STATE,
   EmptyState,
   ErrorBanner,
@@ -14,7 +17,6 @@ import {
   fetchFileLines,
   fetchHealth,
   fetchLanguagePacks,
-  fetchNeighborhood,
   fetchSemanticStatus,
   formatFileLineLabel,
   GroupView,
@@ -27,8 +29,6 @@ import {
   type LspTargetStatus,
   loadRepo,
   Modal,
-  NeighborhoodDrawer,
-  type NeighborhoodResponse,
   pickRepoFolder,
   pushTrailEntry,
   resetAgent,
@@ -785,10 +785,25 @@ export const App: React.FC = () => {
     [],
   );
 
-  const [neighborhood, setNeighborhood] = useState<NeighborhoodResponse | null>(
-    null,
-  );
-  const [neighborLoading, setNeighborLoading] = useState(false);
+  const [codeFocusRequest, setCodeFocusRequest] = useState<{
+    coordinate: Coordinate;
+    seq: number;
+  } | null>(null);
+  const [neighborhoodRequest, setNeighborhoodRequest] = useState<{
+    symbolId: string;
+    seq: number;
+  } | null>(null);
+  const [codeLspRequest, setCodeLspRequest] = useState<{
+    file: string;
+    line: number;
+    column: number;
+    mode: "definitions" | "references";
+    seq: number;
+  } | null>(null);
+  const codeFocusSeqRef = useRef(0);
+  const neighborhoodSeqRef = useRef(0);
+  const codeLspSeqRef = useRef(0);
+  const lastCodeCursorRef = useRef<{ file: string; line: number } | null>(null);
 
   const nextSeq = useCallback(() => {
     scrollSeqRef.current += 1;
@@ -802,7 +817,6 @@ export const App: React.FC = () => {
   const loadDelta = useCallback(async (targetRepo: string) => {
     setLoading(true);
     setError(null);
-    setNeighborhood(null);
     setHasVisitedFileView(false);
     setScrollTargets({ group: null, file: null });
     setViewEpoch((s) => s + 1);
@@ -843,6 +857,8 @@ export const App: React.FC = () => {
 
   const refreshInFlightRef = useRef(false);
   const refreshPendingRef = useRef<{ repo: string } | null>(null);
+  const refreshDebounceRef = useRef<number | null>(null);
+  const refreshMaxWaitRef = useRef<number | null>(null);
 
   const refreshDelta = useCallback(async (targetRepo: string) => {
     if (refreshInFlightRef.current) {
@@ -886,6 +902,33 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const scheduleRefreshDelta = useCallback(
+    (targetRepo: string) => {
+      if (refreshDebounceRef.current !== null) {
+        window.clearTimeout(refreshDebounceRef.current);
+      }
+      if (refreshMaxWaitRef.current === null) {
+        refreshMaxWaitRef.current = window.setTimeout(() => {
+          refreshMaxWaitRef.current = null;
+          if (refreshDebounceRef.current !== null) {
+            window.clearTimeout(refreshDebounceRef.current);
+            refreshDebounceRef.current = null;
+          }
+          void refreshDelta(targetRepo);
+        }, 600);
+      }
+      refreshDebounceRef.current = window.setTimeout(() => {
+        refreshDebounceRef.current = null;
+        if (refreshMaxWaitRef.current !== null) {
+          window.clearTimeout(refreshMaxWaitRef.current);
+          refreshMaxWaitRef.current = null;
+        }
+        void refreshDelta(targetRepo);
+      }, 150);
+    },
+    [refreshDelta],
+  );
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -928,9 +971,9 @@ export const App: React.FC = () => {
     if (!repo) return;
     lspEventSeqRef.current = 0;
     lspTargetEventSeqRef.current = {};
-    return subscribeServerEvents(
+    const unsubscribe = subscribeServerEvents(
       () => {
-        refreshDelta(repo);
+        scheduleRefreshDelta(repo);
       },
       (ev) => {
         for (const listener of agentEventListenersRef.current) {
@@ -993,7 +1036,18 @@ export const App: React.FC = () => {
         });
       },
     );
-  }, [repo, refreshDelta]);
+    return () => {
+      unsubscribe();
+      if (refreshDebounceRef.current !== null) {
+        window.clearTimeout(refreshDebounceRef.current);
+        refreshDebounceRef.current = null;
+      }
+      if (refreshMaxWaitRef.current !== null) {
+        window.clearTimeout(refreshMaxWaitRef.current);
+        refreshMaxWaitRef.current = null;
+      }
+    };
+  }, [repo, scheduleRefreshDelta]);
 
   // Re-fetch semantic status when settings or language packs change
   useEffect(() => {
@@ -1034,15 +1088,6 @@ export const App: React.FC = () => {
     };
   }, [repo, snapshotReady, settingsVersion, semanticVersion]);
 
-  const changedSymbolIds = useMemo(
-    () =>
-      new Set(
-        delta?.symbols.filter((n) => n.role === "changed").map((n) => n.id) ??
-          [],
-      ),
-    [delta],
-  );
-
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const surfaceRef = useRef(surface);
@@ -1054,8 +1099,6 @@ export const App: React.FC = () => {
 
   const applyCoordinate = useCallback(
     (coord: Coordinate) => {
-      setNeighborhood(null);
-
       if (coord.kind === "note") {
         setNotebookOpen(true);
         return;
@@ -1132,6 +1175,14 @@ export const App: React.FC = () => {
           setScrollTargets((prev) => ({ ...prev, file: target }));
         }
       }
+
+      if (nextSurface === "code") {
+        codeFocusSeqRef.current += 1;
+        setCodeFocusRequest({
+          coordinate: coord,
+          seq: codeFocusSeqRef.current,
+        });
+      }
     },
     [nextSeq],
   );
@@ -1149,7 +1200,6 @@ export const App: React.FC = () => {
   const handleSelect = (sel: Selection) => {
     if (!sel) {
       setSelection(null);
-      setNeighborhood(null);
       return;
     }
     const activeSurface = surfaceRef.current;
@@ -1242,20 +1292,152 @@ export const App: React.FC = () => {
   }, [handleTrailBack, handleTrailForward]);
 
   const handleOpenNeighborhood = useCallback(
-    async (symbolId: string) => {
-      if (!repo) return;
-      setNeighborLoading(true);
-      try {
-        const res = await fetchNeighborhood(repo, symbolId);
-        setNeighborhood(res);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setNeighborLoading(false);
+    (symbolId: string) => {
+      const symbol = deltaRef.current?.symbols.find((s) => s.id === symbolId);
+      const file = symbol ? symbolFile(symbol) : undefined;
+      const span = symbol?.after_span ?? symbol?.before_span;
+      neighborhoodSeqRef.current += 1;
+      setNeighborhoodRequest({
+        symbolId,
+        seq: neighborhoodSeqRef.current,
+      });
+      if (file) {
+        navigateToCoordinate({
+          kind: "symbol",
+          id: symbolId,
+          label: formatFileLineLabel(file, span?.start_line),
+          file,
+          line: span?.start_line,
+          surface: "code",
+          changesMode: modeRef.current,
+        });
+      } else {
+        setSurface("code");
       }
     },
-    [repo],
+    [navigateToCoordinate],
   );
+
+  const handleSurfaceChange = useCallback(
+    (nextSurface: WorkspaceSurface) => {
+      if (nextSurface === surfaceRef.current) return;
+      if (nextSurface === "code") {
+        const active = activeTrailEntry(trailRef.current);
+        if (active && active.coordinate.kind !== "note") {
+          applyCoordinate({ ...active.coordinate, surface: "code" });
+        } else {
+          setSurface("code");
+        }
+        return;
+      }
+      const cursor = lastCodeCursorRef.current;
+      let coord: Coordinate | null = null;
+      if (cursor && deltaRef.current) {
+        const symbol = deltaRef.current.symbols.find((s) => {
+          const file = symbolFile(s);
+          const span = s.after_span ?? s.before_span;
+          return (
+            file === cursor.file &&
+            span !== undefined &&
+            span.start_line <= cursor.line &&
+            cursor.line <= span.end_line
+          );
+        });
+        if (symbol) {
+          coord = buildSymbolCoordinate(
+            deltaRef.current,
+            symbol.id,
+            "changes",
+            modeRef.current,
+          );
+        } else if (
+          deltaRef.current.files.some((file) => file.file === cursor.file)
+        ) {
+          coord = {
+            kind: "file",
+            file: cursor.file,
+            line: cursor.line,
+            label: formatFileLineLabel(cursor.file, cursor.line),
+            surface: "changes",
+            changesMode: "file",
+          };
+        }
+      }
+      if (!coord) {
+        const active = activeTrailEntry(trailRef.current);
+        if (active && active.coordinate.kind !== "note") {
+          coord = { ...active.coordinate, surface: "changes" };
+        }
+      }
+      if (coord) {
+        applyCoordinate(coord);
+      } else {
+        setSurface("changes");
+      }
+    },
+    [applyCoordinate],
+  );
+
+  const handleOpenPath = useCallback(
+    (file: string, line?: number, endLine?: number) => {
+      const targetLine = line && line > 0 ? line : 1;
+      navigateToCoordinate({
+        kind: "file",
+        file,
+        line: targetLine,
+        endLine,
+        label: formatFileLineLabel(file, targetLine, endLine),
+        surface: "code",
+      });
+    },
+    [navigateToCoordinate],
+  );
+
+  const handleDiffLspNavigate = useCallback(
+    (file: string, line: number, column: number, action: DiffLspAction) => {
+      navigateToCoordinate({
+        kind: "file",
+        file,
+        line,
+        label: formatFileLineLabel(file, line),
+        surface: "code",
+      });
+      codeLspSeqRef.current += 1;
+      setCodeLspRequest({
+        file,
+        line,
+        column,
+        mode: action,
+        seq: codeLspSeqRef.current,
+      });
+    },
+    [navigateToCoordinate],
+  );
+
+  const diffLspContextValue = useMemo(
+    () => (repo ? { repo, onLspNavigate: handleDiffLspNavigate } : null),
+    [repo, handleDiffLspNavigate],
+  );
+
+  const resolveSymbol = useCallback((symbol: string) => {
+    const symbols = deltaRef.current?.symbols ?? [];
+    let matches = symbols.filter(
+      (item) => item.qualified_name === symbol || item.name === symbol,
+    );
+    if (matches.length === 0) {
+      matches = symbols.filter(
+        (item) =>
+          item.qualified_name.endsWith(`::${symbol}`) ||
+          item.qualified_name.endsWith(`.${symbol}`),
+      );
+    }
+    if (matches.length !== 1) return null;
+    const matched = matches[0];
+    const file = symbolFile(matched);
+    const span = matched.after_span ?? matched.before_span;
+    if (!file || !span) return null;
+    return { file, line: span.start_line, endLine: span.end_line };
+  }, []);
 
   const headRef = delta?.head_ref;
   const handleLoadContext = useCallback(
@@ -1273,7 +1455,6 @@ export const App: React.FC = () => {
       setLoading(true);
       setSnapshotReady(false);
       setError(null);
-      setNeighborhood(null);
       setCodeMapState(INITIAL_CODE_MAP_STATE);
       setLspTargets({});
       try {
@@ -1399,10 +1580,7 @@ export const App: React.FC = () => {
         notebookOpen={notebookOpen}
         settingsOpen={showSettingsModal}
         theme={theme}
-        onSurfaceChange={(nextSurface) => {
-          setSurface(nextSurface);
-          setNeighborhood(null);
-        }}
+        onSurfaceChange={handleSurfaceChange}
         onToggleNotebook={() => setNotebookOpen((open) => !open)}
         onThemeChange={setTheme}
         onApplyRepo={handleApplyRepo}
@@ -1431,89 +1609,81 @@ export const App: React.FC = () => {
             aria-hidden={surface !== "changes"}
             inert={surface !== "changes"}
           >
-            {delta ? (
-              <>
-                <ImpactOutline
-                  delta={delta}
-                  mode={mode}
-                  onModeChange={(nextMode) => {
-                    setMode(nextMode);
-                    setNeighborhood(null);
-                  }}
-                  selection={selection}
-                  onSelect={handleSelect}
-                />
-                <div className={styles.viewStack}>
-                  <div
-                    className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
-                    aria-hidden={activeMode !== "group"}
-                    inert={activeMode !== "group"}
-                  >
-                    <GroupView
-                      key={viewEpoch}
-                      delta={delta}
-                      scrollTarget={scrollTargets.group}
-                      onJumpToSymbol={handleJumpToSymbol}
-                      onOpenNeighborhood={handleOpenNeighborhood}
-                      onLoadContext={handleLoadContext}
-                    />
-                  </div>
-                  {showFileView && (
+            <DiffLspContext.Provider value={diffLspContextValue}>
+              {delta ? (
+                <>
+                  <ImpactOutline
+                    delta={delta}
+                    mode={mode}
+                    onModeChange={setMode}
+                    selection={selection}
+                    onSelect={handleSelect}
+                  />
+                  <div className={styles.viewStack}>
                     <div
-                      className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
-                      aria-hidden={activeMode !== "file"}
-                      inert={activeMode !== "file"}
+                      className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
+                      aria-hidden={activeMode !== "group"}
+                      inert={activeMode !== "group"}
                     >
-                      <FileView
+                      <GroupView
                         key={viewEpoch}
                         delta={delta}
-                        scrollTarget={scrollTargets.file}
+                        scrollTarget={scrollTargets.group}
                         onJumpToSymbol={handleJumpToSymbol}
                         onOpenNeighborhood={handleOpenNeighborhood}
                         onLoadContext={handleLoadContext}
                       />
                     </div>
-                  )}
-                </div>
-                <NeighborhoodDrawer
-                  neighborhood={neighborhood}
-                  loading={neighborLoading}
-                  changedSymbolIds={changedSymbolIds}
-                  onJumpToSymbol={handleJumpToSymbol}
-                  onInspectNeighbor={handleOpenNeighborhood}
-                  onClose={() => setNeighborhood(null)}
-                />
-              </>
-            ) : (
-              <EmptyState>
-                {!snapshotReady
-                  ? "Preparing repository snapshot…"
-                  : loading
-                    ? "Analyzing changes…"
-                    : "No repository loaded."}
-              </EmptyState>
-            )}
+                    {showFileView && (
+                      <div
+                        className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
+                        aria-hidden={activeMode !== "file"}
+                        inert={activeMode !== "file"}
+                      >
+                        <FileView
+                          key={viewEpoch}
+                          delta={delta}
+                          scrollTarget={scrollTargets.file}
+                          onJumpToSymbol={handleJumpToSymbol}
+                          onOpenNeighborhood={handleOpenNeighborhood}
+                          onLoadContext={handleLoadContext}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <EmptyState>
+                  {!snapshotReady
+                    ? "Preparing repository snapshot…"
+                    : loading
+                      ? "Analyzing changes…"
+                      : "No repository loaded."}
+                </EmptyState>
+              )}
+            </DiffLspContext.Provider>
           </div>
-          {surface === "code" && (
-            <div className={styles.surfacePane}>
-              <div className={styles.codePlaceholder}>
-                <p className={styles.codePlaceholderTitle}>
-                  Code editor view coming in Phase 2
-                </p>
-                {(() => {
-                  const focused = activeTrailEntry(trail);
-                  return focused ? (
-                    <p className={styles.codePlaceholderMeta}>
-                      Focused coordinate: {focused.label}
-                    </p>
-                  ) : null;
-                })()}
-                <Button onClick={() => setSurface("changes")}>
-                  Back to Changes
-                </Button>
-              </div>
-            </div>
-          )}
+          <div
+            className={`${styles.surfacePane} ${surface !== "code" ? styles.surfacePaneHidden : ""}`}
+            aria-hidden={surface !== "code"}
+            inert={surface !== "code"}
+          >
+            <CodeWorkspace
+              key={repo}
+              repo={repo}
+              delta={delta}
+              active={surface === "code"}
+              focusRequest={codeFocusRequest}
+              neighborhoodRequest={neighborhoodRequest}
+              lspRequest={codeLspRequest}
+              languagePacks={languagePacks}
+              onNavigate={navigateToCoordinate}
+              onCursorChange={(file, line) => {
+                lastCodeCursorRef.current = { file, line };
+              }}
+              onOpenSettings={() => setShowSettingsModal(true)}
+            />
+          </div>
         </main>
         <aside
           className={`${styles.notebookPane} ${!notebookOpen ? styles.notebookPaneCollapsed : ""}`}
@@ -1569,6 +1739,8 @@ export const App: React.FC = () => {
               onReset={async (sessionId) => {
                 await resetAgent(sessionId);
               }}
+              onOpenPath={handleOpenPath}
+              resolveSymbol={resolveSymbol}
             />
           </div>
         </aside>

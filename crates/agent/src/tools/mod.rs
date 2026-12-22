@@ -50,6 +50,7 @@ pub struct ToolContext<'a> {
     pub index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
     pub http_client: Option<&'a reqwest::Client>,
     pub search_provider: Option<&'a ResolvedSearchProvider>,
+    pub dirty_buffers: Option<&'a Mutex<crate::editor::DirtyBuffers>>,
 }
 
 pub async fn execute_tool_with_context(
@@ -76,12 +77,18 @@ pub async fn execute_tool_with_context(
             wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false)
         }
         "edit" => {
-            let res = wrap_with_files(tool_edit(ctx.repo, &args).await, true);
+            let res = wrap_with_files(
+                tool_edit(ctx.repo, ctx.dirty_buffers, &args).await,
+                true,
+            );
             record_touched_files(ctx, &res);
             res
         }
         "write" => {
-            let res = wrap_with_files(tool_write(ctx.repo, &args).await, true);
+            let res = wrap_with_files(
+                tool_write(ctx.repo, ctx.dirty_buffers, &args).await,
+                true,
+            );
             record_touched_files(ctx, &res);
             res
         }

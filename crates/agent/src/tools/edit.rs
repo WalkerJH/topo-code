@@ -1,9 +1,17 @@
-use super::path::{is_outside_repo, reject_agent_hidden, repo_relative_path, resolve_path};
+use super::path::{
+    is_outside_repo, reject_agent_hidden, reject_dirty_buffer, repo_relative_path, resolve_path,
+};
+use crate::editor::DirtyBuffers;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::Mutex;
 
-pub(super) async fn tool_edit(repo: &Path, args: &Value) -> Result<(String, Vec<String>)> {
+pub(super) async fn tool_edit(
+    repo: &Path,
+    dirty_buffers: Option<&Mutex<DirtyBuffers>>,
+    args: &Value,
+) -> Result<(String, Vec<String>)> {
     let raw = args
         .get("path")
         .and_then(|v| v.as_str())
@@ -27,6 +35,7 @@ pub(super) async fn tool_edit(repo: &Path, args: &Value) -> Result<(String, Vec<
 
     let path = resolve_path(repo, raw)?;
     reject_agent_hidden(repo, &path)?;
+    reject_dirty_buffer(repo, &path, raw, dirty_buffers)?;
     let mut updated = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("failed to read {}", path.display()))?;
@@ -68,7 +77,11 @@ pub(super) async fn tool_edit(repo: &Path, args: &Value) -> Result<(String, Vec<
     Ok((result, touched))
 }
 
-pub(super) async fn tool_write(repo: &Path, args: &Value) -> Result<(String, Vec<String>)> {
+pub(super) async fn tool_write(
+    repo: &Path,
+    dirty_buffers: Option<&Mutex<DirtyBuffers>>,
+    args: &Value,
+) -> Result<(String, Vec<String>)> {
     let raw = args
         .get("path")
         .and_then(|v| v.as_str())
@@ -80,6 +93,7 @@ pub(super) async fn tool_write(repo: &Path, args: &Value) -> Result<(String, Vec
 
     let path = resolve_path(repo, raw)?;
     reject_agent_hidden(repo, &path)?;
+    reject_dirty_buffer(repo, &path, raw, dirty_buffers)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }

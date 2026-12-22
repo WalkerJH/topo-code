@@ -1,11 +1,14 @@
 import { ArrowDown, ArrowUp, ChevronsUpDown, Ellipsis } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { fetchSemanticPosition } from "../../client";
 import { Chevron } from "../../primitives/Chevron";
 import { CodeBlock } from "../../primitives/CodeBlock";
 import { languageFromPath, renderHighlightedCode } from "../../syntaxHighlight";
 import { ICON_SIZE } from "../../tokens";
 import { type StructuralHunk, type SymbolDelta, symbolFile } from "../../types";
 import styles from "./DiffBlocks.module.css";
+import { DiffLspContext } from "./DiffLspContext";
 import {
   buildDisplayItems,
   buildSplitRows,
@@ -220,6 +223,191 @@ function renderDiffCode(
   return renderHighlightedCode(text, language, highlight, inlineCls);
 }
 
+function columnAtPoint(
+  container: HTMLElement,
+  clientX: number,
+  clientY: number,
+): number | null {
+  const doc = container.ownerDocument as Document & {
+    caretPositionFromPoint?: (
+      x: number,
+      y: number,
+    ) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretPositionFromPoint === "function") {
+    const pos = doc.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  } else if (typeof doc.caretRangeFromPoint === "function") {
+    const range = doc.caretRangeFromPoint(clientX, clientY);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (!node || !container.contains(node)) return null;
+  const range = doc.createRange();
+  range.selectNodeContents(container);
+  try {
+    range.setEnd(node, offset);
+  } catch {
+    return null;
+  }
+  return range.toString().length;
+}
+
+const DiffCodeLine: React.FC<{
+  text: string;
+  highlight: [number, number] | undefined;
+  kind: "add" | "del" | "ctx";
+  language: string | undefined;
+  filePath?: string;
+  lineNumber?: number | null;
+  className: string;
+}> = ({ text, highlight, kind, language, filePath, lineNumber, className }) => {
+  const ctx = useContext(DiffLspContext);
+  const [tip, setTip] = useState<{
+    x: number;
+    y: number;
+    text: string;
+  } | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const lastKeyRef = useRef<string | null>(null);
+  const lookupSeqRef = useRef(0);
+  const lineRef = useRef<HTMLButtonElement | null>(null);
+
+  const clearHover = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    lookupSeqRef.current += 1;
+    lastKeyRef.current = null;
+    setTip(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  if (!ctx || !filePath || lineNumber == null) {
+    return (
+      <span className={className}>
+        {renderDiffCode(text, highlight, kind, language)}
+      </span>
+    );
+  }
+
+  const columnFromEvent = (event: React.MouseEvent<HTMLSpanElement>) => {
+    const el = lineRef.current;
+    if (!el) return null;
+    const col = columnAtPoint(el, event.clientX, event.clientY);
+    if (col === null) return null;
+    return Math.min(Math.max(col, 0), Math.max(0, text.length - 1));
+  };
+
+  const handleMouseMove = (event: React.MouseEvent<HTMLSpanElement>) => {
+    const col = columnFromEvent(event);
+    if (col === null) return;
+    const key = `${filePath}:${lineNumber}:${col}`;
+    if (lastKeyRef.current === key) return;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    lastKeyRef.current = key;
+    const x = event.clientX;
+    const y = event.clientY;
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      const seq = lookupSeqRef.current + 1;
+      lookupSeqRef.current = seq;
+      void fetchSemanticPosition({
+        repo: ctx.repo,
+        file: filePath,
+        line: lineNumber,
+        column: col,
+      })
+        .then((res) => {
+          if (lookupSeqRef.current !== seq) return;
+          if (res.hover) {
+            setTip({ x, y, text: res.hover });
+          } else {
+            setTip(null);
+          }
+        })
+        .catch(() => {
+          if (lookupSeqRef.current === seq) setTip(null);
+        });
+    }, 350);
+  };
+
+  const handleClick = (event: React.MouseEvent<HTMLSpanElement>) => {
+    if (!(event.ctrlKey || event.metaKey || event.altKey)) return;
+    const col = columnFromEvent(event);
+    if (col === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    ctx.onLspNavigate(
+      filePath,
+      lineNumber,
+      col,
+      event.altKey ? "references" : "definitions",
+    );
+  };
+
+  return (
+    <>
+      <button
+        ref={lineRef}
+        type="button"
+        tabIndex={-1}
+        className={className}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={clearHover}
+        onClick={handleClick}
+        onKeyDown={(event) => {
+          if (event.key !== "F12" && event.key !== "Enter") return;
+          event.preventDefault();
+          ctx.onLspNavigate(
+            filePath,
+            lineNumber,
+            0,
+            event.shiftKey || event.altKey ? "references" : "definitions",
+          );
+        }}
+        title="Ctrl/Cmd+Click for definition · Alt+Click for references"
+      >
+        {renderDiffCode(text, highlight, kind, language)}
+      </button>
+      {tip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className={styles.lspHover}
+            style={{ left: tip.x + 12, top: tip.y + 18 }}
+            role="tooltip"
+          >
+            <div className={styles.lspHoverBody}>{tip.text}</div>
+            <div className={styles.lspHoverHint}>
+              Ctrl/Cmd+Click definition · Alt+Click references
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+};
+
 const CONTEXT_EXPAND_CHUNK = 20;
 const CONTEXT_DIRECT_EXPAND_MAX = 25;
 
@@ -375,14 +563,15 @@ export const UnifiedDiffBlock: React.FC<{
               {showOld && <span className={styles.diffLn}>{oldNum ?? ""}</span>}
               {showNew && <span className={styles.diffLn}>{lineNum}</span>}
               <span className={styles.diffSign}> </span>
-              <span className={styles.diffCode}>
-                {renderDiffCode(
-                  loadedLines[lineNum] ?? "",
-                  undefined,
-                  "ctx",
-                  language,
-                )}
-              </span>
+              <DiffCodeLine
+                className={styles.diffCode}
+                text={loadedLines[lineNum] ?? ""}
+                highlight={undefined}
+                kind="ctx"
+                language={language}
+                filePath={symbolSpan?.file ?? filePath}
+                lineNumber={lineNum}
+              />
             </div>
           );
         });
@@ -600,9 +789,15 @@ export const UnifiedDiffBlock: React.FC<{
                         <span className={styles.diffLn}>{er.newNum ?? ""}</span>
                       )}
                       <span className={styles.diffSign}>{er.sign}</span>
-                      <span className={styles.diffCode}>
-                        {renderDiffCode(er.text, undefined, "ctx", language)}
-                      </span>
+                      <DiffCodeLine
+                        className={styles.diffCode}
+                        text={er.text}
+                        highlight={undefined}
+                        kind="ctx"
+                        language={language}
+                        filePath={symbolSpan?.file ?? filePath}
+                        lineNumber={er.newNum ?? er.oldNum}
+                      />
                     </div>
                   ))}
               </React.Fragment>
@@ -653,14 +848,19 @@ export const UnifiedDiffBlock: React.FC<{
                 <span className={styles.diffLn}>{row.newNum ?? ""}</span>
               )}
               <span className={styles.diffSign}>{row.sign}</span>
-              <span className={styles.diffCode}>
-                {renderDiffCode(
-                  row.text,
-                  dimmedReindent ? undefined : inlineHighlights.get(rowIndex),
-                  row.kind,
-                  language,
-                )}
-              </span>
+              <DiffCodeLine
+                className={styles.diffCode}
+                text={row.text}
+                highlight={
+                  dimmedReindent ? undefined : inlineHighlights.get(rowIndex)
+                }
+                kind={row.kind}
+                language={language}
+                filePath={symbolSpan?.file ?? filePath}
+                lineNumber={
+                  row.kind === "del" ? null : (row.newNum ?? row.oldNum)
+                }
+              />
             </div>
           );
         })}
@@ -743,16 +943,19 @@ export const SplitDiffBlock: React.FC<{
                 <span className={styles.diffSign}>
                   {item.left ? (item.left.kind === "del" ? "-" : " ") : ""}
                 </span>
-                <span className={styles.splitCode}>
-                  {item.left
-                    ? renderDiffCode(
-                        item.left.text,
-                        item.left.highlight,
-                        item.left.kind,
-                        language,
-                      )
-                    : " "}
-                </span>
+                {item.left ? (
+                  <DiffCodeLine
+                    className={styles.splitCode}
+                    text={item.left.text}
+                    highlight={item.left.highlight}
+                    kind={item.left.kind}
+                    language={language}
+                    filePath={filePath}
+                    lineNumber={item.left.kind === "del" ? null : item.left.num}
+                  />
+                ) : (
+                  <span className={styles.splitCode}> </span>
+                )}
               </div>
               <div
                 className={`${styles.splitSide} ${styles.splitRight} ${rightCls}`}
@@ -761,16 +964,19 @@ export const SplitDiffBlock: React.FC<{
                 <span className={styles.diffSign}>
                   {item.right ? (item.right.kind === "add" ? "+" : " ") : ""}
                 </span>
-                <span className={styles.splitCode}>
-                  {item.right
-                    ? renderDiffCode(
-                        item.right.text,
-                        item.right.highlight,
-                        item.right.kind,
-                        language,
-                      )
-                    : " "}
-                </span>
+                {item.right ? (
+                  <DiffCodeLine
+                    className={styles.splitCode}
+                    text={item.right.text}
+                    highlight={item.right.highlight}
+                    kind={item.right.kind}
+                    language={language}
+                    filePath={filePath}
+                    lineNumber={item.right.num}
+                  />
+                ) : (
+                  <span className={styles.splitCode}> </span>
+                )}
               </div>
             </div>
           );

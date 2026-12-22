@@ -1,4 +1,8 @@
-import type { NeighborhoodResponse, SystemDelta } from "./types";
+import type {
+  NeighborhoodResponse,
+  SemanticLocation,
+  SystemDelta,
+} from "./types";
 
 declare global {
   interface Window {
@@ -834,6 +838,173 @@ export async function fetchSemanticStatus(
 ): Promise<SemanticStatusResponse> {
   const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
   const res = await apiFetch(`/api/semantic/status${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export interface FileTreeEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  language?: string | null;
+}
+
+export interface FileTreeResponse {
+  path: string;
+  entries: FileTreeEntry[];
+  truncated: boolean;
+}
+
+export async function fetchFileTree(
+  repo: string,
+  path = "",
+): Promise<FileTreeResponse> {
+  const q = new URLSearchParams({ repo });
+  if (path) q.set("path", path);
+  const res = await apiFetch(`/api/files/tree?${q}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export interface FileReadResponse {
+  file: string;
+  content: string | null;
+  hash: string | null;
+  mtime_ms: number | null;
+  size: number;
+  binary: boolean;
+  too_large: boolean;
+  read_only: boolean;
+  reason?: string | null;
+}
+
+export async function readRepoFile(
+  repo: string,
+  file: string,
+): Promise<FileReadResponse> {
+  const q = new URLSearchParams({ repo, file });
+  const res = await apiFetch(`/api/files/read?${q}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export interface SaveFileRequest {
+  repo: string;
+  file: string;
+  content: string;
+  base_hash?: string | null;
+  base_mtime_ms?: number | null;
+}
+
+export interface SaveFileResponse {
+  file: string;
+  hash: string;
+  mtime_ms: number;
+  size: number;
+}
+
+export class FileConflictError extends Error {
+  currentHash: string | null;
+  currentMtimeMs: number | null;
+  currentContent: string | null;
+
+  constructor(
+    message: string,
+    currentHash: string | null,
+    currentMtimeMs: number | null,
+    currentContent: string | null,
+  ) {
+    super(message);
+    this.name = "FileConflictError";
+    this.currentHash = currentHash;
+    this.currentMtimeMs = currentMtimeMs;
+    this.currentContent = currentContent;
+  }
+}
+
+export async function saveRepoFile(
+  req: SaveFileRequest,
+): Promise<SaveFileResponse> {
+  const res = await apiFetch("/api/files/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) {
+    try {
+      const body = (await res.json()) as {
+        error?: string;
+        code?: string;
+        current_hash?: string | null;
+        current_mtime_ms?: number | null;
+        current_content?: string | null;
+      };
+      if (res.status === 409 || body.code === "conflict") {
+        throw new FileConflictError(
+          body.error ?? "File changed on disk",
+          body.current_hash ?? null,
+          body.current_mtime_ms ?? null,
+          body.current_content ?? null,
+        );
+      }
+      throw new Error(body.error ?? `Request failed (${res.status})`);
+    } catch (err) {
+      if (err instanceof FileConflictError) throw err;
+      throw err instanceof Error
+        ? err
+        : new Error(`Request failed (${res.status})`);
+    }
+  }
+  return res.json();
+}
+
+export interface EditorBufferRequest {
+  repo: string;
+  file: string;
+  content?: string;
+  dirty: boolean;
+}
+
+export async function updateEditorBuffer(
+  req: EditorBufferRequest,
+  options?: { keepalive?: boolean },
+): Promise<void> {
+  const res = await apiFetch("/api/editor/buffer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+    keepalive: options?.keepalive,
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export interface SemanticPositionResponse {
+  file: string;
+  line: number;
+  column: number;
+  state: LspServerState;
+  fidelity: "semantic" | "syntax";
+  definitions: SemanticLocation[];
+  references: SemanticLocation[];
+  hover: string | null;
+  stale_files: string[];
+  error: string | null;
+}
+
+export async function fetchSemanticPosition(opts: {
+  repo: string;
+  file: string;
+  line: number;
+  column: number;
+  timeoutMs?: number;
+}): Promise<SemanticPositionResponse> {
+  const q = new URLSearchParams({
+    repo: opts.repo,
+    file: opts.file,
+    line: String(opts.line),
+    column: String(opts.column),
+  });
+  const res = await apiFetch(`/api/semantic/position?${q}`);
   if (!res.ok) throw new Error(await extractErr(res));
   return res.json();
 }
