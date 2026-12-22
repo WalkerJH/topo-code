@@ -10,9 +10,9 @@
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   padding: 2px var(--space-6);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   border: var(--border-w-thin) solid transparent;
-  background: var(--pill-bg, var(--bg-chip));
+  background: var(--pill-bg, var(--neutral-bg));
   color: var(--pill-fg, var(--muted));
   white-space: nowrap;
 
@@ -47,7 +47,7 @@
 
   &.purple {
     --pill-fg: var(--purple);
-    --pill-bg: var(--purple-bg);
-    --pill-border: var(--purple-border);
+    --pill-bg: var(--green-bg);
+    --pill-border: var(--green-border);
   }
 }

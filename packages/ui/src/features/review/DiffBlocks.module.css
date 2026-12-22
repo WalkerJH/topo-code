@@ -184,7 +184,7 @@
   &.diffRowTwoLn {
     grid-template-columns:
       calc(var(--ln-ch, 3) * 1ch + var(--diff-ln-pad-wide))
-      calc(var(--ln-ch, 3) * 1ch + var(--diff-ln-pad-narrow))
+      calc(var(--ln-ch, 3) * 1ch + 12px)
       var(--diff-sign-w)
       minmax(0, 1fr);
   }
@@ -227,7 +227,7 @@
 
 .diffGapCell {
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-top: var(--border-w-thin) solid var(--border-subtle);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   color: var(--muted);
@@ -305,7 +305,7 @@
   align-items: center;
   gap: var(--space-8);
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-top: var(--border-w-thin) solid var(--border-subtle);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   font-family: var(--font-mono);
@@ -372,7 +372,7 @@
   }
 
   &:hover:not(:disabled) {
-    background: var(--neutral-bg-hover);
+    background: var(--neutral-bg);
     color: var(--text);
   }
 }
@@ -382,7 +382,7 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -487,7 +487,7 @@
   & :global(.hljs-title),
   & :global(.hljs-title.function_),
   & :global(.hljs-section) {
-    color: var(--purple);
+    color: var(--syntax-function);
   }
 
   & :global(.hljs-type),
@@ -511,6 +511,6 @@
 
   & :global(.hljs-meta),
   & :global(.hljs-decorator) {
-    color: var(--purple);
+    color: var(--syntax-meta);
   }
 }

@@ -1,8 +1,11 @@
 import {
   type AgentEvent,
   AgentPane,
+  activeTrailEntry,
   Button,
+  type Coordinate,
   configureLanguagePacks,
+  EMPTY_TRAIL_STATE,
   EmptyState,
   ErrorBanner,
   FileView,
@@ -13,10 +16,12 @@ import {
   fetchLanguagePacks,
   fetchNeighborhood,
   fetchSemanticStatus,
+  formatFileLineLabel,
   GroupView,
   type HealthStatus,
   ICON_SIZE,
   ImpactOutline,
+  jumpToTrailIndex,
   type LanguagePackInfo,
   type LspServerState,
   type LspTargetStatus,
@@ -25,6 +30,7 @@ import {
   NeighborhoodDrawer,
   type NeighborhoodResponse,
   pickRepoFolder,
+  pushTrailEntry,
   resetAgent,
   type ScrollTarget,
   type Selection,
@@ -33,8 +39,14 @@ import {
   type SidebarMode,
   type SystemDelta,
   sendAgentPrompt,
+  stepTrailBack,
+  stepTrailForward,
   stopAgent,
   subscribeServerEvents,
+  symbolFile,
+  TrailBar,
+  type TrailState,
+  type WorkspaceSurface,
 } from "@topo-code/ui";
 import {
   CircleAlert,
@@ -42,6 +54,8 @@ import {
   Loader2,
   Map as MapIcon,
   Moon,
+  PanelRightClose,
+  PanelRightOpen,
   Sun,
 } from "lucide-react";
 import type React from "react";
@@ -81,6 +95,105 @@ function readInitialTheme(): Theme {
   }
   return "dark";
 }
+
+function readInitialNotebookOpen(): boolean {
+  try {
+    const stored = window.localStorage.getItem("topo-code-notebook-open");
+    if (stored === "false") return false;
+    if (stored === "true") return true;
+  } catch {
+    // Ignore unavailable storage and default to open.
+  }
+  return true;
+}
+
+function buildSymbolCoordinate(
+  delta: SystemDelta | null,
+  symbolId: string,
+  surface: WorkspaceSurface,
+  changesMode: SidebarMode,
+): Coordinate {
+  const sym = delta?.symbols.find((s) => s.id === symbolId);
+  if (!sym) {
+    return {
+      kind: "symbol",
+      id: symbolId,
+      label: symbolId,
+      surface,
+      changesMode,
+    };
+  }
+  const file = symbolFile(sym) || undefined;
+  const line = (sym.after_span ?? sym.before_span)?.start_line;
+  const shortName =
+    sym.qualified_name.split("::").pop()?.split(".").pop() ??
+    sym.qualified_name;
+  const label = file ? formatFileLineLabel(file, line) : shortName;
+  return {
+    kind: "symbol",
+    id: symbolId,
+    label,
+    file,
+    line,
+    surface,
+    changesMode,
+  };
+}
+
+function buildGroupCoordinate(
+  delta: SystemDelta | null,
+  groupId: string,
+): Coordinate {
+  const idx =
+    delta?.groups
+      .filter((g) => g.category === "boundary" || g.category === "logic")
+      .filter((g) => g.symbol_ids.length >= 2)
+      .findIndex((g) => g.id === groupId) ?? -1;
+  const label =
+    idx >= 0 ? `Group ${String(idx + 1).padStart(2, "0")}` : groupId;
+  return { kind: "group", id: groupId, label, surface: "changes" };
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+interface SurfaceSwitchProps {
+  surface: WorkspaceSurface;
+  onChange: (surface: WorkspaceSurface) => void;
+}
+
+const SurfaceSwitch: React.FC<SurfaceSwitchProps> = ({ surface, onChange }) => (
+  <div className={styles.surfaceSwitch} role="tablist" aria-label="Main view">
+    <button
+      type="button"
+      role="tab"
+      aria-selected={surface === "changes"}
+      className={`${styles.surfaceOption} ${
+        surface === "changes" ? styles.surfaceOptionActive : ""
+      }`}
+      onClick={() => onChange("changes")}
+      title="View structural changes"
+    >
+      Changes
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={surface === "code"}
+      className={`${styles.surfaceOption} ${
+        surface === "code" ? styles.surfaceOptionActive : ""
+      }`}
+      onClick={() => onChange("code")}
+      title="View code editor"
+    >
+      Code
+    </button>
+  </div>
+);
 
 interface ThemeToggleProps {
   theme: Theme;
@@ -392,8 +505,12 @@ function buildLspStatusItems(
 interface TopBarProps {
   repo: string;
   loading: boolean;
+  surface: WorkspaceSurface;
+  notebookOpen: boolean;
   settingsOpen: boolean;
   theme: Theme;
+  onSurfaceChange: (surface: WorkspaceSurface) => void;
+  onToggleNotebook: () => void;
   onThemeChange: (theme: Theme) => void;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
@@ -403,8 +520,12 @@ interface TopBarProps {
 const TopBar: React.FC<TopBarProps> = ({
   repo,
   loading,
+  surface,
+  notebookOpen,
   settingsOpen,
   theme,
+  onSurfaceChange,
+  onToggleNotebook,
   onThemeChange,
   onApplyRepo,
   onRepoError,
@@ -425,6 +546,9 @@ const TopBar: React.FC<TopBarProps> = ({
           onApply={onApplyRepo}
           onError={onRepoError}
         />
+        <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
+      </div>
+      <div className={styles.topRight}>
         <ThemeToggle theme={theme} onChange={onThemeChange} />
         <Button
           variant={settingsOpen ? "active" : "default"}
@@ -433,18 +557,40 @@ const TopBar: React.FC<TopBarProps> = ({
         >
           Settings
         </Button>
+        <Button
+          className={styles.notebookToggle}
+          variant={notebookOpen ? "active" : "default"}
+          aria-expanded={notebookOpen}
+          onClick={onToggleNotebook}
+          title={notebookOpen ? "Collapse Notebook" : "Expand Notebook"}
+        >
+          {notebookOpen ? (
+            <PanelRightClose size={ICON_SIZE.sm} aria-hidden="true" />
+          ) : (
+            <PanelRightOpen size={ICON_SIZE.sm} aria-hidden="true" />
+          )}
+          <span>Notebook</span>
+        </Button>
       </div>
     </header>
   );
 };
 
 interface StatusBarProps {
+  trail: TrailState;
+  onTrailBack: () => void;
+  onTrailForward: () => void;
+  onTrailJump: (index: number) => void;
   codeMap: CodeMapStatusState;
   lspItems: LspStatusItem[];
   onOpenSettings: () => void;
 }
 
 const StatusBar: React.FC<StatusBarProps> = ({
+  trail,
+  onTrailBack,
+  onTrailForward,
+  onTrailJump,
   codeMap,
   lspItems,
   onOpenSettings,
@@ -467,6 +613,12 @@ const StatusBar: React.FC<StatusBarProps> = ({
 
   return (
     <footer className={styles.statusbar}>
+      <TrailBar
+        trail={trail}
+        onBack={onTrailBack}
+        onForward={onTrailForward}
+        onJump={onTrailJump}
+      />
       <div className={styles.statusItems}>
         {lspItems.map((item) => (
           <button
@@ -516,6 +668,11 @@ const StatusBar: React.FC<StatusBarProps> = ({
 export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
+  const [surface, setSurface] = useState<WorkspaceSurface>("changes");
+  const [notebookOpen, setNotebookOpen] = useState<boolean>(
+    readInitialNotebookOpen,
+  );
+  const [trail, setTrail] = useState<TrailState>(EMPTY_TRAIL_STATE);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
   const [mode, setMode] = useState<SidebarMode>("group");
@@ -568,6 +725,17 @@ export const App: React.FC = () => {
       // Ignore unavailable storage; the active theme still applies in-memory.
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "topo-code-notebook-open",
+        String(notebookOpen),
+      );
+    } catch {
+      // Ignore unavailable storage; the panel state still applies in-memory.
+    }
+  }, [notebookOpen]);
 
   // Re-fetch language packs when settings change
   useEffect(() => {
@@ -644,10 +812,27 @@ export const App: React.FC = () => {
       const firstChanged = d.symbols.find((n) => n.role === "changed");
       if (firstChanged) {
         setSelection({ type: "symbol", id: firstChanged.id });
+        setTrail(
+          pushTrailEntry(
+            EMPTY_TRAIL_STATE,
+            buildSymbolCoordinate(d, firstChanged.id, "changes", "group"),
+          ),
+        );
       } else if (d.files.length > 0) {
-        setSelection({ type: "file", file: d.files[0].file });
+        const firstFile = d.files[0].file;
+        setSelection({ type: "file", file: firstFile });
+        setTrail(
+          pushTrailEntry(EMPTY_TRAIL_STATE, {
+            kind: "file",
+            file: firstFile,
+            label: formatFileLineLabel(firstFile),
+            surface: "changes",
+            changesMode: "file",
+          }),
+        );
       } else {
         setSelection(null);
+        setTrail(EMPTY_TRAIL_STATE);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -858,41 +1043,203 @@ export const App: React.FC = () => {
     [delta],
   );
 
-  const handleSelect = (sel: Selection) => {
-    setSelection(sel);
-    setNeighborhood(null);
-    if (!sel) return;
-    let target: ScrollTarget | null = null;
-    if (sel.type === "symbol") {
-      target = { type: "symbol", id: sel.id, seq: nextSeq() };
-    } else if (sel.type === "group") {
-      target = { type: "group", groupId: sel.id, seq: nextSeq() };
-    } else if (sel.type === "file_section") {
-      target = { type: "file_section", file: sel.file, seq: nextSeq() };
-    } else if (sel.type === "file") {
-      target = { type: "file", file: sel.file, seq: nextSeq() };
-    }
-    if (target) {
-      setScrollTargets((prev) => ({ ...prev, [mode]: target }));
-    }
-  };
-
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const surfaceRef = useRef(surface);
+  surfaceRef.current = surface;
+  const deltaRef = useRef(delta);
+  deltaRef.current = delta;
+  const trailRef = useRef(trail);
+  trailRef.current = trail;
 
-  const handleJumpToSymbol = useCallback(
-    (symbolId: string) => {
-      setSelection({ type: "symbol", id: symbolId });
-      const target: ScrollTarget = {
-        type: "symbol",
-        id: symbolId,
-        seq: nextSeq(),
-      };
-      const active = modeRef.current;
-      setScrollTargets((prev) => ({ ...prev, [active]: target }));
+  const applyCoordinate = useCallback(
+    (coord: Coordinate) => {
+      setNeighborhood(null);
+
+      if (coord.kind === "note") {
+        setNotebookOpen(true);
+        return;
+      }
+
+      const nextSurface: WorkspaceSurface = coord.surface ?? "changes";
+      setSurface(nextSurface);
+
+      if (coord.kind === "symbol") {
+        const targetMode = coord.changesMode ?? modeRef.current;
+        if (nextSurface === "changes") {
+          setMode(targetMode);
+          if (targetMode === "file") setHasVisitedFileView(true);
+        }
+        setSelection({ type: "symbol", id: coord.id });
+        const target: ScrollTarget = {
+          type: "symbol",
+          id: coord.id,
+          seq: nextSeq(),
+        };
+        setScrollTargets((prev) => ({ ...prev, [targetMode]: target }));
+      } else if (coord.kind === "group") {
+        setMode("group");
+        setSelection({ type: "group", id: coord.id });
+        const target: ScrollTarget = {
+          type: "group",
+          groupId: coord.id,
+          seq: nextSeq(),
+        };
+        setScrollTargets((prev) => ({ ...prev, group: target }));
+      } else if (coord.kind === "file_section") {
+        setMode("group");
+        setSelection({ type: "file_section", file: coord.file });
+        const target: ScrollTarget = {
+          type: "file_section",
+          file: coord.file,
+          seq: nextSeq(),
+        };
+        setScrollTargets((prev) => ({ ...prev, group: target }));
+      } else if (coord.kind === "file") {
+        const targetMode = coord.changesMode ?? "file";
+        if (nextSurface === "changes") {
+          setMode(targetMode);
+          if (targetMode === "file") setHasVisitedFileView(true);
+        }
+        setSelection({ type: "file", file: coord.file });
+        const target: ScrollTarget = {
+          type: "file",
+          file: coord.file,
+          seq: nextSeq(),
+        };
+        setScrollTargets((prev) => ({ ...prev, [targetMode]: target }));
+      } else if (coord.kind === "hunk") {
+        if (coord.symbolId) {
+          const targetMode = modeRef.current;
+          setSelection({ type: "symbol", id: coord.symbolId });
+          const target: ScrollTarget = {
+            type: "symbol",
+            id: coord.symbolId,
+            seq: nextSeq(),
+          };
+          setScrollTargets((prev) => ({ ...prev, [targetMode]: target }));
+        } else {
+          if (nextSurface === "changes") {
+            setMode("file");
+            setHasVisitedFileView(true);
+          }
+          setSelection({ type: "file", file: coord.file });
+          const target: ScrollTarget = {
+            type: "file",
+            file: coord.file,
+            seq: nextSeq(),
+          };
+          setScrollTargets((prev) => ({ ...prev, file: target }));
+        }
+      }
     },
     [nextSeq],
   );
+
+  const navigateToCoordinate = useCallback(
+    (coord: Coordinate, options?: { record?: boolean }) => {
+      applyCoordinate(coord);
+      if (options?.record !== false) {
+        setTrail((prev) => pushTrailEntry(prev, coord));
+      }
+    },
+    [applyCoordinate],
+  );
+
+  const handleSelect = (sel: Selection) => {
+    if (!sel) {
+      setSelection(null);
+      setNeighborhood(null);
+      return;
+    }
+    const activeSurface = surfaceRef.current;
+    if (sel.type === "symbol") {
+      navigateToCoordinate(
+        buildSymbolCoordinate(delta, sel.id, activeSurface, mode),
+      );
+    } else if (sel.type === "group") {
+      navigateToCoordinate(buildGroupCoordinate(delta, sel.id));
+    } else if (sel.type === "file_section") {
+      navigateToCoordinate({
+        kind: "file_section",
+        file: sel.file,
+        label: formatFileLineLabel(sel.file),
+        surface: "changes",
+      });
+    } else if (sel.type === "file") {
+      navigateToCoordinate({
+        kind: "file",
+        file: sel.file,
+        label: formatFileLineLabel(sel.file),
+        surface: activeSurface,
+        changesMode: mode,
+      });
+    }
+  };
+
+  const handleJumpToSymbol = useCallback(
+    (symbolId: string) => {
+      navigateToCoordinate(
+        buildSymbolCoordinate(
+          deltaRef.current,
+          symbolId,
+          surfaceRef.current,
+          modeRef.current,
+        ),
+      );
+    },
+    [navigateToCoordinate],
+  );
+
+  const handleTrailBack = useCallback(() => {
+    const result = stepTrailBack(trailRef.current);
+    if (!result.entry) return;
+    setTrail(result.state);
+    applyCoordinate(result.entry.coordinate);
+  }, [applyCoordinate]);
+
+  const handleTrailForward = useCallback(() => {
+    const result = stepTrailForward(trailRef.current);
+    if (!result.entry) return;
+    setTrail(result.state);
+    applyCoordinate(result.entry.coordinate);
+  }, [applyCoordinate]);
+
+  const handleTrailJump = useCallback(
+    (index: number) => {
+      const result = jumpToTrailIndex(trailRef.current, index);
+      if (!result.entry) return;
+      setTrail(result.state);
+      applyCoordinate(result.entry.coordinate);
+    },
+    [applyCoordinate],
+  );
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      if (isEditableTarget(event.target)) return;
+      if (event.key === "ArrowLeft") {
+        if (trailRef.current.index > 0) {
+          event.preventDefault();
+          handleTrailBack();
+        }
+      } else if (event.key === "ArrowRight") {
+        if (
+          trailRef.current.index >= 0 &&
+          trailRef.current.index < trailRef.current.entries.length - 1
+        ) {
+          event.preventDefault();
+          handleTrailForward();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleTrailBack, handleTrailForward]);
 
   const handleOpenNeighborhood = useCallback(
     async (symbolId: string) => {
@@ -1048,8 +1395,15 @@ export const App: React.FC = () => {
       <TopBar
         repo={repo}
         loading={loading}
+        surface={surface}
+        notebookOpen={notebookOpen}
         settingsOpen={showSettingsModal}
         theme={theme}
+        onSurfaceChange={(nextSurface) => {
+          setSurface(nextSurface);
+          setNeighborhood(null);
+        }}
+        onToggleNotebook={() => setNotebookOpen((open) => !open)}
         onThemeChange={setTheme}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
@@ -1071,109 +1425,160 @@ export const App: React.FC = () => {
       )}
 
       <div className={styles.workspace}>
-        <div className={styles.agentWrap}>
-          <AgentPane
-            key={repo}
-            repo={repo}
-            snapshotReady={snapshotReady}
-            settingsVersion={settingsVersion}
-            onOpenSettings={() => setShowSettingsModal(true)}
-            subscribeAgentEvents={subscribeAgentEvents}
-            onSendPrompt={({
-              sessionId,
-              prompt,
-              model,
-              reasoningEffort,
-              profileId,
-              apiKey,
-              baseUrl,
-            }) =>
-              sendAgentPrompt({
-                session_id: sessionId,
-                repo,
-                model,
-                reasoning_effort: reasoningEffort,
-                model_provider_id: profileId,
-                prompt,
-                api_key: apiKey,
-                base_url: baseUrl,
-              })
-            }
-            onStop={async (sessionId) => {
-              await stopAgent(sessionId);
-            }}
-            onReset={async (sessionId) => {
-              await resetAgent(sessionId);
-            }}
-          />
-        </div>
-        <div className={styles.inspectorPane}>
-          {delta ? (
-            <>
-              <ImpactOutline
-                delta={delta}
-                mode={mode}
-                onModeChange={(nextMode) => {
-                  setMode(nextMode);
-                  setNeighborhood(null);
-                }}
-                selection={selection}
-                onSelect={handleSelect}
-              />
-              <div className={styles.viewStack}>
-                <div
-                  className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
-                  aria-hidden={activeMode !== "group"}
-                  inert={activeMode !== "group"}
-                >
-                  <GroupView
-                    key={viewEpoch}
-                    delta={delta}
-                    scrollTarget={scrollTargets.group}
-                    onJumpToSymbol={handleJumpToSymbol}
-                    onOpenNeighborhood={handleOpenNeighborhood}
-                    onLoadContext={handleLoadContext}
-                  />
-                </div>
-                {showFileView && (
+        <main className={styles.mainPanel}>
+          <div
+            className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
+            aria-hidden={surface !== "changes"}
+            inert={surface !== "changes"}
+          >
+            {delta ? (
+              <>
+                <ImpactOutline
+                  delta={delta}
+                  mode={mode}
+                  onModeChange={(nextMode) => {
+                    setMode(nextMode);
+                    setNeighborhood(null);
+                  }}
+                  selection={selection}
+                  onSelect={handleSelect}
+                />
+                <div className={styles.viewStack}>
                   <div
-                    className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
-                    aria-hidden={activeMode !== "file"}
-                    inert={activeMode !== "file"}
+                    className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
+                    aria-hidden={activeMode !== "group"}
+                    inert={activeMode !== "group"}
                   >
-                    <FileView
+                    <GroupView
                       key={viewEpoch}
                       delta={delta}
-                      scrollTarget={scrollTargets.file}
+                      scrollTarget={scrollTargets.group}
                       onJumpToSymbol={handleJumpToSymbol}
                       onOpenNeighborhood={handleOpenNeighborhood}
                       onLoadContext={handleLoadContext}
                     />
                   </div>
-                )}
+                  {showFileView && (
+                    <div
+                      className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
+                      aria-hidden={activeMode !== "file"}
+                      inert={activeMode !== "file"}
+                    >
+                      <FileView
+                        key={viewEpoch}
+                        delta={delta}
+                        scrollTarget={scrollTargets.file}
+                        onJumpToSymbol={handleJumpToSymbol}
+                        onOpenNeighborhood={handleOpenNeighborhood}
+                        onLoadContext={handleLoadContext}
+                      />
+                    </div>
+                  )}
+                </div>
+                <NeighborhoodDrawer
+                  neighborhood={neighborhood}
+                  loading={neighborLoading}
+                  changedSymbolIds={changedSymbolIds}
+                  onJumpToSymbol={handleJumpToSymbol}
+                  onInspectNeighbor={handleOpenNeighborhood}
+                  onClose={() => setNeighborhood(null)}
+                />
+              </>
+            ) : (
+              <EmptyState>
+                {!snapshotReady
+                  ? "Preparing repository snapshot…"
+                  : loading
+                    ? "Analyzing changes…"
+                    : "No repository loaded."}
+              </EmptyState>
+            )}
+          </div>
+          {surface === "code" && (
+            <div className={styles.surfacePane}>
+              <div className={styles.codePlaceholder}>
+                <p className={styles.codePlaceholderTitle}>
+                  Code editor view coming in Phase 2
+                </p>
+                {(() => {
+                  const focused = activeTrailEntry(trail);
+                  return focused ? (
+                    <p className={styles.codePlaceholderMeta}>
+                      Focused coordinate: {focused.label}
+                    </p>
+                  ) : null;
+                })()}
+                <Button onClick={() => setSurface("changes")}>
+                  Back to Changes
+                </Button>
               </div>
-              <NeighborhoodDrawer
-                neighborhood={neighborhood}
-                loading={neighborLoading}
-                changedSymbolIds={changedSymbolIds}
-                onJumpToSymbol={handleJumpToSymbol}
-                onInspectNeighbor={handleOpenNeighborhood}
-                onClose={() => setNeighborhood(null)}
-              />
-            </>
-          ) : (
-            <EmptyState>
-              {!snapshotReady
-                ? "Preparing repository snapshot…"
-                : loading
-                  ? "Analyzing changes…"
-                  : "No repository loaded."}
-            </EmptyState>
+            </div>
           )}
-        </div>
+        </main>
+        <aside
+          className={`${styles.notebookPane} ${!notebookOpen ? styles.notebookPaneCollapsed : ""}`}
+          aria-label="Notebook"
+        >
+          {!notebookOpen && (
+            <button
+              type="button"
+              className={styles.notebookRail}
+              onClick={() => setNotebookOpen(true)}
+              title="Expand Notebook"
+              aria-label="Expand Notebook"
+            >
+              <PanelRightOpen size={ICON_SIZE.sm} aria-hidden="true" />
+              <span className={styles.notebookRailLabel}>Notebook</span>
+            </button>
+          )}
+          <div
+            className={`${styles.notebookInner} ${!notebookOpen ? styles.notebookInnerHidden : ""}`}
+            aria-hidden={!notebookOpen}
+            inert={!notebookOpen}
+          >
+            <AgentPane
+              key={repo}
+              repo={repo}
+              snapshotReady={snapshotReady}
+              settingsVersion={settingsVersion}
+              onOpenSettings={() => setShowSettingsModal(true)}
+              subscribeAgentEvents={subscribeAgentEvents}
+              onSendPrompt={({
+                sessionId,
+                prompt,
+                model,
+                reasoningEffort,
+                profileId,
+                apiKey,
+                baseUrl,
+              }) =>
+                sendAgentPrompt({
+                  session_id: sessionId,
+                  repo,
+                  model,
+                  reasoning_effort: reasoningEffort,
+                  model_provider_id: profileId,
+                  prompt,
+                  api_key: apiKey,
+                  base_url: baseUrl,
+                })
+              }
+              onStop={async (sessionId) => {
+                await stopAgent(sessionId);
+              }}
+              onReset={async (sessionId) => {
+                await resetAgent(sessionId);
+              }}
+            />
+          </div>
+        </aside>
       </div>
 
       <StatusBar
+        trail={trail}
+        onTrailBack={handleTrailBack}
+        onTrailForward={handleTrailForward}
+        onTrailJump={handleTrailJump}
         codeMap={codeMapState}
         lspItems={lspStatusItems}
         onOpenSettings={() => setShowSettingsModal(true)}

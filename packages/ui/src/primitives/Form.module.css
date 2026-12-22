@@ -48,13 +48,9 @@
   &.select {
     cursor: pointer;
     appearance: none;
-    background: linear-gradient(
-      180deg,
-      var(--surface-housing),
-      var(--surface-plate)
-    );
+    background: var(--bg-control);
     box-shadow: var(--shadow-control);
-    padding-right: var(--select-chevron-offset);
+    padding-right: 24px;
 
     &:hover:not(:disabled) {
       background: var(--surface-raised);
@@ -73,7 +69,7 @@
 
   &.textarea {
     resize: vertical;
-    min-height: var(--textarea-min-h);
+    min-height: 54px;
     padding: var(--space-8) var(--space-12);
     font-size: var(--text-base);
     line-height: var(--leading-snug);

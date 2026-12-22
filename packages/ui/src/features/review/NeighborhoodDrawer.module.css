@@ -1,5 +1,5 @@
 .drawer {
-  width: var(--neighborhood-drawer-w);
+  width: 360px;
   border-left: var(--border-w-thin) solid var(--border);
   background: var(--surface-panel);
   padding: var(--space-12);

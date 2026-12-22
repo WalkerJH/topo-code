@@ -11,13 +11,13 @@
   align-items: center;
   gap: var(--space-6);
   min-height: var(--control-h-md);
-  max-width: var(--model-select-max-w);
-  background: var(--surface-recess);
+  max-width: 210px;
+  background: var(--bg-control);
   color: var(--text);
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-sm);
   padding: var(--space-4) var(--space-8);
-  box-shadow: var(--shadow-recess);
+  box-shadow: var(--shadow-control);
   font-size: var(--text-sm);
   cursor: pointer;
   transition:
@@ -45,6 +45,7 @@
   }
 
   &:hover:not(:disabled) {
+    background: var(--surface-raised);
     border-color: var(--border-strong);
   }
 
@@ -89,11 +90,7 @@
       align-items: center;
       justify-content: center;
       min-height: var(--control-h-sm);
-      background: linear-gradient(
-        180deg,
-        var(--surface-housing),
-        var(--surface-plate)
-      );
+      background: var(--bg-control);
       color: var(--muted);
       border: var(--border-w-thin) solid var(--border);
       border-radius: var(--radius-sm);
@@ -175,7 +172,7 @@
   text-align: left;
   padding: var(--space-6) var(--space-12);
   border: none;
-  border-bottom: var(--border-w-thin) solid var(--border-faint);
+  border-bottom: var(--border-w-thin) solid var(--border-subtle);
   background: transparent;
   color: var(--text);
   cursor: pointer;

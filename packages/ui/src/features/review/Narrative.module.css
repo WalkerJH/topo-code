@@ -16,7 +16,7 @@
   --sticky-z-hunk: 11;
   --hunk-label-position: sticky;
   --hunk-label-bg: var(--surface-plate);
-  --hunk-label-h: var(--sticky-hunk-h);
+  --hunk-label-h: 30px;
 }
 
 .toolbar {
@@ -28,7 +28,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-bottom: var(--border-w-thin) solid var(--border);
 }
 
@@ -116,7 +116,7 @@
   border: none;
   border-bottom: var(--border-w-thin) solid var(--border);
   border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -180,7 +180,7 @@
 }
 
 .groupSection {
-  scroll-margin-top: var(--scroll-offset-section);
+  scroll-margin-top: var(--pane-header-h);
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-plate);
@@ -199,7 +199,7 @@
   }
 
   &.sectionToneShared {
-    border-color: var(--purple-border);
+    border-color: var(--green-border);
 
     & .groupTitle,
     & .groupTitlePrimary {
@@ -265,45 +265,45 @@
   white-space: nowrap;
 
   &.archetypeApi {
-    color: var(--archetype-api);
-    background: var(--archetype-api-bg);
-    border-color: var(--archetype-api-border);
+    color: var(--accent);
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
   }
 
   &.archetypeNewCode {
-    color: var(--archetype-feature);
-    background: var(--archetype-feature-bg);
-    border-color: var(--archetype-feature-border);
+    color: var(--green);
+    background: var(--green-bg);
+    border-color: var(--green-border);
   }
 
   &.archetypeRemoval {
-    color: var(--archetype-removal);
-    background: var(--archetype-removal-bg);
-    border-color: var(--archetype-removal-border);
+    color: var(--red);
+    background: var(--red-bg);
+    border-color: var(--red-border);
   }
 
   &.archetypeRestructure {
     color: var(--purple);
-    background: var(--purple-bg);
-    border-color: var(--purple-border);
+    background: var(--green-bg);
+    border-color: var(--green-border);
   }
 
   &.archetypeWiring {
-    color: var(--archetype-wiring);
-    background: var(--archetype-wiring-bg);
-    border-color: var(--archetype-wiring-border);
+    color: var(--accent);
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
   }
 
   &.archetypeTests {
-    color: var(--archetype-tests);
-    background: var(--archetype-tests-bg);
-    border-color: var(--archetype-tests-border);
+    color: var(--green);
+    background: var(--green-bg);
+    border-color: var(--green-border);
   }
 
   &.archetypeLogic {
-    color: var(--archetype-logic);
-    background: var(--archetype-logic-bg);
-    border-color: var(--archetype-logic-border);
+    color: var(--text-soft);
+    background: var(--neutral-bg);
+    border-color: var(--neutral-border);
   }
 
   &.archetypeCosmetic {
@@ -335,8 +335,8 @@
 
   & .groupIntentShimmer {
     margin: var(--space-2) 0 0 var(--space-24);
-    height: var(--shimmer-h);
-    width: min(var(--shimmer-w), 60%);
+    height: 14px;
+    width: min(360px, 60%);
     border-radius: var(--radius-xs);
     background: linear-gradient(
       90deg,
@@ -345,7 +345,7 @@
       var(--neutral-bg) 75%
     );
     background-size: 200% 100%;
-    animation: topoCodeShimmer var(--duration-shimmer) ease-in-out infinite;
+    animation: topoCodeShimmer 1400ms ease-in-out infinite;
   }
 }
 
@@ -373,7 +373,7 @@
     height: var(--sticky-file-h);
     padding: 0 var(--space-4);
     border: none;
-    border-bottom: var(--border-w-thin) solid var(--border-faint);
+    border-bottom: var(--border-w-thin) solid var(--border-subtle);
     border-radius: 0;
     background: var(--surface-plate);
     color: inherit;
@@ -442,7 +442,7 @@
   }
 
   &.symbolWrapperEmbedded {
-    border-top: var(--border-w-thin) solid var(--border-faint);
+    border-top: var(--border-w-thin) solid var(--border-subtle);
   }
 }
 
@@ -517,7 +517,7 @@
   height: var(--sticky-symbol-h);
   padding: 0 var(--space-8) 0
     calc(var(--symbol-depth, 0) * var(--tree-indent) + var(--space-8));
-  border-bottom: var(--border-w-thin) solid var(--border-faint);
+  border-bottom: var(--border-w-thin) solid var(--border-subtle);
   background: var(--surface-plate);
 
   & .symbolHeaderLeft,
@@ -617,7 +617,7 @@
     background var(--duration-normal) var(--ease-default);
 
   &.symbolCardHub:not(.symbolCardEmbedded) {
-    border-color: var(--purple-border);
+    border-color: var(--green-border);
     box-shadow:
       inset 0 var(--border-w-accent) 0 var(--purple-border-strong),
       var(--shadow-plate);
@@ -655,8 +655,8 @@
   line-height: var(--leading-tight);
   padding: 2px var(--space-8);
   border-radius: var(--radius-sm);
-  border: var(--border-w-thin) solid var(--purple-border);
-  background: var(--purple-bg);
+  border: var(--border-w-thin) solid var(--green-border);
+  background: var(--green-bg);
   color: var(--purple);
   font-style: normal;
 
@@ -762,8 +762,8 @@
     }
 
     &.crossrefShared:hover {
-      background: var(--purple-bg);
-      border-color: var(--purple-border);
+      background: var(--green-bg);
+      border-color: var(--green-border);
       color: var(--purple);
     }
 
@@ -801,13 +801,13 @@
     & .symbolCard {
       border-color: var(--accent);
       background: var(--accent-bg-faint);
-      box-shadow: inset 0 0 0 1px var(--accent-line);
+      box-shadow: inset 0 0 0 1px var(--accent-border);
     }
 
     & > .symbolCard.symbolCardEmbedded > .symbolCardHeader {
       box-shadow: inset var(--border-w-accent) 0 0 var(--accent);
       background:
-        linear-gradient(var(--accent-bg-subtle), var(--accent-bg-subtle)),
+        linear-gradient(var(--accent-bg), var(--accent-bg)),
         var(--surface-plate);
     }
 

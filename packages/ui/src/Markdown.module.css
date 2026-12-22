@@ -133,7 +133,7 @@
   }
 
   & tr:nth-child(even) td {
-    background: var(--bg-overlay);
+    background: var(--neutral-bg-faint);
   }
 
   & input[type="checkbox"] {
@@ -147,7 +147,7 @@
   font-size: 0.9em;
   padding: 1px 0.36em;
   border-radius: var(--radius-xs);
-  border: var(--border-w-thin) solid var(--border-faint);
+  border: var(--border-w-thin) solid var(--border-subtle);
   background: var(--inline-code-bg);
   color: var(--text);
   -webkit-box-decoration-break: clone;
@@ -207,7 +207,7 @@
   & :global(.hljs-title),
   & :global(.hljs-title.function_),
   & :global(.hljs-section) {
-    color: var(--purple);
+    color: var(--syntax-function);
   }
 
   & :global(.hljs-type),

@@ -10,9 +10,9 @@
   padding: var(--space-24);
 
   & .panel {
-    width: min(var(--modal-w-md), calc(100vw - var(--space-32)));
+    width: min(460px, calc(100vw - var(--space-32)));
     max-width: 100%;
-    max-height: calc(100vh - var(--space-48));
+    max-height: calc(100vh - 48px);
     display: flex;
     flex-direction: column;
     background: var(--surface-elevated);
@@ -23,7 +23,7 @@
     color: var(--text);
 
     &.lg {
-      width: min(var(--modal-w-lg), 100%);
+      width: min(620px, 100%);
     }
 
     & .header {

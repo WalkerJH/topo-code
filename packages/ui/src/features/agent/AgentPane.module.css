@@ -1,10 +1,10 @@
 .pane {
   display: flex;
   flex-direction: column;
+  flex: 1;
   height: 100%;
   min-width: 0;
   background: var(--surface-panel);
-  border-right: var(--border-w-thin) solid var(--border-strong);
 }
 
 .sessionBar {
@@ -14,7 +14,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-bottom: var(--border-w-thin) solid var(--border);
 }
 
@@ -44,7 +44,7 @@
   gap: var(--space-6);
   height: var(--control-h-md);
   box-sizing: border-box;
-  width: var(--tab-max-w);
+  width: 160px;
   min-width: 0;
   padding: 0 var(--space-8);
   border-radius: var(--radius-sm);
@@ -65,11 +65,7 @@
   }
 
   &.sessionTabActive {
-    background: linear-gradient(
-      180deg,
-      var(--surface-raised),
-      var(--surface-housing)
-    );
+    background: var(--bg-control-active);
     border-color: var(--border-strong);
     color: var(--text-strong);
     box-shadow: var(--shadow-control);
@@ -120,7 +116,7 @@
 
     &:hover {
       color: var(--text-strong);
-      background: var(--bg-hover-strong);
+      background: var(--neutral-bg);
     }
   }
 }
@@ -135,11 +131,7 @@
   justify-content: center;
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-sm);
-  background: linear-gradient(
-    180deg,
-    var(--surface-housing),
-    var(--surface-plate)
-  );
+  background: var(--bg-control);
   box-shadow: var(--shadow-control);
   color: var(--muted);
   cursor: pointer;
@@ -190,11 +182,7 @@
   font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  background: linear-gradient(
-    180deg,
-    var(--surface-housing),
-    var(--surface-plate)
-  );
+  background: var(--bg-control);
   box-shadow: var(--shadow-control);
   color: var(--muted);
   transition:
@@ -255,7 +243,7 @@
   display: flex;
   align-items: stretch;
   gap: 0;
-  border-bottom: var(--border-w-thin) solid var(--border-faint);
+  border-bottom: var(--border-w-thin) solid var(--border-subtle);
 
   &:last-child {
     border-bottom: none;
@@ -370,7 +358,7 @@
 }
 
 .reasoningSelect {
-  max-width: var(--reasoning-select-max-w);
+  max-width: 96px;
 }
 
 .statusBar {
@@ -437,7 +425,7 @@
   }
 
   & .morePopover {
-    width: var(--popover-w-sm);
+    width: 180px;
     padding: var(--space-4);
     gap: var(--space-2);
   }
@@ -477,7 +465,7 @@
     }
 
     & .moreMenuIcon {
-      width: var(--icon-sm);
+      width: 14px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -766,7 +754,7 @@
 
 .textarea {
   width: 100%;
-  max-height: var(--composer-max-h);
+  max-height: 150px;
 }
 
 .composerFooter {

@@ -71,10 +71,10 @@ Dark mode should feel awake, crisp, and well-lit—like precision instruments an
   - Avoid **olive-brown warm grays** (reads as military/tactical field tech).
 - **Engraved Ink:** Crisp **optical white** (`#f4f5f7`) for primary content and markings, **anodized silver** (`#bcc1ca`) for secondary text, and neutral slate (`#878e99`) for labels.
 
-### Light Mode: *Vellum & Satin Steel Drafting Table*
+### Light Mode: *Satin Aluminum & Crisp Paper Drafting Table*
 Model light mode on a sunlit Swiss cartographic drafting studio:
-- **Surfaces:** Warm stone table (`#e2dfd6`), archival cotton-vellum plates (`#f3f1eb` / `#f9f8f4`), and **satin-steel / ivory detented controls** (`#ffffff` → `#efede6` with crisp dark rims and recessed `#e4e1d8` tracks).
-- **Drafting Ink:** Deep **carbon ink** (`#181a1e`) for primary content, charcoal (`#3d424b`) for secondary text, and muted graphite (`#666c78`) for chrome.
+- **Surfaces:** True-neutral light gray table (`#ececec`), crisp matte archival plates (`#fafafa` / `#fdfdfd`), anodized chrome strips (`#f1f1f1`), and **satin-aluminum detented controls** (`#fdfdfd` → `#f3f3f3` resting, `#ffffff` → `#f3f3f3` active, with crisp dark rims and recessed `#efefef` tracks).
+- **Drafting Ink:** Deep **carbon ink** (`#181a1e`) for primary content, charcoal (`#3d424b`) for secondary text, and muted graphite (`#5f6570`) for chrome.
 
 ### The 90/10 Rule, Flat Enamel Accents & Signal Separation
 Keep roughly 90% of the UI chrome achromatic. Reserve saturated color strictly for **flat painted-enamel** state and meaning—**zero glowing LED `box-shadow`s**:
@@ -145,5 +145,5 @@ Before shipping a screen or component, verify:
 2. **Direct, non-disruptive interaction:** Can users act directly on content with shallow, non-reflowing overlays that tuck or dismiss cleanly without stealing focus or scroll?
 3. **Spatial continuity & orientation:** Can users jump across views and references—and spring back—without losing context or their place?
 4. **Flat, collision-free color:** Is every saturated pigment flat (zero neon glow) with clean material, elevation, and color separation between UI signals, floating layers, and colorful primary content?
-5. **Material honesty & viewport discipline:** Does Dark Mode feel like neutral matte carbon and Light Mode like archival vellum/satin steel, with tight chrome leaving generous room for the primary canvas on laptop screens?
+5. **Material honesty & viewport discipline:** Does Dark Mode feel like neutral matte carbon and Light Mode like crisp archival paper and satin aluminum, with tight chrome leaving generous room for the primary canvas on laptop screens?
 6. **Legibility & welcoming rigor:** Do labels meet a comfortable contrast floor, use tabular numerals for live metrics, and orient newcomers within seconds while rewarding keyboard mastery?

@@ -1,6 +1,9 @@
 export * from "./client";
 export type { TimelineItem } from "./features/agent/AgentPane";
 export { AgentPane } from "./features/agent/AgentPane";
+export type { TrailBarProps } from "./features/navigation/TrailBar";
+export { TrailBar } from "./features/navigation/TrailBar";
+export * from "./features/navigation/trail";
 export type {
   LoadContextFn,
   SymbolLineSpan,

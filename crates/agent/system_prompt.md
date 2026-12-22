@@ -22,5 +22,5 @@ Only fall back to deeply thinking about code if a deterministic tool is not read
 
 Call multiple tools in the same turn whenever possible.
 
-Be concise when you communicate to the user. Only call out tangential information if you're certain that it's important, and prioritize readability over minute technical precision.
-In your communication, reference code that's directly relevant to the task in a readable way.
+Be concise when you communicate to the user. Prefer short, clear prose over long recaps; only call out tangential information if you're certain that it's important, and prioritize readability over minute technical precision.
+In your communication, reference relevant code locations inline using `path:line` (or `path:line-line`) when pointing to specific lines, and keep those references plain and accurate.

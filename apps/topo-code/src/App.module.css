@@ -11,7 +11,7 @@
   justify-content: space-between;
   gap: var(--space-16);
   flex-shrink: 0;
-  height: var(--topbar-h);
+  height: 36px;
   padding: 0 var(--space-12);
   background: var(--surface-plate);
   border-bottom: var(--border-w-thin) solid var(--border);
@@ -21,6 +21,14 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-8);
+    min-width: 0;
+  }
+
+  & .topRight {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-8);
+    flex-shrink: 0;
   }
 
   & .logo {
@@ -33,6 +41,74 @@
     flex-shrink: 0;
     user-select: none;
   }
+}
+
+.surfaceSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--control-h-md);
+  margin: 0;
+  min-width: 0;
+  padding: 2px;
+  border: var(--border-w-thin) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-recess);
+  box-shadow: var(--shadow-recess);
+}
+
+.surfaceOption {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  height: 100%;
+  padding: 0 var(--space-8);
+  border: var(--border-w-thin) solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-default),
+    border-color var(--duration-fast) var(--ease-default),
+    color var(--duration-fast) var(--ease-default),
+    box-shadow var(--duration-fast) var(--ease-default),
+    transform var(--duration-fast) var(--ease-default);
+
+  &:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  &:active {
+    transform: translateY(1px);
+  }
+
+  &.surfaceOptionActive {
+    background: var(--bg-control-active);
+    border-color: var(--border-strong);
+    color: var(--text-strong);
+    box-shadow: var(--shadow-control);
+    transform: none;
+  }
+}
+
+.notebookToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
 }
 
 .themeToggle {
@@ -101,11 +177,7 @@
   }
 
   &.themeOptionActive {
-    background: linear-gradient(
-      180deg,
-      var(--surface-raised),
-      var(--surface-housing)
-    );
+    background: var(--bg-control-active);
     border-color: var(--border-strong);
     color: var(--text-strong);
     box-shadow: var(--shadow-control);
@@ -122,7 +194,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-6);
-    max-width: var(--repo-picker-max-w);
+    max-width: 300px;
     min-width: 0;
 
     & svg {
@@ -146,18 +218,19 @@
 .statusbar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: var(--space-16);
   flex-shrink: 0;
-  height: var(--statusbar-h);
+  height: 28px;
   padding: 0 var(--space-12);
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-top: var(--border-w-thin) solid var(--border);
 
   & .statusItems {
     display: inline-flex;
     align-items: center;
     gap: var(--space-12);
+    flex-shrink: 0;
   }
 }
 
@@ -221,21 +294,123 @@
   display: flex;
   flex: 1;
   min-height: 0;
+  min-width: 0;
 
-  & .agentWrap {
-    flex-shrink: 0;
-    width: var(--agent-pane-w);
-    max-width: var(--agent-pane-w);
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  & .inspectorPane {
+  & .mainPanel {
+    position: relative;
     display: flex;
     flex: 1;
     min-width: 0;
     min-height: 0;
+    isolation: isolate;
+  }
+
+  & .surfacePane {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+
+    &.surfacePaneHidden {
+      content-visibility: hidden;
+      visibility: hidden;
+      pointer-events: none;
+      z-index: -1;
+    }
+  }
+
+  & .codePlaceholder {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-12);
+    padding: var(--space-24);
+    background: var(--bg);
+    text-align: center;
+  }
+
+  & .codePlaceholderTitle {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-strong);
+  }
+
+  & .codePlaceholderMeta {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--muted);
+  }
+
+  & .notebookPane {
+    flex-shrink: 0;
+    width: var(--notebook-pane-w);
+    max-width: var(--notebook-pane-w);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--surface-panel);
+    border-left: var(--border-w-thin) solid var(--border-strong);
+
+    &.notebookPaneCollapsed {
+      width: var(--notebook-rail-w);
+      max-width: var(--notebook-rail-w);
+    }
+  }
+
+  & .notebookInner {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+
+    &.notebookInnerHidden {
+      display: none;
+    }
+  }
+
+  & .notebookRail {
+    appearance: none;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-12);
+    width: 100%;
+    padding: var(--space-12) 0;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    transition:
+      background var(--duration-fast) var(--ease-default),
+      color var(--duration-fast) var(--ease-default);
+
+    &:hover {
+      background: var(--bg-hover);
+      color: var(--text-strong);
+    }
+
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: -1px;
+    }
+  }
+
+  & .notebookRailLabel {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    font-weight: 600;
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
   }
 
   & .viewStack {
@@ -318,7 +493,7 @@
   padding: var(--space-6) var(--space-12);
   font-size: var(--text-sm);
   color: var(--text-soft);
-  background: var(--surface-plate-alt);
+  background: var(--surface-panel);
   border-bottom: var(--border-w-thin) solid var(--border);
 }
 

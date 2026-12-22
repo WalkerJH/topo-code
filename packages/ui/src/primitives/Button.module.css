@@ -8,11 +8,7 @@
   padding: var(--space-4) var(--space-8);
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
-  background: linear-gradient(
-    180deg,
-    var(--surface-housing),
-    var(--surface-plate)
-  );
+  background: var(--bg-control);
   color: var(--text);
   box-shadow: var(--shadow-control);
   font-family: var(--font-sans);
@@ -75,11 +71,7 @@
   }
 
   &.active {
-    background: linear-gradient(
-      180deg,
-      var(--surface-raised),
-      var(--surface-housing)
-    );
+    background: var(--bg-control-active);
     border-color: var(--border-strong);
     color: var(--text-strong);
     box-shadow:
@@ -100,7 +92,7 @@
     }
 
     &:active:not(:disabled) {
-      background: var(--bg-hover-strong);
+      background: var(--neutral-bg);
       box-shadow: none;
       transform: translateY(1px);
     }
