@@ -36,7 +36,14 @@ import {
   stopAgent,
   subscribeServerEvents,
 } from "@topo-code/ui";
-import { CircleAlert, Folder, Loader2, Map as MapIcon } from "lucide-react";
+import {
+  CircleAlert,
+  Folder,
+  Loader2,
+  Map as MapIcon,
+  Moon,
+  Sun,
+} from "lucide-react";
 import type React from "react";
 import {
   useCallback,
@@ -54,6 +61,61 @@ function repoBasename(repoKey: string): string {
   const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   return idx >= 0 ? trimmed.slice(idx + 1) || repoKey : repoKey;
 }
+
+type Theme = "dark" | "light";
+
+function readInitialTheme(): Theme {
+  const attr = document.documentElement.dataset.theme;
+  if (attr === "light" || attr === "dark") return attr;
+  try {
+    const stored = window.localStorage.getItem("topo-code-theme");
+    if (stored === "light" || stored === "dark") return stored;
+  } catch {
+    // Ignore unavailable storage and fall back to the system preference.
+  }
+  if (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: light)").matches
+  ) {
+    return "light";
+  }
+  return "dark";
+}
+
+interface ThemeToggleProps {
+  theme: Theme;
+  onChange: (theme: Theme) => void;
+}
+
+const ThemeToggle: React.FC<ThemeToggleProps> = ({ theme, onChange }) => (
+  <fieldset className={styles.themeToggle} aria-label="Color theme">
+    <legend className={styles.srOnly}>Color theme</legend>
+    <button
+      type="button"
+      className={`${styles.themeOption} ${
+        theme === "light" ? styles.themeOptionActive : ""
+      }`}
+      aria-pressed={theme === "light"}
+      onClick={() => onChange("light")}
+      title="Use light theme"
+    >
+      <Sun size={ICON_SIZE.xs} aria-hidden="true" />
+      <span>Light</span>
+    </button>
+    <button
+      type="button"
+      className={`${styles.themeOption} ${
+        theme === "dark" ? styles.themeOptionActive : ""
+      }`}
+      aria-pressed={theme === "dark"}
+      onClick={() => onChange("dark")}
+      title="Use dark theme"
+    >
+      <Moon size={ICON_SIZE.xs} aria-hidden="true" />
+      <span>Dark</span>
+    </button>
+  </fieldset>
+);
 
 interface RepoPickerProps {
   repo: string;
@@ -114,6 +176,8 @@ const RepoPicker: React.FC<RepoPickerProps> = ({
 interface WelcomeScreenProps {
   error: string | null;
   loading: boolean;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
   onChoose: (repoPath: string) => void;
   onError: (message: string) => void;
 }
@@ -121,6 +185,8 @@ interface WelcomeScreenProps {
 const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   error,
   loading,
+  theme,
+  onThemeChange,
   onChoose,
   onError,
 }) => {
@@ -144,6 +210,9 @@ const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   return (
     <div className={styles.app}>
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
+      <div className={styles.welcomeTheme}>
+        <ThemeToggle theme={theme} onChange={onThemeChange} />
+      </div>
       <div className={styles.welcome}>
         <p className={styles.welcomeText}>
           Welcome to Topo Code. Choose a folder to continue.
@@ -324,6 +393,8 @@ interface TopBarProps {
   repo: string;
   loading: boolean;
   settingsOpen: boolean;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
   onOpenSettings: () => void;
@@ -333,6 +404,8 @@ const TopBar: React.FC<TopBarProps> = ({
   repo,
   loading,
   settingsOpen,
+  theme,
+  onThemeChange,
   onApplyRepo,
   onRepoError,
   onOpenSettings,
@@ -352,6 +425,7 @@ const TopBar: React.FC<TopBarProps> = ({
           onApply={onApplyRepo}
           onError={onRepoError}
         />
+        <ThemeToggle theme={theme} onChange={onThemeChange} />
         <Button
           variant={settingsOpen ? "active" : "default"}
           onClick={onOpenSettings}
@@ -441,6 +515,7 @@ const StatusBar: React.FC<StatusBarProps> = ({
 
 export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
+  const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
   const [mode, setMode] = useState<SidebarMode>("group");
@@ -484,6 +559,15 @@ export const App: React.FC = () => {
   const agentEventListenersRef = useRef<Set<(ev: AgentEvent) => void>>(
     new Set(),
   );
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem("topo-code-theme", theme);
+    } catch {
+      // Ignore unavailable storage; the active theme still applies in-memory.
+    }
+  }, [theme]);
 
   // Re-fetch language packs when settings change
   useEffect(() => {
@@ -951,6 +1035,8 @@ export const App: React.FC = () => {
       <WelcomeScreen
         error={error}
         loading={loading}
+        theme={theme}
+        onThemeChange={setTheme}
         onChoose={handleApplyRepo}
         onError={(message) => setError(message)}
       />
@@ -963,6 +1049,8 @@ export const App: React.FC = () => {
         repo={repo}
         loading={loading}
         settingsOpen={showSettingsModal}
+        theme={theme}
+        onThemeChange={setTheme}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
         onOpenSettings={() => setShowSettingsModal(true)}

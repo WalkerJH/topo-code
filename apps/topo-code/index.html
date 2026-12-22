@@ -4,6 +4,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <script>
+    (() => {
+      let theme = "dark";
+      try {
+        const stored = localStorage.getItem("topo-code-theme");
+        if (stored === "light" || stored === "dark") {
+          theme = stored;
+        } else if (
+          window.matchMedia?.("(prefers-color-scheme: light)")?.matches
+        ) {
+          theme = "light";
+        }
+      } catch {
+        // Keep dark fallback when storage or media queries are unavailable.
+      }
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
   <title>Topo Code</title>
 </head>
 

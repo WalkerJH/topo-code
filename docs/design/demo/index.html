@@ -1,0 +1,1274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Topo Code — UI &amp; Interaction Model Visual Demo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="exhibition">
+
+    <!-- Exhibition Masthead -->
+    <header class="masthead">
+      <div>
+        <div class="masthead-kicker">Topo Code · Static Visual Showcase</div>
+        <h1>Optical Functionalism &amp; Floating Note Workbench</h1>
+        <p>
+          Pure HTML &amp; CSS visual reference applying <strong>UI_DESIGN.md</strong> and
+          <strong>INTERACTION_MODEL.md</strong> across Dark Mode (Matte Carbon), Light Mode
+          (Archival Vellum &amp; Satin Steel), the strict two-panel workbench, floating 1-level Pinned Notes,
+          Aim Mode, and the two-state branch-scoped Notebook.
+        </p>
+      </div>
+      <nav class="masthead-nav" aria-label="Plates">
+        <a href="#plate-01">01 · Dark Workbench</a>
+        <a href="#plate-02">02 · Light Code &amp; Aim</a>
+        <a href="#plate-03">03 · Docs &amp; Materials</a>
+      </nav>
+    </header>
+
+    <!-- ====================================================================
+         PLATE 01 — PRIMARY WORKBENCH · DARK MODE
+         Changes View + Floating Pinned Notes + Left-Gutter Selection Popup
+         + Tucked Note + Conflict State + Notebook Index (State 1)
+         ==================================================================== -->
+    <section class="plate-section" id="plate-01">
+      <div class="plate-meta">
+        <div class="plate-title-group">
+          <span class="plate-index">Plate 01</span>
+          <h2>Primary Workbench · Dark Mode (Changes + Floating Notes + Notebook Index)</h2>
+        </div>
+        <span class="plate-subtitle">Matte Carbon Workbench · 90/10 Achromatic Chrome · Flat Enamel Signals</span>
+      </div>
+
+      <div class="plate-scroll">
+        <div class="workbench" data-theme="dark">
+
+          <!-- Top Instrument Bar -->
+          <div class="topbar">
+            <div class="topbar-left">
+              <div class="app-mark">
+                <span class="app-mark-icon" aria-hidden="true">
+                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+                    <rect x="1.5" y="1.5" width="9" height="9" rx="1" stroke="#878e99" stroke-width="1"/>
+                    <circle cx="6" cy="6" r="2.2" stroke="#34b393" stroke-width="1.2"/>
+                    <path d="M6 0.5V2.5M6 9.5V11.5M0.5 6H2.5M9.5 6H11.5" stroke="#bcc1ca" stroke-width="1"/>
+                  </svg>
+                </span>
+                <span class="app-mark-name">Topo Code</span>
+              </div>
+              <div class="datum-well">
+                <span>topo-code</span>
+                <span class="sep">/</span>
+                <span class="branch">feat/wal-compaction</span>
+              </div>
+            </div>
+
+            <!-- Recessed Detented Mode Track -->
+            <div class="topbar-center">
+              <div class="detent-track" role="tablist" aria-label="Main panel view">
+                <span class="detent-stop active">
+                  Changes <span class="stop-count">3</span>
+                </span>
+                <span class="detent-stop">Code</span>
+                <span class="detent-stop">Docs</span>
+              </div>
+            </div>
+
+            <!-- Global Targeting, Layer Switch & Quiet Telemetry -->
+            <div class="topbar-right">
+              <span class="hw-switch quiet">
+                <span class="enamel-flag off"></span>
+                <span>⌖ Aim</span>
+                <span class="kbd">⇧⇧</span>
+              </span>
+              <span class="hw-switch">
+                <span class="enamel-flag viridian"></span>
+                <span>Notes</span>
+                <span class="mono" style="font-size: 10.5px; color: var(--ink-muted);">4</span>
+              </span>
+              <span class="telemetry-readout">
+                <span>rust-analyzer</span>
+                <span>0 err</span>
+                <span class="diag-warn">1 warn</span>
+              </span>
+              <span class="icon-btn engaged" title="Notebook panel open">◫</span>
+              <span class="icon-btn" title="Settings">⚙</span>
+            </div>
+          </div>
+
+          <!-- Strict Two-Panel Workspace Body -->
+          <div class="workspace-body">
+
+            <!-- MAIN PANEL: Instrumentation Layer (Changes) + Floating Note Layer -->
+            <div class="main-panel">
+
+              <!-- Compact Sub-Header -->
+              <div class="canvas-header">
+                <div class="canvas-header-left">
+                  <div class="burn-down">
+                    <span class="burn-track"><span class="burn-fill"></span></span>
+                    <span>1 / 3 verified</span>
+                  </div>
+                  <span class="micro-label">6 files</span>
+                  <span class="delta-stat">
+                    <span class="add">+148</span>
+                    <span class="del">−43</span>
+                  </span>
+                </div>
+                <div class="canvas-header-right">
+                  <div class="mini-track">
+                    <span class="mini-stop active">Groups</span>
+                    <span class="mini-stop">Files</span>
+                  </div>
+                  <span class="quiet-pill">Cosmetic hidden · 2</span>
+                </div>
+              </div>
+
+              <!-- Primary Canvas Stage -->
+              <div class="canvas-stage">
+
+                <!-- Group 01: Verified & Folded to a Single Line -->
+                <div class="group-verified">
+                  <div class="group-verified-left">
+                    <span class="verify-latch verified">
+                      <span class="flag-bar"></span>
+                      <span>Verified</span>
+                    </span>
+                    <span class="group-id">Group 01</span>
+                    <span class="group-title">WAL segment header format &amp; CRC32 trailer alignment</span>
+                    <span class="archetype-tag">API</span>
+                    <span class="provenance-chip">N00</span>
+                  </div>
+                  <div class="group-header-right">
+                    <span class="micro-label">2 files</span>
+                    <span class="delta-stat">
+                      <span class="add">+38</span>
+                      <span class="del">−6</span>
+                    </span>
+                  </div>
+                </div>
+
+                <!-- Group 02: Active Review Group with Floating Pinned Notes -->
+                <article class="change-group">
+                  <header class="group-header">
+                    <div class="group-header-left">
+                      <span class="verify-latch">
+                        <span class="flag-bar"></span>
+                        <span>Verify</span>
+                      </span>
+                      <span class="group-id">Group 02</span>
+                      <span class="group-title">Crash-safe compaction checkpointing &amp; tail recovery</span>
+                      <span class="archetype-tag">Logic</span>
+                      <span class="provenance-chip">N01</span>
+                      <span class="blast-chip">3 Callers</span>
+                    </div>
+                    <div class="group-header-right">
+                      <span class="micro-label">2 files</span>
+                      <span class="delta-stat">
+                        <span class="add">+68</span>
+                        <span class="del">−24</span>
+                      </span>
+                    </div>
+                  </header>
+
+                  <!-- Symbol Block 1: compaction.rs::write_checkpoint -->
+                  <div class="symbol-block">
+                    <div class="symbol-header">
+                      <div class="symbol-path">
+                        <span class="file">crates/wal/src/compaction.rs</span>
+                        <span>::</span>
+                        <span class="sym">fn write_checkpoint</span>
+                        <span class="symbol-op">Modified</span>
+                      </div>
+                      <span class="delta-stat">
+                        <span class="add">+34</span>
+                        <span class="del">−12</span>
+                      </span>
+                    </div>
+
+                    <div class="code-surface">
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">37</span>
+                        <span class="sign"></span>
+                        <span class="code-text"><span class="kw">pub fn</span> <span class="fn">write_checkpoint</span>(&amp;<span class="kw">mut</span> <span class="kw">self</span>, seq: <span class="ty">u64</span>) -&gt; <span class="ty">Result</span>&lt;()&gt; {</span>
+                      </div>
+                      <!-- Line 38: Tucked Note Margin Marker (◎ N04) -->
+                      <div class="code-line">
+                        <span class="gutter-mark"><span class="tucked-marker" title="Tucked Note N04">◎</span></span>
+                        <span class="ln">38</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="kw">let</span> tmp = <span class="kw">self</span>.dir.<span class="fn">join</span>(<span class="mc">format!</span>(<span class="str">"ckpt-{seq}.tmp"</span>));</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">39</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="kw">let mut</span> buf = <span class="ty">FrameBuf</span>::<span class="fn">with_crc</span>(seq);</span>
+                      </div>
+                      <div class="code-line del">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">40</span>
+                        <span class="sign">−</span>
+                        <span class="code-text">    <span class="kw">self</span>.writer.<span class="fn">write_all</span>(&amp;buf.bytes)?;</span>
+                      </div>
+                      <div class="code-line del">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">41</span>
+                        <span class="sign">−</span>
+                        <span class="code-text">    <span class="kw">self</span>.<span class="fn">prune_segments_before</span>(seq)?;</span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">42</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    <span class="kw">let mut</span> fd = <span class="ty">File</span>::<span class="fn">create_new</span>(&amp;tmp)?;</span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">43</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    fd.<span class="fn">write_all</span>(buf.<span class="fn">as_framed_slice</span>())?;</span>
+                      </div>
+                      <!-- Line 44: Active Anchor for Floating Pinned Note N01 -->
+                      <div class="code-line add anchor-active">
+                        <span class="gutter-mark"><span class="anchor-pin-glyph">⌖</span></span>
+                        <span class="ln">44</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    fd.<span class="fn">sync_data</span>()?;</span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">45</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    fs::<span class="fn">rename</span>(&amp;tmp, &amp;<span class="kw">self</span>.manifest_path)?;</span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">46</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    <span class="fn">sync_parent_dir</span>(&amp;<span class="kw">self</span>.dir)?;</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">47</span>
+                        <span class="sign"></span>
+                        <span class="code-text"></span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">48</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    <span class="cm">// Only unlink sealed segments after manifest fsync</span></span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">49</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    <span class="kw">self</span>.<span class="fn">prune_segments_before</span>(seq)?;</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">50</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="kw">self</span>.watermark = seq;</span>
+                      </div>
+                      <!-- Line 51: Universal Text Selection + Left-Gutter `⌖ Note` Popup -->
+                      <div class="code-line">
+                        <span class="selection-note-popup">
+                          <span class="reticle">⌖</span>
+                          <span>Note</span>
+                          <span class="hint">⌘.</span>
+                        </span>
+                        <span class="gutter-mark"></span>
+                        <span class="ln">51</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="text-selected"><span class="fn">fsync_segment</span>(&amp;<span class="kw">mut</span> <span class="kw">self</span>.fd)?</span>;</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">52</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="ty">Ok</span>(())</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">53</span>
+                        <span class="sign"></span>
+                        <span class="code-text">}</span>
+                      </div>
+
+                      <!-- Hairline Registration Connector from LN 44 to Floating Note N01 -->
+                      <div class="anchor-wire" style="top: 163px; left: 252px; right: 406px;"></div>
+
+                      <!-- Floating Pinned Note Plate (N01) — Elevated 1-level-deep over canvas -->
+                      <aside class="floating-note" style="top: 14px;">
+                        <div class="note-plate-header">
+                          <div class="note-plate-id">
+                            <span class="enamel-flag viridian"></span>
+                            <span>N01</span>
+                            <span class="coord">⌖ compaction.rs:44</span>
+                          </div>
+                          <div class="note-plate-actions">
+                            <span class="note-mini-btn" title="Expand note size">⤢</span>
+                            <span class="note-mini-btn" title="Tuck to margin">◎ Tuck</span>
+                            <span class="note-mini-btn" title="Resolve note">✓</span>
+                          </div>
+                        </div>
+
+                        <div class="note-plate-body">
+                          <div class="note-user-q">
+                            Does partial checkpoint truncation leave orphan segments on crash?
+                          </div>
+
+                          <div class="tool-trace">
+                            <div class="tool-trace-head">
+                              <span>▸ <strong>5 tool calls</strong> · edited 2 files</span>
+                              <span>6.2s</span>
+                            </div>
+                          </div>
+
+                          <p class="note-prose">
+                            Yes — previously <span class="inline-code">prune_segments_before</span> ran before
+                            manifest durability. Now the checkpoint writes to <span class="inline-code">ckpt-*.tmp</span>,
+                            syncs data + parent directory, and atomically renames before unlinking sealed segments.
+                            Startup recovery also sweeps stale <span class="inline-code">.tmp</span> files in
+                            <span class="jump-chip">→ recovery.rs:112</span> and
+                            <span class="jump-chip">→ wal.rs:88</span>.
+                          </p>
+
+                          <!-- Deterministic Scope Receipt (no auto test badges, no per-turn Revert) -->
+                          <div class="scope-receipt">
+                            <span class="scope-receipt-left">
+                              <span class="enamel-flag viridian"></span>
+                              <span>Updated 2 Change Groups</span>
+                            </span>
+                            <span class="delta-stat">
+                              <span class="add">+42</span>
+                              <span class="del">−11</span>
+                              <span style="color: var(--ink-muted); margin-left: 4px;">0 diag</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div class="note-reply-bar">
+                          <div class="reply-well">
+                            <span>Reply in N01…</span>
+                            <span class="kbd-hint">⌘↵</span>
+                          </div>
+                        </div>
+                      </aside>
+                    </div>
+                  </div>
+
+                  <!-- Symbol Block 2: recovery.rs::replay_tail (Signal Red Conflict + LSP Warning) -->
+                  <div class="symbol-block">
+                    <div class="symbol-header">
+                      <div class="symbol-path">
+                        <span class="file">crates/wal/src/recovery.rs</span>
+                        <span>::</span>
+                        <span class="sym">fn replay_tail</span>
+                        <span class="symbol-op">Modified</span>
+                      </div>
+                      <span class="delta-stat">
+                        <span class="add">+34</span>
+                        <span class="del">−12</span>
+                      </span>
+                    </div>
+
+                    <div class="code-surface">
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">109</span>
+                        <span class="sign"></span>
+                        <span class="code-text"><span class="kw">pub fn</span> <span class="fn">replay_tail</span>(seg: &amp;<span class="ty">Segment</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">u64</span>&gt; {</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">110</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="kw">let mut</span> cursor = seg.<span class="fn">header_len</span>();</span>
+                      </div>
+                      <div class="code-line del">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">111</span>
+                        <span class="sign">−</span>
+                        <span class="code-text">    <span class="kw">while</span> cursor &lt; seg.<span class="fn">len</span>() {</span>
+                      </div>
+                      <!-- Line 112: Signal Red Conflict Anchor (N03) -->
+                      <div class="code-line add conflict-active">
+                        <span class="gutter-mark"><span class="conflict-pin-glyph">■</span></span>
+                        <span class="ln">112</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">    <span class="kw">while</span> cursor + <span class="ty">FRAME_HDR</span> &lt;= seg.<span class="fn">valid_len</span>() {</span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">113</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">        <span class="kw">let</span> hdr = seg.<span class="fn">peek_header</span>(cursor)?;</span>
+                      </div>
+                      <div class="code-line add">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">114</span>
+                        <span class="sign">+</span>
+                        <span class="code-text">        <span class="kw">if</span> !hdr.<span class="fn">verify_crc</span>() { <span class="kw">break</span>; }</span>
+                      </div>
+                      <!-- Line 115: LSP Warning (visually distinct from diff & enamel) -->
+                      <div class="code-line">
+                        <span class="gutter-mark"><span class="gutter-diag-warn" title="LSP warning">W</span></span>
+                        <span class="ln">115</span>
+                        <span class="sign"></span>
+                        <span class="code-text">        <span class="kw">let</span> <span class="lsp-warn-span">last_seq</span> = hdr.seq;</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">116</span>
+                        <span class="sign"></span>
+                        <span class="code-text">        cursor += hdr.<span class="fn">total_bytes</span>();</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">117</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    }</span>
+                      </div>
+                      <div class="code-line">
+                        <span class="gutter-mark"></span>
+                        <span class="ln">118</span>
+                        <span class="sign"></span>
+                        <span class="code-text">    <span class="ty">Ok</span>(cursor)</span>
+                      </div>
+
+                      <div class="anchor-wire red" style="top: 80px; left: 454px; right: 382px;"></div>
+
+                      <!-- Signal Red Blocked / Conflict Pinned Note (N03) -->
+                      <aside class="floating-note conflict" style="top: 18px;">
+                        <div class="note-plate-header">
+                          <div class="note-plate-id">
+                            <span class="enamel-flag red"></span>
+                            <span>N03</span>
+                            <span class="coord">⌖ recovery.rs:112 · Conflict</span>
+                          </div>
+                          <div class="note-plate-actions">
+                            <span class="note-mini-btn">◎</span>
+                          </div>
+                        </div>
+                        <div class="note-plate-body">
+                          <div class="conflict-callout">
+                            <div class="conflict-title">
+                              <span class="enamel-flag red"></span>
+                              <span>Human edit collision</span>
+                            </div>
+                            <span>
+                              You edited lines 112–115 while <span class="mono">N03</span> prepared a patch
+                              for <span class="inline-code">replay_tail</span>.
+                            </span>
+                          </div>
+                          <div class="conflict-actions">
+                            <span class="action-btn">Keep mine</span>
+                            <span class="action-btn primary-red">Inspect agent diff</span>
+                          </div>
+                        </div>
+                      </aside>
+                    </div>
+                  </div>
+                </article>
+
+                <!-- Collapsible Cosmetic Edits Strip -->
+                <div class="cosmetic-strip">
+                  <span>▸ 2 cosmetic-only changes folded (import order &amp; rustfmt wrapping)</span>
+                  <span>+14 −13</span>
+                </div>
+
+              </div>
+
+              <!-- Bottom Non-Destructive Exploration Trail + Coordinate Datum -->
+              <footer class="bottom-trail">
+                <div class="trail-crumbs">
+                  <span class="trail-label">Trail</span>
+                  <span class="trail-stop">Notebook N01</span>
+                  <span class="trail-sep">›</span>
+                  <span class="trail-stop">Group 02</span>
+                  <span class="trail-sep">›</span>
+                  <span class="trail-stop">compaction.rs:44</span>
+                  <span class="trail-sep">›</span>
+                  <span class="trail-stop current">recovery.rs:112</span>
+                  <span class="trail-kbd">Alt + ←</span>
+                </div>
+                <div class="trail-right">
+                  <span>LN 44 · COL 18</span>
+                  <span>3 CALLERS</span>
+                  <span>UTF-8</span>
+                </div>
+              </footer>
+            </div>
+
+            <!-- RIGHT PANEL: Branch-Scoped Notebook (State 1 — Index) -->
+            <aside class="notebook-panel" aria-label="Notebook">
+              <div class="notebook-header">
+                <div class="notebook-header-left">
+                  <span class="micro-label" style="color: var(--ink-primary);">Notebook</span>
+                  <div class="mini-track">
+                    <span class="mini-stop active">Open · 5</span>
+                    <span class="mini-stop">All</span>
+                  </div>
+                </div>
+                <div class="notebook-header-right">
+                  <span class="micro-label">feat/wal…</span>
+                </div>
+              </div>
+
+              <div class="notebook-search">
+                <div class="search-well">
+                  <span>Filter notes, pins, commits…</span>
+                  <span class="mono" style="font-size: 9.5px;">⌘F</span>
+                </div>
+              </div>
+
+              <div class="notebook-list">
+                <div class="notebook-section-label">
+                  <span class="micro-label">Open Notes</span>
+                  <span class="micro-label">4 Pinned · 1 Note</span>
+                </div>
+
+                <!-- N01: Active Pinned Note -->
+                <div class="note-item active-card">
+                  <div class="note-item-top">
+                    <div class="note-item-meta">
+                      <span class="enamel-flag viridian"></span>
+                      <span class="note-id">N01</span>
+                      <span class="note-anchor pin">⌖ compaction.rs:44</span>
+                    </div>
+                    <span class="note-time">2m</span>
+                  </div>
+                  <div class="note-preview">
+                    Does partial checkpoint truncation leave orphan segments on crash?
+                  </div>
+                  <div class="note-item-foot">
+                    <span>Updated 2 groups</span>
+                    <span class="delta-stat"><span class="add">+42</span><span class="del">−11</span></span>
+                  </div>
+                </div>
+
+                <!-- N02: In-Flight (Calm at AI Speed — tabular live status) -->
+                <div class="note-item">
+                  <div class="note-item-top">
+                    <div class="note-item-meta">
+                      <span class="enamel-flag viridian"></span>
+                      <span class="note-id">N02</span>
+                      <span class="note-anchor pin">⌖ solver.rs:19</span>
+                    </div>
+                    <span class="note-time">now</span>
+                  </div>
+                  <div class="note-preview">
+                    Propagate FrameHeader::v2 checksum validation to batch reader
+                  </div>
+                  <div class="inflight-bar">
+                    <span class="inflight-left">
+                      <span class="enamel-flag viridian"></span>
+                      <span>reading wal.rs · 4 tools · 6.2s</span>
+                    </span>
+                    <span class="inflight-cancel">Cancel</span>
+                  </div>
+                </div>
+
+                <!-- N03: Blocked / Signal Red Conflict -->
+                <div class="note-item conflict-card">
+                  <div class="note-item-top">
+                    <div class="note-item-meta">
+                      <span class="enamel-flag red"></span>
+                      <span class="note-id">N03</span>
+                      <span class="note-anchor" style="color: var(--enamel-red-ink);">⌖ recovery.rs:112</span>
+                    </div>
+                    <span class="note-time">5m</span>
+                  </div>
+                  <div class="note-preview">
+                    Clamp replay watermark on truncated segment tail
+                  </div>
+                  <div class="note-item-foot" style="color: var(--enamel-red-ink);">
+                    <span>■ Human edit collision · action needed</span>
+                  </div>
+                </div>
+
+                <!-- N04: Tucked Pinned Note -->
+                <div class="note-item">
+                  <div class="note-item-top">
+                    <div class="note-item-meta">
+                      <span class="note-id">N04</span>
+                      <span class="note-anchor pin">⌖ compaction.rs:38</span>
+                    </div>
+                    <span class="note-time">11m</span>
+                  </div>
+                  <div class="note-preview">
+                    Why double-buffer the CRC trailer before framing?
+                  </div>
+                  <div class="note-item-foot">
+                    <span>◎ Tucked on canvas</span>
+                    <span>2 turns</span>
+                  </div>
+                </div>
+
+                <!-- N05: Non-Pinned Note (opens inside Notebook panel) -->
+                <div class="note-item">
+                  <div class="note-item-top">
+                    <div class="note-item-meta">
+                      <span class="note-id">N05</span>
+                      <span class="note-anchor nonpinned">Non-Pinned</span>
+                    </div>
+                    <span class="note-time">18m</span>
+                  </div>
+                  <div class="note-preview">
+                    Zero-copy WAL frame framing &amp; kill -9 fuzz panic trace
+                  </div>
+                  <div class="note-item-foot">
+                    <span>3 turns · evidence log</span>
+                    <span>Open ↗</span>
+                  </div>
+                </div>
+
+                <!-- Resolved / Earlier folded under Git Commit Divider -->
+                <div class="commit-divider">
+                  <span class="commit-hash">a4f9c21</span>
+                  <span>feat: add segment crc32 trailer · 2h</span>
+                </div>
+
+                <div class="note-item resolved-card">
+                  <div class="note-item-top">
+                    <div class="note-item-meta">
+                      <span style="color: var(--enamel-viridian);">✓</span>
+                      <span class="note-id">N00</span>
+                      <span class="note-anchor">⌖ segment.rs:14</span>
+                    </div>
+                    <span class="note-time">Resolved</span>
+                  </div>
+                  <div class="note-preview">Align trailer struct to 8-byte boundary</div>
+                </div>
+              </div>
+
+              <!-- Always-Ready Bottom Composer (creates a Non-Pinned Note) -->
+              <div class="notebook-composer">
+                <div class="composer-well">
+                  <span>New Note… ask, plan, or paste logs</span>
+                </div>
+                <div class="composer-foot">
+                  <span>Non-Pinned · feat/wal-compaction</span>
+                  <span class="submit-detent">New Note ⌘↵</span>
+                </div>
+              </div>
+            </aside>
+
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         PLATE 02 — LIGHT MODE · VELLUM & SATIN STEEL DRAFTING TABLE
+         Code View + Aim Mode Semantic Bracket + Unified Command Aperture
+         + Notebook State 2 (Focused Non-Pinned Note + Live Activity Strip)
+         ==================================================================== -->
+    <section class="plate-section" id="plate-02">
+      <div class="plate-meta">
+        <div class="plate-title-group">
+          <span class="plate-index">Plate 02</span>
+          <h2>Drafting Table · Light Mode (Code View + Aim Mode + Command Aperture + Focused Note)</h2>
+        </div>
+        <span class="plate-subtitle">Archival Cotton-Vellum &amp; Satin Steel · Double-Tap Shift Aiming · Single Unified Agent Mode</span>
+      </div>
+
+      <div class="plate-scroll">
+        <div class="workbench" data-theme="light">
+
+          <!-- Top Instrument Bar (Aim Mode Engaged with Flat Signal Red Flag) -->
+          <div class="topbar">
+            <div class="topbar-left">
+              <div class="app-mark">
+                <span class="app-mark-icon" aria-hidden="true">
+                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+                    <rect x="1.5" y="1.5" width="9" height="9" rx="1" stroke="#5f6570" stroke-width="1"/>
+                    <circle cx="6" cy="6" r="2.2" stroke="#147a63" stroke-width="1.2"/>
+                    <path d="M6 0.5V2.5M6 9.5V11.5M0.5 6H2.5M9.5 6H11.5" stroke="#181a1e" stroke-width="1"/>
+                  </svg>
+                </span>
+                <span class="app-mark-name">Topo Code</span>
+              </div>
+              <div class="datum-well">
+                <span>topo-code</span>
+                <span class="sep">/</span>
+                <span class="branch">feat/wal-compaction</span>
+              </div>
+            </div>
+
+            <div class="topbar-center">
+              <div class="detent-track">
+                <span class="detent-stop">
+                  Changes <span class="stop-count">3</span>
+                </span>
+                <span class="detent-stop active">Code</span>
+                <span class="detent-stop">Docs</span>
+              </div>
+            </div>
+
+            <div class="topbar-right">
+              <!-- Aim Switch ENGAGED — Flat Swiss Signal Red Enamel Flag -->
+              <span class="hw-switch aim-engaged">
+                <span class="enamel-flag red"></span>
+                <span>⌖ Aiming</span>
+                <span class="kbd">Esc</span>
+              </span>
+              <span class="hw-switch">
+                <span class="enamel-flag viridian"></span>
+                <span>Notes</span>
+                <span class="mono" style="font-size: 10.5px; color: var(--ink-muted);">4</span>
+              </span>
+              <span class="telemetry-readout">
+                <span>rust-analyzer</span>
+                <span>0 err</span>
+                <span class="diag-warn">1 warn</span>
+              </span>
+              <span class="icon-btn engaged">◫</span>
+              <span class="icon-btn">⚙</span>
+            </div>
+          </div>
+
+          <!-- Strict Two-Panel Workspace Body -->
+          <div class="workspace-body" style="min-height: 680px;">
+
+            <!-- MAIN PANEL: Editable Code View + Aim Mode + Command Aperture -->
+            <div class="main-panel">
+
+              <!-- File Tabs + Live Human-Edit Sync Indicator -->
+              <div class="code-tabs">
+                <div class="tab-group">
+                  <span class="code-tab">compaction.rs</span>
+                  <span class="code-tab active">
+                    <span class="dirty-dot" title="Uncommitted manual edit"></span>
+                    <span>recovery.rs</span>
+                  </span>
+                  <span class="code-tab">segment.rs</span>
+                </div>
+                <span class="human-sync-cue">
+                  <span class="enamel-flag blue"></span>
+                  <span>2 manual edits synced to next turn</span>
+                </span>
+              </div>
+
+              <div class="canvas-stage" style="padding: 12px 14px;">
+                <div class="editor-plate">
+                  <div class="editor-crumb">
+                    <span>crates / wal / src / <strong style="color: var(--ink-primary);">recovery.rs</strong> › fn replay_tail</span>
+                    <span>Diff overlay: On · 3 Callers</span>
+                  </div>
+
+                  <div class="editor-code">
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">98</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"><span class="kw">use</span> crate::segment::{<span class="ty">FrameHeader</span>, <span class="ty">Segment</span>, <span class="ty">FRAME_HDR</span>};</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">99</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"><span class="kw">use</span> std::io::<span class="ty">Result</span>;</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">100</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"><span class="tucked-marker">◎</span></span>
+                      <span class="ln">101</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"><span class="cm">/// Scans a sealed or partial segment and returns the last valid byte offset.</span></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">102</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"><span class="cm">/// Truncated frames from a crash during rollover stop cleanly without error.</span></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">103</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">104</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"><span class="kw">pub fn</span> <span class="fn">replay_tail</span>(seg: &amp;<span class="ty">Segment</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">u64</span>&gt; {</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">105</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">    <span class="kw">let mut</span> cursor = seg.<span class="fn">header_len</span>();</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">106</span>
+                      <span class="diff-overlay-bar add"></span>
+                      <span class="code-text">    <span class="kw">let</span> limit = seg.<span class="fn">valid_len</span>();</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">107</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">108</span>
+                      <span class="diff-overlay-bar mod"></span>
+                      <span class="code-text">    <span class="kw">while</span> cursor + <span class="ty">FRAME_HDR</span> &lt;= limit {</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">109</span>
+                      <span class="diff-overlay-bar add"></span>
+                      <span class="code-text">        <span class="kw">let</span> hdr = seg.<span class="fn">peek_header</span>(cursor)?;</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">110</span>
+                      <span class="diff-overlay-bar add"></span>
+                      <span class="code-text">        <span class="kw">let</span> end = cursor.<span class="fn">saturating_add</span>(hdr.<span class="fn">total_bytes</span>());</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">111</span>
+                      <span class="diff-overlay-bar add"></span>
+                      <span class="code-text">        <span class="kw">if</span> end &gt; limit || !hdr.<span class="fn">verify_crc</span>() {</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">112</span>
+                      <span class="diff-overlay-bar add"></span>
+                      <span class="code-text">            <span class="kw">break</span>;</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">113</span>
+                      <span class="diff-overlay-bar add"></span>
+                      <span class="code-text">        }</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">114</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">        cursor = end;</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">115</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">    }</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">116</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">    <span class="ty">Ok</span>(cursor)</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">117</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">}</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">118</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">119</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text"><span class="kw">pub fn</span> <span class="fn">sweep_orphan_tmp</span>(dir: &amp;<span class="ty">Path</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">usize</span>&gt; {</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">120</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">    <span class="cm">// Removes unfinished ckpt-*.tmp files left by crash before rename</span></span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">121</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">    <span class="ty">Ok</span>(<span class="num">0</span>)</span>
+                    </div>
+                    <div class="editor-line">
+                      <span class="gutter-mark"></span>
+                      <span class="ln">122</span>
+                      <span class="diff-overlay-bar"></span>
+                      <span class="code-text">}</span>
+                    </div>
+
+                    <!-- Aim Mode Hairline Viridian Semantic Bracket around fn replay_tail -->
+                    <div class="aim-bracket">
+                      <div class="aim-scope-badge">
+                        <span>⌖ fn replay_tail</span>
+                        <span class="scope-step">↑↓ line ↔ block ↔ fn</span>
+                      </div>
+                    </div>
+
+                    <!-- Unified Command Aperture (Target -> Steer, NO Ask/Change toggle) -->
+                    <div class="command-aperture">
+                      <div class="aperture-top">
+                        <span class="anchor-pill">⌖ recovery.rs · fn replay_tail · L104–117</span>
+                        <span class="micro-label">New Note</span>
+                      </div>
+                      <div class="aperture-input">
+                        Propagate this truncated-tail guard to all 3 callers and add a regression fuzz case.<span class="aperture-cursor"></span>
+                      </div>
+                      <div class="aperture-foot">
+                        <span>Unified agent · all tools · Esc cancel</span>
+                        <span class="submit-detent">Send ↵</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Bottom Trail -->
+              <footer class="bottom-trail">
+                <div class="trail-crumbs">
+                  <span class="trail-label">Trail</span>
+                  <span class="trail-stop">Notebook N05</span>
+                  <span class="trail-sep">›</span>
+                  <span class="trail-stop">Changes · Group 02</span>
+                  <span class="trail-sep">›</span>
+                  <span class="trail-stop current">Code · recovery.rs:104</span>
+                  <span class="trail-kbd">Alt + ←</span>
+                </div>
+                <div class="trail-right">
+                  <span>LN 108 · COL 14</span>
+                  <span>RUST</span>
+                  <span>LSP EXACT</span>
+                </div>
+              </footer>
+            </div>
+
+            <!-- RIGHT PANEL: Notebook State 2 — Focused Non-Pinned Note -->
+            <aside class="notebook-panel" aria-label="Focused Non-Pinned Note">
+              <div class="notebook-header">
+                <div class="notebook-header-left">
+                  <span class="note-mini-btn">← Notes</span>
+                  <span class="mono" style="font-size: 11px; font-weight: 600; color: var(--ink-primary);">N05</span>
+                </div>
+                <div class="notebook-header-right">
+                  <span class="note-mini-btn" style="color: var(--enamel-viridian-ink); border-color: var(--enamel-viridian-rim);">Done ✓</span>
+                  <span class="note-mini-btn">+ New</span>
+                </div>
+              </div>
+
+              <!-- Conditional Live Activity Strip (appears ONLY when other Notes are running or flagged) -->
+              <div class="activity-strip">
+                <span class="activity-pill">
+                  <span class="enamel-flag viridian"></span>
+                  <span>N02 solver.rs · 6.2s</span>
+                </span>
+                <span class="activity-pill red">
+                  <span class="enamel-flag red"></span>
+                  <span>N03 recovery.rs · conflict</span>
+                </span>
+              </div>
+
+              <div class="focused-note-title">
+                <h3>Zero-copy WAL frame framing &amp; fuzz panic</h3>
+                <div class="sub">Non-Pinned Note · Branch feat/wal-compaction</div>
+              </div>
+
+              <div class="focused-transcript">
+                <!-- Turn 1: User pastes external crash output (Starting Point #3) -->
+                <div class="turn-block">
+                  <div class="turn-role">
+                    <span>You</span>
+                    <span>18m ago</span>
+                  </div>
+                  <div class="turn-user-card">
+                    <span>Fuzz runner panicked after <span class="inline-code">kill -9</span> during segment rollover:</span>
+                    <div class="evidence-trace">thread 'wal_fuzz' panicked at crates/wal/src/recovery.rs:112:9:
+assertion failed: frame.offset + frame.len &lt;= seg.len</div>
+                  </div>
+                </div>
+
+                <!-- Turn 1: Assistant investigates & explains root cause before editing -->
+                <div class="turn-block">
+                  <div class="turn-role">
+                    <span>Assistant</span>
+                    <span>2.1s</span>
+                  </div>
+                  <div class="turn-assistant-card">
+                    <div class="tool-trace">
+                      <div class="tool-trace-head">
+                        <span>▾ <strong>3 tool calls</strong> · read-only diagnosis</span>
+                        <span>2.1s</span>
+                      </div>
+                      <div class="tool-trace-rows">
+                        <div class="tool-row">
+                          <span class="tool-name">read_symbol recovery.rs::replay_tail</span>
+                          <span>0.4s</span>
+                        </div>
+                        <div class="tool-row">
+                          <span class="tool-name">find_callers wal::write_checkpoint</span>
+                          <span>0.6s</span>
+                        </div>
+                        <div class="tool-row">
+                          <span class="tool-name">read_lines compaction.rs:37–53</span>
+                          <span>1.1s</span>
+                        </div>
+                      </div>
+                    </div>
+                    <p>
+                      <span class="inline-code">replay_tail</span> checked header bounds but never verified
+                      that <span class="inline-code">cursor + hdr.total_bytes()</span> fits inside
+                      <span class="inline-code">seg.valid_len()</span> after a partial rollover frame.
+                    </p>
+                    <p>
+                      Jump to <span class="jump-chip">→ recovery.rs:104</span> or check the checkpoint
+                      rename sequence at <span class="jump-chip">→ compaction.rs:44</span>.
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Turn 2: Short user follow-up -->
+                <div class="turn-block">
+                  <div class="turn-role">
+                    <span>You</span>
+                    <span>6m ago</span>
+                  </div>
+                  <div class="turn-user-card">
+                    <span>Got it — I patched <span class="inline-code">replay_tail</span> by hand. Keep framing zero-copy.</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Pinned Reply Composer -->
+              <div class="notebook-composer">
+                <div class="composer-well">
+                  <span>Reply in N05…</span>
+                </div>
+                <div class="composer-foot">
+                  <span>Session N05 · KV cache warm</span>
+                  <span class="submit-detent">Reply ⌘↵</span>
+                </div>
+              </div>
+            </aside>
+
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         PLATE 03 — DOCS SURFACE & MATERIAL / ENAMEL SPECIMENS
+         ==================================================================== -->
+    <section class="plate-section" id="plate-03">
+      <div class="plate-meta">
+        <div class="plate-title-group">
+          <span class="plate-index">Plate 03</span>
+          <h2>Docs Surface &amp; Optical Functionalism Material System</h2>
+        </div>
+        <span class="plate-subtitle">Spec-Anchored Pinned Notes · 3-Level Surface Grammar · Collision-Free Flat Enamel</span>
+      </div>
+
+      <div class="specimen-grid">
+
+        <!-- Left: Docs View with Spec-Anchored Floating Pinned Note -->
+        <div class="docs-frame" data-theme="dark">
+          <div class="topbar" style="grid-template-columns: auto 1fr auto;">
+            <div class="datum-well">
+              <span>docs/design/</span>
+              <span class="branch">WAL_SPEC.md</span>
+            </div>
+            <div class="topbar-center">
+              <div class="detent-track">
+                <span class="detent-stop">Changes</span>
+                <span class="detent-stop">Code</span>
+                <span class="detent-stop active">Docs</span>
+              </div>
+            </div>
+            <span class="hw-switch">
+              <span class="enamel-flag viridian"></span>
+              <span>Notes</span>
+            </span>
+          </div>
+
+          <div class="docs-canvas">
+            <div class="doc-sheet" style="max-width: 375px;">
+              <div class="doc-kicker">Specification · §3 Crash Consistency</div>
+              <h3>3.2 Compaction Checkpoint Durability</h3>
+              <p>
+                Compaction must advance the durable watermark without exposing torn state to readers
+                or startup recovery.
+              </p>
+              <p>
+                <span class="doc-req-highlight">A crash mid-compaction must never leave orphaned segment files or
+                an unreferenced checkpoint manifest on disk.</span> Recovery sweeps any partial
+                <span class="inline-code">.tmp</span> files before replaying tail frames.
+              </p>
+              <h4>Invariants</h4>
+              <ul class="doc-list">
+                <li>Write framed bytes and CRC32 trailer to a sibling <span class="inline-code">.tmp</span> file.</li>
+                <li>Call <span class="inline-code">sync_data()</span> before atomic directory rename.</li>
+                <li>Unlink sealed segments only after parent directory fsync completes.</li>
+              </ul>
+            </div>
+
+            <!-- Hairline Registration Connector from highlighted spec requirement to N06 -->
+            <div class="anchor-wire" style="top: 132px; left: 402px; right: 338px;"></div>
+
+            <!-- Spec-Anchored Floating Note Plate (N06) -->
+            <aside class="floating-note" style="top: 44px; right: 18px; width: 320px;">
+              <div class="note-plate-header">
+                <div class="note-plate-id">
+                  <span class="enamel-flag viridian"></span>
+                  <span>N06</span>
+                  <span class="coord">⌖ WAL_SPEC.md §3.2</span>
+                </div>
+                <div class="note-plate-actions">
+                  <span class="note-mini-btn">◎</span>
+                  <span class="note-mini-btn">✓</span>
+                </div>
+              </div>
+              <div class="note-plate-body">
+                <div class="note-user-q">
+                  Verify whether current branch satisfies this durability invariant.
+                </div>
+                <div class="tool-trace">
+                  <div class="tool-trace-head">
+                    <span>▸ <strong>4 tool calls</strong> · spec audit</span>
+                    <span>3.8s</span>
+                  </div>
+                </div>
+                <p class="note-prose">
+                  <strong>2 of 3 invariants met</strong> in <span class="jump-chip">→ Group 02</span>
+                  and <span class="jump-chip">→ compaction.rs:44</span>.
+                  Remaining gap: <span class="inline-code">sweep_orphan_tmp</span> in
+                  <span class="jump-chip">→ recovery.rs:119</span> is still a stub returning <span class="inline-code">Ok(0)</span>.
+                </p>
+              </div>
+              <div class="note-reply-bar">
+                <div class="reply-well">
+                  <span>Reply in N06…</span>
+                  <span class="kbd-hint">⌘↵</span>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- Right: Material Grammar, Flat Enamel Pigments & Note Lifecycle Specimen -->
+        <div class="material-panel" data-theme="dark">
+          <div class="specimen-block-head">
+            <span>3-Level Surface Grammar &amp; Flat Enamel</span>
+            <small>Zero glowing LED shadows</small>
+          </div>
+
+          <div class="dual-theme-row">
+            <!-- Dark Theme Specimen -->
+            <div class="theme-card" data-theme="dark">
+              <span class="micro-label">Dark · Matte Carbon</span>
+              <div class="surface-steps">
+                <div class="surface-chip recess">--recess<br>#101114</div>
+                <div class="surface-chip plate">--plate<br>#16171a</div>
+                <div class="surface-chip raised">--raised<br>#27292f</div>
+              </div>
+              <div class="enamel-row">
+                <div class="enamel-swatch">
+                  <span class="enamel-bar red"></span>
+                  <span class="name">Signal</span>
+                  <span class="hex">#e5484d</span>
+                </div>
+                <div class="enamel-swatch">
+                  <span class="enamel-bar blue"></span>
+                  <span class="name">Flow</span>
+                  <span class="hex">#45a2f8</span>
+                </div>
+                <div class="enamel-swatch">
+                  <span class="enamel-bar viridian"></span>
+                  <span class="name">Notes</span>
+                  <span class="hex">#34b393</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Light Theme Specimen -->
+            <div class="theme-card" data-theme="light">
+              <span class="micro-label">Light · Archival Vellum</span>
+              <div class="surface-steps">
+                <div class="surface-chip recess">--recess<br>#e4e1d8</div>
+                <div class="surface-chip plate">--plate<br>#f3f1eb</div>
+                <div class="surface-chip raised">--raised<br>#fff→ef</div>
+              </div>
+              <div class="enamel-row">
+                <div class="enamel-swatch">
+                  <span class="enamel-bar red"></span>
+                  <span class="name">Signal</span>
+                  <span class="hex">#d13239</span>
+                </div>
+                <div class="enamel-swatch">
+                  <span class="enamel-bar blue"></span>
+                  <span class="name">Flow</span>
+                  <span class="hex">#1764b3</span>
+                </div>
+                <div class="enamel-swatch">
+                  <span class="enamel-bar viridian"></span>
+                  <span class="name">Notes</span>
+                  <span class="hex">#147a63</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="specimen-block-head">
+            <span>Tracing-Paper Note Lifecycle</span>
+            <small>1 Note = 1 AgentSession</small>
+          </div>
+
+          <div class="lifecycle-row">
+            <div class="lifecycle-card">
+              <div class="state">
+                <span class="enamel-flag viridian"></span>
+                <span>01 · Active</span>
+              </div>
+              <p>Elevated 1-level plate floating over code, diffs, or docs with inline replies &amp; receipts.</p>
+            </div>
+            <div class="lifecycle-card">
+              <div class="state">
+                <span class="tucked-marker">◎</span>
+                <span>02 · Tucked</span>
+              </div>
+              <p>Folds down to a quiet viridian margin marker on the anchored line. One click to reopen.</p>
+            </div>
+            <div class="lifecycle-card">
+              <div class="state">
+                <span style="color: #34b393;">✓</span>
+                <span>03 · Resolved</span>
+              </div>
+              <p>Cleared from the live canvas and filed neatly under git commit dividers in the Notebook.</p>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+</body>
+</html>

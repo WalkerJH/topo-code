@@ -1,12 +1,15 @@
 .block {
   border-radius: var(--radius-md);
   background: var(--bg-code);
-  border: none;
+  border: var(--border-w-thin) solid var(--border-subtle);
+  box-shadow: var(--shadow-recess);
   overflow: hidden;
 
   &.framed {
-    border: var(--border-w-thin) solid var(--border);
-    border-radius: var(--radius-lg);
+    border-color: var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-plate);
+    box-shadow: var(--shadow-plate);
   }
 
   & .header {
@@ -15,34 +18,48 @@
     justify-content: space-between;
     gap: var(--space-8);
     padding: var(--space-4) var(--space-12);
-    background: var(--bg-elevated);
+    background: var(--surface-housing);
     border-bottom: var(--border-w-thin) solid var(--border-subtle);
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     color: var(--muted);
 
     & .headerLabel {
       font-family: var(--font-mono);
-      text-transform: lowercase;
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-wide);
     }
 
     & .copyBtn {
       appearance: none;
       border: var(--border-w-thin) solid var(--border);
-      background: transparent;
+      background: var(--surface-plate);
       color: var(--muted);
       border-radius: var(--radius-sm);
-      padding: var(--space-2) var(--space-6);
-      font-size: var(--text-sm);
+      padding: 2px var(--space-6);
+      font-family: var(--font-mono);
+      font-size: var(--text-xs);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-wide);
       cursor: pointer;
       transition:
         color var(--duration-fast) var(--ease-default),
         border-color var(--duration-fast) var(--ease-default),
-        background var(--duration-fast) var(--ease-default);
+        background var(--duration-fast) var(--ease-default),
+        transform var(--duration-fast) var(--ease-default);
 
       &:hover {
-        color: var(--text);
-        border-color: var(--border);
-        background: var(--bg-hover);
+        color: var(--text-strong);
+        border-color: var(--border-strong);
+        background: var(--surface-raised);
+      }
+
+      &:active {
+        transform: translateY(1px);
+      }
+
+      &:focus-visible {
+        outline: 1px solid var(--accent);
+        outline-offset: 1px;
       }
     }
   }
@@ -54,7 +71,13 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     line-height: var(--leading-normal);
-    color: var(--text);
+    color: var(--text-soft);
+    font-variant-numeric: tabular-nums;
     tab-size: 2;
+  }
+
+  &.framed .pre {
+    background: var(--bg-code);
+    box-shadow: var(--shadow-recess);
   }
 }

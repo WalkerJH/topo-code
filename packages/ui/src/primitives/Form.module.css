@@ -1,22 +1,38 @@
 .control {
   box-sizing: border-box;
   min-width: 0;
-  background: var(--bg);
+  background: var(--surface-recess);
   color: var(--text);
   border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   padding: var(--space-4) var(--space-8);
-  font-family: inherit;
+  box-shadow: var(--shadow-recess);
+  font-family: var(--font-sans);
   font-size: var(--text-sm);
+  transition:
+    border-color var(--duration-fast) var(--ease-default),
+    box-shadow var(--duration-fast) var(--ease-default),
+    background var(--duration-fast) var(--ease-default);
+
+  &::placeholder {
+    color: var(--muted);
+  }
 
   &:focus {
     outline: none;
     border-color: var(--accent);
+    box-shadow:
+      var(--shadow-recess),
+      0 0 0 1px var(--accent);
   }
 
   &:disabled {
-    opacity: 0.6;
+    opacity: 0.5;
     cursor: default;
+  }
+
+  &:hover:not(:disabled) {
+    border-color: var(--border-strong);
   }
 
   &.md {
@@ -32,14 +48,25 @@
   &.select {
     cursor: pointer;
     appearance: none;
+    background: linear-gradient(
+      180deg,
+      var(--surface-housing),
+      var(--surface-plate)
+    );
+    box-shadow: var(--shadow-control);
     padding-right: var(--select-chevron-offset);
 
     &:hover:not(:disabled) {
-      background: var(--bg-hover);
+      background: var(--surface-raised);
+      border-color: var(--border-strong);
+    }
+
+    &:active:not(:disabled) {
+      box-shadow: var(--shadow-pressed);
     }
 
     & option {
-      background: var(--bg-elevated);
+      background: var(--surface-plate);
       color: var(--text);
     }
   }
@@ -72,17 +99,21 @@
   }
 
   &[data-disabled] .selectChevron {
-    opacity: 0.5;
+    opacity: 0.45;
   }
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-6);
 
   & .label {
-    font-size: var(--text-sm);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
     color: var(--muted);
   }
 }

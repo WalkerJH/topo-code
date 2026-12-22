@@ -1,9 +1,9 @@
 .popover {
   position: absolute;
   z-index: var(--z-popover);
-  background: var(--bg-elevated);
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-lg);
+  background: var(--surface-plate);
+  border: var(--border-w-thin) solid var(--border-strong);
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
   display: flex;
   flex-direction: column;
