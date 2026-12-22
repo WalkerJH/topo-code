@@ -224,12 +224,13 @@ function resolveCoordinateTarget(
       };
     case "file_section":
       return { file: coordinate.file, line: 1 };
-    case "note":
+    case "task":
       if (coordinate.file) {
         return { file: coordinate.file, line: coordinate.line ?? 1 };
       }
       return null;
     case "group":
+    case "section":
       return null;
   }
 }

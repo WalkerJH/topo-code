@@ -171,9 +171,9 @@
   z-index: var(--z-modal);
   max-width: 520px;
   padding: var(--space-8) var(--space-12);
-  border: var(--border-w-thin) solid var(--note-border);
+  border: var(--border-w-thin) solid var(--task-border);
   border-radius: var(--radius-md);
-  background: var(--note-surface);
+  background: var(--task-surface);
   box-shadow: var(--shadow-popover);
   color: var(--text);
   pointer-events: none;

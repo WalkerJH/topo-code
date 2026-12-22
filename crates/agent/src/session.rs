@@ -8,7 +8,7 @@ use crate::tools::{
 };
 use crate::types::{
     AgentConfig, AgentEvent, AgentStatus, ChatMessage, PromptTimings, SessionListItem,
-    SessionSnapshot, TokenUsage, ToolCall, TurnTimings,
+    SessionSnapshot, TaskAnchor, TokenUsage, ToolCall, TurnTimings,
 };
 use anyhow::Result;
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ use uuid::Uuid;
 const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
 /// Maximum number of idle persisted sessions kept in the in-memory cache.
 const MAX_IDLE_SESSIONS: usize = 16;
+/// Maximum number of persisted repo sessions returned by the Tasks list.
+const MAX_SESSION_LIST_ITEMS: usize = 200;
 /// Maximum number of read-only tool calls from one phase executed concurrently.
 const MAX_CONCURRENT_READ_TOOL_CALLS: usize = 8;
 /// Maximum number of prompt timing entries retained per session.
@@ -115,6 +117,8 @@ pub struct AgentSession {
     pub turn: usize,
     pub last_error: Option<String>,
     pub timings: Vec<PromptTimings>,
+    pub anchor: Option<TaskAnchor>,
+    pub resolved_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -139,12 +143,24 @@ impl AgentSession {
             turn: 0,
             last_error: None,
             timings: Vec::new(),
+            anchor: None,
+            resolved_at: None,
             created_at: now,
             updated_at: now,
         }
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
+        let (surface, file, line_start, line_end, symbol) = match &self.anchor {
+            Some(anchor) => (
+                anchor.surface.clone(),
+                anchor.file.clone(),
+                anchor.line_start,
+                anchor.line_end,
+                anchor.symbol.clone(),
+            ),
+            None => (None, None, None, None, None),
+        };
         SessionSnapshot {
             session_id: self.session_id.clone(),
             summary: self.summary.clone(),
@@ -156,6 +172,13 @@ impl AgentSession {
             turn: self.turn,
             last_error: self.last_error.clone(),
             timings: self.timings.clone(),
+            surface,
+            file,
+            line_start,
+            line_end,
+            symbol,
+            resolved_at: self.resolved_at,
+            scope_receipt: crate::receipt::compute_scope_receipt(&self.messages),
         }
     }
 
@@ -174,6 +197,8 @@ impl AgentSession {
             max_turns: self.config.max_turns,
             model_provider_id: self.config.model_provider_id.as_deref(),
             reasoning_effort: self.config.reasoning_effort.as_deref(),
+            anchor: self.anchor.as_ref(),
+            resolved_at: self.resolved_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
         };
@@ -610,7 +635,7 @@ impl AgentRuntime {
         let mut by_id: HashMap<String, SessionListItem> = HashMap::new();
 
         if let Some(store) = &self.store {
-            let records = store.list_sessions_for_repo(&repo_str, 50)?;
+            let records = store.list_sessions_for_repo(&repo_str, MAX_SESSION_LIST_ITEMS)?;
             for r in records {
                 let summary = r
                     .summary
@@ -631,6 +656,12 @@ impl AgentRuntime {
                         usage: r.usage,
                         created_at: r.created_at,
                         updated_at: r.updated_at,
+                        surface: r.surface,
+                        file: r.file,
+                        line_start: r.line_start,
+                        line_end: r.line_end,
+                        symbol: r.symbol,
+                        resolved_at: r.resolved_at,
                     },
                 );
             }
@@ -652,6 +683,16 @@ impl AgentRuntime {
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| "Untitled session".to_string());
+                let (surface, file, line_start, line_end, symbol) = match &sess.anchor {
+                    Some(anchor) => (
+                        anchor.surface.clone(),
+                        anchor.file.clone(),
+                        anchor.line_start,
+                        anchor.line_end,
+                        anchor.symbol.clone(),
+                    ),
+                    None => (None, None, None, None, None),
+                };
                 by_id.insert(
                     sess.session_id.clone(),
                     SessionListItem {
@@ -664,6 +705,12 @@ impl AgentRuntime {
                         usage: sess.usage.clone(),
                         created_at: sess.created_at,
                         updated_at: sess.updated_at,
+                        surface,
+                        file,
+                        line_start,
+                        line_end,
+                        symbol,
+                        resolved_at: sess.resolved_at,
                     },
                 );
             }
@@ -706,6 +753,22 @@ impl AgentRuntime {
             reasoning_effort: rec.reasoning_effort.clone(),
             client_send_at_ms: None,
         };
+        let anchor = if rec.surface.is_some()
+            || rec.file.is_some()
+            || rec.line_start.is_some()
+            || rec.line_end.is_some()
+            || rec.symbol.is_some()
+        {
+            Some(TaskAnchor {
+                surface: rec.surface,
+                file: rec.file,
+                line_start: rec.line_start,
+                line_end: rec.line_end,
+                symbol: rec.symbol,
+            })
+        } else {
+            None
+        };
         let sess = AgentSession {
             session_id: rec.session_id.clone(),
             summary: rec.summary,
@@ -718,6 +781,8 @@ impl AgentRuntime {
             turn: rec.turn,
             last_error: rec.last_error,
             timings: rec.timings,
+            anchor,
+            resolved_at: rec.resolved_at,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         };
@@ -786,6 +851,31 @@ impl AgentRuntime {
         }
     }
 
+    /// Sets or clears the Task `resolved_at` latch without touching runtime
+    /// `AgentStatus`. Works for both live in-memory sessions and persisted-only ones.
+    pub fn set_session_resolved(&self, session_id: &str, resolved: bool) -> Result<Option<i64>> {
+        let resolved_at = if resolved { Some(now_epoch_ms()) } else { None };
+        if let Some(store) = &self.store {
+            store.set_session_resolved_at(session_id, resolved_at)?;
+        }
+        let live = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned());
+        if let Some(arc) = live {
+            let mut sess = arc
+                .lock()
+                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+            sess.resolved_at = resolved_at;
+            return Ok(resolved_at);
+        }
+        if self.store.is_none() {
+            anyhow::bail!("session '{session_id}' not found");
+        }
+        Ok(resolved_at)
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         self.close_session(session_id);
         let Some(store) = &self.store else {
@@ -799,6 +889,16 @@ impl AgentRuntime {
         session_id: Option<String>,
         config: AgentConfig,
         prompt: String,
+    ) -> Result<SessionSnapshot> {
+        self.start_prompt_with_anchor(session_id, config, prompt, None)
+    }
+
+    pub fn start_prompt_with_anchor(
+        &self,
+        session_id: Option<String>,
+        config: AgentConfig,
+        prompt: String,
+        anchor: Option<TaskAnchor>,
     ) -> Result<SessionSnapshot> {
         let prompt_started = Instant::now();
         let server_received_at_ms = now_epoch_ms();
@@ -845,6 +945,7 @@ impl AgentRuntime {
                 let new_id = Uuid::new_v4().to_string();
                 let mut sess = AgentSession::with_session_id(new_id.clone(), config.clone());
                 sess.summary = Some(fallback_summary.clone());
+                sess.anchor = anchor.clone();
                 sess.status = AgentStatus::Running;
                 prompt_index = sess.push_prompt_timings(
                     config.client_send_at_ms,
@@ -883,6 +984,9 @@ impl AgentRuntime {
                     sess.config = config.clone();
                     if sess.summary.is_none() {
                         sess.summary = Some(fallback_summary.clone());
+                    }
+                    if anchor.is_some() {
+                        sess.anchor = anchor.clone();
                     }
                     sess.status = AgentStatus::Running;
                     sess.last_error = None;

@@ -1,5 +1,5 @@
 import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { EmptyState } from "../../primitives/EmptyState";
 import shared from "../../shared.module.css";
@@ -11,19 +11,25 @@ import {
   FileSymbolBlock,
   LineDeltaBadge,
   Section,
+  StageStepper,
   type SymbolExpansion,
 } from "./GroupView";
 import {
   buildFileLayout,
+  buildFileStageItems,
   fileSectionAnchorId,
-  sumLineDeltas,
+  resolveFileStageIndex,
+  type Selection,
+  selectionForFileStageItem,
 } from "./groupLayout";
 import styles from "./Narrative.module.css";
 import { type ScrollTarget, useScrollToTarget } from "./scrollTarget";
 
 interface FileViewProps {
   delta: SystemDelta;
+  selection: Selection;
   scrollTarget: ScrollTarget | null;
+  onSelect: (sel: Selection) => void;
   onJumpToSymbol: (symbolId: string) => void;
   onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
@@ -33,7 +39,9 @@ const ANCHOR_PREFIX = "file-view-";
 
 export const FileView: React.FC<FileViewProps> = React.memo(function FileView({
   delta,
+  selection,
   scrollTarget,
+  onSelect,
   onJumpToSymbol,
   onOpenNeighborhood,
   onLoadContext,
@@ -42,11 +50,37 @@ export const FileView: React.FC<FileViewProps> = React.memo(function FileView({
   const containerRef = useRef<HTMLElement | null>(null);
 
   const fileDoc = useMemo(() => buildFileLayout(delta), [delta]);
+  const stageItems = useMemo(
+    () => buildFileStageItems(fileDoc, delta.files),
+    [fileDoc, delta.files],
+  );
+  const activeIndex = useMemo(
+    () => resolveFileStageIndex(stageItems, delta, selection),
+    [stageItems, delta, selection],
+  );
+  const activeItem = activeIndex >= 0 ? stageItems[activeIndex] : null;
+  const prevItem = activeIndex > 0 ? stageItems[activeIndex - 1] : null;
+  const nextItem =
+    activeIndex >= 0 && activeIndex < stageItems.length - 1
+      ? stageItems[activeIndex + 1]
+      : null;
+
   const focus = scrollTarget?.type === "symbol" ? scrollTarget : null;
+
+  const activeKey = activeItem?.key ?? null;
+  const prevKeyRef = useRef<string | null>(activeKey);
+  useEffect(() => {
+    if (prevKeyRef.current !== activeKey) {
+      prevKeyRef.current = activeKey;
+      if (scrollTarget?.type !== "symbol" && containerRef.current) {
+        containerRef.current.scrollTop = 0;
+      }
+    }
+  }, [activeKey, scrollTarget?.type]);
 
   useScrollToTarget(containerRef, scrollTarget, ANCHOR_PREFIX);
 
-  const isEmpty = fileDoc.packages.length === 0 && delta.files.length === 0;
+  const isEmpty = activeItem === null;
 
   return (
     <main
@@ -57,6 +91,11 @@ export const FileView: React.FC<FileViewProps> = React.memo(function FileView({
         <div className={styles.toolbarRight}>
           <span className={styles.scopeTitle}>
             <span className={styles.stats}>
+              {stageItems.length > 0 && (
+                <span className={styles.stageCounter}>
+                  {activeIndex + 1} / {stageItems.length}
+                </span>
+              )}
               <span>
                 {fileDoc.packages.length}{" "}
                 {fileDoc.packages.length === 1 ? "package" : "packages"}
@@ -97,71 +136,81 @@ export const FileView: React.FC<FileViewProps> = React.memo(function FileView({
         </EmptyState>
       ) : (
         <div className={styles.stream}>
-          {fileDoc.packages.map((pkg) => {
-            const symbolCount = pkg.files.reduce(
-              (sum, f) => sum + f.symbols.length,
-              0,
-            );
-            return (
-              <Section
-                key={pkg.name}
-                tone="primary"
-                title={
-                  <span className={styles.groupTitlePrimary}>{pkg.name}</span>
-                }
-                meta={
-                  <>
-                    <span>
-                      {pkg.files.length}{" "}
-                      {pkg.files.length === 1 ? "file" : "files"}
-                    </span>
-                    <span>
-                      {symbolCount} {symbolCount === 1 ? "symbol" : "symbols"}
-                    </span>
-                  </>
-                }
-                lineDelta={sumLineDeltas(pkg.files.map((f) => f.lineDelta))}
-              >
-                {pkg.files.map((fileGroup) => (
-                  <FileSymbolBlock
-                    key={fileGroup.file}
-                    id={`${ANCHOR_PREFIX}${fileSectionAnchorId(fileGroup.file)}`}
-                    anchorPrefix={ANCHOR_PREFIX}
-                    file={fileGroup.file}
-                    shortFile={fileGroup.shortFile}
-                    allCreated={fileGroup.allCreated}
-                    symbols={fileGroup.symbols}
-                    signals={fileGroup.signals}
-                    lineDelta={fileGroup.lineDelta}
-                    expansion={expansion}
-                    focus={focus}
-                    contextCallerCountBySymbol={
-                      fileDoc.contextCallerCountBySymbol
-                    }
-                    onJumpToSymbol={onJumpToSymbol}
-                    onOpenNeighborhood={onOpenNeighborhood}
-                    onLoadContext={onLoadContext}
-                  />
-                ))}
-              </Section>
-            );
-          })}
-
-          {delta.files.length > 0 && (
+          {activeItem.kind === "semantic_file" && (
             <Section
-              tone="muted"
-              title="Files"
-              meta={`${delta.files.length} ${delta.files.length === 1 ? "file" : "files"}`}
+              key={activeItem.key}
+              tone="primary"
+              title={
+                <span className={styles.groupTitlePrimary}>
+                  {activeItem.pkg}
+                </span>
+              }
+              meta={
+                <span>
+                  {activeItem.fileGroup.symbols.length}{" "}
+                  {activeItem.fileGroup.symbols.length === 1
+                    ? "symbol"
+                    : "symbols"}
+                </span>
+              }
+              lineDelta={activeItem.fileGroup.lineDelta}
             >
-              {delta.files.map((raw) => (
-                <FileDiffCard
-                  key={`${expansion}:${raw.file}:${raw.reason}`}
-                  raw={raw}
-                  defaultCollapsed={expansion === "collapsed"}
-                  anchorPrefix={ANCHOR_PREFIX}
-                />
-              ))}
+              <FileSymbolBlock
+                key={activeItem.fileGroup.file}
+                id={`${ANCHOR_PREFIX}${fileSectionAnchorId(activeItem.fileGroup.file)}`}
+                anchorPrefix={ANCHOR_PREFIX}
+                file={activeItem.fileGroup.file}
+                shortFile={activeItem.fileGroup.shortFile}
+                allCreated={activeItem.fileGroup.allCreated}
+                symbols={activeItem.fileGroup.symbols}
+                signals={activeItem.fileGroup.signals}
+                lineDelta={activeItem.fileGroup.lineDelta}
+                expansion={expansion}
+                focus={focus}
+                contextCallerCountBySymbol={fileDoc.contextCallerCountBySymbol}
+                onJumpToSymbol={onJumpToSymbol}
+                onOpenNeighborhood={onOpenNeighborhood}
+                onLoadContext={onLoadContext}
+              />
             </Section>
+          )}
+
+          {activeItem.kind === "raw_file" && (
+            <Section
+              key={activeItem.key}
+              tone="muted"
+              title="File"
+              lineDelta={{
+                added: activeItem.raw.added_lines,
+                removed: activeItem.raw.removed_lines,
+              }}
+            >
+              <FileDiffCard
+                key={`${expansion}:${activeItem.raw.file}:${activeItem.raw.reason}`}
+                raw={activeItem.raw}
+                defaultCollapsed={expansion === "collapsed"}
+                anchorPrefix={ANCHOR_PREFIX}
+              />
+            </Section>
+          )}
+
+          {stageItems.length > 1 && (
+            <StageStepper
+              index={activeIndex}
+              total={stageItems.length}
+              prevLabel={prevItem?.label ?? null}
+              nextLabel={nextItem?.label ?? null}
+              onPrev={
+                prevItem
+                  ? () => onSelect(selectionForFileStageItem(prevItem))
+                  : null
+              }
+              onNext={
+                nextItem
+                  ? () => onSelect(selectionForFileStageItem(nextItem))
+                  : null
+              }
+            />
           )}
         </div>
       )}

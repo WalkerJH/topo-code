@@ -223,6 +223,12 @@ export interface PromptTimings {
   turns: TurnTimings[];
 }
 
+export interface ScopeReceipt {
+  files: number;
+  additions: number;
+  deletions: number;
+}
+
 export interface SessionSnapshot {
   session_id: string;
   summary?: string | null;
@@ -234,6 +240,13 @@ export interface SessionSnapshot {
   turn: number;
   last_error: string | null;
   timings?: PromptTimings[];
+  surface?: string | null;
+  file?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  symbol?: string | null;
+  resolved_at?: number | null;
+  scope_receipt?: ScopeReceipt | null;
 }
 
 export interface SessionListItem {
@@ -246,6 +259,12 @@ export interface SessionListItem {
   usage: TokenUsage;
   created_at: number;
   updated_at: number;
+  surface?: string | null;
+  file?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  symbol?: string | null;
+  resolved_at?: number | null;
 }
 
 export interface AgentSettings {
@@ -441,6 +460,29 @@ export async function deleteAgentSession(sessionId: string): Promise<boolean> {
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { deleted: boolean };
   return data.deleted;
+}
+
+export interface ResolveAgentSessionResponse {
+  session_id: string;
+  resolved: boolean;
+  resolved_at: number | null;
+}
+
+export async function setAgentSessionResolved(
+  sessionId: string,
+  resolved: boolean,
+): Promise<ResolveAgentSessionResponse> {
+  const action = resolved ? "resolve" : "unresolve";
+  const res = await apiFetch(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolved }),
+    },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  return (await res.json()) as ResolveAgentSessionResponse;
 }
 
 export async function fetchAgentSettings(): Promise<AgentSettings> {

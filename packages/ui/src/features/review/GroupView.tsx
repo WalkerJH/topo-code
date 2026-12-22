@@ -2,11 +2,13 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   CornerDownRight,
 } from "lucide-react";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { Chevron } from "../../primitives/Chevron";
 import { EmptyState } from "../../primitives/EmptyState";
@@ -29,6 +31,7 @@ import {
 } from "./DiffBlocks";
 import {
   buildGroupDocument,
+  buildGroupStageItems,
   type ChangeSignal,
   compactFileLabel,
   computeLineDelta,
@@ -39,7 +42,10 @@ import {
   groupAnchorId,
   type LineDelta,
   nestSymbolsByDepth,
+  resolveGroupStageIndex,
+  type Selection,
   type SymbolTreeNode,
+  selectionForGroupStageItem,
   shortOp,
   splitFileLabel,
   splitGroupTitle,
@@ -58,8 +64,10 @@ export type SymbolExpansion = "expanded" | "collapsed";
 
 interface GroupViewProps {
   delta: SystemDelta;
+  selection: Selection;
   scrollTarget: ScrollTarget | null;
   groupSummaries?: Record<string, GroupSummaryState>;
+  onSelect: (sel: Selection) => void;
   onJumpToSymbol: (symbolId: string) => void;
   onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
@@ -68,8 +76,10 @@ interface GroupViewProps {
 export const GroupView: React.FC<GroupViewProps> = React.memo(
   function GroupView({
     delta,
+    selection,
     scrollTarget,
     groupSummaries,
+    onSelect,
     onJumpToSymbol,
     onOpenNeighborhood,
     onLoadContext,
@@ -78,6 +88,18 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
     const containerRef = useRef<HTMLElement | null>(null);
 
     const doc = useMemo(() => buildGroupDocument(delta), [delta]);
+    const stageItems = useMemo(() => buildGroupStageItems(doc), [doc]);
+    const activeIndex = useMemo(
+      () => resolveGroupStageIndex(stageItems, doc, selection),
+      [stageItems, doc, selection],
+    );
+    const activeItem = activeIndex >= 0 ? stageItems[activeIndex] : null;
+    const prevItem = activeIndex > 0 ? stageItems[activeIndex - 1] : null;
+    const nextItem =
+      activeIndex >= 0 && activeIndex < stageItems.length - 1
+        ? stageItems[activeIndex + 1]
+        : null;
+
     const focus: SymbolFocus | null =
       scrollTarget?.type === "symbol" ? scrollTarget : null;
     const focusGroupId = focus
@@ -86,10 +108,17 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
     const revealGroupId =
       scrollTarget?.type === "group" ? scrollTarget.groupId : focusGroupId;
     const revealSeq = scrollTarget?.seq ?? null;
-    const cosmeticRevealSeq =
-      focus && doc.cosmeticSymbols.some((n) => n.id === focus.id)
-        ? focus.seq
-        : null;
+
+    const activeKey = activeItem?.key ?? null;
+    const prevKeyRef = useRef<string | null>(activeKey);
+    useEffect(() => {
+      if (prevKeyRef.current !== activeKey) {
+        prevKeyRef.current = activeKey;
+        if (scrollTarget?.type !== "symbol" && containerRef.current) {
+          containerRef.current.scrollTop = 0;
+        }
+      }
+    }, [activeKey, scrollTarget?.type]);
 
     useScrollToTarget(containerRef, scrollTarget);
 
@@ -123,19 +152,8 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
     const cosmeticFileCount = new Set(
       doc.cosmeticSymbols.map(symbolFile).filter(Boolean),
     ).size;
-    const filesLineDelta = sumLineDeltas(
-      doc.files.map((u) => ({
-        added: u.added_lines,
-        removed: u.removed_lines,
-      })),
-    );
 
-    const isEmpty =
-      doc.groups.length === 0 &&
-      doc.sharedSymbols.length === 0 &&
-      doc.ungroupedSymbols.length === 0 &&
-      doc.cosmeticSymbols.length === 0 &&
-      doc.files.length === 0;
+    const isEmpty = activeItem === null;
 
     return (
       <main
@@ -146,6 +164,11 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
           <div className={styles.toolbarRight}>
             <span className={styles.scopeTitle}>
               <span className={styles.stats}>
+                {stageItems.length > 0 && (
+                  <span className={styles.stageCounter}>
+                    {activeIndex + 1} / {stageItems.length}
+                  </span>
+                )}
                 <span>
                   {doc.groups.length}{" "}
                   {doc.groups.length === 1 ? "group" : "groups"}
@@ -185,9 +208,9 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
           </EmptyState>
         ) : (
           <div className={styles.stream}>
-            {/* Shared Across Groups */}
-            {doc.sharedSymbols.length > 0 && (
+            {activeItem.kind === "shared" && (
               <Section
+                key="section:shared"
                 tone="shared"
                 title="Shared Across Groups"
                 meta={
@@ -217,26 +240,29 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
               </Section>
             )}
 
-            {/* Groups */}
-            {doc.groups.map((group) => (
+            {activeItem.kind === "group" && (
               <GroupSection
-                key={group.group.id}
-                group={group}
-                lineDelta={group.lineDelta}
-                summaryState={groupSummaries?.[group.group.id]}
-                revealSeq={revealGroupId === group.group.id ? revealSeq : null}
+                key={activeItem.group.group.id}
+                group={activeItem.group}
+                lineDelta={activeItem.group.lineDelta}
+                summaryState={groupSummaries?.[activeItem.group.group.id]}
+                revealSeq={
+                  revealGroupId === activeItem.group.group.id ? revealSeq : null
+                }
                 expansion={expansion}
-                focus={focusGroupId === group.group.id ? focus : null}
+                focus={
+                  focusGroupId === activeItem.group.group.id ? focus : null
+                }
                 contextCallerCountBySymbol={doc.contextCallerCountBySymbol}
                 onJumpToSymbol={onJumpToSymbol}
                 onOpenNeighborhood={onOpenNeighborhood}
                 onLoadContext={onLoadContext}
               />
-            ))}
+            )}
 
-            {/* Ungrouped */}
-            {doc.ungroupedSymbols.length > 0 && (
+            {activeItem.kind === "ungrouped" && (
               <Section
+                key="section:ungrouped"
                 tone="muted"
                 title="Ungrouped"
                 meta={
@@ -266,9 +292,9 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
               </Section>
             )}
 
-            {/* Cosmetic */}
-            {cosmeticSymbols.length > 0 && (
+            {activeItem.kind === "cosmetic" && (
               <Section
+                key="section:cosmetic"
                 tone="muted"
                 title="Cosmetic"
                 meta={
@@ -284,13 +310,10 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
                   </>
                 }
                 lineDelta={cosmeticLineDelta}
-                defaultCollapsed
-                revealSeq={cosmeticRevealSeq}
               >
                 <SymbolTreeList
-                  key={expansion}
                   symbols={cosmeticSymbols}
-                  expansion="collapsed"
+                  expansion={expansion}
                   showFile
                   focus={focus}
                   contextCallerCountBySymbol={doc.contextCallerCountBySymbol}
@@ -301,28 +324,88 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
               </Section>
             )}
 
-            {/* Files */}
-            {doc.files.length > 0 && (
+            {activeItem.kind === "file" && (
               <Section
+                key={activeItem.key}
                 tone="muted"
-                title="Files"
-                meta={`${doc.files.length} ${doc.files.length === 1 ? "file" : "files"}`}
-                lineDelta={filesLineDelta}
+                title="File"
+                lineDelta={{
+                  added: activeItem.file.added_lines,
+                  removed: activeItem.file.removed_lines,
+                }}
               >
-                {doc.files.map((raw) => (
-                  <FileDiffCard
-                    key={`${expansion}:${raw.file}:${raw.reason}`}
-                    raw={raw}
-                    defaultCollapsed={expansion === "collapsed"}
-                  />
-                ))}
+                <FileDiffCard
+                  key={`${expansion}:${activeItem.file.file}:${activeItem.file.reason}`}
+                  raw={activeItem.file}
+                  defaultCollapsed={expansion === "collapsed"}
+                />
               </Section>
+            )}
+
+            {stageItems.length > 1 && (
+              <StageStepper
+                index={activeIndex}
+                total={stageItems.length}
+                prevLabel={prevItem?.label ?? null}
+                nextLabel={nextItem?.label ?? null}
+                onPrev={
+                  prevItem
+                    ? () => onSelect(selectionForGroupStageItem(prevItem))
+                    : null
+                }
+                onNext={
+                  nextItem
+                    ? () => onSelect(selectionForGroupStageItem(nextItem))
+                    : null
+                }
+              />
             )}
           </div>
         )}
       </main>
     );
   },
+);
+
+export const StageStepper: React.FC<{
+  index: number;
+  total: number;
+  prevLabel: string | null;
+  nextLabel: string | null;
+  onPrev: (() => void) | null;
+  onNext: (() => void) | null;
+}> = ({ index, total, prevLabel, nextLabel, onPrev, onNext }) => (
+  <nav className={styles.stageStepper} aria-label="Change navigation">
+    <button
+      type="button"
+      className={styles.stepperBtn}
+      disabled={!onPrev}
+      onClick={onPrev ?? undefined}
+      title={prevLabel ? `Previous: ${prevLabel} ([)` : "No previous item"}
+    >
+      <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
+      <span className={styles.stepperText}>
+        <span className={styles.stepperDir}>Previous</span>
+        {prevLabel && <span className={styles.stepperLabel}>{prevLabel}</span>}
+      </span>
+    </button>
+    <span className={styles.stepperIndex}>
+      {index + 1} / {total}
+    </span>
+    <button
+      type="button"
+      className={`${styles.stepperBtn} ${styles.stepperBtnNext}`}
+      disabled={!onNext}
+      onClick={onNext ?? undefined}
+      title={nextLabel ? `Next: ${nextLabel} (])` : "No next item"}
+    >
+      <span className={styles.stepperText}>
+        <span className={styles.stepperDir}>Next</span>
+        {nextLabel && <span className={styles.stepperLabel}>{nextLabel}</span>}
+      </span>
+      <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
+    </button>
+  </nav>
 );
 
 export type SectionTone = "primary" | "shared" | "muted";

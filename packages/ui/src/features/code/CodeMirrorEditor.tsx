@@ -291,8 +291,8 @@ const editorTheme = EditorView.theme({
     outline: "1px solid var(--amber-border)",
   },
   ".cm-tooltip": {
-    backgroundColor: "var(--note-surface)",
-    border: "1px solid var(--note-border)",
+    backgroundColor: "var(--task-surface)",
+    border: "1px solid var(--task-border)",
     borderRadius: "var(--radius-md)",
     boxShadow: "var(--shadow-popover)",
     color: "var(--text)",

@@ -1,4 +1,4 @@
-use crate::types::{AgentStatus, ChatMessage, PromptTimings, TokenUsage};
+use crate::types::{AgentStatus, ChatMessage, PromptTimings, TaskAnchor, TokenUsage};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,12 @@ pub struct PersistedSessionSummary {
     pub turn: usize,
     pub created_at: i64,
     pub updated_at: i64,
+    pub surface: Option<String>,
+    pub file: Option<String>,
+    pub line_start: Option<usize>,
+    pub line_end: Option<usize>,
+    pub symbol: Option<String>,
+    pub resolved_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +44,8 @@ pub struct PersistedSessionMeta<'a> {
     pub max_turns: Option<usize>,
     pub model_provider_id: Option<&'a str>,
     pub reasoning_effort: Option<&'a str>,
+    pub anchor: Option<&'a TaskAnchor>,
+    pub resolved_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -57,6 +65,12 @@ pub struct PersistedSessionRecord {
     pub max_turns: Option<usize>,
     pub model_provider_id: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub surface: Option<String>,
+    pub file: Option<String>,
+    pub line_start: Option<usize>,
+    pub line_end: Option<usize>,
+    pub symbol: Option<String>,
+    pub resolved_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -342,6 +356,12 @@ impl Store {
                 max_turns INTEGER,
                 model_provider_id TEXT REFERENCES model_providers(id) ON DELETE SET NULL,
                 reasoning_effort TEXT,
+                surface TEXT,
+                file TEXT,
+                line_start INTEGER,
+                line_end INTEGER,
+                symbol TEXT,
+                resolved_at INTEGER,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -357,6 +377,36 @@ impl Store {
             ",
         )
         .context("failed to initialize store schema")?;
+
+        // Forward-compatible migration for databases created before Task metadata existed.
+        let existing_columns: std::collections::HashSet<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(agent_sessions)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut cols = std::collections::HashSet::new();
+            for row in rows {
+                cols.insert(row?);
+            }
+            cols
+        };
+        for (column, decl) in [
+            ("surface", "TEXT"),
+            ("file", "TEXT"),
+            ("line_start", "INTEGER"),
+            ("line_end", "INTEGER"),
+            ("symbol", "TEXT"),
+            ("resolved_at", "INTEGER"),
+        ] {
+            if !existing_columns.contains(column) {
+                conn.execute(
+                    &format!("ALTER TABLE agent_sessions ADD COLUMN {column} {decl}"),
+                    [],
+                )?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo_resolved
+                ON agent_sessions (repo, resolved_at DESC);",
+        )?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1136,6 +1186,16 @@ impl Store {
         let usage_json = serde_json::to_string(meta.usage)?;
         let timings_json = serde_json::to_string(meta.timings)?;
         let status_str = serde_json::to_string(&meta.status)?;
+        let (surface, file, line_start, line_end, symbol) = match meta.anchor {
+            Some(anchor) => (
+                anchor.surface.as_deref(),
+                anchor.file.as_deref(),
+                anchor.line_start.map(|v| v as i64),
+                anchor.line_end.map(|v| v as i64),
+                anchor.symbol.as_deref(),
+            ),
+            None => (None, None, None, None, None),
+        };
 
         let mut conn = self
             .conn
@@ -1148,12 +1208,14 @@ impl Store {
                 session_id, repo, summary, model, status,
                 usage_json, turn, last_error, timings_json,
                 max_turns, model_provider_id, reasoning_effort,
+                surface, file, line_start, line_end, symbol, resolved_at,
                 created_at, updated_at
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9,
                 ?10, ?11, ?12,
-                ?13, ?14
+                ?13, ?14, ?15, ?16, ?17, ?18,
+                ?19, ?20
              )
              ON CONFLICT(session_id) DO UPDATE SET
                 repo = excluded.repo,
@@ -1167,6 +1229,12 @@ impl Store {
                 max_turns = excluded.max_turns,
                 model_provider_id = excluded.model_provider_id,
                 reasoning_effort = excluded.reasoning_effort,
+                surface = excluded.surface,
+                file = excluded.file,
+                line_start = excluded.line_start,
+                line_end = excluded.line_end,
+                symbol = excluded.symbol,
+                resolved_at = excluded.resolved_at,
                 updated_at = excluded.updated_at",
             params![
                 meta.session_id,
@@ -1181,6 +1249,12 @@ impl Store {
                 meta.max_turns.map(|v| v as i64),
                 meta.model_provider_id,
                 meta.reasoning_effort,
+                surface,
+                file,
+                line_start,
+                line_end,
+                symbol,
+                meta.resolved_at,
                 meta.created_at,
                 meta.updated_at,
             ],
@@ -1237,7 +1311,8 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
         let mut stmt = conn.prepare(
             "SELECT session_id, repo, summary, model, status,
-                    usage_json, turn, created_at, updated_at
+                    usage_json, turn, created_at, updated_at,
+                    surface, file, line_start, line_end, symbol, resolved_at
              FROM agent_sessions
              WHERE repo = ?1
              ORDER BY updated_at DESC, created_at DESC
@@ -1261,7 +1336,8 @@ impl Store {
                 "SELECT session_id, repo, summary, model, status,
                         usage_json, turn, last_error, timings_json,
                         max_turns, model_provider_id, reasoning_effort,
-                        created_at, updated_at
+                        created_at, updated_at,
+                        surface, file, line_start, line_end, symbol, resolved_at
                  FROM agent_sessions
                  WHERE session_id = ?1",
                 params![session_id],
@@ -1286,6 +1362,36 @@ impl Store {
         }
 
         Ok(Some(rec))
+    }
+
+    pub fn set_session_resolved_at(
+        &self,
+        session_id: &str,
+        resolved_at: Option<i64>,
+    ) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let affected = conn.execute(
+            "UPDATE agent_sessions SET resolved_at = ?1 WHERE session_id = ?2",
+            params![resolved_at, session_id],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("session '{session_id}' not found");
+        }
+        Ok(())
+    }
+
+    /// Sets or clears the `resolved_at` latch, returning the new timestamp.
+    pub fn set_session_resolved(&self, session_id: &str, resolved: bool) -> Result<Option<i64>> {
+        let resolved_at = if resolved {
+            Some(unix_now_ms())
+        } else {
+            None
+        };
+        self.set_session_resolved_at(session_id, resolved_at)?;
+        Ok(resolved_at)
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
@@ -1333,6 +1439,18 @@ fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Persiste
         turn: row.get::<_, i64>(6)?.max(0) as usize,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        surface: row.get(9)?,
+        file: row.get(10)?,
+        line_start: row
+            .get::<_, Option<i64>>(11)?
+            .filter(|v| *v >= 0)
+            .map(|v| v as usize),
+        line_end: row
+            .get::<_, Option<i64>>(12)?
+            .filter(|v| *v >= 0)
+            .map(|v| v as usize),
+        symbol: row.get(13)?,
+        resolved_at: row.get(14)?,
     })
 }
 
@@ -1362,6 +1480,18 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedSession
             .map(|v| v as usize),
         model_provider_id: row.get(10)?,
         reasoning_effort: row.get(11)?,
+        surface: row.get(14)?,
+        file: row.get(15)?,
+        line_start: row
+            .get::<_, Option<i64>>(16)?
+            .filter(|v| *v >= 0)
+            .map(|v| v as usize),
+        line_end: row
+            .get::<_, Option<i64>>(17)?
+            .filter(|v| *v >= 0)
+            .map(|v| v as usize),
+        symbol: row.get(18)?,
+        resolved_at: row.get(19)?,
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
     })
@@ -1435,5 +1565,12 @@ fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn unix_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }

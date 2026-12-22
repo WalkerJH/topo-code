@@ -1,3 +1,4 @@
+import type { ReviewSectionKind } from "../review/groupLayout";
 import type { SidebarMode } from "../review/ImpactOutline";
 
 export type WorkspaceSurface = "changes" | "code";
@@ -15,6 +16,12 @@ export type Coordinate =
   | {
       kind: "group";
       id: string;
+      label: string;
+      surface?: WorkspaceSurface;
+    }
+  | {
+      kind: "section";
+      section: ReviewSectionKind;
       label: string;
       surface?: WorkspaceSurface;
     }
@@ -43,8 +50,8 @@ export type Coordinate =
       surface?: WorkspaceSurface;
     }
   | {
-      kind: "note";
-      noteId: string;
+      kind: "task";
+      taskId: string;
       label: string;
       file?: string;
       line?: number;
@@ -98,14 +105,16 @@ export function coordinateKey(coord: Coordinate): string {
       return `symbol:${surface}:${coord.changesMode ?? ""}:${coord.id}`;
     case "group":
       return `group:${surface}:${coord.id}`;
+    case "section":
+      return `section:${surface}:${coord.section}`;
     case "hunk":
       return `hunk:${surface}:${coord.file}:${coord.lineStart}:${coord.lineEnd ?? ""}`;
     case "file":
       return `file:${surface}:${coord.changesMode ?? ""}:${coord.file}:${coord.line ?? ""}`;
     case "file_section":
       return `file_section:${surface}:${coord.file}`;
-    case "note":
-      return `note:${coord.noteId}`;
+    case "task":
+      return `task:${coord.taskId}`;
   }
 }
 

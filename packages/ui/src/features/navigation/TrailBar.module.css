@@ -127,13 +127,13 @@
     }
   }
 
-  &.crumbNote {
-    color: var(--note-accent);
+  &.crumbTask {
+    color: var(--task-accent);
 
     &:hover {
-      background: var(--note-bg);
-      border-color: var(--note-border);
-      color: var(--note-accent-strong);
+      background: var(--task-bg);
+      border-color: var(--task-border);
+      color: var(--task-accent-strong);
     }
   }
 

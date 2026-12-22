@@ -263,6 +263,26 @@ pub struct PromptTimings {
     pub turns: Vec<TurnTimings>,
 }
 
+/// Optional anchor metadata for a Pinned Task. All fields are nullable so that
+/// unpinned (Non-Pinned) Tasks store no anchor at all.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskAnchor {
+    pub surface: Option<String>,
+    pub file: Option<String>,
+    pub line_start: Option<usize>,
+    pub line_end: Option<usize>,
+    pub symbol: Option<String>,
+}
+
+/// Deterministic receipt derived from successful `edit` / `write` tool calls in a
+/// Task transcript. See `crate::receipt` for the exact counting rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeReceipt {
+    pub files: usize,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub session_id: String,
@@ -276,6 +296,14 @@ pub struct SessionSnapshot {
     pub last_error: Option<String>,
     #[serde(default)]
     pub timings: Vec<PromptTimings>,
+    /// Flat anchor metadata (null for unpinned Tasks).
+    pub surface: Option<String>,
+    pub file: Option<String>,
+    pub line_start: Option<usize>,
+    pub line_end: Option<usize>,
+    pub symbol: Option<String>,
+    pub resolved_at: Option<i64>,
+    pub scope_receipt: Option<ScopeReceipt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,6 +317,12 @@ pub struct SessionListItem {
     pub usage: TokenUsage,
     pub created_at: i64,
     pub updated_at: i64,
+    pub surface: Option<String>,
+    pub file: Option<String>,
+    pub line_start: Option<usize>,
+    pub line_end: Option<usize>,
+    pub symbol: Option<String>,
+    pub resolved_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

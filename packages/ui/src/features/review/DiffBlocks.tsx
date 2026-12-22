@@ -261,15 +261,21 @@ function columnAtPoint(
   return range.toString().length;
 }
 
-const DiffCodeLine: React.FC<{
-  text: string;
-  highlight: [number, number] | undefined;
-  kind: "add" | "del" | "ctx";
-  language: string | undefined;
-  filePath?: string;
-  lineNumber?: number | null;
-  className: string;
-}> = ({ text, highlight, kind, language, filePath, lineNumber, className }) => {
+interface DelegatedDiffLsp {
+  enabled: boolean;
+  handlers: {
+    onMouseMove?: React.MouseEventHandler<HTMLElement>;
+    onMouseLeave?: React.MouseEventHandler<HTMLElement>;
+    onClick?: React.MouseEventHandler<HTMLElement>;
+    onKeyDown?: React.KeyboardEventHandler<HTMLElement>;
+  };
+  hoverPortal: React.ReactNode;
+}
+
+const LSP_LINE_TITLE =
+  "Ctrl/Cmd+Click for definition · Alt+Click for references";
+
+function useDelegatedDiffLsp(filePath?: string): DelegatedDiffLsp {
   const ctx = useContext(DiffLspContext);
   const [tip, setTip] = useState<{
     x: number;
@@ -279,7 +285,6 @@ const DiffCodeLine: React.FC<{
   const timerRef = useRef<number | null>(null);
   const lastKeyRef = useRef<string | null>(null);
   const lookupSeqRef = useRef(0);
-  const lineRef = useRef<HTMLButtonElement | null>(null);
 
   const clearHover = () => {
     if (timerRef.current !== null) {
@@ -299,26 +304,54 @@ const DiffCodeLine: React.FC<{
     };
   }, []);
 
-  if (!ctx || !filePath || lineNumber == null) {
-    return (
-      <span className={className}>
-        {renderDiffCode(text, highlight, kind, language)}
-      </span>
-    );
+  if (!ctx || !filePath) {
+    return { enabled: false, handlers: {}, hoverPortal: null };
   }
 
-  const columnFromEvent = (event: React.MouseEvent<HTMLSpanElement>) => {
-    const el = lineRef.current;
-    if (!el) return null;
-    const col = columnAtPoint(el, event.clientX, event.clientY);
-    if (col === null) return null;
-    return Math.min(Math.max(col, 0), Math.max(0, text.length - 1));
+  const findLineElement = (target: EventTarget | null): HTMLElement | null => {
+    if (!(target instanceof HTMLElement)) return null;
+    return target.closest<HTMLElement>("[data-lsp-line]");
   };
 
-  const handleMouseMove = (event: React.MouseEvent<HTMLSpanElement>) => {
-    const col = columnFromEvent(event);
+  const lineInfoFromElement = (
+    el: HTMLElement,
+  ): { lineNumber: number; textLength: number } | null => {
+    const raw = el.dataset.lspLine;
+    if (!raw) return null;
+    const lineNumber = Number.parseInt(raw, 10);
+    if (!Number.isFinite(lineNumber)) return null;
+    return { lineNumber, textLength: el.textContent?.length ?? 0 };
+  };
+
+  const columnFromEvent = (
+    el: HTMLElement,
+    textLength: number,
+    clientX: number,
+    clientY: number,
+  ) => {
+    const col = columnAtPoint(el, clientX, clientY);
+    if (col === null) return null;
+    return Math.min(Math.max(col, 0), Math.max(0, textLength - 1));
+  };
+
+  const onMouseMove: React.MouseEventHandler<HTMLElement> = (event) => {
+    const el = findLineElement(event.target);
+    if (!el) {
+      if (lastKeyRef.current !== null || timerRef.current !== null) {
+        clearHover();
+      }
+      return;
+    }
+    const info = lineInfoFromElement(el);
+    if (!info) return;
+    const col = columnFromEvent(
+      el,
+      info.textLength,
+      event.clientX,
+      event.clientY,
+    );
     if (col === null) return;
-    const key = `${filePath}:${lineNumber}:${col}`;
+    const key = `${filePath}:${info.lineNumber}:${col}`;
     if (lastKeyRef.current === key) return;
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -327,6 +360,7 @@ const DiffCodeLine: React.FC<{
     lastKeyRef.current = key;
     const x = event.clientX;
     const y = event.clientY;
+    const lineNumber = info.lineNumber;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       const seq = lookupSeqRef.current + 1;
@@ -351,47 +385,47 @@ const DiffCodeLine: React.FC<{
     }, 350);
   };
 
-  const handleClick = (event: React.MouseEvent<HTMLSpanElement>) => {
+  const onClick: React.MouseEventHandler<HTMLElement> = (event) => {
     if (!(event.ctrlKey || event.metaKey || event.altKey)) return;
-    const col = columnFromEvent(event);
+    const el = findLineElement(event.target);
+    if (!el) return;
+    const info = lineInfoFromElement(el);
+    if (!info) return;
+    const col = columnFromEvent(
+      el,
+      info.textLength,
+      event.clientX,
+      event.clientY,
+    );
     if (col === null) return;
     event.preventDefault();
     event.stopPropagation();
     ctx.onLspNavigate(
       filePath,
-      lineNumber,
+      info.lineNumber,
       col,
       event.altKey ? "references" : "definitions",
     );
   };
 
-  return (
-    <>
-      <button
-        ref={lineRef}
-        type="button"
-        tabIndex={-1}
-        className={className}
-        onMouseMove={handleMouseMove}
-        onMouseLeave={clearHover}
-        onClick={handleClick}
-        onKeyDown={(event) => {
-          if (event.key !== "F12" && event.key !== "Enter") return;
-          event.preventDefault();
-          ctx.onLspNavigate(
-            filePath,
-            lineNumber,
-            0,
-            event.shiftKey || event.altKey ? "references" : "definitions",
-          );
-        }}
-        title="Ctrl/Cmd+Click for definition · Alt+Click for references"
-      >
-        {renderDiffCode(text, highlight, kind, language)}
-      </button>
-      {tip &&
-        typeof document !== "undefined" &&
-        createPortal(
+  const onKeyDown: React.KeyboardEventHandler<HTMLElement> = (event) => {
+    if (event.key !== "F12" && event.key !== "Enter") return;
+    const el = findLineElement(event.target);
+    if (!el) return;
+    const info = lineInfoFromElement(el);
+    if (!info) return;
+    event.preventDefault();
+    ctx.onLspNavigate(
+      filePath,
+      info.lineNumber,
+      0,
+      event.shiftKey || event.altKey ? "references" : "definitions",
+    );
+  };
+
+  const hoverPortal =
+    tip && typeof document !== "undefined"
+      ? createPortal(
           <div
             className={styles.lspHover}
             style={{ left: tip.x + 12, top: tip.y + 18 }}
@@ -403,10 +437,47 @@ const DiffCodeLine: React.FC<{
             </div>
           </div>,
           document.body,
-        )}
-    </>
+        )
+      : null;
+
+  return {
+    enabled: true,
+    handlers: {
+      onMouseMove,
+      onMouseLeave: clearHover,
+      onClick,
+      onKeyDown,
+    },
+    hoverPortal,
+  };
+}
+
+function renderCodeLineSpan(
+  text: string,
+  highlight: [number, number] | undefined,
+  kind: "add" | "del" | "ctx",
+  language: string | undefined,
+  className: string,
+  lspLine: number | null,
+): React.ReactNode {
+  if (lspLine !== null) {
+    return (
+      <span
+        className={className}
+        data-lsp-line={lspLine}
+        tabIndex={-1}
+        title={LSP_LINE_TITLE}
+      >
+        {renderDiffCode(text, highlight, kind, language)}
+      </span>
+    );
+  }
+  return (
+    <span className={className}>
+      {renderDiffCode(text, highlight, kind, language)}
+    </span>
   );
-};
+}
 
 const CONTEXT_EXPAND_CHUNK = 20;
 const CONTEXT_DIRECT_EXPAND_MAX = 25;
@@ -426,7 +497,9 @@ export const UnifiedDiffBlock: React.FC<{
   symbolSpan,
   onLoadContext,
 }) {
-  const language = languageFromPath(filePath ?? symbolSpan?.file);
+  const effectiveFilePath = symbolSpan?.file ?? filePath;
+  const language = languageFromPath(effectiveFilePath);
+  const lsp = useDelegatedDiffLsp(effectiveFilePath);
   const {
     rows,
     hasOld,
@@ -563,15 +636,14 @@ export const UnifiedDiffBlock: React.FC<{
               {showOld && <span className={styles.diffLn}>{oldNum ?? ""}</span>}
               {showNew && <span className={styles.diffLn}>{lineNum}</span>}
               <span className={styles.diffSign}> </span>
-              <DiffCodeLine
-                className={styles.diffCode}
-                text={loadedLines[lineNum] ?? ""}
-                highlight={undefined}
-                kind="ctx"
-                language={language}
-                filePath={symbolSpan?.file ?? filePath}
-                lineNumber={lineNum}
-              />
+              {renderCodeLineSpan(
+                loadedLines[lineNum] ?? "",
+                undefined,
+                "ctx",
+                language,
+                styles.diffCode,
+                lsp.enabled ? lineNum : null,
+              )}
             </div>
           );
         });
@@ -743,6 +815,7 @@ export const UnifiedDiffBlock: React.FC<{
       <div
         className={styles.unifiedDiffRows}
         style={{ "--ln-ch": effectiveMaxDigits } as React.CSSProperties}
+        {...lsp.handlers}
       >
         {leadingGap}
         {displayItems.map((item) => {
@@ -789,15 +862,14 @@ export const UnifiedDiffBlock: React.FC<{
                         <span className={styles.diffLn}>{er.newNum ?? ""}</span>
                       )}
                       <span className={styles.diffSign}>{er.sign}</span>
-                      <DiffCodeLine
-                        className={styles.diffCode}
-                        text={er.text}
-                        highlight={undefined}
-                        kind="ctx"
-                        language={language}
-                        filePath={symbolSpan?.file ?? filePath}
-                        lineNumber={er.newNum ?? er.oldNum}
-                      />
+                      {renderCodeLineSpan(
+                        er.text,
+                        undefined,
+                        "ctx",
+                        language,
+                        styles.diffCode,
+                        lsp.enabled ? (er.newNum ?? er.oldNum ?? null) : null,
+                      )}
                     </div>
                   ))}
               </React.Fragment>
@@ -848,24 +920,22 @@ export const UnifiedDiffBlock: React.FC<{
                 <span className={styles.diffLn}>{row.newNum ?? ""}</span>
               )}
               <span className={styles.diffSign}>{row.sign}</span>
-              <DiffCodeLine
-                className={styles.diffCode}
-                text={row.text}
-                highlight={
-                  dimmedReindent ? undefined : inlineHighlights.get(rowIndex)
-                }
-                kind={row.kind}
-                language={language}
-                filePath={symbolSpan?.file ?? filePath}
-                lineNumber={
-                  row.kind === "del" ? null : (row.newNum ?? row.oldNum)
-                }
-              />
+              {renderCodeLineSpan(
+                row.text,
+                dimmedReindent ? undefined : inlineHighlights.get(rowIndex),
+                row.kind,
+                language,
+                styles.diffCode,
+                lsp.enabled && row.kind !== "del"
+                  ? (row.newNum ?? row.oldNum ?? null)
+                  : null,
+              )}
             </div>
           );
         })}
         {trailingGap}
       </div>
+      {lsp.hoverPortal}
     </div>
   );
 });
@@ -875,6 +945,7 @@ export const SplitDiffBlock: React.FC<{
   filePath?: string;
 }> = React.memo(function SplitDiffBlock({ diff, filePath }) {
   const language = languageFromPath(filePath);
+  const lsp = useDelegatedDiffLsp(filePath);
   const { rows, isStructured, maxLineDigits, inlineHighlights } =
     getParsedDiff(diff);
 
@@ -900,7 +971,7 @@ export const SplitDiffBlock: React.FC<{
         <span className={styles.splitHeaderCell}>Before</span>
         <span className={styles.splitHeaderCell}>After</span>
       </div>
-      <div className={styles.splitBody}>
+      <div className={styles.splitBody} {...lsp.handlers}>
         {splitRows.map((item) => {
           if (item.type === "gap") {
             return (
@@ -944,15 +1015,16 @@ export const SplitDiffBlock: React.FC<{
                   {item.left ? (item.left.kind === "del" ? "-" : " ") : ""}
                 </span>
                 {item.left ? (
-                  <DiffCodeLine
-                    className={styles.splitCode}
-                    text={item.left.text}
-                    highlight={item.left.highlight}
-                    kind={item.left.kind}
-                    language={language}
-                    filePath={filePath}
-                    lineNumber={item.left.kind === "del" ? null : item.left.num}
-                  />
+                  renderCodeLineSpan(
+                    item.left.text,
+                    item.left.highlight,
+                    item.left.kind,
+                    language,
+                    styles.splitCode,
+                    lsp.enabled && item.left.kind !== "del"
+                      ? item.left.num
+                      : null,
+                  )
                 ) : (
                   <span className={styles.splitCode}> </span>
                 )}
@@ -965,15 +1037,14 @@ export const SplitDiffBlock: React.FC<{
                   {item.right ? (item.right.kind === "add" ? "+" : " ") : ""}
                 </span>
                 {item.right ? (
-                  <DiffCodeLine
-                    className={styles.splitCode}
-                    text={item.right.text}
-                    highlight={item.right.highlight}
-                    kind={item.right.kind}
-                    language={language}
-                    filePath={filePath}
-                    lineNumber={item.right.num}
-                  />
+                  renderCodeLineSpan(
+                    item.right.text,
+                    item.right.highlight,
+                    item.right.kind,
+                    language,
+                    styles.splitCode,
+                    lsp.enabled ? item.right.num : null,
+                  )
                 ) : (
                   <span className={styles.splitCode}> </span>
                 )}
@@ -982,6 +1053,7 @@ export const SplitDiffBlock: React.FC<{
           );
         })}
       </div>
+      {lsp.hoverPortal}
     </div>
   );
 });

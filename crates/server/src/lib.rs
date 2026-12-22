@@ -293,11 +293,19 @@ async fn prepare_server(
         )
         .route(
             "/api/agent/sessions/{id}",
-            delete(handle_agent_session_delete),
+            delete(handle_agent_session_delete).patch(handle_agent_session_update),
         )
         .route(
             "/api/agent/sessions/{id}/load",
             post(handle_agent_session_load),
+        )
+        .route(
+            "/api/agent/sessions/{id}/resolve",
+            post(handle_agent_session_resolve).put(handle_agent_session_resolve),
+        )
+        .route(
+            "/api/agent/sessions/{id}/unresolve",
+            post(handle_agent_session_unresolve).put(handle_agent_session_unresolve),
         )
         .route(
             "/api/agent/settings",
@@ -1775,6 +1783,44 @@ struct AgentPromptRequest {
     max_turns: Option<usize>,
     reasoning_effort: Option<String>,
     client_send_at_ms: Option<i64>,
+    anchor: Option<agent::TaskAnchor>,
+    surface: Option<String>,
+    file: Option<String>,
+    line_start: Option<usize>,
+    line_end: Option<usize>,
+    symbol: Option<String>,
+}
+
+impl AgentPromptRequest {
+    fn task_anchor(&self) -> Option<agent::TaskAnchor> {
+        if let Some(anchor) = &self.anchor {
+            return Some(anchor.clone());
+        }
+        let clean = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let anchor = agent::TaskAnchor {
+            surface: clean(&self.surface),
+            file: clean(&self.file),
+            line_start: self.line_start,
+            line_end: self.line_end,
+            symbol: clean(&self.symbol),
+        };
+        if anchor.surface.is_none()
+            && anchor.file.is_none()
+            && anchor.line_start.is_none()
+            && anchor.line_end.is_none()
+            && anchor.symbol.is_none()
+        {
+            None
+        } else {
+            Some(anchor)
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1827,6 +1873,7 @@ async fn handle_agent_prompt(
         .as_deref()
         .unwrap_or("")
         .to_string();
+    let anchor = req.task_anchor();
 
     let config = agent::AgentConfig {
         repo,
@@ -1839,7 +1886,10 @@ async fn handle_agent_prompt(
         client_send_at_ms: req.client_send_at_ms,
     };
 
-    match state.agent.start_prompt(req.session_id, config, req.prompt) {
+    match state
+        .agent
+        .start_prompt_with_anchor(req.session_id, config, req.prompt, anchor)
+    {
         Ok(snap) => serialize_json(&json!({ "session": snap })),
         Err(e) => json_err(e),
     }
@@ -1932,6 +1982,92 @@ async fn handle_agent_session_delete(
     }
     match state.agent.delete_session(&id) {
         Ok(deleted) => json_ok(json!({ "deleted": deleted, "session_id": id }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveSessionRequest {
+    resolved: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateSessionRequest {
+    resolved: Option<bool>,
+}
+
+fn parse_resolved_flag(body: &axum::body::Bytes, default: bool) -> bool {
+    if body.is_empty() {
+        return default;
+    }
+    serde_json::from_slice::<ResolveSessionRequest>(body)
+        .ok()
+        .and_then(|req| req.resolved)
+        .unwrap_or(default)
+}
+
+async fn handle_agent_session_resolve(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(resp) = require_ready_active(&state) {
+        return resp;
+    }
+    let resolved = parse_resolved_flag(&body, true);
+    match state.agent.set_session_resolved(&id, resolved) {
+        Ok(resolved_at) => json_ok(
+            json!({
+                "session_id": id,
+                "resolved": resolved,
+                "resolved_at": resolved_at,
+            })
+            .to_string(),
+        ),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_session_unresolve(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_ready_active(&state) {
+        return resp;
+    }
+    match state.agent.set_session_resolved(&id, false) {
+        Ok(resolved_at) => json_ok(
+            json!({
+                "session_id": id,
+                "resolved": false,
+                "resolved_at": resolved_at,
+            })
+            .to_string(),
+        ),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_session_update(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateSessionRequest>,
+) -> Response {
+    if let Err(resp) = require_ready_active(&state) {
+        return resp;
+    }
+    let Some(resolved) = req.resolved else {
+        return json_err(anyhow::anyhow!("no supported session update field provided"));
+    };
+    match state.agent.set_session_resolved(&id, resolved) {
+        Ok(resolved_at) => json_ok(
+            json!({
+                "session_id": id,
+                "resolved": resolved,
+                "resolved_at": resolved_at,
+            })
+            .to_string(),
+        ),
         Err(e) => json_err(e),
     }
 }
@@ -2731,6 +2867,12 @@ mod tests {
                 max_turns: None,
                 reasoning_effort: None,
                 client_send_at_ms: None,
+                anchor: None,
+                surface: None,
+                file: None,
+                line_start: None,
+                line_end: None,
+                symbol: None,
             }),
         )
         .await;

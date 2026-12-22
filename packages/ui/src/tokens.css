@@ -63,15 +63,15 @@
   --viridian-border: rgba(52, 179, 147, 0.38);
   --viridian-border-strong: rgba(52, 179, 147, 0.55);
 
-  /* Note layer semantic aliases (material-distinct plates + optical viridian) */
-  --note-surface: var(--surface-elevated);
-  --note-rim: var(--border-strong);
-  --note-accent: var(--viridian);
-  --note-accent-strong: var(--viridian-strong);
-  --note-bg: var(--viridian-bg);
-  --note-bg-strong: var(--viridian-bg-strong);
-  --note-border: var(--viridian-border);
-  --note-border-strong: var(--viridian-border-strong);
+  /* Task layer semantic aliases (material-distinct plates + optical viridian) */
+  --task-surface: var(--surface-elevated);
+  --task-rim: var(--border-strong);
+  --task-accent: var(--viridian);
+  --task-accent-strong: var(--viridian-strong);
+  --task-bg: var(--viridian-bg);
+  --task-bg-strong: var(--viridian-bg-strong);
+  --task-border: var(--viridian-border);
+  --task-border-strong: var(--viridian-border-strong);
 
   /* Legacy aliases pointing to optical viridian */
   --purple: var(--viridian);
@@ -104,7 +104,7 @@
   --diff-add-bg: rgba(74, 168, 100, 0.28);
   --diff-del-bg: rgba(206, 76, 82, 0.28);
 
-  /* Syntax highlighting (separated from Note viridian and diff washes) */
+  /* Syntax highlighting (separated from Task viridian and diff washes) */
   --syntax-keyword: #e58a8e;
   --syntax-string: #9fd0b7;
   --syntax-number: #7db6ef;
@@ -177,9 +177,9 @@
   --sticky-file-h: 32px;
   --sticky-symbol-h: 38px;
 
-  --notebook-pane-w: clamp(320px, 30vw, 440px);
-  --notebook-rail-w: 32px;
-  --agent-pane-w: var(--notebook-pane-w);
+  --tasks-pane-w: clamp(320px, 30vw, 440px);
+  --tasks-rail-w: 32px;
+  --agent-pane-w: var(--tasks-pane-w);
   --narrative-max-w: 1180px;
   --popover-w-md: 340px;
   --popover-max-h: 300px;
@@ -255,14 +255,14 @@
   --viridian-border: rgba(20, 122, 99, 0.35);
   --viridian-border-strong: rgba(20, 122, 99, 0.5);
 
-  --note-surface: var(--surface-elevated);
-  --note-rim: var(--border-strong);
-  --note-accent: var(--viridian);
-  --note-accent-strong: var(--viridian-strong);
-  --note-bg: var(--viridian-bg);
-  --note-bg-strong: var(--viridian-bg-strong);
-  --note-border: var(--viridian-border);
-  --note-border-strong: var(--viridian-border-strong);
+  --task-surface: var(--surface-elevated);
+  --task-rim: var(--border-strong);
+  --task-accent: var(--viridian);
+  --task-accent-strong: var(--viridian-strong);
+  --task-bg: var(--viridian-bg);
+  --task-bg-strong: var(--viridian-bg-strong);
+  --task-border: var(--viridian-border);
+  --task-border-strong: var(--viridian-border-strong);
 
   --purple: var(--viridian);
   --purple-strong: var(--viridian-strong);

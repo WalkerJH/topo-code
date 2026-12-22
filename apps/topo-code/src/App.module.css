@@ -105,7 +105,7 @@
   }
 }
 
-.notebookToggle {
+.tasksToggle {
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -347,35 +347,35 @@
     color: var(--muted);
   }
 
-  & .notebookPane {
+  & .tasksPane {
     flex-shrink: 0;
-    width: var(--notebook-pane-w);
-    max-width: var(--notebook-pane-w);
+    width: var(--tasks-pane-w);
+    max-width: var(--tasks-pane-w);
     display: flex;
     flex-direction: column;
     min-height: 0;
     background: var(--surface-panel);
     border-left: var(--border-w-thin) solid var(--border-strong);
 
-    &.notebookPaneCollapsed {
-      width: var(--notebook-rail-w);
-      max-width: var(--notebook-rail-w);
+    &.tasksPaneCollapsed {
+      width: var(--tasks-rail-w);
+      max-width: var(--tasks-rail-w);
     }
   }
 
-  & .notebookInner {
+  & .tasksInner {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-height: 0;
     min-width: 0;
 
-    &.notebookInnerHidden {
+    &.tasksInnerHidden {
       display: none;
     }
   }
 
-  & .notebookRail {
+  & .tasksRail {
     appearance: none;
     flex: 1;
     display: flex;
@@ -403,7 +403,7 @@
     }
   }
 
-  & .notebookRailLabel {
+  & .tasksRailLabel {
     writing-mode: vertical-rl;
     transform: rotate(180deg);
     font-family: var(--font-mono);

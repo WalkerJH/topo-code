@@ -75,7 +75,7 @@ export const TrailBar: React.FC<TrailBarProps> = ({
         {trail.entries.map((entry, idx) => {
           const isActive = idx === trail.index;
           const isFuture = idx > trail.index;
-          const isNote = entry.coordinate.kind === "note";
+          const isTask = entry.coordinate.kind === "task";
           const title = formatCrumbTitle(entry.label, entry.coordinate);
           return (
             <span key={entry.id} className={styles.crumbItem}>
@@ -89,7 +89,7 @@ export const TrailBar: React.FC<TrailBarProps> = ({
               <button
                 ref={isActive ? activeRef : undefined}
                 type="button"
-                className={`${styles.crumb} ${isActive ? styles.crumbActive : ""} ${isFuture ? styles.crumbFuture : ""} ${isNote && !isActive ? styles.crumbNote : ""}`}
+                className={`${styles.crumb} ${isActive ? styles.crumbActive : ""} ${isFuture ? styles.crumbFuture : ""} ${isTask && !isActive ? styles.crumbTask : ""}`}
                 aria-current={isActive ? "step" : undefined}
                 title={title}
                 onClick={() => onJump(idx)}

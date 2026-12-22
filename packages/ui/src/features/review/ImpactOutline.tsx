@@ -15,20 +15,21 @@ import {
   symbolFile,
 } from "../../types";
 import {
+  buildFileLayout,
+  buildFileStageItems,
   buildGroupDocument,
+  buildGroupStageItems,
   compactFileLabel,
   type GroupSectionData,
   type GroupSymbol,
+  resolveFileStageIndex,
+  resolveGroupStageIndex,
+  type Selection,
   treeRelationTooltip,
 } from "./groupLayout";
 import styles from "./ImpactOutline.module.css";
 
-export type Selection =
-  | { type: "symbol"; id: string }
-  | { type: "group"; id: string }
-  | { type: "file_section"; file: string }
-  | { type: "file"; file: string }
-  | null;
+export type { Selection };
 
 export type SidebarMode = "group" | "file";
 
@@ -61,7 +62,25 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
     setOpenTiers((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const doc = useMemo(() => buildGroupDocument(delta), [delta]);
+  const fileDoc = useMemo(() => buildFileLayout(delta), [delta]);
   const fileTree = useMemo(() => buildFileTree(delta.symbols), [delta.symbols]);
+  const groupStageItems = useMemo(() => buildGroupStageItems(doc), [doc]);
+  const fileStageItems = useMemo(
+    () => buildFileStageItems(fileDoc, delta.files),
+    [fileDoc, delta.files],
+  );
+  const activeGroupIndex = useMemo(
+    () => resolveGroupStageIndex(groupStageItems, doc, selection),
+    [groupStageItems, doc, selection],
+  );
+  const activeFileIndex = useMemo(
+    () => resolveFileStageIndex(fileStageItems, delta, selection),
+    [fileStageItems, delta, selection],
+  );
+  const activeGroupItem =
+    activeGroupIndex >= 0 ? groupStageItems[activeGroupIndex] : null;
+  const activeFileItem =
+    activeFileIndex >= 0 ? fileStageItems[activeFileIndex] : null;
 
   return (
     <aside className={styles.sidebar}>
@@ -98,7 +117,9 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <TierGroup
               title="Shared Across Groups"
               open={openTiers.shared}
+              active={activeGroupItem?.kind === "shared"}
               onToggle={() => toggleTier("shared")}
+              onSelect={() => onSelect({ type: "section", section: "shared" })}
             >
               <ul className={styles.symbolList}>
                 {doc.sharedSymbols.map((item) => (
@@ -134,8 +155,8 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                   group={group}
                   summaryState={groupSummaries?.[group.group.id]}
                   focused={
-                    selection?.type === "group" &&
-                    selection.id === group.group.id
+                    activeGroupItem?.kind === "group" &&
+                    activeGroupItem.group.group.id === group.group.id
                   }
                   selection={selection}
                   onSelectGroup={() =>
@@ -151,7 +172,11 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <TierGroup
               title="Ungrouped"
               open={openTiers.ungrouped}
+              active={activeGroupItem?.kind === "ungrouped"}
               onToggle={() => toggleTier("ungrouped")}
+              onSelect={() =>
+                onSelect({ type: "section", section: "ungrouped" })
+              }
             >
               <ul className={styles.symbolList}>
                 {doc.ungroupedSymbols.map((item) => (
@@ -178,7 +203,11 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <TierGroup
               title="Cosmetic"
               open={openTiers.cosmetic}
+              active={activeGroupItem?.kind === "cosmetic"}
               onToggle={() => toggleTier("cosmetic")}
+              onSelect={() =>
+                onSelect({ type: "section", section: "cosmetic" })
+              }
             >
               <ul className={styles.symbolList}>
                 {doc.cosmeticSymbols.map((symbol) => (
@@ -205,7 +234,11 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             >
               <FileDiffList
                 files={doc.files}
-                selection={selection}
+                activeFile={
+                  activeGroupItem?.kind === "file"
+                    ? activeGroupItem.file.file
+                    : null
+                }
                 onSelect={onSelect}
               />
             </TierGroup>
@@ -217,6 +250,11 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <PackageGroup
               key={pkg.name}
               pkg={pkg}
+              activeFile={
+                activeFileItem?.kind === "semantic_file"
+                  ? activeFileItem.file
+                  : null
+              }
               selection={selection}
               onSelect={onSelect}
             />
@@ -230,7 +268,11 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             >
               <FileDiffList
                 files={delta.files}
-                selection={selection}
+                activeFile={
+                  activeFileItem?.kind === "raw_file"
+                    ? activeFileItem.file
+                    : null
+                }
                 onSelect={onSelect}
               />
             </TierGroup>
@@ -244,14 +286,39 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
 const TierGroup: React.FC<{
   title: string;
   open: boolean;
+  active?: boolean;
   onToggle: () => void;
+  onSelect?: () => void;
   children: React.ReactNode;
-}> = ({ title, open, onToggle, children }) => (
+}> = ({ title, open, active = false, onToggle, onSelect, children }) => (
   <section className={styles.tierGroup}>
-    <button type="button" className={styles.tierHeader} onClick={onToggle}>
-      <Chevron open={open} />
-      <span className={styles.tierTitle}>{title}</span>
-    </button>
+    {onSelect ? (
+      <div
+        className={`${styles.tierHeaderRow} ${active ? styles.tierHeaderRowActive : ""}`}
+      >
+        <button
+          type="button"
+          className={styles.tierChevronBtn}
+          onClick={onToggle}
+          aria-label={open ? `Collapse ${title}` : `Expand ${title}`}
+        >
+          <Chevron open={open} />
+        </button>
+        <button
+          type="button"
+          className={styles.tierSelectBtn}
+          onClick={onSelect}
+          title={`Open ${title}`}
+        >
+          <span className={styles.tierTitle}>{title}</span>
+        </button>
+      </div>
+    ) : (
+      <button type="button" className={styles.tierHeader} onClick={onToggle}>
+        <Chevron open={open} />
+        <span className={styles.tierTitle}>{title}</span>
+      </button>
+    )}
     {open && <div className={styles.tierContent}>{children}</div>}
   </section>
 );
@@ -304,8 +371,8 @@ const GroupOutlineItem: React.FC<{
     outlineArchetypeClass[group.group.archetype] ?? styles.archetypeLogic;
   const title = groupTitle(group.group);
   const tooltip = summaryText
-    ? `${title}\n${summaryText} - click to scroll to this group`
-    : `${title} - click to scroll to this group`;
+    ? `${title}\n${summaryText} - click to open this group`
+    : `${title} - click to open this group`;
 
   return (
     <div
@@ -354,9 +421,10 @@ interface PkgGroupData {
 
 const PackageGroup: React.FC<{
   pkg: PkgGroupData;
+  activeFile: string | null;
   selection: Selection;
   onSelect: (sel: Selection) => void;
-}> = ({ pkg, selection, onSelect }) => {
+}> = ({ pkg, activeFile, selection, onSelect }) => {
   const [open, setOpen] = useState(true);
 
   return (
@@ -376,10 +444,7 @@ const PackageGroup: React.FC<{
               <button
                 type="button"
                 className={`${styles.fileSectionLabel} ${styles.fileSectionLabelBtn} ${
-                  selection?.type === "file_section" &&
-                  selection.file === f.file
-                    ? styles.fileSectionLabelBtnActive
-                    : ""
+                  activeFile === f.file ? styles.fileSectionLabelBtnActive : ""
                 }`}
                 title={f.file}
                 onClick={() => onSelect({ type: "file_section", file: f.file })}
@@ -474,12 +539,12 @@ const SymbolRow: React.FC<{
 
 const FileDiffList: React.FC<{
   files: FileDiff[];
-  selection: Selection;
+  activeFile: string | null;
   onSelect: (sel: Selection) => void;
-}> = ({ files, selection, onSelect }) => (
+}> = ({ files, activeFile, onSelect }) => (
   <ul className={styles.symbolList}>
     {files.map((raw) => {
-      const active = selection?.type === "file" && selection.file === raw.file;
+      const active = activeFile === raw.file;
       return (
         <li key={`${raw.file}:${raw.reason}`}>
           <button

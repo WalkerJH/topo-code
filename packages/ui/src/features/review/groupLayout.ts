@@ -1,5 +1,6 @@
 import {
   type AggregateSignal,
+  archetypeLabel,
   type EdgeChange,
   type EdgeDelta,
   type EdgeKind,
@@ -13,6 +14,40 @@ import {
   symbolFile,
   symbolUnchangedCallerCount,
 } from "../../types";
+
+export type ReviewSectionKind = "shared" | "ungrouped" | "cosmetic";
+
+export type Selection =
+  | { type: "symbol"; id: string }
+  | { type: "group"; id: string }
+  | { type: "section"; section: ReviewSectionKind }
+  | { type: "file_section"; file: string }
+  | { type: "file"; file: string }
+  | null;
+
+export type GroupStageItem =
+  | { kind: "shared"; key: string; label: string }
+  | { kind: "group"; key: string; label: string; group: GroupSectionData }
+  | { kind: "ungrouped"; key: string; label: string }
+  | { kind: "cosmetic"; key: string; label: string }
+  | { kind: "file"; key: string; label: string; file: FileDiff };
+
+export type FileStageItem =
+  | {
+      kind: "semantic_file";
+      key: string;
+      label: string;
+      file: string;
+      pkg: string;
+      fileGroup: FileLayoutGroup;
+    }
+  | {
+      kind: "raw_file";
+      key: string;
+      label: string;
+      file: string;
+      raw: FileDiff;
+    };
 
 export interface ChangeSignal {
   kind: "coupling" | "visibility" | "contract" | "bloat" | "impact";
@@ -941,4 +976,204 @@ export function shortOp(op?: string): string {
     default:
       return op ?? "";
   }
+}
+
+export function buildGroupStageItems(doc: GroupDocument): GroupStageItem[] {
+  const items: GroupStageItem[] = [];
+  if (doc.sharedSymbols.length > 0) {
+    items.push({
+      kind: "shared",
+      key: "section:shared",
+      label: "Shared Across Groups",
+    });
+  }
+  for (const group of doc.groups) {
+    items.push({
+      kind: "group",
+      key: `group:${group.group.id}`,
+      label: group.group.scope || archetypeLabel(group.group.archetype),
+      group,
+    });
+  }
+  if (doc.ungroupedSymbols.length > 0) {
+    items.push({
+      kind: "ungrouped",
+      key: "section:ungrouped",
+      label: "Ungrouped",
+    });
+  }
+  if (doc.cosmeticSymbols.length > 0) {
+    items.push({
+      kind: "cosmetic",
+      key: "section:cosmetic",
+      label: "Cosmetic",
+    });
+  }
+  for (const file of doc.files) {
+    items.push({
+      kind: "file",
+      key: `file:${file.file}:${file.reason}`,
+      label: compactFileLabel(file.file),
+      file,
+    });
+  }
+  return items;
+}
+
+export function resolveGroupStageIndex(
+  items: GroupStageItem[],
+  doc: GroupDocument,
+  selection: Selection,
+): number {
+  if (items.length === 0) return -1;
+  if (!selection) return 0;
+
+  let idx = -1;
+  if (selection.type === "group") {
+    idx = items.findIndex(
+      (item) => item.kind === "group" && item.group.group.id === selection.id,
+    );
+  } else if (selection.type === "section") {
+    idx = items.findIndex((item) => item.kind === selection.section);
+  } else if (selection.type === "file") {
+    idx = items.findIndex(
+      (item) => item.kind === "file" && item.file.file === selection.file,
+    );
+  } else if (selection.type === "file_section") {
+    idx = items.findIndex(
+      (item) =>
+        item.kind === "group" && item.group.files.includes(selection.file),
+    );
+    if (idx < 0) {
+      if (
+        doc.sharedSymbols.some((s) => symbolFile(s.symbol) === selection.file)
+      ) {
+        idx = items.findIndex((item) => item.kind === "shared");
+      } else if (
+        doc.ungroupedSymbols.some(
+          (s) => symbolFile(s.symbol) === selection.file,
+        )
+      ) {
+        idx = items.findIndex((item) => item.kind === "ungrouped");
+      } else if (
+        doc.cosmeticSymbols.some((s) => symbolFile(s) === selection.file)
+      ) {
+        idx = items.findIndex((item) => item.kind === "cosmetic");
+      }
+    }
+  } else if (selection.type === "symbol") {
+    const groupId = doc.groupIdBySymbolId.get(selection.id);
+    if (groupId) {
+      idx = items.findIndex(
+        (item) => item.kind === "group" && item.group.group.id === groupId,
+      );
+    } else if (doc.sharedSymbols.some((s) => s.symbol.id === selection.id)) {
+      idx = items.findIndex((item) => item.kind === "shared");
+    } else if (doc.ungroupedSymbols.some((s) => s.symbol.id === selection.id)) {
+      idx = items.findIndex((item) => item.kind === "ungrouped");
+    } else if (doc.cosmeticSymbols.some((s) => s.id === selection.id)) {
+      idx = items.findIndex((item) => item.kind === "cosmetic");
+    }
+  }
+
+  return Math.max(idx, 0);
+}
+
+export function selectionForGroupStageItem(
+  item: GroupStageItem,
+): Exclude<Selection, null> {
+  switch (item.kind) {
+    case "shared":
+    case "ungrouped":
+    case "cosmetic":
+      return { type: "section", section: item.kind };
+    case "group":
+      return { type: "group", id: item.group.group.id };
+    case "file":
+      return { type: "file", file: item.file.file };
+  }
+}
+
+export function buildFileStageItems(
+  fileDoc: ReturnType<typeof buildFileLayout>,
+  rawFiles: FileDiff[],
+): FileStageItem[] {
+  const items: FileStageItem[] = [];
+  for (const pkg of fileDoc.packages) {
+    for (const fileGroup of pkg.files) {
+      items.push({
+        kind: "semantic_file",
+        key: `semantic:${fileGroup.file}`,
+        label: fileGroup.shortFile,
+        file: fileGroup.file,
+        pkg: pkg.name,
+        fileGroup,
+      });
+    }
+  }
+  for (const raw of rawFiles) {
+    items.push({
+      kind: "raw_file",
+      key: `raw:${raw.file}:${raw.reason}`,
+      label: compactFileLabel(raw.file),
+      file: raw.file,
+      raw,
+    });
+  }
+  return items;
+}
+
+export function resolveFileStageIndex(
+  items: FileStageItem[],
+  delta: SystemDelta,
+  selection: Selection,
+): number {
+  if (items.length === 0) return -1;
+  if (!selection) return 0;
+
+  let idx = -1;
+  if (selection.type === "file_section") {
+    idx = items.findIndex(
+      (item) => item.kind === "semantic_file" && item.file === selection.file,
+    );
+    if (idx < 0) {
+      idx = items.findIndex((item) => item.file === selection.file);
+    }
+  } else if (selection.type === "file") {
+    idx = items.findIndex(
+      (item) => item.kind === "raw_file" && item.file === selection.file,
+    );
+    if (idx < 0) {
+      idx = items.findIndex((item) => item.file === selection.file);
+    }
+  } else if (selection.type === "symbol") {
+    const sym = delta.symbols.find((s) => s.id === selection.id);
+    const file = sym ? symbolFile(sym) : "";
+    if (file) {
+      idx = items.findIndex(
+        (item) => item.kind === "semantic_file" && item.file === file,
+      );
+      if (idx < 0) {
+        idx = items.findIndex((item) => item.file === file);
+      }
+    }
+  } else if (selection.type === "group") {
+    const doc = buildGroupDocument(delta);
+    const group = doc.groups.find((g) => g.group.id === selection.id);
+    const firstFile = group?.files[0];
+    if (firstFile) {
+      idx = items.findIndex((item) => item.file === firstFile);
+    }
+  }
+
+  return Math.max(idx, 0);
+}
+
+export function selectionForFileStageItem(
+  item: FileStageItem,
+): Exclude<Selection, null> {
+  if (item.kind === "semantic_file") {
+    return { type: "file_section", file: item.file };
+  }
+  return { type: "file", file: item.file };
 }

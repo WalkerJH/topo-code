@@ -3,6 +3,10 @@ import {
   AgentPane,
   activeTrailEntry,
   Button,
+  buildFileLayout,
+  buildFileStageItems,
+  buildGroupDocument,
+  buildGroupStageItems,
   CodeWorkspace,
   type Coordinate,
   configureLanguagePacks,
@@ -31,13 +35,16 @@ import {
   Modal,
   pickRepoFolder,
   pushTrailEntry,
-  resetAgent,
+  resolveFileStageIndex,
+  resolveGroupStageIndex,
   type ScrollTarget,
   type Selection,
   type SemanticProgressEvent,
   SettingsModal,
   type SidebarMode,
   type SystemDelta,
+  selectionForFileStageItem,
+  selectionForGroupStageItem,
   sendAgentPrompt,
   stepTrailBack,
   stepTrailForward,
@@ -96,9 +103,9 @@ function readInitialTheme(): Theme {
   return "dark";
 }
 
-function readInitialNotebookOpen(): boolean {
+function readInitialTasksOpen(): boolean {
   try {
-    const stored = window.localStorage.getItem("topo-code-notebook-open");
+    const stored = window.localStorage.getItem("topo-code-tasks-open");
     if (stored === "false") return false;
     if (stored === "true") return true;
   } catch {
@@ -188,9 +195,9 @@ const SurfaceSwitch: React.FC<SurfaceSwitchProps> = ({ surface, onChange }) => (
         surface === "code" ? styles.surfaceOptionActive : ""
       }`}
       onClick={() => onChange("code")}
-      title="View code editor"
+      title="View and edit files"
     >
-      Code
+      Files
     </button>
   </div>
 );
@@ -506,11 +513,11 @@ interface TopBarProps {
   repo: string;
   loading: boolean;
   surface: WorkspaceSurface;
-  notebookOpen: boolean;
+  tasksOpen: boolean;
   settingsOpen: boolean;
   theme: Theme;
   onSurfaceChange: (surface: WorkspaceSurface) => void;
-  onToggleNotebook: () => void;
+  onToggleTasks: () => void;
   onThemeChange: (theme: Theme) => void;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
@@ -521,11 +528,11 @@ const TopBar: React.FC<TopBarProps> = ({
   repo,
   loading,
   surface,
-  notebookOpen,
+  tasksOpen,
   settingsOpen,
   theme,
   onSurfaceChange,
-  onToggleNotebook,
+  onToggleTasks,
   onThemeChange,
   onApplyRepo,
   onRepoError,
@@ -558,18 +565,18 @@ const TopBar: React.FC<TopBarProps> = ({
           Settings
         </Button>
         <Button
-          className={styles.notebookToggle}
-          variant={notebookOpen ? "active" : "default"}
-          aria-expanded={notebookOpen}
-          onClick={onToggleNotebook}
-          title={notebookOpen ? "Collapse Notebook" : "Expand Notebook"}
+          className={styles.tasksToggle}
+          variant={tasksOpen ? "active" : "default"}
+          aria-expanded={tasksOpen}
+          onClick={onToggleTasks}
+          title={tasksOpen ? "Collapse Tasks" : "Expand Tasks"}
         >
-          {notebookOpen ? (
+          {tasksOpen ? (
             <PanelRightClose size={ICON_SIZE.sm} aria-hidden="true" />
           ) : (
             <PanelRightOpen size={ICON_SIZE.sm} aria-hidden="true" />
           )}
-          <span>Notebook</span>
+          <span>Tasks</span>
         </Button>
       </div>
     </header>
@@ -669,9 +676,7 @@ export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [surface, setSurface] = useState<WorkspaceSurface>("changes");
-  const [notebookOpen, setNotebookOpen] = useState<boolean>(
-    readInitialNotebookOpen,
-  );
+  const [tasksOpen, setTasksOpen] = useState<boolean>(readInitialTasksOpen);
   const [trail, setTrail] = useState<TrailState>(EMPTY_TRAIL_STATE);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
@@ -728,14 +733,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(
-        "topo-code-notebook-open",
-        String(notebookOpen),
-      );
+      window.localStorage.setItem("topo-code-tasks-open", String(tasksOpen));
     } catch {
       // Ignore unavailable storage; the panel state still applies in-memory.
     }
-  }, [notebookOpen]);
+  }, [tasksOpen]);
 
   // Re-fetch language packs when settings change
   useEffect(() => {
@@ -874,6 +876,18 @@ export const App: React.FC = () => {
         if (
           prev?.type === "symbol" &&
           d.symbols.some((n) => n.id === prev.id)
+        ) {
+          return prev;
+        }
+        if (prev?.type === "group" && d.groups.some((g) => g.id === prev.id)) {
+          return prev;
+        }
+        if (prev?.type === "section") {
+          return prev;
+        }
+        if (
+          prev?.type === "file_section" &&
+          d.symbols.some((n) => symbolFile(n) === prev.file)
         ) {
           return prev;
         }
@@ -1099,8 +1113,8 @@ export const App: React.FC = () => {
 
   const applyCoordinate = useCallback(
     (coord: Coordinate) => {
-      if (coord.kind === "note") {
-        setNotebookOpen(true);
+      if (coord.kind === "task") {
+        setTasksOpen(true);
         return;
       }
 
@@ -1129,15 +1143,23 @@ export const App: React.FC = () => {
           seq: nextSeq(),
         };
         setScrollTargets((prev) => ({ ...prev, group: target }));
-      } else if (coord.kind === "file_section") {
+      } else if (coord.kind === "section") {
         setMode("group");
+        setSelection({ type: "section", section: coord.section });
+        const target: ScrollTarget = { type: "top", seq: nextSeq() };
+        setScrollTargets((prev) => ({ ...prev, group: target }));
+      } else if (coord.kind === "file_section") {
+        if (nextSurface === "changes") {
+          setMode("file");
+          setHasVisitedFileView(true);
+        }
         setSelection({ type: "file_section", file: coord.file });
         const target: ScrollTarget = {
           type: "file_section",
           file: coord.file,
           seq: nextSeq(),
         };
-        setScrollTargets((prev) => ({ ...prev, group: target }));
+        setScrollTargets((prev) => ({ ...prev, file: target }));
       } else if (coord.kind === "file") {
         const targetMode = coord.changesMode ?? "file";
         if (nextSurface === "changes") {
@@ -1197,35 +1219,61 @@ export const App: React.FC = () => {
     [applyCoordinate],
   );
 
-  const handleSelect = (sel: Selection) => {
-    if (!sel) {
-      setSelection(null);
-      return;
-    }
-    const activeSurface = surfaceRef.current;
-    if (sel.type === "symbol") {
-      navigateToCoordinate(
-        buildSymbolCoordinate(delta, sel.id, activeSurface, mode),
-      );
-    } else if (sel.type === "group") {
-      navigateToCoordinate(buildGroupCoordinate(delta, sel.id));
-    } else if (sel.type === "file_section") {
-      navigateToCoordinate({
-        kind: "file_section",
-        file: sel.file,
-        label: formatFileLineLabel(sel.file),
-        surface: "changes",
-      });
-    } else if (sel.type === "file") {
-      navigateToCoordinate({
-        kind: "file",
-        file: sel.file,
-        label: formatFileLineLabel(sel.file),
-        surface: activeSurface,
-        changesMode: mode,
-      });
-    }
-  };
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+
+  const handleSelect = useCallback(
+    (sel: Selection) => {
+      if (!sel) {
+        setSelection(null);
+        return;
+      }
+      const activeSurface = surfaceRef.current;
+      const activeDelta = deltaRef.current;
+      const currentMode = modeRef.current;
+      if (sel.type === "symbol") {
+        navigateToCoordinate(
+          buildSymbolCoordinate(
+            activeDelta,
+            sel.id,
+            activeSurface,
+            currentMode,
+          ),
+        );
+      } else if (sel.type === "group") {
+        navigateToCoordinate(buildGroupCoordinate(activeDelta, sel.id));
+      } else if (sel.type === "section") {
+        const label =
+          sel.section === "shared"
+            ? "Shared"
+            : sel.section === "ungrouped"
+              ? "Ungrouped"
+              : "Cosmetic";
+        navigateToCoordinate({
+          kind: "section",
+          section: sel.section,
+          label,
+          surface: "changes",
+        });
+      } else if (sel.type === "file_section") {
+        navigateToCoordinate({
+          kind: "file_section",
+          file: sel.file,
+          label: formatFileLineLabel(sel.file),
+          surface: "changes",
+        });
+      } else if (sel.type === "file") {
+        navigateToCoordinate({
+          kind: "file",
+          file: sel.file,
+          label: formatFileLineLabel(sel.file),
+          surface: activeSurface,
+          changesMode: currentMode,
+        });
+      }
+    },
+    [navigateToCoordinate],
+  );
 
   const handleJumpToSymbol = useCallback(
     (symbolId: string) => {
@@ -1268,10 +1316,44 @@ export const App: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      if (isEditableTarget(event.target)) return;
+
+      if (
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.key === "[" || event.key === "]") &&
+        surfaceRef.current === "changes" &&
+        deltaRef.current
+      ) {
+        const d = deltaRef.current;
+        const step = event.key === "]" ? 1 : -1;
+        if (modeRef.current === "group") {
+          const doc = buildGroupDocument(d);
+          const items = buildGroupStageItems(doc);
+          const idx = resolveGroupStageIndex(items, doc, selectionRef.current);
+          const target = items[idx + step];
+          if (target) {
+            event.preventDefault();
+            handleSelect(selectionForGroupStageItem(target));
+          }
+        } else {
+          const fileDoc = buildFileLayout(d);
+          const items = buildFileStageItems(fileDoc, d.files);
+          const idx = resolveFileStageIndex(items, d, selectionRef.current);
+          const target = items[idx + step];
+          if (target) {
+            event.preventDefault();
+            handleSelect(selectionForFileStageItem(target));
+          }
+        }
+        return;
+      }
+
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
         return;
       }
-      if (isEditableTarget(event.target)) return;
       if (event.key === "ArrowLeft") {
         if (trailRef.current.index > 0) {
           event.preventDefault();
@@ -1289,7 +1371,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleTrailBack, handleTrailForward]);
+  }, [handleTrailBack, handleTrailForward, handleSelect]);
 
   const handleOpenNeighborhood = useCallback(
     (symbolId: string) => {
@@ -1323,7 +1405,7 @@ export const App: React.FC = () => {
       if (nextSurface === surfaceRef.current) return;
       if (nextSurface === "code") {
         const active = activeTrailEntry(trailRef.current);
-        if (active && active.coordinate.kind !== "note") {
+        if (active && active.coordinate.kind !== "task") {
           applyCoordinate({ ...active.coordinate, surface: "code" });
         } else {
           setSurface("code");
@@ -1365,7 +1447,7 @@ export const App: React.FC = () => {
       }
       if (!coord) {
         const active = activeTrailEntry(trailRef.current);
-        if (active && active.coordinate.kind !== "note") {
+        if (active && active.coordinate.kind !== "task") {
           coord = { ...active.coordinate, surface: "changes" };
         }
       }
@@ -1577,11 +1659,11 @@ export const App: React.FC = () => {
         repo={repo}
         loading={loading}
         surface={surface}
-        notebookOpen={notebookOpen}
+        tasksOpen={tasksOpen}
         settingsOpen={showSettingsModal}
         theme={theme}
         onSurfaceChange={handleSurfaceChange}
-        onToggleNotebook={() => setNotebookOpen((open) => !open)}
+        onToggleTasks={() => setTasksOpen((open) => !open)}
         onThemeChange={setTheme}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
@@ -1628,7 +1710,9 @@ export const App: React.FC = () => {
                       <GroupView
                         key={viewEpoch}
                         delta={delta}
+                        selection={selection}
                         scrollTarget={scrollTargets.group}
+                        onSelect={handleSelect}
                         onJumpToSymbol={handleJumpToSymbol}
                         onOpenNeighborhood={handleOpenNeighborhood}
                         onLoadContext={handleLoadContext}
@@ -1643,7 +1727,9 @@ export const App: React.FC = () => {
                         <FileView
                           key={viewEpoch}
                           delta={delta}
+                          selection={selection}
                           scrollTarget={scrollTargets.file}
+                          onSelect={handleSelect}
                           onJumpToSymbol={handleJumpToSymbol}
                           onOpenNeighborhood={handleOpenNeighborhood}
                           onLoadContext={handleLoadContext}
@@ -1686,25 +1772,25 @@ export const App: React.FC = () => {
           </div>
         </main>
         <aside
-          className={`${styles.notebookPane} ${!notebookOpen ? styles.notebookPaneCollapsed : ""}`}
-          aria-label="Notebook"
+          className={`${styles.tasksPane} ${!tasksOpen ? styles.tasksPaneCollapsed : ""}`}
+          aria-label="Tasks"
         >
-          {!notebookOpen && (
+          {!tasksOpen && (
             <button
               type="button"
-              className={styles.notebookRail}
-              onClick={() => setNotebookOpen(true)}
-              title="Expand Notebook"
-              aria-label="Expand Notebook"
+              className={styles.tasksRail}
+              onClick={() => setTasksOpen(true)}
+              title="Expand Tasks"
+              aria-label="Expand Tasks"
             >
               <PanelRightOpen size={ICON_SIZE.sm} aria-hidden="true" />
-              <span className={styles.notebookRailLabel}>Notebook</span>
+              <span className={styles.tasksRailLabel}>Tasks</span>
             </button>
           )}
           <div
-            className={`${styles.notebookInner} ${!notebookOpen ? styles.notebookInnerHidden : ""}`}
-            aria-hidden={!notebookOpen}
-            inert={!notebookOpen}
+            className={`${styles.tasksInner} ${!tasksOpen ? styles.tasksInnerHidden : ""}`}
+            aria-hidden={!tasksOpen}
+            inert={!tasksOpen}
           >
             <AgentPane
               key={repo}
@@ -1735,9 +1821,6 @@ export const App: React.FC = () => {
               }
               onStop={async (sessionId) => {
                 await stopAgent(sessionId);
-              }}
-              onReset={async (sessionId) => {
-                await resetAgent(sessionId);
               }}
               onOpenPath={handleOpenPath}
               resolveSymbol={resolveSymbol}

@@ -2,6 +2,7 @@ pub mod editor;
 pub mod manifest;
 pub mod openrouter;
 pub mod provider;
+pub mod receipt;
 pub mod session;
 pub mod store;
 pub mod tools;
@@ -16,5 +17,6 @@ pub use store::{
 };
 pub use types::{
     AgentConfig, AgentEvent, AgentStatus, ChatMessage, ModelInfo, ModelPricing, ModelReasoning,
-    PromptTimings, SessionSnapshot, TokenUsage, ToolCall, ToolCallFunction, TurnTimings,
+    PromptTimings, ScopeReceipt, SessionSnapshot, TaskAnchor, TokenUsage, ToolCall,
+    ToolCallFunction, TurnTimings,
 };

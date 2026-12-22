@@ -1,4 +1,4 @@
-import { Ellipsis, Plus, Trash2, X } from "lucide-react";
+import { Check, Loader2, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -14,8 +14,10 @@ import {
   type ModelInfo,
   type ModelProvider,
   type PromptTimings,
+  type ScopeReceipt,
   type SessionListItem,
   type SessionSnapshot,
+  setAgentSessionResolved,
   type TokenUsage,
 } from "../../client";
 import { Markdown, type ResolvedSymbol } from "../../Markdown";
@@ -25,14 +27,10 @@ import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { Modal } from "../../primitives/Modal";
 import { ModelSelect } from "../../primitives/ModelSelect";
-import { Popover } from "../../primitives/Popover";
 import { Select } from "../../primitives/Select";
 import { Textarea } from "../../primitives/Textarea";
 import { ICON_SIZE } from "../../tokens";
 import styles from "./AgentPane.module.css";
-
-const MAX_CACHED_IDLE_SESSIONS = 6;
-const MAX_RETAINED_PROMPT_TIMINGS = 32;
 
 const EMPTY_USAGE: TokenUsage = {
   prompt_tokens: 0,
@@ -117,16 +115,24 @@ interface SessionViewState {
   timeline: TimelineItem[];
   promptTimings: PromptTimings[];
   turnStartedAt: number | null;
-  /** True for client-only empty sessions that have not been sent to the server yet. */
-  isDraft: boolean;
+  surface: string | null;
+  file: string | null;
+  lineStart: number | null;
+  lineEnd: number | null;
+  symbol: string | null;
+  resolvedAt: number | null;
+  scopeReceipt: ScopeReceipt | null;
 }
 
-let draftSessionCounter = 0;
-
-function createDraftSessionId(): string {
-  draftSessionCounter += 1;
-  return `draft-${Date.now().toString(36)}-${draftSessionCounter}`;
+interface TaskAnchorFields {
+  surface?: string | null;
+  file?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  symbol?: string | null;
 }
+
+type TaskMode = "open" | "resolved";
 
 function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
   const items: TimelineItem[] = [];
@@ -158,9 +164,11 @@ function snapshotToTimeline(messages: ChatMessage[]): TimelineItem[] {
       if (existingIdx !== undefined) {
         const existing = items[existingIdx];
         if (existing.kind === "tool") {
+          const isError = rawOutput.trimStart().startsWith("Error:");
           items[existingIdx] = {
             ...existing,
             output: rawOutput,
+            isError,
             running: false,
           };
         }
@@ -183,7 +191,13 @@ function snapshotToView(snap: SessionSnapshot): SessionViewState {
     timeline: snapshotToTimeline(snap.messages),
     promptTimings: snap.timings ?? [],
     turnStartedAt: snap.status === "running" ? performance.now() : null,
-    isDraft: false,
+    surface: snap.surface ?? null,
+    file: snap.file ?? null,
+    lineStart: snap.line_start ?? null,
+    lineEnd: snap.line_end ?? null,
+    symbol: snap.symbol ?? null,
+    resolvedAt: snap.resolved_at ?? null,
+    scopeReceipt: snap.scope_receipt ?? null,
   };
 }
 
@@ -202,28 +216,115 @@ function createEmptySessionView(
     timeline: [],
     promptTimings: [],
     turnStartedAt: null,
-    isDraft: false,
+    surface: null,
+    file: null,
+    lineStart: null,
+    lineEnd: null,
+    symbol: null,
+    resolvedAt: null,
+    scopeReceipt: null,
   };
 }
 
-function createDraftSessionView(
-  sessionId: string,
-  model = "",
-  reasoningEffort = "",
-): SessionViewState {
+function listItemFromSnapshot(
+  snap: SessionSnapshot,
+  repo: string,
+): SessionListItem {
+  const now = Date.now();
   return {
-    sessionId,
-    status: "idle",
-    model,
-    reasoningEffort,
-    summary: null,
-    usage: { ...EMPTY_USAGE },
-    lastError: null,
-    timeline: [],
-    promptTimings: [],
-    turnStartedAt: null,
-    isDraft: true,
+    session_id: snap.session_id,
+    summary: snap.summary?.trim() || "Untitled task",
+    repo,
+    model: snap.model,
+    status: snap.status,
+    turn: snap.turn,
+    usage: snap.usage,
+    created_at: now,
+    updated_at: now,
+    surface: snap.surface ?? null,
+    file: snap.file ?? null,
+    line_start: snap.line_start ?? null,
+    line_end: snap.line_end ?? null,
+    symbol: snap.symbol ?? null,
+    resolved_at: snap.resolved_at ?? null,
   };
+}
+
+function applySnapshotToList(
+  item: SessionListItem,
+  snap: SessionSnapshot,
+): SessionListItem {
+  return {
+    ...item,
+    summary: snap.summary?.trim() || item.summary || "Untitled task",
+    model: snap.model || item.model,
+    status: snap.status,
+    turn: snap.turn,
+    usage: snap.usage,
+    surface: snap.surface ?? null,
+    file: snap.file ?? null,
+    line_start: snap.line_start ?? null,
+    line_end: snap.line_end ?? null,
+    symbol: snap.symbol ?? null,
+    resolved_at: snap.resolved_at ?? null,
+    updated_at: Date.now(),
+  };
+}
+
+function createPlaceholderListItem(
+  sessionId: string,
+  repo: string,
+): SessionListItem {
+  const now = Date.now();
+  return {
+    session_id: sessionId,
+    summary: "New task",
+    repo,
+    model: "",
+    status: "running",
+    turn: 0,
+    usage: { ...EMPTY_USAGE },
+    created_at: now,
+    updated_at: now,
+    surface: null,
+    file: null,
+    line_start: null,
+    line_end: null,
+    symbol: null,
+    resolved_at: null,
+  };
+}
+
+function mergeSnapshotMetadata(
+  current: SessionViewState,
+  snap: SessionSnapshot,
+): SessionViewState {
+  const next = snapshotToView(snap);
+  return {
+    ...current,
+    status: current.status === "running" ? current.status : next.status,
+    model: next.model || current.model,
+    reasoningEffort: next.reasoningEffort || current.reasoningEffort,
+    summary: current.summary ?? next.summary,
+    usage: next.usage,
+    lastError: next.lastError ?? current.lastError,
+    promptTimings:
+      next.promptTimings.length > 0
+        ? next.promptTimings
+        : current.promptTimings,
+    timeline: current.timeline.length > 0 ? current.timeline : next.timeline,
+    surface: next.surface,
+    file: next.file,
+    lineStart: next.lineStart,
+    lineEnd: next.lineEnd,
+    symbol: next.symbol,
+    resolvedAt: next.resolvedAt,
+    scopeReceipt: next.scopeReceipt,
+  };
+}
+
+function isTerminalStatus(status: AgentStatus): boolean {
+  return status === "completed" || status === "cancelled" || status === "error";
 }
 
 function finalizeActiveReasoning(timeline: TimelineItem[]): TimelineItem[] {
@@ -350,13 +451,9 @@ function applyEventToSession(
         copy[idx] = ev.timings;
         return { ...prev, promptTimings: copy };
       }
-      const next = [...prev.promptTimings, ev.timings];
       return {
         ...prev,
-        promptTimings:
-          next.length > MAX_RETAINED_PROMPT_TIMINGS
-            ? next.slice(next.length - MAX_RETAINED_PROMPT_TIMINGS)
-            : next,
+        promptTimings: [...prev.promptTimings, ev.timings],
       };
     }
     case "turn_completed":
@@ -392,6 +489,36 @@ function applyEventToSession(
   }
 }
 
+function buildSegments(timeline: TimelineItem[]): TimelineSegment[] {
+  const segs: TimelineSegment[] = [];
+  let runStart = -1;
+  for (let i = 0; i < timeline.length; i++) {
+    const item = timeline[i];
+    const isRunItem = item.kind === "reasoning" || item.kind === "tool";
+    if (isRunItem) {
+      if (runStart === -1) runStart = i;
+      continue;
+    }
+    if (runStart !== -1) {
+      segs.push({
+        kind: "run",
+        id: timeline[runStart].id,
+        items: timeline.slice(runStart, i),
+      });
+      runStart = -1;
+    }
+    segs.push({ kind: "item", index: i, item });
+  }
+  if (runStart !== -1) {
+    segs.push({
+      kind: "run",
+      id: timeline[runStart].id,
+      items: timeline.slice(runStart),
+    });
+  }
+  return segs;
+}
+
 interface AgentPaneProps {
   repo: string;
   snapshotReady: boolean;
@@ -408,182 +535,42 @@ interface AgentPaneProps {
     baseUrl?: string;
   }) => Promise<SessionSnapshot>;
   onStop: (sessionId?: string) => Promise<void>;
-  onReset: (sessionId?: string) => Promise<void>;
+  onReset?: (sessionId?: string) => Promise<void>;
   onOpenPath?: (file: string, line?: number, endLine?: number) => void;
   resolveSymbol?: (symbol: string) => ResolvedSymbol | null;
 }
 
-function collectSessionItemIds(session: SessionViewState): string[] {
-  const ids: string[] = [];
-  for (const item of session.timeline) {
-    ids.push(item.id);
-  }
-  return ids;
-}
-
-function findIdleSessionsToEvict(
-  sessionsById: Record<string, SessionViewState>,
-  keepId: string | null,
-  lastAccessed: Record<string, number>,
-): string[] {
-  const idle: Array<{ id: string; touched: number }> = [];
-  for (const [id, sess] of Object.entries(sessionsById)) {
-    if (id === keepId || sess.status === "running" || sess.isDraft) continue;
-    idle.push({ id, touched: lastAccessed[id] ?? 0 });
-  }
-  if (idle.length <= MAX_CACHED_IDLE_SESSIONS) return [];
-  idle.sort((a, b) => a.touched - b.touched || a.id.localeCompare(b.id));
-  return idle.slice(0, idle.length - MAX_CACHED_IDLE_SESSIONS).map((e) => e.id);
-}
-
-function pruneRecordKeys(
-  prev: Record<string, boolean>,
-  idsToRemove: Set<string>,
-): Record<string, boolean> {
-  let changed = false;
-  for (const id of idsToRemove) {
-    if (id in prev) {
-      changed = true;
-      break;
-    }
-  }
-  if (!changed) return prev;
-  const next = { ...prev };
-  for (const id of idsToRemove) {
-    delete next[id];
-  }
-  return next;
-}
-
-interface TabsState {
-  sessionsById: Record<string, SessionViewState>;
-  sessionOrder: string[];
-  activeSessionId: string | null;
-  expandedTools: Record<string, boolean>;
-  expandedRuns: Record<string, boolean>;
-  lastAccessed: Record<string, number>;
-  accessSeq: number;
-}
-
-const INITIAL_TABS_STATE: TabsState = {
-  sessionsById: {},
-  sessionOrder: [],
-  activeSessionId: null,
-  expandedTools: {},
-  expandedRuns: {},
-  lastAccessed: {},
-  accessSeq: 0,
-};
-
-function touchTabsState(state: TabsState, id: string): TabsState {
-  const nextSeq = state.accessSeq + 1;
-  return {
-    ...state,
-    accessSeq: nextSeq,
-    lastAccessed: { ...state.lastAccessed, [id]: nextSeq },
-  };
-}
-
-function addDraftTab(state: TabsState, draft: SessionViewState): TabsState {
-  return touchTabsState(
-    {
-      ...state,
-      sessionsById: { ...state.sessionsById, [draft.sessionId]: draft },
-      sessionOrder: [...state.sessionOrder, draft.sessionId],
-      activeSessionId: draft.sessionId,
-    },
-    draft.sessionId,
+function hasTaskAnchor(item: TaskAnchorFields): boolean {
+  return Boolean(
+    item.surface ||
+      item.file ||
+      item.symbol ||
+      item.line_start != null ||
+      item.line_end != null,
   );
 }
 
-function ensureDraftTab(
-  state: TabsState,
-  createDraft: () => SessionViewState,
-): TabsState {
-  if (state.sessionOrder.length > 0) return state;
-  return addDraftTab(state, createDraft());
-}
-
-function evictIdleFromTabsState(state: TabsState): TabsState {
-  const evictedIds = findIdleSessionsToEvict(
-    state.sessionsById,
-    state.activeSessionId,
-    state.lastAccessed,
-  );
-  if (evictedIds.length === 0) return state;
-  const evictedSet = new Set(evictedIds);
-  const evictedItemIds: string[] = [];
-  const nextById: Record<string, SessionViewState> = {};
-  for (const [id, sess] of Object.entries(state.sessionsById)) {
-    if (
-      evictedSet.has(id) &&
-      id !== state.activeSessionId &&
-      sess.status !== "running"
-    ) {
-      evictedItemIds.push(...collectSessionItemIds(sess));
-    } else {
-      nextById[id] = sess;
+function formatTaskAnchor(item: TaskAnchorFields): string {
+  const file = item.file?.trim();
+  if (file) {
+    const base = file.split(/[\\/]/).pop() || file;
+    if (item.line_start != null) {
+      const end =
+        item.line_end != null && item.line_end !== item.line_start
+          ? `-${item.line_end}`
+          : "";
+      return `${base}:${item.line_start}${end}`;
     }
+    return base;
   }
-  const nextOrder = state.sessionOrder.filter((id) => !evictedSet.has(id));
-  const nextLastAccessed = { ...state.lastAccessed };
-  for (const id of evictedIds) {
-    delete nextLastAccessed[id];
-  }
-  const idSet = evictedItemIds.length > 0 ? new Set(evictedItemIds) : null;
-  return {
-    ...state,
-    sessionsById: nextById,
-    sessionOrder:
-      nextOrder.length === state.sessionOrder.length
-        ? state.sessionOrder
-        : nextOrder,
-    lastAccessed: nextLastAccessed,
-    expandedTools: idSet
-      ? pruneRecordKeys(state.expandedTools, idSet)
-      : state.expandedTools,
-    expandedRuns: idSet
-      ? pruneRecordKeys(state.expandedRuns, idSet)
-      : state.expandedRuns,
-  };
+  if (item.symbol?.trim()) return item.symbol.trim();
+  if (item.surface?.trim()) return item.surface.trim();
+  return "";
 }
 
-function removeSessionFromTabsState(
-  state: TabsState,
-  sessionId: string,
-): TabsState {
-  const removing = state.sessionsById[sessionId];
-  const nextOrder = state.sessionOrder.filter((id) => id !== sessionId);
-  let nextById = state.sessionsById;
-  if (removing) {
-    nextById = { ...state.sessionsById };
-    delete nextById[sessionId];
-  }
-  const nextLastAccessed = { ...state.lastAccessed };
-  delete nextLastAccessed[sessionId];
-  const itemIds = removing ? collectSessionItemIds(removing) : [];
-  const idSet = itemIds.length > 0 ? new Set(itemIds) : null;
-  const nextActiveId =
-    state.activeSessionId === sessionId
-      ? (nextOrder[nextOrder.length - 1] ?? null)
-      : state.activeSessionId;
-  let nextState: TabsState = {
-    ...state,
-    sessionsById: nextById,
-    sessionOrder: nextOrder,
-    activeSessionId: nextActiveId,
-    lastAccessed: nextLastAccessed,
-    expandedTools: idSet
-      ? pruneRecordKeys(state.expandedTools, idSet)
-      : state.expandedTools,
-    expandedRuns: idSet
-      ? pruneRecordKeys(state.expandedRuns, idSet)
-      : state.expandedRuns,
-  };
-  if (nextActiveId && nextActiveId !== state.activeSessionId) {
-    nextState = touchTabsState(nextState, nextActiveId);
-  }
-  return nextState;
+function formatScopeReceipt(receipt: ScopeReceipt): string {
+  const fileLabel = `${receipt.files} ${receipt.files === 1 ? "file" : "files"}`;
+  return `Edited ${fileLabel} · +${receipt.additions} −${receipt.deletions}`;
 }
 
 export const AgentPane: React.FC<AgentPaneProps> = ({
@@ -594,21 +581,25 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   subscribeAgentEvents,
   onSendPrompt,
   onStop,
-  onReset,
   onOpenPath,
   resolveSymbol,
 }) => {
-  const [initialDraftId] = useState(() => createDraftSessionId());
-  const [tabsState, setTabsState] = useState<TabsState>(() =>
-    addDraftTab(INITIAL_TABS_STATE, createDraftSessionView(initialDraftId)),
+  const [mode, setMode] = useState<TaskMode>("open");
+  const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [viewsById, setViewsById] = useState<Record<string, SessionViewState>>(
+    {},
   );
-  const {
-    sessionsById,
-    sessionOrder,
-    activeSessionId,
-    expandedTools,
-    expandedRuns,
-  } = tabsState;
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
+    null,
+  );
+  const [peekSessionId, setPeekSessionId] = useState<string | null>(null);
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
 
   // Dynamic model catalog shared by selectors
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
@@ -619,26 +610,26 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   const [modelProviders, setModelProviders] = useState<ModelProvider[]>([]);
   const [envFallbackAvailable, setEnvFallbackAvailable] = useState(false);
 
-  // Persisted sessions dropdown & deletion confirmation
-  const [sessionsOpen, setSessionsOpen] = useState(false);
-  const [sessions, setSessions] = useState<SessionListItem[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  // Draft (fresh unpinned Task) selections
+  const [draftModel, setDraftModel] = useState("");
+  const [draftReasoningEffort, setDraftReasoningEffort] = useState("");
+
+  const [prompt, setPrompt] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(
     null,
   );
-  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<
-    string | null
-  >(null);
-  const [pendingDeleteSession, setPendingDeleteSession] = useState<{
+  const [pendingDelete, setPendingDelete] = useState<{
     sessionId: string;
     summary: string;
     isRunning: boolean;
   } | null>(null);
-  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const sessionsPickerRef = useRef<HTMLDivElement | null>(null);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [liveTurnMs, setLiveTurnMs] = useState(0);
+
+  const liveEventSessionIdsRef = useRef<Set<string>>(new Set());
 
   const activeModelProvider = useMemo(
     () => modelProviders.find((p) => p.is_active) ?? null,
@@ -646,125 +637,57 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
   );
   const hasModelProvider = Boolean(activeModelProvider) || envFallbackAvailable;
 
-  const applyDraftDefaults = useCallback(
-    (defaultModel?: string | null, defaultReasoningEffort?: string | null) => {
-      if (!defaultModel && !defaultReasoningEffort) return;
-      setTabsState((prev) => {
-        let changed = false;
-        const nextById = { ...prev.sessionsById };
-        for (const [id, sess] of Object.entries(prev.sessionsById)) {
-          if (!sess.isDraft) continue;
-          const nextModel = sess.model || defaultModel || "";
-          const nextReasoning =
-            sess.reasoningEffort || defaultReasoningEffort || "";
-          if (
-            nextModel !== sess.model ||
-            nextReasoning !== sess.reasoningEffort
-          ) {
-            nextById[id] = {
-              ...sess,
-              model: nextModel,
-              reasoningEffort: nextReasoning,
-            };
-            changed = true;
-          }
-        }
-        return changed ? { ...prev, sessionsById: nextById } : prev;
+  const updateView = useCallback(
+    (
+      sessionId: string,
+      updater: (session: SessionViewState) => SessionViewState,
+    ) => {
+      setViewsById((prev) => {
+        const existing = prev[sessionId];
+        if (!existing) return prev;
+        return { ...prev, [sessionId]: updater(existing) };
       });
     },
     [],
   );
 
-  const [prompt, setPrompt] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [liveTurnMs, setLiveTurnMs] = useState(0);
-
-  const liveEventSessionIdsRef = useRef<Set<string>>(new Set());
-
-  const closeSessionsPopover = useCallback(() => {
-    setSessionsOpen(false);
-    setConfirmDeleteSessionId(null);
-  }, []);
-
-  const selectActiveSession = useCallback((nextId: string | null) => {
-    setMoreMenuOpen(false);
-    setTabsState((prev) => {
-      let next: TabsState = { ...prev, activeSessionId: nextId };
-      if (nextId) {
-        next = touchTabsState(next, nextId);
+  const syncSessions = useCallback(
+    async (showError = false) => {
+      try {
+        const list = await fetchAgentSessions(repo);
+        setSessions(list);
+        if (showError) setSessionsError(null);
+      } catch (err) {
+        if (showError) {
+          setSessionsError(err instanceof Error ? err.message : String(err));
+        }
       }
-      return evictIdleFromTabsState(next);
-    });
-  }, []);
-
-  const toggleExpandedTool = (id: string) => {
-    setTabsState((prev) => ({
-      ...prev,
-      expandedTools: {
-        ...prev.expandedTools,
-        [id]: !prev.expandedTools[id],
-      },
-    }));
-  };
-
-  const toggleExpandedRun = (id: string) => {
-    setTabsState((prev) => ({
-      ...prev,
-      expandedRuns: {
-        ...prev.expandedRuns,
-        [id]: !prev.expandedRuns[id],
-      },
-    }));
-  };
-
-  const activeSession = activeSessionId
-    ? (sessionsById[activeSessionId] ?? null)
-    : null;
-  const status: AgentStatus = activeSession ? activeSession.status : "idle";
-  const model = activeSession ? activeSession.model : "";
-  const hasSelectedModel = model.trim().length > 0;
-  const reasoningEffort = activeSession ? activeSession.reasoningEffort : "";
-  const usage = activeSession ? activeSession.usage : EMPTY_USAGE;
-  const lastError = activeSession ? activeSession.lastError : null;
-  const timeline = activeSession ? activeSession.timeline : [];
-  const promptTimings = activeSession ? activeSession.promptTimings : [];
-  const isRunning = status === "running";
-
-  const runningCount = useMemo(
-    () =>
-      Object.values(sessionsById).filter((s) => s.status === "running").length,
-    [sessionsById],
+    },
+    [repo],
   );
 
-  const setModel = (next: string) => {
-    if (!activeSessionId) return;
-    setTabsState((prev) => {
-      const existing = prev.sessionsById[activeSessionId];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        sessionsById: {
-          ...prev.sessionsById,
-          [activeSessionId]: { ...existing, model: next },
-        },
-      };
-    });
-  };
-
-  const setReasoningEffort = (next: string) => {
-    if (!activeSessionId) return;
-    setTabsState((prev) => {
-      const existing = prev.sessionsById[activeSessionId];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        sessionsById: {
-          ...prev.sessionsById,
-          [activeSessionId]: { ...existing, reasoningEffort: next },
-        },
-      };
-    });
-  };
+  const refreshSnapshotAfterSettle = useCallback(async (sessionId: string) => {
+    try {
+      const snap = await loadAgentSession(sessionId);
+      setViewsById((prev) => {
+        const current = prev[sessionId];
+        if (!current || current.status === "running") return prev;
+        return {
+          ...prev,
+          [sessionId]: mergeSnapshotMetadata(current, snap),
+        };
+      });
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.session_id === sessionId
+            ? applySnapshotToList(item, snap)
+            : item,
+        ),
+      );
+    } catch {
+      // Ignore if the session disappeared or the server is unavailable.
+    }
+  }, []);
 
   const loadModels = useCallback(
     async (profileId?: string, refresh = false) => {
@@ -784,68 +707,110 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     [],
   );
 
-  // Load saved live sessions, model providers, and model catalog on mount
+  const applyDraftDefaults = useCallback(
+    (defaultModel?: string | null, defaultReasoningEffort?: string | null) => {
+      if (defaultModel) {
+        setDraftModel((prev) => prev || defaultModel);
+      }
+      if (defaultReasoningEffort) {
+        setDraftReasoningEffort((prev) => prev || defaultReasoningEffort);
+      }
+    },
+    [],
+  );
+
+  const ensureSessionLoaded = useCallback(
+    async (sessionId: string) => {
+      setLoadingSessionId(sessionId);
+      try {
+        const snap = await loadAgentSession(sessionId);
+        setViewsById((prev) => {
+          const existing = prev[sessionId];
+          if (
+            existing &&
+            existing.status === "running" &&
+            liveEventSessionIdsRef.current.has(sessionId)
+          ) {
+            return {
+              ...prev,
+              [sessionId]: mergeSnapshotMetadata(existing, snap),
+            };
+          }
+          return { ...prev, [sessionId]: snapshotToView(snap) };
+        });
+        setSessions((prev) => {
+          const idx = prev.findIndex((s) => s.session_id === sessionId);
+          if (idx === -1) {
+            return [listItemFromSnapshot(snap, repo), ...prev];
+          }
+          const copy = prev.slice();
+          copy[idx] = applySnapshotToList(copy[idx], snap);
+          return copy;
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSessionsError(msg);
+      } finally {
+        setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
+      }
+    },
+    [repo],
+  );
+
+  // Load repo-scoped tasks, live sessions, model providers, and model catalog on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      setSessionsLoading(true);
       try {
-        const state = await fetchAgentStates();
-        if (!cancelled && state.sessions.length > 0) {
-          const initialViews: Record<string, SessionViewState> = {};
-          const ids: string[] = [];
-          for (const snap of state.sessions) {
-            if (!liveEventSessionIdsRef.current.has(snap.session_id)) {
-              initialViews[snap.session_id] = snapshotToView(snap);
-            }
-            ids.push(snap.session_id);
-          }
-          setTabsState((prev) => {
-            const dropInitialDraft = Boolean(
-              prev.sessionsById[initialDraftId]?.isDraft,
-            );
-            const nextById: Record<string, SessionViewState> = {
-              ...initialViews,
-              ...prev.sessionsById,
-            };
-            const mergedOrder: string[] = [];
-            for (const id of prev.sessionOrder) {
-              if (dropInitialDraft && id === initialDraftId) continue;
-              if (!mergedOrder.includes(id)) mergedOrder.push(id);
-            }
-            if (dropInitialDraft) {
-              delete nextById[initialDraftId];
-            }
-            for (const id of ids) {
-              if (!mergedOrder.includes(id)) mergedOrder.push(id);
-            }
-            let nextActiveId = prev.activeSessionId;
-            if (
-              !nextActiveId ||
-              (dropInitialDraft && nextActiveId === initialDraftId)
-            ) {
-              nextActiveId = ids[0] ?? mergedOrder[0] ?? null;
-            }
-            const nextLastAccessed = dropInitialDraft
-              ? { ...prev.lastAccessed }
-              : prev.lastAccessed;
-            if (dropInitialDraft) {
-              delete nextLastAccessed[initialDraftId];
-            }
-            let next: TabsState = {
-              ...prev,
-              sessionsById: nextById,
-              sessionOrder: mergedOrder,
-              activeSessionId: nextActiveId,
-              lastAccessed: nextLastAccessed,
-            };
-            if (nextActiveId && nextActiveId !== prev.activeSessionId) {
-              next = touchTabsState(next, nextActiveId);
-            }
-            return evictIdleFromTabsState(next);
-          });
+        const [listResult, statesResult] = await Promise.allSettled([
+          fetchAgentSessions(repo),
+          fetchAgentStates(),
+        ]);
+        if (cancelled) return;
+        let nextList: SessionListItem[] = [];
+        if (listResult.status === "fulfilled") {
+          nextList = listResult.value;
+          setSessionsError(null);
+        } else {
+          setSessionsError(
+            listResult.reason instanceof Error
+              ? listResult.reason.message
+              : String(listResult.reason),
+          );
         }
-      } catch {
-        // Ignore if server has no active agent sessions.
+        if (statesResult.status === "fulfilled") {
+          const state = statesResult.value;
+          setViewsById((prev) => {
+            const next = { ...prev };
+            for (const snap of state.sessions) {
+              if (
+                !prev[snap.session_id] ||
+                !liveEventSessionIdsRef.current.has(snap.session_id)
+              ) {
+                next[snap.session_id] = snapshotToView(snap);
+              }
+            }
+            return next;
+          });
+          for (const snap of state.sessions) {
+            const idx = nextList.findIndex(
+              (s) => s.session_id === snap.session_id,
+            );
+            if (idx === -1) {
+              nextList = [listItemFromSnapshot(snap, repo), ...nextList];
+            } else {
+              nextList = nextList.map((item) =>
+                item.session_id === snap.session_id
+                  ? applySnapshotToList(item, snap)
+                  : item,
+              );
+            }
+          }
+        }
+        setSessions(nextList);
+      } finally {
+        if (!cancelled) setSessionsLoading(false);
       }
 
       try {
@@ -860,13 +825,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
         );
         await loadModels(active?.id, false);
       } catch {
-        await loadModels(undefined, false);
+        if (!cancelled) await loadModels(undefined, false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [initialDraftId, loadModels, applyDraftDefaults]);
+  }, [repo, loadModels, applyDraftDefaults]);
 
   useEffect(() => {
     if (settingsVersion === 0) return;
@@ -892,50 +857,6 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     };
   }, [settingsVersion, loadModels, applyDraftDefaults]);
 
-  // Close sessions dropdown on outside click or Escape
-  useEffect(() => {
-    if (!sessionsOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (
-        sessionsPickerRef.current &&
-        !sessionsPickerRef.current.contains(e.target as Node)
-      ) {
-        closeSessionsPopover();
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeSessionsPopover();
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [sessionsOpen, closeSessionsPopover]);
-
-  // Close active session overflow menu on outside click or Escape
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (
-        moreMenuRef.current &&
-        !moreMenuRef.current.contains(e.target as Node)
-      ) {
-        setMoreMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMoreMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [moreMenuOpen]);
-
   // Subscribe to SSE agent events and route each event strictly by ev.session_id
   useEffect(() => {
     return subscribeAgentEvents((ev) => {
@@ -943,58 +864,518 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
       if (!sid) return;
       liveEventSessionIdsRef.current.add(sid);
 
-      setTabsState((prev) => {
-        const isNew = !prev.sessionsById[sid];
-        const base = prev.sessionsById[sid] ?? createEmptySessionView(sid);
+      setViewsById((prev) => {
+        const base = prev[sid] ?? createEmptySessionView(sid);
         const updated = applyEventToSession(base, ev);
-        const nextOrder = prev.sessionOrder.includes(sid)
-          ? prev.sessionOrder
-          : [...prev.sessionOrder, sid];
-        const next = touchTabsState(
-          {
-            ...prev,
-            sessionsById: { ...prev.sessionsById, [sid]: updated },
-            sessionOrder: nextOrder,
-          },
-          sid,
-        );
-        const becameIdle =
-          ev.type === "status_changed" && ev.status !== "running";
-        return isNew || becameIdle ? evictIdleFromTabsState(next) : next;
+        return { ...prev, [sid]: updated };
       });
-    });
-  }, [subscribeAgentEvents]);
 
-  // Group consecutive reasoning/tool items into collapsible runs.
-  const segments = useMemo<TimelineSegment[]>(() => {
-    const segs: TimelineSegment[] = [];
-    let runStart = -1;
-    for (let i = 0; i < timeline.length; i++) {
-      const item = timeline[i];
-      const isRunItem = item.kind === "reasoning" || item.kind === "tool";
-      if (isRunItem) {
-        if (runStart === -1) runStart = i;
-        continue;
-      }
-      if (runStart !== -1) {
-        segs.push({
-          kind: "run",
-          id: timeline[runStart].id,
-          items: timeline.slice(runStart, i),
-        });
-        runStart = -1;
-      }
-      segs.push({ kind: "item", index: i, item });
-    }
-    if (runStart !== -1) {
-      segs.push({
-        kind: "run",
-        id: timeline[runStart].id,
-        items: timeline.slice(runStart),
+      setSessions((prev) => {
+        let next = prev;
+        let idx = prev.findIndex((s) => s.session_id === sid);
+        if (idx === -1) {
+          const placeholder = createPlaceholderListItem(sid, repo);
+          next = [placeholder, ...prev];
+          idx = 0;
+        }
+        const item = { ...next[idx] };
+        switch (ev.type) {
+          case "session_started":
+            item.model = ev.model || item.model;
+            item.status = "running";
+            break;
+          case "session_summary_updated":
+            item.summary = ev.summary;
+            break;
+          case "turn_started":
+            item.turn = ev.turn;
+            item.status = "running";
+            break;
+          case "usage_updated":
+            item.usage = ev.session_usage;
+            break;
+          case "status_changed":
+            item.status = ev.status;
+            break;
+          default:
+            break;
+        }
+        item.updated_at = Date.now();
+        if (next === prev) {
+          next = prev.slice();
+        }
+        next[idx] = item;
+        return next;
       });
+
+      if (ev.type === "status_changed" && ev.status !== "running") {
+        void syncSessions(false);
+        void refreshSnapshotAfterSettle(sid);
+      }
+    });
+  }, [subscribeAgentEvents, repo, syncSessions, refreshSnapshotAfterSettle]);
+
+  const activeSession = selectedSessionId
+    ? (viewsById[selectedSessionId] ?? null)
+    : null;
+  const peekSession = peekSessionId ? (viewsById[peekSessionId] ?? null) : null;
+
+  const model = activeSession ? activeSession.model : draftModel;
+  const hasSelectedModel = model.trim().length > 0;
+  const reasoningEffort = activeSession
+    ? activeSession.reasoningEffort
+    : draftReasoningEffort;
+  const usage = activeSession ? activeSession.usage : EMPTY_USAGE;
+  const status: AgentStatus = activeSession ? activeSession.status : "idle";
+  const isRunning = status === "running";
+
+  const selectedModelInfo = useMemo(
+    () =>
+      models.find((m) => m.id === model) ??
+      FALLBACK_MODELS.find((m) => m.id === model),
+    [models, model],
+  );
+
+  const reasoningOptions = useMemo(() => {
+    const efforts = selectedModelInfo?.reasoning?.supported_efforts ?? [];
+    return Array.from(
+      new Set(efforts.map((e) => e.trim()).filter((e) => e.length > 0)),
+    );
+  }, [selectedModelInfo]);
+
+  const effectiveReasoningEffort = reasoningOptions.includes(reasoningEffort)
+    ? reasoningEffort
+    : "";
+
+  const contextLength = selectedModelInfo?.context_length ?? 200000;
+  const contextTokens = usage.context_tokens;
+  const contextRemainingPct = Math.max(
+    0,
+    Math.min(100, Math.round((1 - contextTokens / contextLength) * 100)),
+  );
+
+  const totalWorkingMs = useMemo(() => {
+    if (!activeSession) return 0;
+    let sum = 0;
+    for (const pt of activeSession.promptTimings) {
+      for (const t of pt.turns) sum += t.completed_ms;
     }
-    return segs;
-  }, [timeline]);
+    return sum;
+  }, [activeSession]);
+
+  const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
+  const workingMs =
+    totalWorkingMs +
+    (isRunning && activeTurnStartedAt !== null ? liveTurnMs : 0);
+  const workingTimeLabel = `${Math.floor(workingMs / 60000)}m ${String(
+    Math.floor((workingMs % 60000) / 1000),
+  ).padStart(2, "0")}s`;
+
+  useEffect(() => {
+    if (!isRunning || activeTurnStartedAt === null) {
+      setLiveTurnMs(0);
+      return;
+    }
+    const tick = () => {
+      setLiveTurnMs(
+        Math.max(0, Math.round(performance.now() - activeTurnStartedAt)),
+      );
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isRunning, activeTurnStartedAt]);
+
+  const openTasks = useMemo(() => {
+    const byId = new Map<string, SessionListItem>();
+    for (const item of sessions) {
+      if (item.resolved_at == null) byId.set(item.session_id, item);
+    }
+    for (const [id, view] of Object.entries(viewsById)) {
+      if (view.resolvedAt != null) continue;
+      const existing = byId.get(id);
+      if (!existing) {
+        byId.set(id, {
+          ...createPlaceholderListItem(id, repo),
+          summary: view.summary?.trim() || "New task",
+          model: view.model,
+          status: view.status,
+          usage: view.usage,
+          turn: 0,
+          surface: view.surface,
+          file: view.file,
+          line_start: view.lineStart,
+          line_end: view.lineEnd,
+          symbol: view.symbol,
+          resolved_at: null,
+        });
+      }
+    }
+    return Array.from(byId.values())
+      .map((item) => {
+        const view = viewsById[item.session_id];
+        if (!view) return item;
+        return {
+          ...item,
+          summary: view.summary?.trim() || item.summary,
+          model: view.model || item.model,
+          status: view.status,
+          usage: view.usage,
+          surface: view.surface ?? item.surface ?? null,
+          file: view.file ?? item.file ?? null,
+          line_start: view.lineStart ?? item.line_start ?? null,
+          line_end: view.lineEnd ?? item.line_end ?? null,
+          symbol: view.symbol ?? item.symbol ?? null,
+          resolved_at: view.resolvedAt ?? item.resolved_at ?? null,
+        };
+      })
+      .filter((item) => item.resolved_at == null)
+      .sort((a, b) => b.updated_at - a.updated_at);
+  }, [sessions, viewsById, repo]);
+
+  const resolvedTasks = useMemo(() => {
+    const byId = new Map<string, SessionListItem>();
+    for (const item of sessions) {
+      if (item.resolved_at != null) byId.set(item.session_id, item);
+    }
+    for (const [id, view] of Object.entries(viewsById)) {
+      if (view.resolvedAt == null) continue;
+      const existing = byId.get(id);
+      if (!existing) {
+        byId.set(id, {
+          ...createPlaceholderListItem(id, repo),
+          summary: view.summary?.trim() || "Untitled task",
+          model: view.model,
+          status: view.status,
+          usage: view.usage,
+          surface: view.surface,
+          file: view.file,
+          line_start: view.lineStart,
+          line_end: view.lineEnd,
+          symbol: view.symbol,
+          resolved_at: view.resolvedAt,
+        });
+      }
+    }
+    return Array.from(byId.values())
+      .map((item) => {
+        const view = viewsById[item.session_id];
+        if (!view) return item;
+        return {
+          ...item,
+          summary: view.summary?.trim() || item.summary,
+          status: view.status,
+          surface: view.surface ?? item.surface ?? null,
+          file: view.file ?? item.file ?? null,
+          line_start: view.lineStart ?? item.line_start ?? null,
+          line_end: view.lineEnd ?? item.line_end ?? null,
+          symbol: view.symbol ?? item.symbol ?? null,
+          resolved_at: view.resolvedAt ?? item.resolved_at,
+        };
+      })
+      .filter((item) => item.resolved_at != null)
+      .sort(
+        (a, b) =>
+          (b.resolved_at ?? b.updated_at) - (a.resolved_at ?? a.updated_at),
+      );
+  }, [sessions, viewsById, repo]);
+
+  const toggleExpandedTool = (id: string) => {
+    setExpandedTools((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleExpandedRun = (id: string) => {
+    setExpandedRuns((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const setModel = (next: string) => {
+    if (selectedSessionId && activeSession) {
+      updateView(selectedSessionId, (sess) => ({ ...sess, model: next }));
+    } else {
+      setDraftModel(next);
+    }
+  };
+
+  const setReasoningEffort = (next: string) => {
+    if (selectedSessionId && activeSession) {
+      updateView(selectedSessionId, (sess) => ({
+        ...sess,
+        reasoningEffort: next,
+      }));
+    } else {
+      setDraftReasoningEffort(next);
+    }
+  };
+
+  const handleNewTask = () => {
+    setMode("open");
+    setSelectedSessionId(null);
+    setPeekSessionId(null);
+    setPrompt("");
+    setComposerError(null);
+  };
+
+  const handleSelectOpenTask = (sessionId: string) => {
+    setMode("open");
+    setPeekSessionId(null);
+    setSelectedSessionId(sessionId);
+    setPrompt("");
+    setComposerError(null);
+    if (!viewsById[sessionId]) {
+      void ensureSessionLoaded(sessionId);
+    }
+  };
+
+  const handleToggleResolvedPeek = (sessionId: string) => {
+    if (peekSessionId === sessionId) {
+      setPeekSessionId(null);
+      return;
+    }
+    setPeekSessionId(sessionId);
+    if (!viewsById[sessionId]) {
+      void ensureSessionLoaded(sessionId);
+    }
+  };
+
+  const handleResolveSelected = async () => {
+    if (!selectedSessionId || resolvingId) return;
+    const id = selectedSessionId;
+    setResolvingId(id);
+    try {
+      const res = await setAgentSessionResolved(id, true);
+      const resolvedAt = res.resolved_at ?? Date.now();
+      updateView(id, (sess) => ({ ...sess, resolvedAt }));
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.session_id === id ? { ...item, resolved_at: resolvedAt } : item,
+        ),
+      );
+      setSelectedSessionId((prev) => (prev === id ? null : prev));
+      setPrompt("");
+      setSessionsError(null);
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResolvingId((prev) => (prev === id ? null : prev));
+    }
+  };
+
+  const handleUnresolve = async (sessionId: string) => {
+    if (resolvingId) return;
+    setResolvingId(sessionId);
+    try {
+      const res = await setAgentSessionResolved(sessionId, false);
+      updateView(sessionId, (sess) => ({ ...sess, resolvedAt: null }));
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.session_id === sessionId
+            ? { ...item, resolved_at: res.resolved_at ?? null }
+            : item,
+        ),
+      );
+      setPeekSessionId((prev) => (prev === sessionId ? null : prev));
+      setMode("open");
+      setSelectedSessionId(sessionId);
+      if (!viewsById[sessionId]) {
+        void ensureSessionLoaded(sessionId);
+      }
+      setSessionsError(null);
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResolvingId((prev) => (prev === sessionId ? null : prev));
+    }
+  };
+
+  const requestDeleteResolved = (
+    item: SessionListItem,
+    summary: string,
+    isRunningTask: boolean,
+  ) => {
+    setDeleteError(null);
+    setPendingDelete({
+      sessionId: item.session_id,
+      summary,
+      isRunning: isRunningTask,
+    });
+  };
+
+  const performDeleteSession = async () => {
+    if (!pendingDelete || deletingSessionId) return;
+    const { sessionId } = pendingDelete;
+    setDeletingSessionId(sessionId);
+    setDeleteError(null);
+    try {
+      await deleteAgentSession(sessionId);
+      liveEventSessionIdsRef.current.delete(sessionId);
+      setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
+      setViewsById((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setSelectedSessionId((prev) => (prev === sessionId ? null : prev));
+      setPeekSessionId((prev) => (prev === sessionId ? null : prev));
+      setPendingDelete(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingSessionId(null);
+    }
+  };
+
+  const handleSubmit = async (e?: React.SubmitEvent) => {
+    e?.preventDefault();
+    const trimmed = prompt.trim();
+    const targetView = selectedSessionId
+      ? (viewsById[selectedSessionId] ?? null)
+      : null;
+    const targetSessionId =
+      selectedSessionId && targetView ? selectedSessionId : undefined;
+    const chosenModel = (targetView ? targetView.model : draftModel).trim();
+    if (
+      !trimmed ||
+      submitting ||
+      (targetView && targetView.status === "running") ||
+      !hasModelProvider ||
+      !chosenModel
+    ) {
+      return;
+    }
+
+    const userMsgId = `usr-${Date.now()}`;
+    setSubmitting(true);
+    setPrompt("");
+    setComposerError(null);
+    setSessionsError(null);
+
+    if (targetSessionId && targetView) {
+      updateView(targetSessionId, (existing) => ({
+        ...existing,
+        model: existing.model || chosenModel,
+        lastError: null,
+        status: existing.status === "error" ? "idle" : existing.status,
+        turnStartedAt: null,
+        timeline: [
+          ...finalizeActiveReasoning(existing.timeline),
+          { kind: "user", id: userMsgId, text: trimmed },
+        ],
+      }));
+    }
+
+    try {
+      const snap = await onSendPrompt({
+        sessionId: targetSessionId,
+        prompt: trimmed,
+        model: chosenModel,
+        reasoningEffort: effectiveReasoningEffort || undefined,
+        profileId: activeModelProvider?.id,
+      });
+      const sid = snap.session_id;
+
+      setViewsById((prev) => {
+        const existing = prev[sid];
+        if (!existing) {
+          const base = snapshotToView(snap);
+          const hasUserMsg = base.timeline.some(
+            (item) =>
+              item.kind === "user" &&
+              (item.id === userMsgId || item.text === trimmed),
+          );
+          return {
+            ...prev,
+            [sid]: {
+              ...base,
+              timeline: hasUserMsg
+                ? base.timeline
+                : [
+                    { kind: "user", id: userMsgId, text: trimmed },
+                    ...base.timeline,
+                  ],
+            },
+          };
+        }
+        const hasUserMsg = existing.timeline.some(
+          (item) =>
+            item.kind === "user" &&
+            (item.id === userMsgId || item.text === trimmed),
+        );
+        return {
+          ...prev,
+          [sid]: {
+            ...existing,
+            model: snap.model || existing.model,
+            reasoningEffort: snap.reasoning_effort ?? existing.reasoningEffort,
+            summary: existing.summary ?? snap.summary ?? null,
+            usage: snap.usage ?? existing.usage,
+            status:
+              existing.status === "running"
+                ? "running"
+                : existing.status === "idle"
+                  ? snap.status
+                  : existing.status,
+            resolvedAt: snap.resolved_at ?? existing.resolvedAt,
+            surface: snap.surface ?? existing.surface,
+            file: snap.file ?? existing.file,
+            lineStart: snap.line_start ?? existing.lineStart,
+            lineEnd: snap.line_end ?? existing.lineEnd,
+            symbol: snap.symbol ?? existing.symbol,
+            scopeReceipt: snap.scope_receipt ?? existing.scopeReceipt,
+            timeline: hasUserMsg
+              ? existing.timeline
+              : [
+                  { kind: "user", id: userMsgId, text: trimmed },
+                  ...existing.timeline,
+                ],
+          },
+        };
+      });
+
+      setSessions((prev) => {
+        const idx = prev.findIndex((s) => s.session_id === sid);
+        const base = idx >= 0 ? prev[idx] : listItemFromSnapshot(snap, repo);
+        const merged = applySnapshotToList(base, snap);
+        if (
+          idx >= 0 &&
+          isTerminalStatus(base.status) &&
+          snap.status === "running"
+        ) {
+          merged.status = base.status;
+        }
+        const baseSummary = base.summary?.trim();
+        if (baseSummary && baseSummary !== "New task") {
+          merged.summary = base.summary;
+        }
+        if (idx >= 0) {
+          const copy = prev.slice();
+          copy[idx] = merged;
+          return copy;
+        }
+        return [merged, ...prev];
+      });
+
+      if (!targetSessionId) {
+        setMode("open");
+        setPeekSessionId(null);
+        setSelectedSessionId(sid);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (targetSessionId) {
+        updateView(targetSessionId, (existing) => ({
+          ...existing,
+          lastError: msg,
+          status: existing.status === "running" ? "running" : "error",
+        }));
+      } else {
+        setComposerError(msg);
+      }
+      setPrompt(trimmed);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const renderThoughtOrTool = (item: TimelineItem): React.ReactNode => {
     if (item.kind === "reasoning") {
@@ -1081,701 +1462,13 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
     );
   };
 
-  const selectedModelInfo = useMemo(
-    () =>
-      models.find((m) => m.id === model) ??
-      FALLBACK_MODELS.find((m) => m.id === model),
-    [models, model],
-  );
-
-  const reasoningOptions = useMemo(() => {
-    const efforts = selectedModelInfo?.reasoning?.supported_efforts ?? [];
-    return Array.from(
-      new Set(efforts.map((e) => e.trim()).filter((e) => e.length > 0)),
-    );
-  }, [selectedModelInfo]);
-
-  const effectiveReasoningEffort = reasoningOptions.includes(reasoningEffort)
-    ? reasoningEffort
-    : "";
-
-  const contextLength = useMemo(() => {
-    return selectedModelInfo?.context_length ?? 200000;
-  }, [selectedModelInfo]);
-
-  const contextTokens = usage.context_tokens;
-  const contextRemainingPct = Math.max(
-    0,
-    Math.min(100, Math.round((1 - contextTokens / contextLength) * 100)),
-  );
-
-  const totalWorkingMs = useMemo(() => {
-    let sum = 0;
-    for (const pt of promptTimings) {
-      for (const t of pt.turns) sum += t.completed_ms;
-    }
-    return sum;
-  }, [promptTimings]);
-
-  const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
-  const workingMs =
-    totalWorkingMs +
-    (isRunning && activeTurnStartedAt !== null ? liveTurnMs : 0);
-  const workingTimeLabel = `${Math.floor(workingMs / 60000)}m ${String(
-    Math.floor((workingMs % 60000) / 1000),
-  ).padStart(2, "0")}s`;
-
-  useEffect(() => {
-    if (!isRunning || activeTurnStartedAt === null) {
-      return;
-    }
-    const tick = () => {
-      setLiveTurnMs(
-        Math.max(0, Math.round(performance.now() - activeTurnStartedAt)),
-      );
-    };
-    tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
-  }, [isRunning, activeTurnStartedAt]);
-
-  const handleNewSession = () => {
-    setMoreMenuOpen(false);
-    const draft = createDraftSessionView(
-      createDraftSessionId(),
-      activeModelProvider?.default_model || model,
-      activeModelProvider?.default_reasoning_effort || reasoningEffort,
-    );
-    setTabsState((prev) => evictIdleFromTabsState(addDraftTab(prev, draft)));
-    setPrompt("");
-  };
-
-  const closeSessionTab = async (sessionId: string) => {
-    const closing = sessionsById[sessionId];
-    if (!closing?.isDraft) {
-      if (closing?.status === "running") {
-        try {
-          await onStop(sessionId);
-        } catch {
-          // Proceed with closing tab view.
-        }
-      }
-      try {
-        await onReset(sessionId);
-      } catch {
-        // Ignore if session wasn't in server memory.
-      }
-    }
-    liveEventSessionIdsRef.current.delete(sessionId);
-    setMoreMenuOpen(false);
-    const fallbackDraftId = createDraftSessionId();
-    const fallbackModel = activeModelProvider?.default_model || model;
-    const fallbackReasoning =
-      activeModelProvider?.default_reasoning_effort || reasoningEffort;
-    setTabsState((prev) =>
-      ensureDraftTab(removeSessionFromTabsState(prev, sessionId), () =>
-        createDraftSessionView(
-          fallbackDraftId,
-          fallbackModel,
-          fallbackReasoning,
-        ),
-      ),
-    );
-  };
-
-  const handleCloseTab = async (e: React.MouseEvent, sessionId: string) => {
-    e.stopPropagation();
-    await closeSessionTab(sessionId);
-  };
-
-  const handleSubmit = async (e?: React.SubmitEvent) => {
-    e?.preventDefault();
-    const trimmed = prompt.trim();
-    if (
-      !trimmed ||
-      submitting ||
-      isRunning ||
-      !hasModelProvider ||
-      !hasSelectedModel
-    ) {
-      return;
-    }
-
-    const sourceSessionId = activeSessionId;
-    const submittedFromDraft = Boolean(activeSession?.isDraft);
-    const draftSessionId = activeSession?.isDraft
-      ? activeSession.sessionId
-      : undefined;
-    const targetSessionId =
-      activeSession && !activeSession.isDraft
-        ? activeSession.sessionId
-        : undefined;
-    const isNewSession = !targetSessionId;
-    const chosenModel = model.trim();
-    const userMsgId = `usr-${Date.now()}`;
-
-    setSubmitting(true);
-    setPrompt("");
-
-    if (sourceSessionId) {
-      setTabsState((prev) => {
-        const existing =
-          prev.sessionsById[sourceSessionId] ??
-          createEmptySessionView(sourceSessionId, chosenModel);
-        return {
-          ...prev,
-          sessionsById: {
-            ...prev.sessionsById,
-            [sourceSessionId]: {
-              ...existing,
-              model: existing.model || chosenModel,
-              lastError: null,
-              status:
-                existing.isDraft && existing.status === "error"
-                  ? "idle"
-                  : existing.status,
-              turnStartedAt: null,
-              timeline: [
-                ...finalizeActiveReasoning(existing.timeline),
-                { kind: "user", id: userMsgId, text: trimmed },
-              ],
-            },
-          },
-        };
-      });
-    }
-
-    try {
-      const snap = await onSendPrompt({
-        sessionId: targetSessionId,
-        prompt: trimmed,
-        model: chosenModel,
-        reasoningEffort: effectiveReasoningEffort || undefined,
-        profileId: activeModelProvider?.id,
-      });
-      const sid = snap.session_id;
-      if (submittedFromDraft) {
-        setMoreMenuOpen(false);
-      }
-      setTabsState((prev) => {
-        const existing = prev.sessionsById[sid];
-        let nextSession: SessionViewState;
-        if (!existing) {
-          nextSession = {
-            ...snapshotToView(snap),
-            timeline: [
-              ...snapshotToTimeline(snap.messages),
-              { kind: "user", id: userMsgId, text: trimmed },
-            ],
-          };
-        } else {
-          // Preserve live events that may have already arrived via SSE; ensure the
-          // optimistic user message is present at the start for a newly created session.
-          const hasThisUserMsg = existing.timeline.some(
-            (item) =>
-              item.id === userMsgId ||
-              (item.kind === "user" && item.text === trimmed),
-          );
-          nextSession = {
-            ...existing,
-            model: snap.model || existing.model,
-            reasoningEffort: snap.reasoning_effort ?? existing.reasoningEffort,
-            summary: existing.summary ?? snap.summary ?? null,
-            status: existing.status === "idle" ? snap.status : existing.status,
-            isDraft: false,
-            timeline:
-              isNewSession && !hasThisUserMsg
-                ? [
-                    { kind: "user", id: userMsgId, text: trimmed },
-                    ...existing.timeline,
-                  ]
-                : existing.timeline,
-          };
-        }
-
-        const nextById = { ...prev.sessionsById };
-        let baseOrder = prev.sessionOrder;
-        if (draftSessionId) {
-          delete nextById[draftSessionId];
-          baseOrder = baseOrder.filter((id) => id !== draftSessionId);
-        }
-        nextById[sid] = nextSession;
-
-        let nextOrder: string[];
-        if (draftSessionId) {
-          const draftIndex = prev.sessionOrder.indexOf(draftSessionId);
-          const withoutSid = baseOrder.filter((id) => id !== sid);
-          if (draftIndex >= 0) {
-            const insertAt = Math.min(draftIndex, withoutSid.length);
-            nextOrder = [
-              ...withoutSid.slice(0, insertAt),
-              sid,
-              ...withoutSid.slice(insertAt),
-            ];
-          } else {
-            nextOrder = [...withoutSid, sid];
-          }
-        } else {
-          nextOrder = baseOrder.includes(sid) ? baseOrder : [...baseOrder, sid];
-        }
-
-        const activateNewSession =
-          isNewSession &&
-          (prev.activeSessionId === draftSessionId || !prev.activeSessionId);
-        const nextActiveId = activateNewSession ? sid : prev.activeSessionId;
-        let next: TabsState = {
-          ...prev,
-          sessionsById: nextById,
-          sessionOrder: nextOrder,
-          activeSessionId: nextActiveId,
-        };
-        if (activateNewSession) {
-          next = touchTabsState(next, sid);
-        }
-        return evictIdleFromTabsState(next);
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const failedSessionId = draftSessionId ?? targetSessionId;
-      if (failedSessionId) {
-        setTabsState((prev) => {
-          const existing = prev.sessionsById[failedSessionId];
-          if (!existing) return prev;
-          return {
-            ...prev,
-            sessionsById: {
-              ...prev.sessionsById,
-              [failedSessionId]: {
-                ...existing,
-                lastError: msg,
-                status: existing.status === "running" ? "running" : "error",
-              },
-            },
-          };
-        });
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleToggleSessions = async () => {
-    if (sessionsOpen) {
-      closeSessionsPopover();
-      return;
-    }
-    setSessionsOpen(true);
-    setSessionsLoading(true);
-    setSessionsError(null);
-    try {
-      const list = await fetchAgentSessions(repo);
-      setSessions(list);
-    } catch (err) {
-      setSessionsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSessionsLoading(false);
-    }
-  };
-
-  const handleSelectSession = async (sessionId: string) => {
-    closeSessionsPopover();
-    // If already live in memory, switch straight to it without clobbering live SSE state.
-    if (sessionsById[sessionId]) {
-      setMoreMenuOpen(false);
-      setTabsState((prev) => {
-        const nextOrder = prev.sessionOrder.includes(sessionId)
-          ? prev.sessionOrder
-          : [...prev.sessionOrder, sessionId];
-        return evictIdleFromTabsState(
-          touchTabsState(
-            { ...prev, sessionOrder: nextOrder, activeSessionId: sessionId },
-            sessionId,
-          ),
-        );
-      });
-      return;
-    }
-    try {
-      const snap = await loadAgentSession(sessionId);
-      setMoreMenuOpen(false);
-      setTabsState((prev) => {
-        const sid = snap.session_id;
-        const keepLive =
-          prev.sessionsById[sid] && liveEventSessionIdsRef.current.has(sid);
-        const nextById = keepLive
-          ? prev.sessionsById
-          : { ...prev.sessionsById, [sid]: snapshotToView(snap) };
-        const nextOrder = prev.sessionOrder.includes(sid)
-          ? prev.sessionOrder
-          : [...prev.sessionOrder, sid];
-        return evictIdleFromTabsState(
-          touchTabsState(
-            {
-              ...prev,
-              sessionsById: nextById,
-              sessionOrder: nextOrder,
-              activeSessionId: sid,
-            },
-            sid,
-          ),
-        );
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setTabsState((prev) => {
-        const activeId = prev.activeSessionId;
-        const existing = activeId ? prev.sessionsById[activeId] : null;
-        if (!activeId || !existing) return prev;
-        return {
-          ...prev,
-          sessionsById: {
-            ...prev.sessionsById,
-            [activeId]: { ...existing, lastError: msg },
-          },
-        };
-      });
-    }
-  };
-
-  const performDeleteSession = async (
-    sessionId: string,
-    source: "popover" | "modal",
-  ) => {
-    if (deletingSessionId) return;
-    setDeletingSessionId(sessionId);
-    if (source === "popover") {
-      setSessionsError(null);
-    } else {
-      setDeleteModalError(null);
-    }
-    try {
-      await deleteAgentSession(sessionId);
-      liveEventSessionIdsRef.current.delete(sessionId);
-      setMoreMenuOpen(false);
-      setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
-      const fallbackDraftId = createDraftSessionId();
-      const fallbackModel = activeModelProvider?.default_model || "";
-      const fallbackReasoning =
-        activeModelProvider?.default_reasoning_effort || "";
-      setTabsState((prev) =>
-        ensureDraftTab(removeSessionFromTabsState(prev, sessionId), () =>
-          createDraftSessionView(
-            fallbackDraftId,
-            fallbackModel,
-            fallbackReasoning,
-          ),
-        ),
-      );
-      setConfirmDeleteSessionId((prev) => (prev === sessionId ? null : prev));
-      if (source === "modal") {
-        setPendingDeleteSession(null);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (source === "popover") {
-        setSessionsError(msg);
-      } else {
-        setDeleteModalError(msg);
-      }
-    } finally {
-      setDeletingSessionId(null);
-    }
-  };
-
-  const handleRequestDeleteFromPopover = (
-    e: React.MouseEvent,
-    sessionId: string,
-    summary: string,
-    isRunningSession: boolean,
-  ) => {
-    e.stopPropagation();
-    if (isRunningSession) {
-      closeSessionsPopover();
-      setDeleteModalError(null);
-      setPendingDeleteSession({ sessionId, summary, isRunning: true });
-      return;
-    }
-    setConfirmDeleteSessionId(sessionId);
-  };
-
-  const handleRequestDeleteActive = () => {
-    if (!activeSession || activeSession.isDraft) return;
-    setMoreMenuOpen(false);
-    setDeleteModalError(null);
-    setPendingDeleteSession({
-      sessionId: activeSession.sessionId,
-      summary: activeSession.summary || "Untitled session",
-      isRunning: activeSession.status === "running",
-    });
-  };
-
-  const openTabs = sessionOrder
-    .map((id) => sessionsById[id])
-    .filter((s): s is SessionViewState => Boolean(s));
-
-  return (
-    <aside className={styles.pane} aria-label="Agent Session">
-      <div className={styles.sessionBar}>
-        <div className={styles.sessionTabs}>
-          <div
-            className={styles.sessionTabsList}
-            role="tablist"
-            aria-label="Open agent sessions"
-          >
-            {openTabs.map((sess) => {
-              const isActive = sess.sessionId === activeSessionId;
-              const label = sess.summary || "New session";
-              return (
-                <div
-                  key={sess.sessionId}
-                  className={`${styles.sessionTab} ${isActive ? styles.sessionTabActive : ""}`}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    className={styles.sessionTabBtn}
-                    onClick={() => selectActiveSession(sess.sessionId)}
-                    title={`${label} (${sess.status})`}
-                  >
-                    <span className={styles.sessionTabTitle}>{label}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.sessionTabClose}
-                    onClick={(e) => void handleCloseTab(e, sess.sessionId)}
-                    aria-label={`Close session ${label}`}
-                    title={
-                      sess.status === "running"
-                        ? "Stop and close tab"
-                        : "Close tab"
-                    }
-                  >
-                    <X size={ICON_SIZE.md} aria-hidden="true" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            className={styles.newTabBtn}
-            onClick={handleNewSession}
-            title="New session"
-            aria-label="New session"
-          >
-            <Plus size={ICON_SIZE.md} aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className={styles.sessionBarActions}>
-          <div className={styles.sessionsPickerWrap} ref={sessionsPickerRef}>
-            <button
-              type="button"
-              className={`${styles.iconBtn} ${sessionsOpen ? styles.iconBtnActive : ""}`}
-              onClick={() => void handleToggleSessions()}
-              title={
-                runningCount > 0
-                  ? `${runningCount} running\nBrowse sessions for this repository`
-                  : "Browse prior sessions for this repository"
-              }
-            >
-              Sessions <Chevron />
-            </button>
-
-            {sessionsOpen && (
-              <Popover
-                placement="bottom-end"
-                className={styles.sessionsPopover}
-              >
-                <div className={styles.sessionsPopoverHeader}>
-                  <span>Sessions</span>
-                </div>
-                {sessionsLoading ? (
-                  <EmptyState compact>Loading sessions…</EmptyState>
-                ) : sessionsError ? (
-                  <ErrorBanner tone="warning" variant="strip">
-                    {sessionsError}
-                  </ErrorBanner>
-                ) : sessions.length === 0 ? (
-                  <EmptyState compact>
-                    No prior sessions for this repository yet.
-                  </EmptyState>
-                ) : (
-                  <div className={styles.sessionsList}>
-                    {sessions.map((s) => {
-                      const isDeleting = deletingSessionId === s.session_id;
-                      const isConfirming =
-                        confirmDeleteSessionId === s.session_id;
-                      const live = sessionsById[s.session_id];
-                      const displayStatus = live ? live.status : s.status;
-                      const summary =
-                        live?.summary || s.summary || "Untitled session";
-                      if (isConfirming) {
-                        return (
-                          <div
-                            key={s.session_id}
-                            className={`${styles.sessionOption} ${styles.sessionConfirmRow}`}
-                          >
-                            <span
-                              className={styles.sessionConfirmText}
-                              title={summary}
-                            >
-                              Delete &ldquo;{summary}&rdquo;?
-                            </span>
-                            <div className={styles.sessionConfirmActions}>
-                              <Button
-                                size="xs"
-                                disabled={isDeleting}
-                                onClick={() => setConfirmDeleteSessionId(null)}
-                              >
-                                Cancel
-                              </Button>
-                              <Button
-                                size="xs"
-                                variant="danger"
-                                disabled={isDeleting}
-                                onClick={() =>
-                                  void performDeleteSession(
-                                    s.session_id,
-                                    "popover",
-                                  )
-                                }
-                              >
-                                {isDeleting ? "Deleting…" : "Delete"}
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div
-                          key={s.session_id}
-                          className={styles.sessionOption}
-                        >
-                          <button
-                            type="button"
-                            className={styles.sessionSelectBtn}
-                            onClick={() =>
-                              void handleSelectSession(s.session_id)
-                            }
-                          >
-                            <div className={styles.sessionOptionTitle}>
-                              {summary}
-                            </div>
-                            <div className={styles.sessionOptionMeta}>
-                              <span>{s.model}</span>
-                              <span className={styles.sessionOptionMetaDetails}>
-                                {displayStatus === "running" && (
-                                  <span>running</span>
-                                )}
-                                <span>
-                                  {s.turn} {s.turn === 1 ? "turn" : "turns"}
-                                </span>
-                                <span>{formatRelativeTime(s.updated_at)}</span>
-                              </span>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            className={styles.sessionDeleteBtn}
-                            disabled={isDeleting}
-                            onClick={(e) =>
-                              handleRequestDeleteFromPopover(
-                                e,
-                                s.session_id,
-                                summary,
-                                displayStatus === "running",
-                              )
-                            }
-                            aria-label={`Delete session ${summary}`}
-                            title={
-                              displayStatus === "running"
-                                ? "Stop and permanently delete running session"
-                                : "Permanently delete saved session"
-                            }
-                          >
-                            <Trash2 size={ICON_SIZE.md} aria-hidden="true" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </Popover>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className={styles.statusBar}>
-        <span
-          className={styles.contextLabel}
-          title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
-        >
-          {contextRemainingPct}% Context Remaining
-        </span>
-        <span
-          className={styles.costValue}
-          title="Total session cost (AI + web search)"
-        >
-          ${usage.cost_usd.toFixed(4)}
-        </span>
-        <span
-          className={styles.timeValue}
-          title="Total working time across the session"
-        >
-          {workingTimeLabel}
-        </span>
-
-        {activeSession && !activeSession.isDraft && (
-          <div className={styles.moreMenuWrap} ref={moreMenuRef}>
-            <button
-              type="button"
-              className={`${styles.moreMenuBtn} ${moreMenuOpen ? styles.iconBtnActive : ""}`}
-              onClick={() => setMoreMenuOpen((v) => !v)}
-              aria-label="Session actions"
-              aria-expanded={moreMenuOpen}
-              title="Session actions"
-            >
-              <Ellipsis size={ICON_SIZE.md} aria-hidden="true" />
-            </button>
-            {moreMenuOpen && (
-              <Popover placement="bottom-end" className={styles.morePopover}>
-                <button
-                  type="button"
-                  className={styles.moreMenuItem}
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    void closeSessionTab(activeSession.sessionId);
-                  }}
-                >
-                  <span className={styles.moreMenuIcon} aria-hidden="true">
-                    <X size={ICON_SIZE.md} />
-                  </span>
-                  <span>{isRunning ? "Stop & close tab" : "Close tab"}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.moreMenuItem} ${styles.moreMenuItemDanger}`}
-                  onClick={handleRequestDeleteActive}
-                >
-                  <span className={styles.moreMenuIcon} aria-hidden="true">
-                    <Trash2 size={ICON_SIZE.md} />
-                  </span>
-                  <span>Delete session…</span>
-                </button>
-              </Popover>
-            )}
-          </div>
-        )}
-      </div>
-
+  const renderTimeline = (session: SessionViewState): React.ReactNode => {
+    const segments = buildSegments(session.timeline);
+    return (
       <div className={styles.timeline}>
-        {timeline.length === 0 && !lastError && (
+        {session.timeline.length === 0 && !session.lastError && (
           <EmptyState fill={false} className={styles.emptyState}>
-            Ask the AI agent to implement, brainstorm, or research.
+            No messages yet.
           </EmptyState>
         )}
 
@@ -1828,7 +1521,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           }
           if (item.kind === "assistant") {
             const isStreamingMsg =
-              status === "running" && idx === timeline.length - 1;
+              session.status === "running" &&
+              idx === session.timeline.length - 1;
             return (
               <div key={item.id} className={styles.assistantMsg}>
                 <Markdown
@@ -1851,9 +1545,22 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           return renderThoughtOrTool(item);
         })}
 
-        {lastError && <ErrorBanner>{lastError}</ErrorBanner>}
+        {session.lastError && <ErrorBanner>{session.lastError}</ErrorBanner>}
       </div>
+    );
+  };
 
+  const renderComposer = (placeholder: string) => {
+    const richPlaceholder = !snapshotReady
+      ? "Waiting for repository snapshot…"
+      : !hasModelProvider
+        ? "Configure a Model Provider in Settings to start…"
+        : !hasSelectedModel
+          ? "Select a model to start…"
+          : isRunning
+            ? "Agent is running…"
+            : placeholder;
+    return (
       <form className={styles.composer} onSubmit={handleSubmit}>
         {!hasModelProvider && (
           <div className={styles.authStatusNote}>
@@ -1875,17 +1582,7 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               void handleSubmit();
             }
           }}
-          placeholder={
-            !snapshotReady
-              ? "Waiting for repository snapshot…"
-              : !hasModelProvider
-                ? "Configure a Model Provider in Settings to start…"
-                : !hasSelectedModel
-                  ? "Select a model to start…"
-                  : isRunning
-                    ? "Agent is running…"
-                    : "Describe a task…"
-          }
+          placeholder={richPlaceholder}
           disabled={
             !snapshotReady ||
             !hasModelProvider ||
@@ -1936,11 +1633,11 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           </div>
 
           <div className={styles.composerActions}>
-            {isRunning && activeSessionId ? (
+            {isRunning && selectedSessionId ? (
               <Button
                 variant="danger"
                 disabled={!snapshotReady}
-                onClick={() => void onStop(activeSessionId)}
+                onClick={() => void onStop(selectedSessionId)}
               >
                 Stop
               </Button>
@@ -1963,21 +1660,401 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
           </div>
         </div>
       </form>
+    );
+  };
 
-      {pendingDeleteSession && (
+  const renderAnchorChip = (item: TaskAnchorFields) => {
+    if (!hasTaskAnchor(item)) return null;
+    const label = formatTaskAnchor(item);
+    if (!label) return null;
+    const detail = [item.surface, item.file, item.symbol]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <span className={styles.taskAnchor} title={detail || label}>
+        ⌖ {label}
+      </span>
+    );
+  };
+
+  const openDetail = () => {
+    if (!selectedSessionId) {
+      return (
+        <>
+          <div className={styles.detailHeader}>
+            <div className={styles.detailHeading}>
+              <div className={styles.detailTitle}>New Task</div>
+              <div className={styles.detailMeta}>
+                <span>Unpinned task</span>
+              </div>
+            </div>
+          </div>
+          <div className={styles.freshArea}>
+            <EmptyState fill={false} className={styles.emptyState}>
+              Start a new task for this repository.
+            </EmptyState>
+          </div>
+          {composerError && (
+            <div className={styles.composerError}>
+              <ErrorBanner tone="warning" variant="strip">
+                {composerError}
+              </ErrorBanner>
+            </div>
+          )}
+          {renderComposer("Describe a task…")}
+        </>
+      );
+    }
+    if (!activeSession) {
+      return (
+        <div className={styles.detailEmpty}>
+          {loadingSessionId === selectedSessionId ? (
+            <EmptyState fill={false}>Loading task…</EmptyState>
+          ) : (
+            <EmptyState fill={false}>Task unavailable.</EmptyState>
+          )}
+        </div>
+      );
+    }
+    return (
+      <>
+        <div className={styles.detailHeader}>
+          <div className={styles.detailHeading}>
+            <div className={styles.detailTitle}>
+              {activeSession.summary?.trim() || "Untitled task"}
+            </div>
+            <div className={styles.detailMeta}>
+              {renderAnchorChip({
+                surface: activeSession.surface,
+                file: activeSession.file,
+                line_start: activeSession.lineStart,
+                line_end: activeSession.lineEnd,
+                symbol: activeSession.symbol,
+              })}
+              {activeSession.status === "running" && (
+                <span className={styles.statusRunning}>
+                  <Loader2
+                    size={ICON_SIZE.xs}
+                    className={styles.spinner}
+                    aria-hidden="true"
+                  />
+                  running
+                </span>
+              )}
+              {activeSession.status === "error" && (
+                <span className={styles.statusError}>error</span>
+              )}
+              {activeSession.scopeReceipt &&
+                activeSession.scopeReceipt.files > 0 && (
+                  <span className={styles.scopeReceipt}>
+                    {formatScopeReceipt(activeSession.scopeReceipt)}
+                  </span>
+                )}
+            </div>
+          </div>
+          <Button
+            size="xs"
+            disabled={resolvingId === activeSession.sessionId}
+            onClick={() => void handleResolveSelected()}
+            title="Mark task done and move it to Resolved"
+          >
+            <Check size={ICON_SIZE.xs} aria-hidden="true" />
+            {resolvingId === activeSession.sessionId ? "Resolving…" : "Done ✓"}
+          </Button>
+        </div>
+        <div className={styles.statusBar}>
+          <span
+            className={styles.contextLabel}
+            title={`${contextTokens.toLocaleString()} of ${contextLength.toLocaleString()} tokens in current context`}
+          >
+            {contextRemainingPct}% Context Remaining
+          </span>
+          <span
+            className={styles.costValue}
+            title="Total session cost (AI + web search)"
+          >
+            ${usage.cost_usd.toFixed(4)}
+          </span>
+          <span
+            className={styles.timeValue}
+            title="Total working time across the session"
+          >
+            {workingTimeLabel}
+          </span>
+        </div>
+        {renderTimeline(activeSession)}
+        {renderComposer("Reply…")}
+      </>
+    );
+  };
+
+  const resolvedDetail = () => {
+    if (!peekSessionId) {
+      return (
+        <div className={styles.detailEmpty}>
+          <EmptyState fill={false}>
+            Select a resolved task to preview its transcript.
+          </EmptyState>
+        </div>
+      );
+    }
+    if (!peekSession) {
+      return (
+        <div className={styles.detailEmpty}>
+          {loadingSessionId === peekSessionId ? (
+            <EmptyState fill={false}>Loading transcript…</EmptyState>
+          ) : (
+            <EmptyState fill={false}>Task unavailable.</EmptyState>
+          )}
+        </div>
+      );
+    }
+    return (
+      <>
+        <div className={styles.detailHeader}>
+          <div className={styles.detailHeading}>
+            <div className={styles.detailTitle}>
+              {peekSession.summary?.trim() || "Untitled task"}
+            </div>
+            <div className={styles.detailMeta}>
+              {renderAnchorChip({
+                surface: peekSession.surface,
+                file: peekSession.file,
+                line_start: peekSession.lineStart,
+                line_end: peekSession.lineEnd,
+                symbol: peekSession.symbol,
+              })}
+              {peekSession.resolvedAt != null && (
+                <span>
+                  Resolved {formatRelativeTime(peekSession.resolvedAt)}
+                </span>
+              )}
+              {peekSession.scopeReceipt &&
+                peekSession.scopeReceipt.files > 0 && (
+                  <span className={styles.scopeReceipt}>
+                    {formatScopeReceipt(peekSession.scopeReceipt)}
+                  </span>
+                )}
+              <span className={styles.readOnlyTag}>Read-only</span>
+            </div>
+          </div>
+        </div>
+        {renderTimeline(peekSession)}
+      </>
+    );
+  };
+
+  return (
+    <aside className={styles.pane} aria-label="Tasks">
+      <div className={styles.tasksHeader}>
+        <div
+          className={styles.modeSwitch}
+          role="tablist"
+          aria-label="Tasks view"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "open"}
+            className={`${styles.modeOption} ${
+              mode === "open" ? styles.modeOptionActive : ""
+            }`}
+            onClick={() => setMode("open")}
+            title="Open tasks"
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "resolved"}
+            className={`${styles.modeOption} ${
+              mode === "resolved" ? styles.modeOptionActive : ""
+            }`}
+            onClick={() => setMode("resolved")}
+            title="Resolved tasks"
+          >
+            Resolved
+          </button>
+        </div>
+        {mode === "open" && (
+          <span className={styles.headerCount}>{openTasks.length} open</span>
+        )}
+      </div>
+
+      {sessionsError && (
+        <ErrorBanner tone="warning" variant="strip">
+          {sessionsError}
+        </ErrorBanner>
+      )}
+
+      {mode === "open" ? (
+        <div className={styles.openView}>
+          <section className={styles.listSection} aria-label="Open tasks">
+            <div className={styles.listScroll}>
+              {sessionsLoading ? (
+                <EmptyState compact>Loading tasks…</EmptyState>
+              ) : openTasks.length === 0 ? (
+                <EmptyState compact>No open tasks yet.</EmptyState>
+              ) : (
+                openTasks.map((item) => {
+                  const summary = item.summary?.trim() || "Untitled task";
+                  const isSelected = item.session_id === selectedSessionId;
+                  return (
+                    <div
+                      key={item.session_id}
+                      className={`${styles.taskRow} ${
+                        isSelected ? styles.taskRowActive : ""
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className={styles.taskRowMain}
+                        onClick={() => handleSelectOpenTask(item.session_id)}
+                        title={summary}
+                      >
+                        <div className={styles.taskRowTitle}>{summary}</div>
+                        <div className={styles.taskRowMeta}>
+                          {item.status === "running" && (
+                            <span className={styles.statusRunning}>
+                              <Loader2
+                                size={ICON_SIZE.xs}
+                                className={styles.spinner}
+                                aria-hidden="true"
+                              />
+                              running
+                            </span>
+                          )}
+                          {item.status === "error" && (
+                            <span className={styles.statusError}>error</span>
+                          )}
+                          {renderAnchorChip(item)}
+                          <span className={styles.taskRowTime}>
+                            {formatRelativeTime(item.updated_at)}
+                          </span>
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className={styles.listFooter}>
+              <button
+                type="button"
+                className={styles.newTaskBtn}
+                onClick={handleNewTask}
+                title="Start a new unpinned task"
+              >
+                <Plus size={ICON_SIZE.sm} aria-hidden="true" />
+                <span>New Task</span>
+              </button>
+            </div>
+          </section>
+          <section
+            className={styles.detailSection}
+            aria-label="Task conversation"
+          >
+            {openDetail()}
+          </section>
+        </div>
+      ) : (
+        <div className={styles.resolvedView}>
+          <section className={styles.listSection} aria-label="Resolved tasks">
+            <div className={styles.listScroll}>
+              {sessionsLoading ? (
+                <EmptyState compact>Loading resolved tasks…</EmptyState>
+              ) : resolvedTasks.length === 0 ? (
+                <EmptyState compact>No resolved tasks yet.</EmptyState>
+              ) : (
+                resolvedTasks.map((item) => {
+                  const summary = item.summary?.trim() || "Untitled task";
+                  const isPeeked = item.session_id === peekSessionId;
+                  return (
+                    <div
+                      key={item.session_id}
+                      className={`${styles.taskRow} ${
+                        isPeeked ? styles.taskRowActive : ""
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className={styles.taskRowMain}
+                        onClick={() =>
+                          handleToggleResolvedPeek(item.session_id)
+                        }
+                        title={summary}
+                      >
+                        <div className={styles.taskRowTitle}>{summary}</div>
+                        <div className={styles.taskRowMeta}>
+                          {renderAnchorChip(item)}
+                          <span className={styles.taskRowTime}>
+                            {formatRelativeTime(
+                              item.resolved_at ?? item.updated_at,
+                            )}
+                          </span>
+                        </div>
+                      </button>
+                      <div className={styles.taskRowActions}>
+                        <button
+                          type="button"
+                          className={styles.rowActionBtn}
+                          disabled={resolvingId === item.session_id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleUnresolve(item.session_id);
+                          }}
+                          aria-label={`Unresolve ${summary}`}
+                          title="Unresolve task"
+                        >
+                          <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.rowActionBtn} ${styles.rowActionDanger}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            requestDeleteResolved(
+                              item,
+                              summary,
+                              item.status === "running",
+                            );
+                          }}
+                          aria-label={`Delete ${summary}`}
+                          title="Delete task permanently"
+                        >
+                          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+          <section
+            className={styles.detailSection}
+            aria-label="Resolved task transcript"
+          >
+            {resolvedDetail()}
+          </section>
+        </div>
+      )}
+
+      {pendingDelete && (
         <Modal
-          aria-label="Delete session"
+          aria-label="Delete task"
           onClose={() => {
             if (!deletingSessionId) {
-              setPendingDeleteSession(null);
-              setDeleteModalError(null);
+              setPendingDelete(null);
+              setDeleteError(null);
             }
           }}
           header={
             <h3 className={styles.modalTitle}>
-              {pendingDeleteSession.isRunning
-                ? "Stop and delete running session?"
-                : "Delete session permanently?"}
+              {pendingDelete.isRunning
+                ? "Stop and delete running task?"
+                : "Delete task permanently?"}
             </h3>
           }
           actions={
@@ -1985,8 +2062,8 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               <Button
                 disabled={Boolean(deletingSessionId)}
                 onClick={() => {
-                  setPendingDeleteSession(null);
-                  setDeleteModalError(null);
+                  setPendingDelete(null);
+                  setDeleteError(null);
                 }}
               >
                 Cancel
@@ -1994,40 +2071,35 @@ export const AgentPane: React.FC<AgentPaneProps> = ({
               <Button
                 variant="danger"
                 disabled={Boolean(deletingSessionId)}
-                onClick={() =>
-                  void performDeleteSession(
-                    pendingDeleteSession.sessionId,
-                    "modal",
-                  )
-                }
+                onClick={() => void performDeleteSession()}
               >
-                {deletingSessionId === pendingDeleteSession.sessionId
+                {deletingSessionId === pendingDelete.sessionId
                   ? "Deleting…"
-                  : pendingDeleteSession.isRunning
+                  : pendingDelete.isRunning
                     ? "Stop & delete"
-                    : "Delete session"}
+                    : "Delete task"}
               </Button>
             </>
           }
         >
           <p className={styles.modalBody}>
-            {pendingDeleteSession.isRunning ? (
+            {pendingDelete.isRunning ? (
               <>
-                <strong>&ldquo;{pendingDeleteSession.summary}&rdquo;</strong> is
+                <strong>&ldquo;{pendingDelete.summary}&rdquo;</strong> is
                 currently running. Deleting it will stop the active turn and
                 permanently remove its saved history.
               </>
             ) : (
               <>
                 Permanently delete{" "}
-                <strong>&ldquo;{pendingDeleteSession.summary}&rdquo;</strong>{" "}
-                and its saved history? This cannot be undone.
+                <strong>&ldquo;{pendingDelete.summary}&rdquo;</strong> and its
+                saved history? This cannot be undone.
               </>
             )}
           </p>
-          {deleteModalError && (
+          {deleteError && (
             <ErrorBanner tone="warning" variant="strip">
-              {deleteModalError}
+              {deleteError}
             </ErrorBanner>
           )}
         </Modal>

@@ -546,6 +546,8 @@ fn session_persistence_and_deletion_work() {
                 max_turns: None,
                 model_provider_id: None,
                 reasoning_effort: None,
+                anchor: None,
+                resolved_at: None,
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -569,6 +571,8 @@ fn session_persistence_and_deletion_work() {
                 max_turns: None,
                 model_provider_id: None,
                 reasoning_effort: None,
+                anchor: None,
+                resolved_at: None,
                 created_at: 2000,
                 updated_at: 2000,
             },
@@ -597,6 +601,222 @@ fn session_persistence_and_deletion_work() {
     assert!(store.load_session("sess-2").unwrap().is_some());
 
     let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn task_metadata_resolution_and_scope_receipt_persist_roundtrip() {
+    use agent::session::AgentRuntime;
+    use agent::store::{PersistedSessionMeta, Store};
+    use agent::types::{
+        AgentStatus, ChatMessage, TaskAnchor, TokenUsage, ToolCall, ToolCallFunction,
+    };
+    use std::sync::Arc;
+
+    let repo = init_temp_repo("task_metadata");
+    let db_path = repo.join("test_topo-code.db");
+    let store = Arc::new(Store::open(&db_path).unwrap());
+    let repo_str = repo.to_string_lossy().to_string();
+    let empty_usage = TokenUsage::default();
+    let anchor = TaskAnchor {
+        surface: Some("code".to_string()),
+        file: Some("src/lib.rs".to_string()),
+        line_start: Some(12),
+        line_end: Some(18),
+        symbol: Some("compute".to_string()),
+    };
+
+    let edit_call = ChatMessage::assistant(
+        None,
+        Some(vec![ToolCall {
+            id: "edit-1".to_string(),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: "edit".to_string(),
+                arguments: r#"{"path":"src/lib.rs","old_string":"old\nline","new_string":"new\nline\nthird"}"#.to_string(),
+            },
+        }]),
+    );
+    let write_call = ChatMessage::assistant(
+        None,
+        Some(vec![ToolCall {
+            id: "write-1".to_string(),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: "write".to_string(),
+                arguments: r#"{"path":"src/new.rs","content":"a\nb\n"}"#.to_string(),
+            },
+        }]),
+    );
+    let failed_call = ChatMessage::assistant(
+        None,
+        Some(vec![ToolCall {
+            id: "edit-err".to_string(),
+            kind: "function".to_string(),
+            function: ToolCallFunction {
+                name: "edit".to_string(),
+                arguments: r#"{"path":"src/lib.rs","old_string":"missing","new_string":"x"}"#.to_string(),
+            },
+        }]),
+    );
+    let messages = vec![
+        ChatMessage::user("Implement compute"),
+        edit_call,
+        ChatMessage::tool_result("edit-1", "Edited src/lib.rs (1 replacement)."),
+        write_call,
+        ChatMessage::tool_result("write-1", "Wrote 4 bytes to src/new.rs."),
+        failed_call,
+        ChatMessage::tool_result("edit-err", "Error: old_string not found in src/lib.rs"),
+    ];
+
+    store
+        .save_session_incremental(
+            &PersistedSessionMeta {
+                session_id: "task-1",
+                repo: &repo_str,
+                summary: Some("Implement compute"),
+                model: "anthropic/claude-sonnet-4.5",
+                status: AgentStatus::Completed,
+                usage: &empty_usage,
+                turn: 1,
+                last_error: None,
+                timings: &[],
+                max_turns: None,
+                model_provider_id: None,
+                reasoning_effort: None,
+                anchor: Some(&anchor),
+                resolved_at: None,
+                created_at: 1000,
+                updated_at: 1000,
+            },
+            &messages,
+            0,
+        )
+        .unwrap();
+
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::default()));
+    let runtime = AgentRuntime::with_store(cache, Some(store.clone()));
+
+    let list = runtime.list_sessions(&repo).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].surface.as_deref(), Some("code"));
+    assert_eq!(list[0].file.as_deref(), Some("src/lib.rs"));
+    assert_eq!(list[0].line_start, Some(12));
+    assert_eq!(list[0].line_end, Some(18));
+    assert_eq!(list[0].symbol.as_deref(), Some("compute"));
+    assert_eq!(list[0].resolved_at, None);
+
+    let snap = runtime.load_session("task-1").unwrap();
+    assert_eq!(snap.surface.as_deref(), Some("code"));
+    assert_eq!(snap.file.as_deref(), Some("src/lib.rs"));
+    assert_eq!(snap.line_start, Some(12));
+    assert_eq!(snap.line_end, Some(18));
+    assert_eq!(snap.symbol.as_deref(), Some("compute"));
+    let receipt = snap.scope_receipt.expect("scope receipt");
+    assert_eq!(receipt.files, 2);
+    assert_eq!(receipt.additions, 5);
+    assert_eq!(receipt.deletions, 2);
+
+    let resolved_at = runtime
+        .set_session_resolved("task-1", true)
+        .unwrap()
+        .expect("resolved timestamp");
+    assert!(resolved_at > 0);
+    let snap = runtime.load_session("task-1").unwrap();
+    assert_eq!(snap.resolved_at, Some(resolved_at));
+    let list = runtime.list_sessions(&repo).unwrap();
+    assert_eq!(list[0].resolved_at, Some(resolved_at));
+
+    assert_eq!(runtime.set_session_resolved("task-1", false).unwrap(), None);
+    let snap = runtime.load_session("task-1").unwrap();
+    assert_eq!(snap.resolved_at, None);
+    let list = runtime.list_sessions(&repo).unwrap();
+    assert_eq!(list[0].resolved_at, None);
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn old_agent_sessions_schema_is_migrated_with_task_metadata_columns() {
+    use agent::store::Store;
+    use agent::types::{AgentStatus, ChatMessage, TokenUsage};
+
+    let dir = std::env::temp_dir().join(format!(
+        "agent_store_migration_{}_{}",
+        std::process::id(),
+        TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("old.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE agent_sessions (
+                session_id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL,
+                summary TEXT,
+                model TEXT NOT NULL,
+                status TEXT NOT NULL,
+                usage_json TEXT NOT NULL,
+                turn INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                timings_json TEXT NOT NULL,
+                max_turns INTEGER,
+                model_provider_id TEXT,
+                reasoning_effort TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE session_messages (
+                session_id TEXT NOT NULL,
+                msg_index INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (session_id, msg_index)
+            );",
+        )
+        .unwrap();
+        let usage = serde_json::to_string(&TokenUsage::default()).unwrap();
+        let status = serde_json::to_string(&AgentStatus::Completed).unwrap();
+        conn.execute(
+            "INSERT INTO agent_sessions
+             (session_id, repo, summary, model, status, usage_json, turn, timings_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, '[]', 1, 1)",
+            rusqlite::params![
+                "old-sess",
+                dir.to_string_lossy(),
+                "Old task",
+                "model",
+                status,
+                usage
+            ],
+        )
+        .unwrap();
+        let msg = serde_json::to_string(&ChatMessage::user("old prompt")).unwrap();
+        conn.execute(
+            "INSERT INTO session_messages (session_id, msg_index, payload_json) VALUES ('old-sess', 0, ?1)",
+            rusqlite::params![msg],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db_path).unwrap();
+    let list = store
+        .list_sessions_for_repo(&dir.to_string_lossy(), 10)
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].session_id, "old-sess");
+    assert_eq!(list[0].surface, None);
+    assert_eq!(list[0].resolved_at, None);
+    assert_eq!(
+        store.set_session_resolved("old-sess", true).unwrap().is_some(),
+        true
+    );
+    let rec = store.load_session("old-sess").unwrap().unwrap();
+    assert_eq!(rec.messages.len(), 1);
+    assert!(rec.resolved_at.is_some());
+    assert_eq!(rec.surface, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
