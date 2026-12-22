@@ -1,18 +1,29 @@
 :root {
-  /* Surfaces — matte carbon workbench (dark default) */
+  /* Visual layers — matte carbon workbench (dark default)
+     0: deep code recess (#0b0c0e) & recessed wells (#101114)
+     1: workbench table (#0d0e10)
+     2: auxiliary panels (#121316) & quiet chrome strips (#131417)
+     3: resting plates (#16171a)
+     4: elevated floating plates (#1b1d21) & housings (#1e2024)
+     5: raised detents & interactive switches (#27292f) */
+  --surface-recess-deep: #0b0c0e;
   --surface-workbench: #0d0e10;
+  --surface-recess: #101114;
+  --surface-panel: #121316;
+  --surface-plate-alt: #131417;
   --surface-plate: #16171a;
+  --surface-elevated: #1b1d21;
   --surface-housing: #1e2024;
   --surface-raised: #27292f;
-  --surface-recess: #101114;
 
   --bg: var(--surface-workbench);
-  --bg-elevated: var(--surface-plate);
-  --bg-code: var(--surface-recess);
+  --bg-elevated: var(--surface-elevated);
+  --bg-code: var(--surface-recess-deep);
   --bg-hover: rgba(244, 245, 247, 0.055);
   --bg-hover-strong: rgba(244, 245, 247, 0.09);
   --bg-chip: rgba(244, 245, 247, 0.07);
   --bg-overlay: rgba(244, 245, 247, 0.025);
+  --selection-bg: rgba(244, 245, 247, 0.16);
   --backdrop: rgba(4, 5, 7, 0.72);
 
   /* Machined rims & hairlines */
@@ -76,9 +87,15 @@
   --amber-border: rgba(217, 164, 65, 0.36);
   --amber-border-strong: rgba(217, 164, 65, 0.55);
 
-  /* Diffs */
-  --diff-add-bg: rgba(52, 179, 147, 0.34);
-  --diff-del-bg: rgba(229, 72, 77, 0.34);
+  /* Diffs — calm, low-saturation washes separated from enamel UI flags */
+  --diff-line-add-bg: rgba(74, 168, 100, 0.095);
+  --diff-line-add-gutter: #3c8a52;
+  --diff-line-add-sign: #6ec485;
+  --diff-line-del-bg: rgba(206, 76, 82, 0.095);
+  --diff-line-del-gutter: #9f4045;
+  --diff-line-del-sign: #de787d;
+  --diff-add-bg: rgba(74, 168, 100, 0.28);
+  --diff-del-bg: rgba(206, 76, 82, 0.28);
 
   /* Syntax highlighting */
   --syntax-keyword: #e58a8e;
@@ -121,7 +138,8 @@
   --shadow-plate:
     inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-recess:
-    inset 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+    inset 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+  --shadow-code: var(--shadow-recess);
   --shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.42);
   --shadow-popover:
     inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 14px 32px rgba(0, 0, 0, 0.55),
@@ -231,7 +249,10 @@
   --diff-ln-pad-narrow: 12px;
   --diff-sign-w: 20px;
 
-  /* Z-index */
+  /* Z-index layers */
+  --z-sticky-hunk: 5;
+  --z-sticky-symbol: 10;
+  --z-sticky-file: 13;
   --z-sticky: 15;
   --z-toolbar: 20;
   --z-popover: 40;
@@ -249,19 +270,24 @@
 
 /* Light mode: archival vellum & satin steel drafting table */
 :root[data-theme="light"] {
+  --surface-recess-deep: #dad6cb;
   --surface-workbench: #e2dfd6;
-  --surface-plate: #f3f1eb;
-  --surface-housing: #efede6;
-  --surface-raised: #ffffff;
   --surface-recess: #e4e1d8;
+  --surface-panel: #ece9e0;
+  --surface-plate-alt: #ece9e1;
+  --surface-plate: #f3f1eb;
+  --surface-elevated: #f9f8f4;
+  --surface-housing: #eae7de;
+  --surface-raised: #ffffff;
 
   --bg: var(--surface-workbench);
-  --bg-elevated: var(--surface-plate);
-  --bg-code: var(--surface-recess);
+  --bg-elevated: var(--surface-elevated);
+  --bg-code: var(--surface-elevated);
   --bg-hover: rgba(24, 26, 30, 0.055);
   --bg-hover-strong: rgba(24, 26, 30, 0.09);
   --bg-chip: rgba(24, 26, 30, 0.06);
   --bg-overlay: rgba(24, 26, 30, 0.025);
+  --selection-bg: rgba(24, 26, 30, 0.12);
   --backdrop: rgba(32, 30, 26, 0.42);
 
   --rim: rgba(24, 26, 30, 0.16);
@@ -317,8 +343,14 @@
   --amber-border: rgba(143, 100, 20, 0.35);
   --amber-border-strong: rgba(143, 100, 20, 0.55);
 
-  --diff-add-bg: rgba(20, 122, 99, 0.28);
-  --diff-del-bg: rgba(209, 50, 57, 0.25);
+  --diff-line-add-bg: rgba(36, 132, 68, 0.085);
+  --diff-line-add-gutter: #2f854d;
+  --diff-line-add-sign: #1f6b3a;
+  --diff-line-del-bg: rgba(196, 52, 58, 0.08);
+  --diff-line-del-gutter: #b83b40;
+  --diff-line-del-sign: #a1292e;
+  --diff-add-bg: rgba(36, 132, 68, 0.22);
+  --diff-del-bg: rgba(196, 52, 58, 0.2);
 
   --syntax-keyword: #a8323a;
   --syntax-string: #1a6b55;
@@ -359,6 +391,7 @@
   --shadow-recess:
     inset 0 1px 2px rgba(24, 26, 30, 0.16),
     inset 0 0 0 1px rgba(24, 26, 30, 0.04);
+  --shadow-code: inset 0 1px 0 rgba(255, 255, 255, 0.7);
   --shadow-pressed: inset 0 1px 2px rgba(24, 26, 30, 0.2);
   --shadow-popover:
     inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 14px 32px rgba(24, 26, 30, 0.18),

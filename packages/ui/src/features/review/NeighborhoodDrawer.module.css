@@ -1,8 +1,7 @@
 .drawer {
   width: var(--neighborhood-drawer-w);
   border-left: var(--border-w-thin) solid var(--border);
-  background: var(--surface-plate);
-  box-shadow: inset 1px 0 0 var(--edge-highlight);
+  background: var(--surface-panel);
   padding: var(--space-12);
   overflow-y: auto;
   display: flex;
@@ -59,10 +58,10 @@
 }
 
 .card {
-  border: var(--border-w-thin) solid var(--border-subtle);
+  border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
   padding: var(--space-8) var(--space-12);
-  background: var(--bg);
+  background: var(--surface-plate);
   box-shadow: var(--shadow-plate);
   display: flex;
   flex-direction: column;

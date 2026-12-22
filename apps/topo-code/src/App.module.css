@@ -43,7 +43,7 @@
   margin: 0;
   min-width: 0;
   padding: 2px;
-  border: var(--border-w-thin) solid var(--border-subtle);
+  border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-recess);
   box-shadow: var(--shadow-recess);
@@ -151,7 +151,7 @@
   flex-shrink: 0;
   height: var(--statusbar-h);
   padding: 0 var(--space-12);
-  background: var(--surface-plate);
+  background: var(--surface-plate-alt);
   border-top: var(--border-w-thin) solid var(--border);
 
   & .statusItems {
@@ -318,7 +318,7 @@
   padding: var(--space-6) var(--space-12);
   font-size: var(--text-sm);
   color: var(--text-soft);
-  background: var(--surface-housing);
+  background: var(--surface-plate-alt);
   border-bottom: var(--border-w-thin) solid var(--border);
 }
 

@@ -57,7 +57,7 @@ body,
 }
 
 ::selection {
-  background: var(--accent-bg-strong);
+  background: var(--selection-bg);
   color: var(--text-strong);
 }
 

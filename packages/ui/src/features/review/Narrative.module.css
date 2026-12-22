@@ -28,7 +28,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  background: var(--bg);
+  background: var(--surface-plate-alt);
   border-bottom: var(--border-w-thin) solid var(--border);
 }
 
@@ -114,14 +114,19 @@
   height: var(--sticky-group-h);
   padding: 0 var(--space-16);
   border: none;
-  border-bottom: var(--border-w-thin) solid var(--border-subtle);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-  background: var(--surface-plate);
+  border-bottom: var(--border-w-thin) solid var(--border);
+  border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
+  background: var(--surface-plate-alt);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
   transition: background var(--duration-fast) var(--ease-default);
+
+  &:last-child {
+    border-bottom: none;
+    border-radius: calc(var(--radius-md) - 1px);
+  }
 
   & .groupTitleRow {
     display: flex;
@@ -176,7 +181,7 @@
 
 .groupSection {
   scroll-margin-top: var(--scroll-offset-section);
-  border: var(--border-w-thin) solid var(--border-subtle);
+  border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-plate);
   box-shadow: var(--shadow-plate);
@@ -854,7 +859,7 @@
   & .fileSymbolBlockHeader {
     position: sticky;
     top: var(--sticky-top-file);
-    z-index: 13;
+    z-index: var(--z-sticky-file);
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -862,7 +867,7 @@
     height: var(--sticky-file-h);
     padding: 0 var(--space-8);
     border: none;
-    border-bottom: var(--border-w-thin) solid var(--border-faint);
+    border-bottom: var(--border-w-thin) solid var(--border-subtle);
     background: var(--surface-plate);
     color: inherit;
     font: inherit;

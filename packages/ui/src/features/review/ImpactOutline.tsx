@@ -66,20 +66,30 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
   return (
     <aside className={styles.sidebar}>
       <div className={styles.modeBar}>
-        <button
-          type="button"
-          className={`${styles.modeTab} ${mode === "group" ? styles.modeTabActive : ""}`}
-          onClick={() => onModeChange("group")}
+        <div
+          className={styles.modeTrack}
+          role="tablist"
+          aria-label="Outline mode"
         >
-          By Group
-        </button>
-        <button
-          type="button"
-          className={`${styles.modeTab} ${mode === "file" ? styles.modeTabActive : ""}`}
-          onClick={() => onModeChange("file")}
-        >
-          By File
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "group"}
+            className={`${styles.modeTab} ${mode === "group" ? styles.modeTabActive : ""}`}
+            onClick={() => onModeChange("group")}
+          >
+            By Group
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "file"}
+            className={`${styles.modeTab} ${mode === "file" ? styles.modeTabActive : ""}`}
+            onClick={() => onModeChange("file")}
+          >
+            By File
+          </button>
+        </div>
       </div>
 
       {mode === "group" ? (

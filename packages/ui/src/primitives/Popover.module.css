@@ -1,7 +1,7 @@
 .popover {
   position: absolute;
   z-index: var(--z-popover);
-  background: var(--surface-plate);
+  background: var(--surface-elevated);
   border: var(--border-w-thin) solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);

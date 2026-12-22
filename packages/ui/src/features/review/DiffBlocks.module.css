@@ -99,9 +99,9 @@
 .unifiedDiff {
   margin: 0;
   border-radius: var(--radius-md);
-  border: var(--border-w-thin) solid var(--border-subtle);
+  border: var(--border-w-thin) solid var(--border);
   background: var(--bg-code);
-  box-shadow: var(--shadow-recess);
+  box-shadow: var(--shadow-code);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
@@ -154,24 +154,26 @@
 }
 
 .diffAdd {
-  background: var(--green-bg);
+  background: var(--diff-line-add-bg);
+  box-shadow: inset 2px 0 0 var(--diff-line-add-gutter);
   color: var(--text);
 
   & .diffLn,
   & .diffSign {
-    color: var(--green);
-    opacity: 0.85;
+    color: var(--diff-line-add-sign);
+    opacity: 0.9;
   }
 }
 
 .diffDel {
-  background: var(--red-bg);
+  background: var(--diff-line-del-bg);
+  box-shadow: inset 2px 0 0 var(--diff-line-del-gutter);
   color: var(--text);
 
   & .diffLn,
   & .diffSign {
-    color: var(--red);
-    opacity: 0.85;
+    color: var(--diff-line-del-sign);
+    opacity: 0.9;
   }
 }
 
@@ -225,7 +227,7 @@
 
 .diffGapCell {
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-plate);
+  background: var(--surface-plate-alt);
   border-top: var(--border-w-thin) solid var(--border-subtle);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   color: var(--muted);
@@ -303,7 +305,7 @@
   align-items: center;
   gap: var(--space-8);
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-plate);
+  background: var(--surface-plate-alt);
   border-top: var(--border-w-thin) solid var(--border-subtle);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   font-family: var(--font-mono);
@@ -380,7 +382,7 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-plate);
+  background: var(--surface-plate-alt);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
