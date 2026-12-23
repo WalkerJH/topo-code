@@ -7,5 +7,5 @@
 .filepath {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  color: var(--muted);
+  color: var(--text-soft);
 }

@@ -41,7 +41,7 @@
 
   &:hover {
     background: var(--bg-hover);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:focus-visible {
@@ -89,7 +89,7 @@
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--text-strong);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1;
@@ -121,9 +121,9 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
@@ -134,7 +134,7 @@
 
   &:hover {
     background: var(--bg-hover);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:focus-visible {
@@ -145,7 +145,7 @@
   &[aria-pressed="true"] {
     background: var(--surface-raised);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
     box-shadow: inset 0 1px 0 var(--edge-highlight);
   }
 }
@@ -155,9 +155,9 @@
   padding: 0 var(--space-4);
   text-align: right;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  color: var(--muted);
+  color: var(--text-soft);
   white-space: nowrap;
   flex-shrink: 0;
   user-select: none;
@@ -185,7 +185,7 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   cursor: pointer;
   flex-shrink: 0;
   transition:
@@ -198,13 +198,13 @@
   }
 
   &:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
+    color: var(--text-disabled);
+    cursor: default;
   }
 
   &:hover:not(:disabled) {
     background: var(--bg-hover);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:active:not(:disabled) {
@@ -250,15 +250,16 @@
   }
 
   &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
+    color: var(--text-disabled);
+    border-color: var(--border-subtle);
+    background: var(--surface-recess);
     box-shadow: none;
   }
 
   &:hover:not(:disabled) {
     background: var(--surface-raised);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:active:not(:disabled) {

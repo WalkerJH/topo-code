@@ -27,7 +27,7 @@
     font-family: var(--font-sans);
     font-weight: 600;
     line-height: var(--leading-tight);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   & h1 {
@@ -102,7 +102,7 @@
 
   & strong {
     font-weight: 600;
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   & table {
@@ -123,7 +123,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     font-weight: 600;
-    letter-spacing: 0.05em;
+    letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
     color: var(--muted);
   }

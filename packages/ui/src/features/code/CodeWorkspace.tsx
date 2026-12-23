@@ -1250,19 +1250,29 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
         aria-label={sidebarMode === "search" ? "Project search" : "Files"}
       >
         <div className={styles.filesHeader}>
-          <div className={styles.sidebarTabs}>
+          <div
+            className={styles.sidebarTabs}
+            role="tablist"
+            aria-label="Sidebar mode"
+          >
             <button
               type="button"
-              className={styles.sidebarTab}
-              aria-pressed={sidebarMode === "files"}
+              role="tab"
+              aria-selected={sidebarMode === "files"}
+              className={`${styles.sidebarTab} ${
+                sidebarMode === "files" ? styles.sidebarTabActive : ""
+              }`}
               onClick={() => setSidebarMode("files")}
             >
               Files
             </button>
             <button
               type="button"
-              className={styles.sidebarTab}
-              aria-pressed={sidebarMode === "search"}
+              role="tab"
+              aria-selected={sidebarMode === "search"}
+              className={`${styles.sidebarTab} ${
+                sidebarMode === "search" ? styles.sidebarTabActive : ""
+              }`}
               title="Search across project (Ctrl/Cmd+Shift+F)"
               onClick={() => {
                 setSidebarMode("search");

@@ -26,7 +26,7 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-default),
@@ -39,14 +39,14 @@
   }
 
   &:disabled {
-    opacity: 0.35;
+    color: var(--text-disabled);
     cursor: default;
   }
 
   &:hover:not(:disabled) {
     background: var(--bg-hover);
     border-color: var(--border);
-    color: var(--text-strong);
+    color: var(--text);
   }
 }
 
@@ -75,7 +75,6 @@
   display: inline-flex;
   align-items: center;
   color: var(--muted);
-  opacity: 0.8;
   flex-shrink: 0;
 }
 
@@ -90,7 +89,7 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -118,12 +117,12 @@
   &.crumbActive {
     background: var(--surface-housing);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
 
     &:hover {
       background: var(--surface-raised);
       border-color: var(--border-strong);
-      color: var(--text-strong);
+      color: var(--text);
     }
   }
 
@@ -138,10 +137,10 @@
   }
 
   &.crumbFuture {
-    opacity: 0.82;
+    color: var(--muted);
 
     &:hover {
-      opacity: 1;
+      color: var(--accent);
     }
   }
 }

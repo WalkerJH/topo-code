@@ -1,5 +1,5 @@
 .toggle {
-  --toggle-pigment: var(--text-strong);
+  --toggle-pigment: var(--text);
   --toggle-rim: var(--border-strong);
   appearance: none;
   display: inline-flex;
@@ -11,7 +11,7 @@
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-control);
-  color: var(--text);
+  color: var(--text-soft);
   box-shadow: var(--shadow-control);
   font-family: var(--font-sans);
   font-size: var(--text-med);
@@ -45,15 +45,17 @@
   }
 
   &:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
+    color: var(--text-disabled);
+    border-color: var(--border-subtle);
+    background: var(--surface-recess);
     box-shadow: none;
+    cursor: default;
   }
 
   &:hover:not(:disabled) {
     background: var(--surface-raised);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:active:not(:disabled) {
@@ -64,7 +66,7 @@
   &[aria-pressed="true"] {
     background: var(--bg-control-active);
     border-color: var(--toggle-rim);
-    color: var(--text-strong);
+    color: var(--text);
     box-shadow:
       var(--shadow-control),
       inset 0 0 0 1px var(--edge-highlight);

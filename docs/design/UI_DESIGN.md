@@ -98,9 +98,10 @@ Exact hex values live in `packages/ui/src/tokens.css` as the single source of tr
 | **Resting Plates** | Grounded matte charcoal plates | Crisp archival paper / off-white matte plates |
 | **Housings / Chrome Strips** | Subtle neutral anodized aluminum bands | Soft neutral satin-aluminum bands |
 | **Raised Detented Controls** | Highest neutral surface with crisp top-edge sheen | Brightest matte face with subtle vertical gradient and crisp rim |
-| **Primary Ink** | Crisp optical white (never harsh neon bloom) | Deep slate-carbon ink (avoid pure-black heaviness on near-white paper) |
-| **Secondary Ink** | Bright anodized silver | Strong graphite charcoal |
-| **Labels / Chrome Ink** | High-legibility neutral slate (strong enough for small uppercase mono) | Firm muted graphite |
+| **Primary Ink (`--text`)** | Crisp optical white (never harsh neon bloom) | Deep slate-carbon ink (avoid pure-black heaviness on near-white paper) |
+| **Secondary Ink (`--text-soft`)** | Bright anodized silver | Strong graphite charcoal |
+| **Tertiary / Chrome Ink (`--muted`)** | High-legibility neutral slate (strong enough for small uppercase mono) | Firm muted graphite |
+| **Disabled Ink (`--text-disabled`)** | Subdued slate for disabled controls (replaces ad-hoc opacity dimming) | Subdued warm-neutral gray for disabled controls |
 
 ### Contrast Targets
 
@@ -157,10 +158,10 @@ Use typography as the primary tool for organizing dense technical information ca
   - **Data, Labels & Telemetry:** Razor-sharp, high-legibility monospace (*Intel One Mono*).
   - Do **not** use italic serifs, cursive, or literary display fonts for chrome, section headers, or overlay prose.
 - **Type scale:**
-  - `--text-sm` (`0.75rem` / `12px`): Engraved micro-labels, pills, badges, compact controls, and tabular metadata.
-  - `--text-med` (`0.8125rem` / `13px`): Standard UI controls, buttons, inputs, code blocks, and body copy.
-  - `--text-lg` (`0.875rem` / `14px`): Multi-line text inputs (`Textarea`), empty states, and prominent prose.
-  - `--text-xl` (`1rem` / `16px`): Section and dialog headings.
+  - `--text-sm` (`0.8333rem` / `10pt`): Engraved micro-labels, pills, badges, compact controls, and tabular metadata.
+  - `--text-med` (`0.9167rem` / `11pt`): Standard UI controls, buttons, inputs, code blocks, and body copy.
+  - `--text-lg` (`1rem` / `12pt`): Multi-line text inputs (`Textarea`), empty states, and prominent prose.
+  - `--text-xl` (`1.1667rem` / `14pt`): Section and dialog headings.
 - **Engraved micro-labels with a high contrast floor:** Style panel titles, section dividers, and metadata as crisp uppercase tracked-out monospace (`0.75rem` / `12px`, wide letter-spacing). Because thin uppercase mono is harder to scan than body sans, keep labels comfortably above typical muted-gray floors in both Light and Dark modes and avoid compounding low `opacity` on resting chrome.
 - **Tabular numerals everywhere:** Apply `tabular-nums` to all indices, counts, ratios, timings, and metrics so columns align cleanly and live telemetry stays rock-steady.
 - **Distinct typographic registers:** Visually separate *primary data/content*, *structural chrome* (engraved labels, datum strips), and *annotation/conversational prose* (clean sans typography with crisp inline tokens and link chips).

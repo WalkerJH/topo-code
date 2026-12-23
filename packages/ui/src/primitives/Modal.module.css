@@ -41,7 +41,7 @@
       font-weight: 600;
       letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
-      color: var(--text-strong);
+      color: var(--text);
 
       & :where(h1, h2, h3, h4, h5, h6) {
         margin: 0;

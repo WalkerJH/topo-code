@@ -13,7 +13,7 @@
   border-radius: var(--radius-sm);
   border: var(--border-w-thin) solid transparent;
   background: var(--pill-bg, var(--neutral-bg));
-  color: var(--pill-fg, var(--muted));
+  color: var(--pill-fg, var(--text-soft));
   white-space: nowrap;
 
   &.bordered {

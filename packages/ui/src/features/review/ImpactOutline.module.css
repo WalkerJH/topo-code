@@ -40,12 +40,12 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
     border: var(--border-w-thin) solid transparent;
     border-radius: var(--radius-xs);
     background: transparent;
-    color: var(--muted);
+    color: var(--text-soft);
     cursor: pointer;
     transition:
       background var(--duration-fast) var(--ease-default),
@@ -71,7 +71,7 @@
     &.modeTabActive {
       background: var(--bg-control-active);
       border-color: var(--border-strong);
-      color: var(--text-strong);
+      color: var(--text);
       box-shadow: var(--shadow-control);
       transform: none;
     }
@@ -96,11 +96,11 @@
     background: transparent;
     border: var(--border-w-thin) solid transparent;
     border-radius: var(--radius-sm);
-    color: var(--muted);
+    color: var(--text-soft);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
     cursor: pointer;
     text-align: left;
@@ -161,11 +161,11 @@
       padding: var(--space-4) var(--space-6) var(--space-4) var(--space-2);
       background: transparent;
       border: none;
-      color: var(--muted);
+      color: var(--text-soft);
       font-family: var(--font-mono);
       font-size: var(--text-sm);
       font-weight: 600;
-      letter-spacing: 0.06em;
+      letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
       cursor: pointer;
       text-align: left;
@@ -198,7 +198,7 @@
 
       & .tierChevronBtn,
       & .tierSelectBtn {
-        color: var(--text-strong);
+        color: var(--text);
       }
     }
   }
@@ -271,7 +271,7 @@
   text-align: left;
 
   &:hover {
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:focus-visible {
@@ -290,7 +290,7 @@
       font-family: var(--font-mono);
       font-size: var(--text-sm);
       font-weight: 600;
-      letter-spacing: 0.06em;
+      letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
       flex-shrink: 0;
 
@@ -340,7 +340,7 @@
     & .groupTitleSub {
       font-size: var(--text-sm);
       font-weight: 400;
-      color: var(--muted);
+      color: var(--text-soft);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -357,7 +357,7 @@
 
     & .groupChevronBtn,
     & .groupHeader {
-      color: var(--text-strong);
+      color: var(--text);
     }
 
     & .groupTitleSub {
@@ -367,7 +367,7 @@
 
   &.groupContainsActive {
     & > .groupHeaderRow .groupHeader {
-      color: var(--text-strong);
+      color: var(--text);
     }
 
     & > .treeBranch {
@@ -410,7 +410,7 @@
 .fileSectionLabel {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  color: var(--muted);
+  color: var(--text-soft);
   padding: var(--space-4) var(--space-6);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -444,7 +444,7 @@
     &.fileSectionLabelBtnActive {
       background: var(--surface-elevated);
       border-color: var(--border);
-      color: var(--text-strong);
+      color: var(--text);
     }
   }
 }
@@ -543,7 +543,7 @@
   & .symbolRowFile {
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    color: var(--muted);
+    color: var(--text-soft);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -553,7 +553,7 @@
 .symbolBtn.symbolBtnActive {
   background: var(--surface-elevated);
   border-color: var(--border);
-  color: var(--text-strong);
+  color: var(--text);
 
   & .symbolRowFile,
   & .symbolOpTag {

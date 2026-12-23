@@ -257,11 +257,11 @@ const editorTheme = EditorView.theme({
     overflow: "auto",
   },
   ".cm-content": {
-    caretColor: "var(--text-strong)",
+    caretColor: "var(--text)",
     padding: "8px 0",
   },
   ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--text-strong)",
+    borderLeftColor: "var(--text)",
   },
   "&.cm-focused": {
     outline: "none",

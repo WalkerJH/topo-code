@@ -3,7 +3,7 @@
   font-family: var(--font-sans);
   font-size: var(--text-xl);
   font-weight: 600;
-  color: var(--text-strong);
+  color: var(--text);
 }
 
 .body {
@@ -40,7 +40,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
-  color: var(--muted);
+  color: var(--text-soft);
 }
 
 .selectRow {
@@ -75,13 +75,13 @@
 .hint {
   font-size: var(--text-med);
   line-height: var(--leading-snug);
-  color: var(--muted);
+  color: var(--text-soft);
 
   &.packStorageHint {
     margin-top: var(--space-8);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    opacity: 0.9;
+    color: var(--muted);
   }
 }
 
@@ -133,7 +133,7 @@
   font-size: var(--text-sm);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-wide);
 }
 
 .packDetails {
@@ -147,7 +147,7 @@
     font-size: var(--text-sm);
     letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
-    color: var(--muted);
+    color: var(--text-soft);
 
     &:hover {
       color: var(--text);
@@ -206,7 +206,7 @@
       box-shadow: var(--shadow-code);
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      color: var(--text-soft);
+      color: var(--text);
       overflow-x: auto;
       max-height: 120px;
     }
@@ -265,7 +265,7 @@
 
     & .dropdownItemPath {
       font-size: var(--text-sm);
-      color: var(--muted);
+      color: var(--text-soft);
       font-family: var(--font-mono);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -294,7 +294,7 @@
       border-color var(--duration-fast) var(--ease-default);
 
     &:disabled {
-      opacity: 0.4;
+      color: var(--text-disabled);
       cursor: default;
     }
 

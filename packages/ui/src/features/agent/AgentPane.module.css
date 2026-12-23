@@ -43,11 +43,11 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   cursor: pointer;
   transition:
@@ -74,7 +74,7 @@
   &.modeOptionActive {
     background: var(--bg-control-active);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
     box-shadow: var(--shadow-control);
     transform: none;
   }
@@ -172,7 +172,7 @@
   font-size: var(--text-lg);
   font-weight: 600;
   line-height: var(--leading-snug);
-  color: var(--text-strong);
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -210,7 +210,6 @@
 
   & svg {
     flex-shrink: 0;
-    opacity: 0.8;
   }
 }
 
@@ -294,7 +293,7 @@
   background: var(--surface-housing);
   color: var(--muted);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-wide);
   font-size: var(--text-sm);
 }
 
@@ -328,7 +327,7 @@
 .detailTitle {
   font-size: var(--text-lg);
   font-weight: 600;
-  color: var(--text-strong);
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -397,7 +396,7 @@
 
 .authStatusNote {
   font-size: var(--text-med);
-  color: var(--muted);
+  color: var(--text-soft);
   padding: var(--space-2) 0;
 }
 
@@ -435,7 +434,7 @@
     background: none;
     border: none;
     border-bottom: var(--border-w-thin) solid transparent;
-    color: var(--muted);
+    color: var(--text-soft);
     cursor: pointer;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
@@ -455,7 +454,7 @@
     }
 
     &.runHeaderExpanded {
-      color: var(--text-soft);
+      color: var(--text);
       border-bottom-color: var(--border);
     }
   }
@@ -507,7 +506,7 @@
     box-shadow: var(--shadow-recess);
     font-size: var(--text-sm);
     line-height: var(--leading-snug);
-    color: var(--muted);
+    color: var(--text-soft);
     white-space: pre-wrap;
     word-break: break-word;
     max-height: var(--code-scroll-max-h);
@@ -520,7 +519,7 @@
   align-self: center;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  color: var(--muted);
+  color: var(--text-soft);
   padding: var(--space-4) var(--space-8);
   border-radius: var(--radius-sm);
   background: var(--surface-housing);
@@ -552,7 +551,7 @@
       font-size: var(--text-sm);
       text-transform: uppercase;
       letter-spacing: var(--tracking-wide);
-      color: var(--muted);
+      color: var(--text-soft);
     }
 
     & .toolPre {
@@ -560,7 +559,7 @@
       font-family: var(--font-mono);
       font-size: var(--text-sm);
       line-height: var(--leading-snug);
-      color: var(--text-soft);
+      color: var(--text);
       white-space: pre-wrap;
       word-break: break-word;
       max-height: var(--code-scroll-max-h);
@@ -611,7 +610,7 @@
       font-family: var(--font-mono);
       font-size: var(--text-sm);
       font-weight: 500;
-      color: var(--muted);
+      color: var(--text-soft);
     }
 
     & .toolName {
@@ -623,7 +622,7 @@
   }
 
   & .toolArgPreview {
-    color: var(--muted);
+    color: var(--text-soft);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     overflow: hidden;
@@ -681,7 +680,7 @@
       color: var(--red);
       font-weight: 600;
       text-transform: uppercase;
-      letter-spacing: 0.06em;
+      letter-spacing: var(--tracking-wide);
     }
   }
 }
@@ -720,24 +719,6 @@
     align-items: center;
     gap: var(--space-6);
     flex-shrink: 0;
-  }
-}
-
-.modalTitle {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.modalBody {
-  margin: 0 0 var(--space-8);
-  font-size: var(--text-med);
-  line-height: var(--leading-normal);
-  color: var(--muted);
-
-  &:last-child {
-    margin-bottom: 0;
   }
 }
 

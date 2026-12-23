@@ -71,11 +71,11 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
@@ -103,7 +103,7 @@
   &.surfaceOptionActive {
     background: var(--bg-control-active);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
     box-shadow: var(--shadow-control);
     transform: none;
   }
@@ -146,11 +146,11 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   cursor: pointer;
   transition:
@@ -177,7 +177,7 @@
   &.themeOptionActive {
     background: var(--bg-control-active);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
     box-shadow: var(--shadow-control);
     transform: none;
   }
@@ -242,7 +242,7 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  color: var(--muted);
+  color: var(--text-soft);
 
   &.statusButton {
     background: transparent;
@@ -259,7 +259,7 @@
 
     &:hover {
       background: var(--bg-hover);
-      color: var(--text-strong);
+      color: var(--text);
     }
 
     &:focus-visible {
@@ -340,7 +340,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-med);
     font-weight: 600;
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   & .codePlaceholderMeta {
@@ -383,12 +383,10 @@
       transform: translate(-50%, -50%);
       border-radius: var(--radius-xs);
       background: var(--surface-raised);
-      border: var(--border-w-thin) solid var(--border-strong);
+      border: var(--border-w-thin) solid var(--border);
       box-shadow: var(--shadow-control);
-      opacity: 0.55;
       pointer-events: none;
       transition:
-        opacity var(--duration-fast) var(--ease-default),
         height var(--duration-fast) var(--ease-default),
         background var(--duration-fast) var(--ease-default),
         border-color var(--duration-fast) var(--ease-default);
@@ -403,19 +401,18 @@
       }
 
       &::after {
-        opacity: 1;
         height: 36px;
         border-color: var(--text-soft);
       }
     }
 
     &[data-dragging="true"] {
-      background: var(--text-strong);
+      background: var(--text);
 
       &::after {
         height: 40px;
-        background: var(--text-strong);
-        border-color: var(--text-strong);
+        background: var(--text);
+        border-color: var(--text);
       }
     }
 
@@ -424,7 +421,6 @@
       background: var(--accent);
 
       &::after {
-        opacity: 1;
         height: 36px;
         background: var(--accent);
         border-color: var(--accent);
@@ -505,14 +501,14 @@
   font-family: var(--font-sans);
   font-size: var(--text-xl);
   font-weight: 600;
-  color: var(--text-strong);
+  color: var(--text);
 }
 
 .modalBody {
   margin: 0;
   font-size: var(--text-med);
   line-height: var(--leading-normal);
-  color: var(--muted);
+  color: var(--text-soft);
 
   & code {
     font-family: var(--font-mono);
@@ -583,7 +579,7 @@
 
       & .packOptionDesc {
         font-size: var(--text-med);
-        color: var(--muted);
+        color: var(--text-soft);
       }
     }
   }

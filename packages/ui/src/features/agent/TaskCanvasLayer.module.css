@@ -23,7 +23,7 @@
   box-shadow: var(--shadow-control);
   color: var(--task-accent-strong);
   font-family: var(--font-mono);
-  font-size: var(--text-xs, 11px);
+  font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -116,7 +116,7 @@
 
   &:hover {
     background: var(--bg-hover);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &.anchorPopoverItemActive {
@@ -228,11 +228,11 @@
 .apertureScopeCaption {
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-sm);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
-  color: var(--muted);
+  color: var(--text-soft);
 }
 
 .apertureScopeGroup {
@@ -268,7 +268,7 @@
     border-color var(--duration-fast) var(--ease-default);
 
   &:hover {
-    color: var(--text-strong);
+    color: var(--text);
     background: var(--bg-hover);
   }
 
@@ -423,7 +423,7 @@
   white-space: nowrap;
   font-size: var(--text-med);
   font-weight: 600;
-  color: var(--text-strong);
+  color: var(--text);
 }
 
 .plateMeta {
@@ -491,7 +491,7 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-soft);
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-default),
@@ -499,7 +499,7 @@
 
   &:hover {
     background: var(--bg-hover);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:focus-visible {
@@ -557,7 +557,7 @@
   padding: var(--space-8) var(--space-10, 10px);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  color: var(--muted);
+  color: var(--text-soft);
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
 }

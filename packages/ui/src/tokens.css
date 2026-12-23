@@ -37,11 +37,11 @@
   --border-w-accent: 2px;
   --edge-highlight: rgba(255, 255, 255, 0.07);
 
-  /* Engraved ink */
-  --text: #e6e8ed;
-  --text-strong: #f4f5f7;
-  --text-soft: #cdd2da;
-  --muted: #b0b7c2;
+  /* Engraved ink (3 reading tiers + 1 disabled tier) */
+  --text: #f0f2f5;
+  --text-soft: #cfd4dc;
+  --muted: #9ea6b3;
+  --text-disabled: #636a76;
 
   /* Structural flow / links / navigation — cyanotype blue */
   --accent: #45a2f8;
@@ -143,17 +143,17 @@
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Intel One Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --text-sm: 0.75rem;
-  --text-med: 0.8125rem;
-  --text-lg: 0.875rem;
-  --text-xl: 1rem;
+  --text-sm: 0.8333rem; /* 10pt */
+  --text-med: 0.9167rem; /* 11pt */
+  --text-lg: 1rem; /* 12pt */
+  --text-xl: 1.1667rem; /* 14pt */
 
   --leading-none: 1;
   --leading-tight: 1.25;
   --leading-snug: 1.4;
   --leading-normal: 1.55;
 
-  --tracking-wide: 0.09em;
+  --tracking-wide: 0.06em;
 
   /* Spacing */
   --space-2: 2px;
@@ -230,10 +230,10 @@
   --border-strong: rgba(24, 26, 30, 0.3);
   --edge-highlight: rgba(255, 255, 255, 0.85);
 
-  --text: #242930;
-  --text-strong: #1b1f24;
-  --text-soft: #3f4650;
-  --muted: #555c68;
+  --text: #1b1f24;
+  --text-soft: #383f49;
+  --muted: #525a66;
+  --text-disabled: #8a929e;
 
   --accent: #1764b3;
   --accent-bg-faint: rgba(23, 100, 179, 0.05);

@@ -40,7 +40,9 @@
   }
 
   &:disabled {
-    opacity: 0.5;
+    color: var(--text-disabled);
+    border-color: var(--border-subtle);
+    box-shadow: none;
     cursor: default;
   }
 
@@ -111,12 +113,14 @@
       }
 
       &:disabled {
-        opacity: 0.45;
+        color: var(--text-disabled);
+        border-color: var(--border-subtle);
+        box-shadow: none;
         cursor: default;
       }
 
       &:hover:not(:disabled) {
-        color: var(--text-strong);
+        color: var(--text);
         background: var(--surface-raised);
         border-color: var(--border-strong);
       }
@@ -151,7 +155,7 @@
       cursor: pointer;
 
       & input {
-        accent-color: var(--text-strong);
+        accent-color: var(--text);
       }
     }
 
@@ -196,7 +200,7 @@
   &.optionActive {
     background: var(--surface-housing);
     box-shadow: inset 0 0 0 1px var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   & .optionTop {

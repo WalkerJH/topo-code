@@ -87,7 +87,7 @@
   font-size: var(--text-xl);
   font-weight: 600;
   line-height: var(--leading-tight);
-  color: var(--text-strong);
+  color: var(--text);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -95,7 +95,7 @@
 }
 
 .groupTitlePrimary {
-  color: var(--text-strong);
+  color: var(--text);
   transition: color var(--duration-normal) var(--ease-default);
 }
 
@@ -219,7 +219,7 @@
     background: var(--surface-housing);
 
     & .groupTitlePrimary {
-      color: var(--text-strong);
+      color: var(--text);
     }
 
     & .groupChevron {
@@ -275,7 +275,7 @@
 
   &.sectionToneMuted {
     & .groupHeader:hover .groupTitle {
-      color: var(--text-strong);
+      color: var(--text);
     }
   }
 }
@@ -306,7 +306,7 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   line-height: var(--leading-none);
   padding: var(--space-4) var(--space-8);
@@ -364,7 +364,7 @@
 }
 
 .groupTitleSecondary {
-  color: var(--muted);
+  color: var(--text-soft);
   font-weight: 500;
   font-size: var(--text-xl);
 }
@@ -506,7 +506,6 @@
 
   & .symbolEdgeArrow {
     color: var(--accent);
-    opacity: 0.85;
   }
 
   &.edgeRelNeutral {
@@ -544,9 +543,7 @@
 }
 
 .symbolGhostBtn {
-  opacity: 0.8;
   transition:
-    opacity var(--duration-normal) var(--ease-default),
     background var(--duration-normal) var(--ease-default),
     color var(--duration-normal) var(--ease-default);
 }
@@ -629,11 +626,6 @@
     }
   }
 
-  &:hover .symbolGhostBtn,
-  &:focus-within .symbolGhostBtn {
-    opacity: 1;
-  }
-
   & .symbolName {
     font-family: var(--font-mono);
     font-size: var(--text-sm);
@@ -656,7 +648,7 @@
     white-space: nowrap;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    color: var(--muted);
+    color: var(--text-soft);
   }
 }
 
@@ -730,7 +722,6 @@
 
     & .extractedFromArrow {
       flex-shrink: 0;
-      opacity: 0.8;
     }
 
     &:hover {
@@ -739,7 +730,7 @@
       color: var(--purple-strong);
 
       & strong {
-        color: var(--text-strong);
+        color: var(--text);
       }
     }
 
@@ -846,7 +837,6 @@
 
     & .crossrefArrow {
       flex-shrink: 0;
-      opacity: 0.85;
     }
   }
 }
@@ -1016,7 +1006,7 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   padding: 2px var(--space-8);
   border-radius: var(--radius-xs);
@@ -1121,14 +1111,17 @@
   }
 
   &:disabled {
-    opacity: 0.4;
+    color: var(--text-disabled);
+    border-color: var(--border-subtle);
+    background: var(--surface-recess);
+    box-shadow: none;
     cursor: default;
   }
 
   &:hover:not(:disabled) {
     background: var(--surface-housing);
     border-color: var(--border-strong);
-    color: var(--text-strong);
+    color: var(--text);
   }
 
   &:active:not(:disabled) {
@@ -1150,16 +1143,16 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
-  color: var(--text);
+  color: inherit;
   white-space: nowrap;
 }
 
 .stepperLabel {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  color: var(--text);
+  color: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1171,4 +1164,8 @@
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   white-space: nowrap;
+
+  .stepperBtn:disabled & {
+    color: var(--text-disabled);
+  }
 }

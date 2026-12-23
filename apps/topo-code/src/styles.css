@@ -19,7 +19,7 @@
 @font-face {
   font-family: "Intel One Mono";
   font-style: normal;
-  font-weight: 500;
+  font-weight: 500 600;
   font-display: swap;
   src: url("./assets/fonts/intel-one-mono-500.woff2") format("woff2");
 }
@@ -27,18 +27,14 @@
 @font-face {
   font-family: "Intel One Mono";
   font-style: normal;
-  font-weight: 600 700;
+  font-weight: 700;
   font-display: swap;
   src: url("./assets/fonts/intel-one-mono-700.woff2") format("woff2");
 }
 
 :root {
-  font-size: 16px;
   font-family: var(--font-sans);
   font-synthesis-weight: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
 * {

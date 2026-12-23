@@ -1,11 +1,9 @@
 import { Check, Clock, Loader2, RotateCcw, Square, Trash2 } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
-import type { SessionListItem } from "../../client";
 import { Button } from "../../primitives/Button";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
-import { Modal } from "../../primitives/Modal";
 import { ICON_SIZE } from "../../tokens";
 import type { TaskAnchorFields } from "../../types";
 import styles from "./AgentPane.module.css";
@@ -49,11 +47,6 @@ export const AgentPane: React.FC = () => {
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(
     null,
   );
-  const [pendingDelete, setPendingDelete] = useState<{
-    sessionId: string;
-    summary: string;
-    isRunning: boolean;
-  } | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [liveTurnMs, setLiveTurnMs] = useState(0);
 
@@ -132,27 +125,12 @@ export const AgentPane: React.FC = () => {
     );
   };
 
-  const requestDeleteResolved = (
-    item: SessionListItem,
-    summary: string,
-    isRunningTask: boolean,
-  ) => {
-    setDeleteError(null);
-    setPendingDelete({
-      sessionId: item.session_id,
-      summary,
-      isRunning: isRunningTask,
-    });
-  };
-
-  const performDeleteSession = async () => {
-    if (!pendingDelete || deletingSessionId) return;
-    const { sessionId } = pendingDelete;
+  const handleDeleteResolved = async (sessionId: string) => {
+    if (deletingSessionId) return;
     setDeletingSessionId(sessionId);
     setDeleteError(null);
     try {
       await deleteSession(sessionId);
-      setPendingDelete(null);
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -271,7 +249,10 @@ export const AgentPane: React.FC = () => {
           ) : (
             <Button
               size="xs"
-              disabled={resolvingId === activeSession.sessionId}
+              disabled={
+                resolvingId === activeSession.sessionId ||
+                deletingSessionId !== null
+              }
               onClick={() => void handleResolveSelected()}
               title="Resolve task and move it to Resolved"
             >
@@ -511,7 +492,10 @@ export const AgentPane: React.FC = () => {
                         ) : (
                           <Button
                             size="xs"
-                            disabled={resolvingId === item.session_id}
+                            disabled={
+                              resolvingId === item.session_id ||
+                              deletingSessionId !== null
+                            }
                             onClick={(e) => {
                               e.stopPropagation();
                               void handleResolveSession(item.session_id, true);
@@ -543,6 +527,9 @@ export const AgentPane: React.FC = () => {
         </div>
       ) : (
         <div className={styles.resolvedView}>
+          {deleteError && (
+            <ErrorBanner variant="strip">{deleteError}</ErrorBanner>
+          )}
           <section className={styles.listSection} aria-label="Resolved tasks">
             <div className={styles.listScroll}>
               {sessionsLoading ? (
@@ -590,7 +577,10 @@ export const AgentPane: React.FC = () => {
                       >
                         <Button
                           size="xs"
-                          disabled={resolvingId === item.session_id}
+                          disabled={
+                            resolvingId === item.session_id ||
+                            deletingSessionId !== null
+                          }
                           onClick={(e) => {
                             e.stopPropagation();
                             void handleUnresolve(item.session_id);
@@ -604,16 +594,13 @@ export const AgentPane: React.FC = () => {
                         <Button
                           size="xs"
                           variant="danger"
+                          disabled={deletingSessionId !== null}
                           onClick={(e) => {
                             e.stopPropagation();
-                            requestDeleteResolved(
-                              item,
-                              summary,
-                              item.status === "running",
-                            );
+                            void handleDeleteResolved(item.session_id);
                           }}
                           aria-label={`Delete ${summary}`}
-                          title="Delete task permanently"
+                          title="Delete task"
                         >
                           <Trash2 size={ICON_SIZE.xs} aria-hidden="true" />
                           <span>Delete</span>
@@ -632,68 +619,6 @@ export const AgentPane: React.FC = () => {
             {resolvedDetail()}
           </section>
         </div>
-      )}
-
-      {pendingDelete && (
-        <Modal
-          aria-label="Delete task"
-          onClose={() => {
-            if (!deletingSessionId) {
-              setPendingDelete(null);
-              setDeleteError(null);
-            }
-          }}
-          header={
-            <h3 className={styles.modalTitle}>
-              {pendingDelete.isRunning
-                ? "Stop and delete running task?"
-                : "Delete task permanently?"}
-            </h3>
-          }
-          actions={
-            <>
-              <Button
-                disabled={Boolean(deletingSessionId)}
-                onClick={() => {
-                  setPendingDelete(null);
-                  setDeleteError(null);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                disabled={Boolean(deletingSessionId)}
-                onClick={() => void performDeleteSession()}
-              >
-                {deletingSessionId === pendingDelete.sessionId
-                  ? "Deleting…"
-                  : pendingDelete.isRunning
-                    ? "Stop & delete"
-                    : "Delete task"}
-              </Button>
-            </>
-          }
-        >
-          <p className={styles.modalBody}>
-            {pendingDelete.isRunning ? (
-              <>
-                <strong>&ldquo;{pendingDelete.summary}&rdquo;</strong> is
-                currently running. Deleting it will stop the active turn and
-                permanently remove its saved history.
-              </>
-            ) : (
-              <>
-                Permanently delete{" "}
-                <strong>&ldquo;{pendingDelete.summary}&rdquo;</strong> and its
-                saved history? This cannot be undone.
-              </>
-            )}
-          </p>
-          {deleteError && (
-            <ErrorBanner variant="strip">{deleteError}</ErrorBanner>
-          )}
-        </Modal>
       )}
     </aside>
   );

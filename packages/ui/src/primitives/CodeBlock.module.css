@@ -21,7 +21,7 @@
     background: var(--surface-panel);
     border-bottom: var(--border-w-thin) solid var(--border-subtle);
     font-size: var(--text-sm);
-    color: var(--muted);
+    color: var(--text-soft);
 
     & .headerLabel {
       font-family: var(--font-mono);
@@ -33,7 +33,7 @@
       appearance: none;
       border: var(--border-w-thin) solid var(--border);
       background: var(--bg-control);
-      color: var(--muted);
+      color: var(--text-soft);
       border-radius: var(--radius-sm);
       padding: 2px var(--space-6);
       box-shadow: var(--shadow-control);
@@ -50,7 +50,7 @@
         transform var(--duration-fast) var(--ease-default);
 
       &:hover {
-        color: var(--text-strong);
+        color: var(--text);
         border-color: var(--border-strong);
         background: var(--surface-raised);
       }
@@ -74,7 +74,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-med);
     line-height: var(--leading-normal);
-    color: var(--text-soft);
+    color: var(--text);
     font-variant-numeric: tabular-nums;
     tab-size: 2;
   }
