@@ -86,7 +86,7 @@
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -188,7 +188,7 @@
   color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1;
   cursor: pointer;
   transition:
@@ -227,7 +227,7 @@
   color: var(--text-soft);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   cursor: pointer;
@@ -371,7 +371,7 @@
 }
 
 .fileBase {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   flex-shrink: 0;
 }

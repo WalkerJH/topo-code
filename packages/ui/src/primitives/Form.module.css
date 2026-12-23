@@ -121,7 +121,7 @@
   & .label {
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
     color: var(--text-soft);

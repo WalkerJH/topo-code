@@ -39,7 +39,7 @@
     color: var(--text-soft);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
     cursor: pointer;
@@ -104,7 +104,7 @@
       color: var(--text-soft);
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
       cursor: pointer;
@@ -206,7 +206,7 @@
   border: none;
   color: var(--text);
   font-size: var(--text-med);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
   text-align: left;
 
@@ -229,7 +229,7 @@
     & .groupArchetypeTag {
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
       flex-shrink: 0;
@@ -271,7 +271,7 @@
       flex: 1;
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -279,7 +279,7 @@
 
     & .groupTitleSub {
       font-size: var(--text-sm);
-      font-weight: 400;
+      font-weight: var(--font-weight-regular);
       color: var(--text-soft);
       overflow: hidden;
       text-overflow: ellipsis;

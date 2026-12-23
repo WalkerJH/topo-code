@@ -25,7 +25,7 @@
   & h6 {
     margin: 1em 0 0.45em;
     font-family: var(--font-sans);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     line-height: var(--leading-tight);
     color: var(--text);
   }
@@ -101,7 +101,7 @@
   }
 
   & strong {
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     color: var(--text);
   }
 
@@ -122,7 +122,7 @@
     background: var(--surface-housing);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     letter-spacing: var(--tracking-wide);
     text-transform: uppercase;
     color: var(--muted);

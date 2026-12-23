@@ -4,7 +4,7 @@
   gap: var(--space-4);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;

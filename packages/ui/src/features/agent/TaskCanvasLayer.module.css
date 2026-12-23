@@ -24,7 +24,7 @@
   color: var(--task-accent-strong);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -123,7 +123,7 @@
     background: var(--task-bg);
     border-color: var(--task-border);
     color: var(--task-accent-strong);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
 
   &.anchorPopoverItemError {
@@ -167,7 +167,7 @@
   color: var(--task-accent-strong);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
@@ -229,7 +229,7 @@
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
   color: var(--text-soft);
@@ -276,7 +276,7 @@
     background: var(--task-bg);
     border-color: var(--task-border);
     color: var(--task-accent-strong);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
 
   &:focus-visible {
@@ -422,7 +422,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-med);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -450,7 +450,7 @@
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 
@@ -460,7 +460,7 @@
 
 .statusError {
   color: var(--red);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .spinner {

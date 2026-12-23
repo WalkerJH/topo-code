@@ -45,7 +45,7 @@
       align-items: center;
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       line-height: var(--leading-snug);
       letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
@@ -335,7 +335,7 @@
   }
 
   & .diffFoldCount {
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
 
   & .diffFoldLabel {
@@ -446,7 +446,7 @@
   background: var(--surface-housing);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   color: var(--text-soft);

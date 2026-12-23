@@ -131,7 +131,7 @@
   gap: var(--space-4);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--muted);
@@ -367,7 +367,7 @@
   margin: 0;
   font-family: var(--font-sans);
   font-size: var(--text-xl);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -440,7 +440,7 @@
 
       & strong {
         font-size: var(--text-med);
-        font-weight: 600;
+        font-weight: var(--font-weight-semibold);
         color: var(--text);
       }
 

@@ -212,7 +212,7 @@
 
   & .optionId {
     font-size: var(--text-sm);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     font-family: var(--font-mono);
     overflow: hidden;
     text-overflow: ellipsis;

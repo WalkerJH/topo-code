@@ -2,7 +2,7 @@
   margin: 0;
   font-family: var(--font-sans);
   font-size: var(--text-xl);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -37,7 +37,7 @@
   margin: 0;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
   color: var(--text-soft);
@@ -115,7 +115,7 @@
 
       & strong {
         font-size: var(--text-med);
-        font-weight: 600;
+        font-weight: var(--font-weight-semibold);
         color: var(--text);
       }
     }
@@ -131,7 +131,7 @@
 .packStatus {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
 }
@@ -308,7 +308,7 @@
 
 .dropdownItemName {
   font-size: var(--text-med);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;

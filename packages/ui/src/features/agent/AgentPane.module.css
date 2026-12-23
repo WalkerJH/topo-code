@@ -107,7 +107,7 @@
   flex: 1 1 0;
   min-width: 0;
   font-size: var(--text-lg);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: var(--leading-snug);
   color: var(--text);
   white-space: nowrap;
@@ -194,7 +194,7 @@
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 
@@ -204,7 +204,7 @@
 
 .statusError {
   color: var(--red);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .spinner {
@@ -262,7 +262,7 @@
 
 .detailTitle {
   font-size: var(--text-lg);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -317,13 +317,13 @@
 }
 
 .contextLabel {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text-soft);
 }
 
 .costValue {
   color: var(--text-soft);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .timeValue {
@@ -374,7 +374,7 @@
     cursor: pointer;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     text-align: left;
     transition:
       color var(--duration-fast) var(--ease-default),
@@ -545,14 +545,14 @@
     & .reasoningLabel {
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       color: var(--text-soft);
     }
 
     & .toolName {
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       color: var(--accent);
     }
   }
@@ -614,7 +614,7 @@
       background: var(--red-bg);
       border: var(--border-w-thin) solid var(--red-border);
       color: var(--red);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       text-transform: uppercase;
       letter-spacing: var(--tracking-wide);
     }
@@ -666,7 +666,7 @@
   color: var(--amber);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .anchorLostTag {
