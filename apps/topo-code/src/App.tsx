@@ -56,6 +56,7 @@ import {
   type TaskAnchorFields,
   TaskCanvasLayer,
   TasksProvider,
+  ToggleButton,
   TrailBar,
   type TrailState,
   type WorkspaceSurface,
@@ -66,6 +67,7 @@ import {
   Loader2,
   Map as MapIcon,
   Moon,
+  Settings,
   Sun,
 } from "lucide-react";
 import type React from "react";
@@ -211,33 +213,19 @@ interface SurfaceSwitchProps {
   onChange: (surface: WorkspaceSurface) => void;
 }
 
+const SURFACE_OPTIONS = [
+  { value: "changes", label: "Changes", title: "View structural changes" },
+  { value: "code", label: "Files", title: "View and edit files" },
+] as const;
+
 const SurfaceSwitch: React.FC<SurfaceSwitchProps> = ({ surface, onChange }) => (
-  <div className={styles.surfaceSwitch} role="tablist" aria-label="Main view">
-    <button
-      type="button"
-      role="tab"
-      aria-selected={surface === "changes"}
-      className={`${styles.surfaceOption} ${
-        surface === "changes" ? styles.surfaceOptionActive : ""
-      }`}
-      onClick={() => onChange("changes")}
-      title="View structural changes"
-    >
-      Changes
-    </button>
-    <button
-      type="button"
-      role="tab"
-      aria-selected={surface === "code"}
-      className={`${styles.surfaceOption} ${
-        surface === "code" ? styles.surfaceOptionActive : ""
-      }`}
-      onClick={() => onChange("code")}
-      title="View and edit files"
-    >
-      Files
-    </button>
-  </div>
+  <ToggleButton
+    variant="secondary"
+    options={SURFACE_OPTIONS}
+    value={surface}
+    onChange={onChange}
+    aria-label="Main view"
+  />
 );
 
 interface ThemeToggleProps {
@@ -245,34 +233,29 @@ interface ThemeToggleProps {
   onChange: (theme: Theme) => void;
 }
 
+const THEME_OPTIONS = [
+  {
+    value: "light",
+    label: "Light",
+    icon: <Sun size={ICON_SIZE.sm} aria-hidden="true" />,
+    title: "Switch to light theme",
+  },
+  {
+    value: "dark",
+    label: "Dark",
+    icon: <Moon size={ICON_SIZE.sm} aria-hidden="true" />,
+    title: "Switch to dark theme",
+  },
+] as const;
+
 const ThemeToggle: React.FC<ThemeToggleProps> = ({ theme, onChange }) => (
-  <fieldset className={styles.themeToggle} aria-label="Color theme">
-    <legend className={styles.srOnly}>Color theme</legend>
-    <button
-      type="button"
-      className={`${styles.themeOption} ${
-        theme === "light" ? styles.themeOptionActive : ""
-      }`}
-      aria-pressed={theme === "light"}
-      onClick={() => onChange("light")}
-      title="Use light theme"
-    >
-      <Sun size={ICON_SIZE.xs} aria-hidden="true" />
-      <span>Light</span>
-    </button>
-    <button
-      type="button"
-      className={`${styles.themeOption} ${
-        theme === "dark" ? styles.themeOptionActive : ""
-      }`}
-      aria-pressed={theme === "dark"}
-      onClick={() => onChange("dark")}
-      title="Use dark theme"
-    >
-      <Moon size={ICON_SIZE.xs} aria-hidden="true" />
-      <span>Dark</span>
-    </button>
-  </fieldset>
+  <ToggleButton
+    variant="secondary"
+    options={THEME_OPTIONS}
+    value={theme}
+    onChange={onChange}
+    aria-label="Color theme"
+  />
 );
 
 interface RepoPickerProps {
@@ -550,10 +533,8 @@ function buildLspStatusItems(
 interface TopBarProps {
   repo: string;
   loading: boolean;
-  surface: WorkspaceSurface;
   settingsOpen: boolean;
   theme: Theme;
-  onSurfaceChange: (surface: WorkspaceSurface) => void;
   onThemeChange: (theme: Theme) => void;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
@@ -563,45 +544,63 @@ interface TopBarProps {
 const TopBar: React.FC<TopBarProps> = ({
   repo,
   loading,
-  surface,
   settingsOpen,
   theme,
-  onSurfaceChange,
   onThemeChange,
   onApplyRepo,
   onRepoError,
   onOpenSettings,
-}) => {
-  return (
-    <header className={styles.topbar}>
-      <div className={styles.topActions}>
-        <img
-          src={appLogo}
-          alt="Topo Code"
-          className={styles.logo}
-          draggable={false}
-        />
-        <RepoPicker
-          repo={repo}
-          loading={loading}
-          onApply={onApplyRepo}
-          onError={onRepoError}
-        />
-      </div>
-      <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
-      <div className={styles.topRight}>
-        <ThemeToggle theme={theme} onChange={onThemeChange} />
-        <Button
-          variant={settingsOpen ? "active" : "default"}
-          onClick={onOpenSettings}
-          title="Open settings for Topo Code"
-        >
-          Settings
-        </Button>
-      </div>
-    </header>
-  );
-};
+}) => (
+  <header className={styles.topbar}>
+    <div className={styles.topbarLeft}>
+      <img
+        src={appLogo}
+        alt="Topo Code"
+        className={styles.logo}
+        draggable={false}
+      />
+      <RepoPicker
+        repo={repo}
+        loading={loading}
+        onApply={onApplyRepo}
+        onError={onRepoError}
+      />
+    </div>
+    <div className={styles.topbarRight}>
+      <ThemeToggle theme={theme} onChange={onThemeChange} />
+      <Button
+        variant={settingsOpen ? "active" : "default"}
+        onClick={onOpenSettings}
+        title="Settings"
+        aria-label="Open settings for Topo Code"
+      >
+        <Settings size={ICON_SIZE.sm} aria-hidden="true" />
+        Settings
+      </Button>
+    </div>
+  </header>
+);
+
+interface WorkspaceTopBarProps {
+  surface: WorkspaceSurface;
+  activeCodeFile: string | null;
+  onSurfaceChange: (surface: WorkspaceSurface) => void;
+}
+
+const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
+  surface,
+  activeCodeFile,
+  onSurfaceChange,
+}) => (
+  <header className={styles.paneTopBar}>
+    <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
+    {surface === "code" && activeCodeFile && (
+      <span className={styles.workspaceContext} title={activeCodeFile}>
+        {activeCodeFile}
+      </span>
+    )}
+  </header>
+);
 
 interface StatusBarProps {
   trail: TrailState;
@@ -646,6 +645,9 @@ const StatusBar: React.FC<StatusBarProps> = ({
         onForward={onTrailForward}
         onJump={onTrailJump}
       />
+      {trail.entries.length > 0 && (
+        <span className={styles.statusDivider} aria-hidden="true" />
+      )}
       <div className={styles.statusItems}>
         {lspItems.map((item) => (
           <button
@@ -696,6 +698,7 @@ export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [surface, setSurface] = useState<WorkspaceSurface>("changes");
+  const [activeCodeFile, setActiveCodeFile] = useState<string | null>(null);
   const [trail, setTrail] = useState<TrailState>(EMPTY_TRAIL_STATE);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
@@ -731,7 +734,7 @@ export const App: React.FC = () => {
   const [resizingTasksPane, setResizingTasksPane] = useState(false);
   const [workspaceWidthPx, setWorkspaceWidthPx] = useState<number | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const mainPanelRef = useRef<HTMLElement | null>(null);
+  const mainPanelRef = useRef<HTMLDivElement | null>(null);
   const tasksPaneRef = useRef<HTMLElement | null>(null);
   const tasksResizeDragRef = useRef<{
     pointerId: number;
@@ -1813,10 +1816,8 @@ export const App: React.FC = () => {
       <TopBar
         repo={repo}
         loading={loading}
-        surface={surface}
         settingsOpen={showSettingsModal}
         theme={theme}
-        onSurfaceChange={handleSurfaceChange}
         onThemeChange={setTheme}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
@@ -1915,100 +1916,108 @@ export const App: React.FC = () => {
             onKeyDown={handleTasksResizeKeyDown}
             onDoubleClick={handleTasksResizeDoubleClick}
           />
-          <main className={styles.mainPanel} ref={mainPanelRef}>
-            <div
-              className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
-              data-surface="changes"
-              aria-hidden={surface !== "changes"}
-              inert={surface !== "changes"}
-            >
-              <DiffLspContext.Provider value={diffLspContextValue}>
-                {delta ? (
-                  <>
-                    <ImpactOutline
-                      delta={delta}
-                      mode={mode}
-                      onModeChange={setMode}
-                      selection={selection}
-                      onSelect={handleSelect}
-                    />
-                    <div className={styles.viewStack}>
-                      <div
-                        className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
-                        aria-hidden={activeMode !== "group"}
-                        inert={activeMode !== "group"}
-                      >
-                        <GroupView
-                          key={viewEpoch}
-                          delta={delta}
-                          selection={selection}
-                          scrollTarget={scrollTargets.group}
-                          onSelect={handleSelect}
-                          onJumpToSymbol={handleJumpToSymbol}
-                          onOpenNeighborhood={handleOpenNeighborhood}
-                          onLoadContext={handleLoadContext}
-                        />
-                      </div>
-                      {showFileView && (
+          <main className={styles.mainPanel}>
+            <WorkspaceTopBar
+              surface={surface}
+              activeCodeFile={activeCodeFile}
+              onSurfaceChange={handleSurfaceChange}
+            />
+            <div className={styles.surfaceViewport} ref={mainPanelRef}>
+              <div
+                className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
+                data-surface="changes"
+                aria-hidden={surface !== "changes"}
+                inert={surface !== "changes"}
+              >
+                <DiffLspContext.Provider value={diffLspContextValue}>
+                  {delta ? (
+                    <>
+                      <ImpactOutline
+                        delta={delta}
+                        mode={mode}
+                        onModeChange={setMode}
+                        selection={selection}
+                        onSelect={handleSelect}
+                      />
+                      <div className={styles.viewStack}>
                         <div
-                          className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
-                          aria-hidden={activeMode !== "file"}
-                          inert={activeMode !== "file"}
+                          className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
+                          aria-hidden={activeMode !== "group"}
+                          inert={activeMode !== "group"}
                         >
-                          <FileView
+                          <GroupView
                             key={viewEpoch}
                             delta={delta}
                             selection={selection}
-                            scrollTarget={scrollTargets.file}
+                            scrollTarget={scrollTargets.group}
                             onSelect={handleSelect}
                             onJumpToSymbol={handleJumpToSymbol}
                             onOpenNeighborhood={handleOpenNeighborhood}
                             onLoadContext={handleLoadContext}
                           />
                         </div>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <EmptyState>
-                    {!snapshotReady
-                      ? "Preparing repository snapshot…"
-                      : loading
-                        ? "Analyzing changes…"
-                        : "No repository loaded."}
-                  </EmptyState>
-                )}
-              </DiffLspContext.Provider>
-            </div>
-            <div
-              className={`${styles.surfacePane} ${surface !== "code" ? styles.surfacePaneHidden : ""}`}
-              data-surface="code"
-              aria-hidden={surface !== "code"}
-              inert={surface !== "code"}
-            >
-              <CodeWorkspace
-                key={repo}
-                repo={repo}
+                        {showFileView && (
+                          <div
+                            className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
+                            aria-hidden={activeMode !== "file"}
+                            inert={activeMode !== "file"}
+                          >
+                            <FileView
+                              key={viewEpoch}
+                              delta={delta}
+                              selection={selection}
+                              scrollTarget={scrollTargets.file}
+                              onSelect={handleSelect}
+                              onJumpToSymbol={handleJumpToSymbol}
+                              onOpenNeighborhood={handleOpenNeighborhood}
+                              onLoadContext={handleLoadContext}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <EmptyState>
+                      {!snapshotReady
+                        ? "Preparing repository snapshot…"
+                        : loading
+                          ? "Analyzing changes…"
+                          : "No repository loaded."}
+                    </EmptyState>
+                  )}
+                </DiffLspContext.Provider>
+              </div>
+              <div
+                className={`${styles.surfacePane} ${surface !== "code" ? styles.surfacePaneHidden : ""}`}
+                data-surface="code"
+                aria-hidden={surface !== "code"}
+                inert={surface !== "code"}
+              >
+                <CodeWorkspace
+                  key={repo}
+                  repo={repo}
+                  delta={delta}
+                  active={surface === "code"}
+                  focusRequest={codeFocusRequest}
+                  neighborhoodRequest={neighborhoodRequest}
+                  lspRequest={codeLspRequest}
+                  languagePacks={languagePacks}
+                  onNavigate={navigateToCoordinate}
+                  onCursorChange={(file, line) => {
+                    lastCodeCursorRef.current = { file, line };
+                  }}
+                  onActiveFileChange={setActiveCodeFile}
+                  onOpenSettings={() => setShowSettingsModal(true)}
+                />
+              </div>
+              <TaskCanvasLayer
                 delta={delta}
-                active={surface === "code"}
-                focusRequest={codeFocusRequest}
-                neighborhoodRequest={neighborhoodRequest}
-                lspRequest={codeLspRequest}
-                languagePacks={languagePacks}
-                onNavigate={navigateToCoordinate}
-                onCursorChange={(file, line) => {
-                  lastCodeCursorRef.current = { file, line };
-                }}
-                onOpenSettings={() => setShowSettingsModal(true)}
+                surface={surface}
+                mainPanelRef={mainPanelRef}
+                codeCursorRef={lastCodeCursorRef}
+                fallbackAnchor={fallbackAnchor}
               />
             </div>
-            <TaskCanvasLayer
-              delta={delta}
-              surface={surface}
-              mainPanelRef={mainPanelRef}
-              codeCursorRef={lastCodeCursorRef}
-              fallbackAnchor={fallbackAnchor}
-            />
           </main>
         </div>
       </TasksProvider>

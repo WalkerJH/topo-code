@@ -23,6 +23,7 @@
     var(--surface-housing)
   );
 
+  --bg-shell: #08090b;
   --bg: #0d0e10;
   --bg-code: #0b0c0e;
   --bg-hover: rgba(244, 245, 247, 0.055);
@@ -38,7 +39,7 @@
   --edge-highlight: rgba(255, 255, 255, 0.07);
 
   /* Engraved ink (3 reading tiers + 1 disabled tier) */
-  --text: #f0f2f5;
+  --text: #e6e8ec;
   --text-soft: #cfd4dc;
   --muted: #9ea6b3;
   --text-disabled: #636a76;
@@ -123,6 +124,7 @@
   /* Elevation */
   --shadow-control:
     inset 0 1px 0 var(--edge-highlight), 0 1px 1px rgba(0, 0, 0, 0.28);
+  --shadow-primary: var(--shadow-control);
   --shadow-plate:
     inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-recess:
@@ -171,7 +173,9 @@
   --radius-md: 4px;
 
   /* Layout & chrome */
+  --pane-top-h: 40px;
   --pane-header-h: 36px;
+  --workspace-sidebar-w: clamp(220px, 20vw, 280px);
   --sticky-group-h: 44px;
   --sticky-file-h: 32px;
   --sticky-symbol-h: 38px;
@@ -219,8 +223,9 @@
   --bg-control: linear-gradient(180deg, #fdfdfd, #f3f3f3);
   --bg-control-active: linear-gradient(180deg, var(--surface-raised), #f3f3f3);
 
+  --bg-shell: #dfe1e4;
   --bg: #ececec;
-  --bg-code: var(--surface-elevated);
+  --bg-code: var(--surface-plate);
   --bg-hover: rgba(24, 26, 30, 0.055);
   --selection-bg: rgba(24, 26, 30, 0.12);
   --backdrop: rgba(24, 26, 30, 0.42);
@@ -230,7 +235,7 @@
   --border-strong: rgba(24, 26, 30, 0.3);
   --edge-highlight: rgba(255, 255, 255, 0.85);
 
-  --text: #1b1f24;
+  --text: #262b32;
   --text-soft: #383f49;
   --muted: #525a66;
   --text-disabled: #8a929e;
@@ -305,6 +310,8 @@
 
   --shadow-control:
     inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 1px rgba(24, 26, 30, 0.12);
+  --shadow-primary:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 1px rgba(24, 26, 30, 0.12);
   --shadow-plate:
     inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 2px rgba(24, 26, 30, 0.1);
   --shadow-recess:

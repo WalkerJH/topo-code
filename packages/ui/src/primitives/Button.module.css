@@ -60,7 +60,7 @@
     background: var(--primary);
     border-color: var(--primary-border);
     color: var(--on-primary);
-    box-shadow: var(--shadow-control);
+    box-shadow: var(--shadow-primary);
     font-weight: 600;
 
     &:hover:not(:disabled) {

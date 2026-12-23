@@ -99,9 +99,9 @@ export { Select } from "./primitives/Select";
 export type { TextareaProps } from "./primitives/Textarea";
 export { Textarea } from "./primitives/Textarea";
 export type {
+  ToggleButtonOption,
   ToggleButtonProps,
-  ToggleButtonSize,
-  ToggleButtonTone,
+  ToggleButtonVariant,
 } from "./primitives/ToggleButton";
 export { ToggleButton } from "./primitives/ToggleButton";
 export { ICON_SIZE } from "./tokens";

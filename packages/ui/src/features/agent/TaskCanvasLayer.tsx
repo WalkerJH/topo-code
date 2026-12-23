@@ -460,7 +460,7 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
               title="Resolve task and move it to Resolved"
             >
               <Check size={ICON_SIZE.xs} aria-hidden="true" />
-              {resolvingId === view.sessionId ? "Resolving…" : "Resolve"}
+              Resolve
             </Button>
           )}
           <button

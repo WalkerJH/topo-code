@@ -4,6 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
+import {
+  ToggleButton,
+  type ToggleButtonOption,
+} from "../../primitives/ToggleButton";
 import { ICON_SIZE } from "../../tokens";
 import type { TaskAnchorFields } from "../../types";
 import styles from "./AgentPane.module.css";
@@ -12,9 +16,14 @@ import { useTasks } from "./TasksContext";
 import { TaskTimeline } from "./TaskTimeline";
 import { formatTaskAnchor, hasTaskAnchor } from "./taskAnchor";
 import { formatRelativeTime, formatScopeReceipt } from "./taskFormat";
-import type { TimelineItem } from "./taskModel";
+import type { TaskMode, TimelineItem } from "./taskModel";
 
 export type { TimelineItem };
+
+const TASK_VIEW_OPTIONS: ToggleButtonOption<TaskMode>[] = [
+  { value: "open", label: "Open", title: "Open tasks" },
+  { value: "resolved", label: "Resolved", title: "Resolved tasks" },
+];
 
 export const AgentPane: React.FC = () => {
   const {
@@ -257,9 +266,7 @@ export const AgentPane: React.FC = () => {
               title="Resolve task and move it to Resolved"
             >
               <Check size={ICON_SIZE.xs} aria-hidden="true" />
-              {resolvingId === activeSession.sessionId
-                ? "Resolving…"
-                : "Resolve"}
+              Resolve
             </Button>
           )}
         </div>
@@ -361,36 +368,13 @@ export const AgentPane: React.FC = () => {
   return (
     <aside className={styles.pane} aria-label="Tasks">
       <div className={styles.tasksHeader}>
-        <div
-          className={styles.modeSwitch}
-          role="tablist"
+        <ToggleButton
+          variant="secondary"
           aria-label="Tasks view"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "open"}
-            className={`${styles.modeOption} ${
-              mode === "open" ? styles.modeOptionActive : ""
-            }`}
-            onClick={() => setMode("open")}
-            title="Open tasks"
-          >
-            Open
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "resolved"}
-            className={`${styles.modeOption} ${
-              mode === "resolved" ? styles.modeOptionActive : ""
-            }`}
-            onClick={() => setMode("resolved")}
-            title="Resolved tasks"
-          >
-            Resolved
-          </button>
-        </div>
+          options={TASK_VIEW_OPTIONS}
+          value={mode}
+          onChange={setMode}
+        />
         {mode === "open" && (
           <span className={styles.headerCount}>{openTasks.length} open</span>
         )}
@@ -504,11 +488,7 @@ export const AgentPane: React.FC = () => {
                             title="Resolve task and move it to Resolved"
                           >
                             <Check size={ICON_SIZE.xs} aria-hidden="true" />
-                            <span>
-                              {resolvingId === item.session_id
-                                ? "Resolving…"
-                                : "Resolve"}
-                            </span>
+                            <span>Resolve</span>
                           </Button>
                         )}
                       </div>

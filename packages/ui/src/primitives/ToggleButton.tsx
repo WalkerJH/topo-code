@@ -1,56 +1,62 @@
 import type React from "react";
 import styles from "./ToggleButton.module.css";
 
-export type ToggleButtonTone = "neutral" | "task";
-export type ToggleButtonSize = "md" | "xs";
+export type ToggleButtonVariant = "primary" | "secondary";
 
-export interface ToggleButtonProps
-  extends Omit<React.ComponentPropsWithoutRef<"button">, "type" | "onChange"> {
-  pressed: boolean;
-  onPressedChange?: (pressed: boolean) => void;
-  tone?: ToggleButtonTone;
-  size?: ToggleButtonSize;
-  type?: React.ComponentPropsWithoutRef<"button">["type"];
+export interface ToggleButtonOption<T extends string = string>
+  extends Omit<
+    React.ComponentPropsWithoutRef<"button">,
+    "type" | "role" | "aria-selected" | "onClick" | "value" | "children"
+  > {
+  value: T;
+  label: React.ReactNode;
+  icon?: React.ReactNode;
 }
 
-const toneClass: Record<ToggleButtonTone, string | undefined> = {
-  neutral: undefined,
-  task: styles.task,
+export interface ToggleButtonProps<T extends string = string>
+  extends Omit<React.ComponentPropsWithoutRef<"div">, "onChange" | "children"> {
+  options: readonly ToggleButtonOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  variant?: ToggleButtonVariant;
+}
+
+const variantClass: Record<ToggleButtonVariant, string | undefined> = {
+  primary: styles.primary,
+  secondary: undefined,
 };
 
-const sizeClass: Record<ToggleButtonSize, string | undefined> = {
-  md: undefined,
-  xs: styles.xs,
-};
-
-export const ToggleButton: React.FC<ToggleButtonProps> = ({
-  pressed,
-  onPressedChange,
-  tone = "neutral",
-  size = "md",
-  type = "button",
+export function ToggleButton<T extends string = string>({
+  options,
+  value,
+  onChange,
+  variant = "secondary",
   className,
-  onClick,
   ...rest
-}) => {
-  const classes = [styles.toggle, toneClass[tone], sizeClass[size], className]
+}: ToggleButtonProps<T>) {
+  const classes = [styles.track, variantClass[variant], className]
     .filter(Boolean)
     .join(" ");
 
-  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    onClick?.(event);
-    if (!event.defaultPrevented) {
-      onPressedChange?.(!pressed);
-    }
-  };
-
   return (
-    <button
-      type={type}
-      aria-pressed={pressed}
-      className={classes}
-      onClick={handleClick}
-      {...rest}
-    />
+    <div {...rest} role="tablist" className={classes}>
+      {options.map(({ value: optionValue, label, icon, ...buttonProps }) => {
+        const selected = optionValue === value;
+        return (
+          <button
+            key={optionValue}
+            {...buttonProps}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            className={styles.option}
+            onClick={() => onChange(optionValue)}
+          >
+            {icon}
+            {label}
+          </button>
+        );
+      })}
+    </div>
   );
-};
+}

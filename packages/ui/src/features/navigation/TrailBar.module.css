@@ -2,7 +2,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  flex: 1;
+  flex: 0 1 auto;
+  max-width: min(62vw, 760px);
   min-width: 0;
   height: 100%;
   overflow: hidden;
@@ -26,7 +27,7 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--text-soft);
+  color: var(--muted);
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-default),
@@ -89,7 +90,7 @@
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--text-soft);
+  color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -115,12 +116,12 @@
   }
 
   &.crumbActive {
-    background: var(--surface-housing);
-    border-color: var(--border-strong);
-    color: var(--text);
+    background: var(--surface-panel);
+    border-color: var(--border);
+    color: var(--text-soft);
 
     &:hover {
-      background: var(--surface-raised);
+      background: var(--surface-plate);
       border-color: var(--border-strong);
       color: var(--text);
     }

@@ -43,10 +43,10 @@ Engineers typically start a task either from code they are reading or from behav
 
 ## 3. The Two-Panel Workbench & Tasks
 
-Real engineering happens on 13–16" laptops as well as wide monitors. Topo Code uses a disciplined **two-panel layout** to protect horizontal space for code and diffs:
+Real engineering happens on 13–16" laptops as well as wide monitors. Topo Code uses a disciplined **two-panel layout**—two framed matte plates separated by a recessed workbench gutter—to protect horizontal space for code and diffs:
 
-- **Main panel (`Changes` / `Code`):** Switches cleanly between structured change review and hand-editable code. It commands visual calm and prominence.
-- **Right panel (`Tasks`):** Always accessible, collapsible to a slim strip or widened for longer discussions, sitting slightly quieter in contrast until focused.
+- **Left panel (`Tasks`):** Always accessible, resizable from a slim strip to wider discussion widths, sitting slightly quieter in contrast until focused. Its top cap holds app-level context (repo picker, icon-only theme toggle, settings) in one compact cluster.
+- **Right panel (`Changes` / `Files`):** Switches cleanly via its own scoped top-bar toggle between structured change review and hand-editable files, sharing a locked sidebar width, header horizon, and achromatic selection grammar across both surfaces. It commands visual calm and prominence.
 
 ### Pinned Tasks vs. Non-Pinned Tasks
 
@@ -56,11 +56,11 @@ Every Task is an independent, self-contained conversation with **one clear home*
   - **One open plate at a time:** Opening or focusing a Pinned Task closes any other open plate, keeping code readable and preventing overlapping clutter.
   - **Self-contained in place:** Each plate supports inline replies, a compact scrollable thread with an expand/collapse toggle for longer conversations, and a collapsible tool-activity disclosure (`▸ 5 tool calls · 6.2s`).
   - **Edits land on the canvas:** Agent edits update `Changes` and `Code` directly, while the floating Task remains anchored as rationale and receipt.
-- **Non-Pinned Tasks (live in the `Tasks` panel):** Created directly in the right panel for open-ended planning, architectural discussion, or pasting external logs and stack traces.
+- **Non-Pinned Tasks (live in the `Tasks` panel):** Created directly in the left `Tasks` panel for open-ended planning, architectural discussion, or pasting external logs and stack traces.
 
 ### The `Tasks` Panel
 
-The `Tasks` panel is scoped to the current repository and uses a detented **`Open | Resolved`** switch in its header:
+The `Tasks` panel is scoped to the current repository and uses an **`Open | Resolved`** sub-tab switch in its header:
 
 - **`Open` view (default):**
   - **Active Tasks list (top):** Lists all running and unresolved Tasks (both Pinned and Non-Pinned) with live status indicators, concise titles, and a **`New Task`** button.
@@ -128,7 +128,7 @@ Users should be able to move freely between **Tasks**, **Changes**, and **Code**
 - **Shared Coordinate Sync:** Focusing a symbol, hunk, or Change Group quietly orients connected views around the same coordinate.
 - **Task-to-Code Linking:** Tasks jump directly to Change Groups and code spans via `path:line` jump chips and anchors.
 - **`Changes` ↔ `Code` Continuity:** Switching between structured diff review and hand-editing preserves focus on the exact symbol or line, with lightweight changed-line gutter markers and live awareness of uncommitted manual edits.
-- **Non-Destructive Exploration Trail:** Multi-hop jumps (`Task → Group 01 → solver.rs:44 → wal.rs:88`) record in a compact bottom **Trail** so you can explore deeply and spring back with **`Alt + ←`**.
+- **Non-Destructive Exploration Trail:** Multi-hop jumps (`Task → Group 01 → solver.rs:44 → wal.rs:88`) record in a quiet, right-aligned bottom **Trail** alongside background telemetry so you can explore deeply and spring back with **`Alt + ←`**.
 
 ---
 
@@ -162,7 +162,7 @@ In addition to the general anti-patterns in [`UI_DESIGN.md`](./UI_DESIGN.md):
 
 Alongside the general checklist in [`UI_DESIGN.md`](./UI_DESIGN.md#8-implementation-checklist), verify Topo Code workflows against:
 
-1. **Direct floating Task flow:** Can users target `Changes` or `Code` directly and follow up in single-level floating plates (one open at a time, without reflowing code or hijacking scroll) while the `Tasks` panel stays synced on the right?
+1. **Direct floating Task flow:** Can users target `Changes` or `Files` directly and follow up in single-level floating plates (one open at a time, without reflowing code or hijacking scroll) while the `Tasks` panel stays synced on the left?
 2. **Omnidirectional orientation:** Can users jump cleanly between Tasks, Change Groups, and hand-editable Code—and spring back via the bottom Trail without losing their place?
 3. **Collision-free layers:** Is there clear material and color separation between floating Tasks, enamel UI signals, syntax highlighting, calm diff washes, and diagnostics?
 4. **Laptop viewport discipline & clutter control:** Does the two-panel layout preserve generous horizontal room on 13–16" screens, and do Pinned Tasks stay single-open and lift wholesale via the `Tasks` toggle?

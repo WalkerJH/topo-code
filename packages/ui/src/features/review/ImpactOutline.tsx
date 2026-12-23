@@ -2,6 +2,10 @@ import { CornerDownRight } from "lucide-react";
 import type React from "react";
 import { useMemo, useState } from "react";
 import { Chevron } from "../../primitives/Chevron";
+import {
+  ToggleButton,
+  type ToggleButtonOption,
+} from "../../primitives/ToggleButton";
 import { ICON_SIZE } from "../../tokens";
 import {
   archetypeLabel,
@@ -32,6 +36,11 @@ import styles from "./ImpactOutline.module.css";
 export type { Selection };
 
 export type SidebarMode = "group" | "file";
+
+const OUTLINE_MODE_OPTIONS: ToggleButtonOption<SidebarMode>[] = [
+  { value: "group", label: "By Group" },
+  { value: "file", label: "By File" },
+];
 
 interface ImpactOutlineProps {
   delta: SystemDelta;
@@ -95,30 +104,13 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
   return (
     <aside className={styles.sidebar}>
       <div className={styles.modeBar}>
-        <div
-          className={styles.modeTrack}
-          role="tablist"
+        <ToggleButton
+          variant="secondary"
           aria-label="Outline mode"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "group"}
-            className={`${styles.modeTab} ${mode === "group" ? styles.modeTabActive : ""}`}
-            onClick={() => onModeChange("group")}
-          >
-            By Group
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "file"}
-            className={`${styles.modeTab} ${mode === "file" ? styles.modeTabActive : ""}`}
-            onClick={() => onModeChange("file")}
-          >
-            By File
-          </button>
-        </div>
+          options={OUTLINE_MODE_OPTIONS}
+          value={mode}
+          onChange={onModeChange}
+        />
       </div>
 
       {mode === "group" ? (

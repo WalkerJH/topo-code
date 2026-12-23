@@ -145,7 +145,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               <button
                 type="button"
                 className={`${styles.treeRow} ${isActive ? styles.treeRowActive : ""}`}
-                style={{ paddingLeft: `${8 + depth * 12}px` }}
+                style={{ paddingLeft: `${6 + depth * 12}px` }}
                 onClick={() =>
                   isDir ? toggleDir(entry.path) : onOpenFile(entry.path)
                 }

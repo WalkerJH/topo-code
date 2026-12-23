@@ -27,6 +27,10 @@ import { Button } from "../../primitives/Button";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { Modal } from "../../primitives/Modal";
+import {
+  ToggleButton,
+  type ToggleButtonOption,
+} from "../../primitives/ToggleButton";
 import { languageFromPath } from "../../syntaxHighlight";
 import { ICON_SIZE } from "../../tokens";
 import {
@@ -48,6 +52,15 @@ import {
   type OpenTabReplaceQuery,
   ProjectSearchPanel,
 } from "./ProjectSearchPanel";
+
+const SIDEBAR_OPTIONS: ToggleButtonOption<"files" | "search">[] = [
+  { value: "files", label: "Files" },
+  {
+    value: "search",
+    label: "Search",
+    title: "Search across project (Ctrl/Cmd+Shift+F)",
+  },
+];
 
 interface TabConflict {
   message: string;
@@ -90,6 +103,7 @@ interface CodeWorkspaceProps {
   languagePacks: LanguagePackInfo[];
   onNavigate: (coordinate: Coordinate) => void;
   onCursorChange?: (file: string, line: number) => void;
+  onActiveFileChange?: (file: string | null) => void;
   onOpenSettings: () => void;
 }
 
@@ -346,6 +360,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   languagePacks,
   onNavigate,
   onCursorChange,
+  onActiveFileChange,
   onOpenSettings,
 }) => {
   const [tabs, setTabsState] = useState<Record<string, FileTab>>({});
@@ -357,6 +372,10 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   const [activePath, setActivePathState] = useState<string | null>(null);
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+
+  useEffect(() => {
+    onActiveFileChange?.(activePath);
+  }, [activePath, onActiveFileChange]);
   const [pendingReveal, setPendingReveal] = useState<
     (RevealLineRequest & { file: string }) | null
   >(null);
@@ -1250,38 +1269,18 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
         aria-label={sidebarMode === "search" ? "Project search" : "Files"}
       >
         <div className={styles.filesHeader}>
-          <div
-            className={styles.sidebarTabs}
-            role="tablist"
+          <ToggleButton
+            variant="secondary"
             aria-label="Sidebar mode"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarMode === "files"}
-              className={`${styles.sidebarTab} ${
-                sidebarMode === "files" ? styles.sidebarTabActive : ""
-              }`}
-              onClick={() => setSidebarMode("files")}
-            >
-              Files
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarMode === "search"}
-              className={`${styles.sidebarTab} ${
-                sidebarMode === "search" ? styles.sidebarTabActive : ""
-              }`}
-              title="Search across project (Ctrl/Cmd+Shift+F)"
-              onClick={() => {
-                setSidebarMode("search");
+            options={SIDEBAR_OPTIONS}
+            value={sidebarMode}
+            onChange={(next) => {
+              setSidebarMode(next);
+              if (next === "search") {
                 setProjectSearchFocusSeq((seq) => seq + 1);
-              }}
-            >
-              Search
-            </button>
-          </div>
+              }
+            }}
+          />
         </div>
         {sidebarMode === "files" ? (
           <FileTree
@@ -1304,58 +1303,57 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       </aside>
 
       <section className={styles.editorArea}>
-        <div className={styles.tabsBar} role="tablist" aria-label="Open files">
-          {order.map((path) => {
-            const tab = tabs[path];
-            if (!tab) return null;
-            const isActive = path === activePath;
-            const dirty = tab.content !== tab.savedContent;
-            return (
-              <div
-                key={path}
-                className={`${styles.tab} ${isActive ? styles.tabActive : ""}`}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  className={styles.tabLabel}
-                  onClick={() => setActivePath(path)}
-                  title={path}
-                >
-                  {dirty && (
-                    <span className={styles.dirtyDot} title="Unsaved changes">
-                      ●
-                    </span>
-                  )}
-                  <span className={styles.tabName}>{fileBasename(path)}</span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.tabClose}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    requestCloseTab(path);
-                  }}
-                  title={
-                    dirty ? `Close ${path} (unsaved changes)` : `Close ${path}`
-                  }
-                  aria-label={`Close ${path}`}
-                >
-                  <X size={ICON_SIZE.xs} aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className={styles.codeToolbar}>
-          <span
-            className={styles.toolbarPath}
-            title={activeTab?.path ?? undefined}
+        <div className={styles.tabsBar}>
+          <div
+            className={styles.tabsScroll}
+            role="tablist"
+            aria-label="Open files"
           >
-            {activeTab?.path ?? "No file open"}
-          </span>
+            {order.map((path) => {
+              const tab = tabs[path];
+              if (!tab) return null;
+              const isActive = path === activePath;
+              const dirty = tab.content !== tab.savedContent;
+              return (
+                <div
+                  key={path}
+                  className={`${styles.tab} ${isActive ? styles.tabActive : ""}`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={styles.tabLabel}
+                    onClick={() => setActivePath(path)}
+                    title={path}
+                  >
+                    {dirty && (
+                      <span className={styles.dirtyDot} title="Unsaved changes">
+                        ●
+                      </span>
+                    )}
+                    <span className={styles.tabName}>{fileBasename(path)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.tabClose}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      requestCloseTab(path);
+                    }}
+                    title={
+                      dirty
+                        ? `Close ${path} (unsaved changes)`
+                        : `Close ${path}`
+                    }
+                    aria-label={`Close ${path}`}
+                  >
+                    <X size={ICON_SIZE.xs} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
           {activeTab && (
             <div className={styles.toolbarActions}>
               {activeTab.readOnly && (
