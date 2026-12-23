@@ -168,7 +168,6 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.02em;
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;

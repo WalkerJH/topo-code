@@ -5,6 +5,7 @@ import {
   FileWarning,
   Loader2,
   Save,
+  Search,
   X,
 } from "lucide-react";
 import type React from "react";
@@ -15,6 +16,7 @@ import {
   fetchNeighborhood,
   fetchSemanticPosition,
   type LanguagePackInfo,
+  type ReplacedFileEntry,
   readRepoFile,
   type SaveFileResponse,
   type SemanticPositionResponse,
@@ -42,6 +44,10 @@ import {
 } from "./CodeMirrorEditor";
 import styles from "./CodeWorkspace.module.css";
 import { FileTree } from "./FileTree";
+import {
+  type OpenTabReplaceQuery,
+  ProjectSearchPanel,
+} from "./ProjectSearchPanel";
 
 interface TabConflict {
   message: string;
@@ -354,12 +360,138 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   const [pendingReveal, setPendingReveal] = useState<
     (RevealLineRequest & { file: string }) | null
   >(null);
-  const [pendingClose, setPendingClose] = useState<string | null>(null);
-  const cursorRef = useRef<{
-    file: string;
-    line: number;
-    column: number;
+  const [findRequest, setFindRequest] = useState<{
+    showReplace: boolean;
+    seq: number;
   } | null>(null);
+  const findSeqRef = useRef(0);
+  const [sidebarMode, setSidebarMode] = useState<"files" | "search">("files");
+  const [projectSearchFocusSeq, setProjectSearchFocusSeq] = useState(0);
+  const [projectSearchExpandReplaceSeq, setProjectSearchExpandReplaceSeq] =
+    useState(0);
+  const [projectSearchSeed, setProjectSearchSeed] = useState<{
+    text: string;
+    seq: number;
+  } | null>(null);
+  const projectSearchSeedSeqRef = useRef(0);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "f" && key !== "h") return;
+      event.preventDefault();
+      const selected = window.getSelection()?.toString() ?? "";
+      const trimmed =
+        selected.length > 0 &&
+        selected.length <= 200 &&
+        !selected.includes("\n")
+          ? selected
+          : "";
+      if (trimmed) {
+        projectSearchSeedSeqRef.current += 1;
+        setProjectSearchSeed({
+          text: trimmed,
+          seq: projectSearchSeedSeqRef.current,
+        });
+      }
+      setSidebarMode("search");
+      if (key === "h") {
+        setProjectSearchExpandReplaceSeq((seq) => seq + 1);
+      } else {
+        setProjectSearchFocusSeq((seq) => seq + 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const dirtyOpenFiles = useMemo(() => {
+    const set = new Set<string>();
+    for (const [path, tab] of Object.entries(tabs)) {
+      if (tab.content !== tab.savedContent) {
+        set.add(path);
+      }
+    }
+    return set;
+  }, [tabs]);
+
+  const handleDiskFileReplaced = useCallback((entry: ReplacedFileEntry) => {
+    setTabsState((prev) => {
+      const existing = prev[entry.file];
+      if (!existing) return prev;
+      // Only update clean tabs directly; dirty tabs are handled via handleReplaceDirtyTab
+      if (existing.content !== existing.savedContent) return prev;
+      editorStatesRef.current.delete(entry.file);
+      return {
+        ...prev,
+        [entry.file]: {
+          ...existing,
+          content: entry.content,
+          savedContent: entry.content,
+          baseHash: entry.hash,
+          baseMtimeMs: entry.mtime_ms,
+          conflict: null,
+          generation: existing.generation + 1,
+        },
+      };
+    });
+  }, []);
+
+  const handleReplaceDirtyTab = useCallback(
+    (file: string, req: OpenTabReplaceQuery): number => {
+      const existing = tabs[file];
+      if (!existing) return 0;
+      const lineSet = new Set(req.lines);
+      const source = req.regexp
+        ? req.query
+        : req.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const pattern = req.wholeWord ? `\\b(?:${source})\\b` : source;
+      let re: RegExp;
+      try {
+        re = new RegExp(pattern, req.caseSensitive ? "g" : "gi");
+      } catch {
+        return 0;
+      }
+      let replacedCount = 0;
+      const lines = existing.content.split(/(\r\n|\n)/);
+      let lineNo = 1;
+      for (let i = 0; i < lines.length; i += 2) {
+        if (lineSet.has(lineNo)) {
+          lines[i] = lines[i].replace(re, (...args) => {
+            const match = args[0] as string;
+            if (!match) return match;
+            replacedCount += 1;
+            return req.regexp
+              ? match.replace(
+                  new RegExp(pattern, req.caseSensitive ? "" : "i"),
+                  req.replacement,
+                )
+              : req.replacement;
+          });
+        }
+        lineNo += 1;
+      }
+      if (replacedCount === 0) return 0;
+      const nextContent = lines.join("");
+      editorStatesRef.current.delete(file);
+      setTabsState((prev) => {
+        const cur = prev[file];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [file]: {
+            ...cur,
+            content: nextContent,
+            generation: cur.generation + 1,
+          },
+        };
+      });
+      return replacedCount;
+    },
+    [tabs],
+  );
+  const [pendingClose, setPendingClose] = useState<string | null>(null);
   const [sidePanelMode, setSidePanelMode] = useState<
     "neighborhood" | "lsp" | null
   >(null);
@@ -622,9 +754,8 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   );
 
   const handleCursorChange = useCallback(
-    (path: string, position: { line: number; column: number }) => {
-      cursorRef.current = { file: path, ...position };
-      onCursorChange?.(path, position.line);
+    (path: string, line: number) => {
+      onCursorChange?.(path, line);
     },
     [onCursorChange],
   );
@@ -1114,15 +1245,52 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
 
   return (
     <div className={styles.codeWorkspace}>
-      <aside className={styles.filesPanel} aria-label="Files">
+      <aside
+        className={styles.filesPanel}
+        aria-label={sidebarMode === "search" ? "Project search" : "Files"}
+      >
         <div className={styles.filesHeader}>
-          <span>Files</span>
+          <div className={styles.sidebarTabs}>
+            <button
+              type="button"
+              className={styles.sidebarTab}
+              aria-pressed={sidebarMode === "files"}
+              onClick={() => setSidebarMode("files")}
+            >
+              Files
+            </button>
+            <button
+              type="button"
+              className={styles.sidebarTab}
+              aria-pressed={sidebarMode === "search"}
+              title="Search across project (Ctrl/Cmd+Shift+F)"
+              onClick={() => {
+                setSidebarMode("search");
+                setProjectSearchFocusSeq((seq) => seq + 1);
+              }}
+            >
+              Search
+            </button>
+          </div>
         </div>
-        <FileTree
-          repo={repo}
-          activePath={activePath}
-          onOpenFile={handleOpenFromTree}
-        />
+        {sidebarMode === "files" ? (
+          <FileTree
+            repo={repo}
+            activePath={activePath}
+            onOpenFile={handleOpenFromTree}
+          />
+        ) : (
+          <ProjectSearchPanel
+            repoRoot={repo}
+            focusSeq={projectSearchFocusSeq}
+            expandReplaceSeq={projectSearchExpandReplaceSeq}
+            seedQuery={projectSearchSeed}
+            dirtyOpenFiles={dirtyOpenFiles}
+            onNavigate={(file, line) => void navigateToLocation(file, line)}
+            onDiskFileReplaced={handleDiskFileReplaced}
+            onReplaceDirtyTab={handleReplaceDirtyTab}
+          />
+        )}
       </aside>
 
       <section className={styles.editorArea}>
@@ -1192,6 +1360,27 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
               )}
               <Button
                 size="xs"
+                variant="ghost"
+                onClick={() => {
+                  findSeqRef.current += 1;
+                  setFindRequest({
+                    showReplace: false,
+                    seq: findSeqRef.current,
+                  });
+                }}
+                disabled={
+                  activeTab.loading ||
+                  Boolean(activeTab.error) ||
+                  activeTab.binary ||
+                  activeTab.tooLarge
+                }
+                title="Find in file (Ctrl/Cmd+F)"
+              >
+                <Search size={ICON_SIZE.xs} aria-hidden="true" />
+                Find
+              </Button>
+              <Button
+                size="xs"
                 onClick={() => void saveTab(activeTab.path)}
                 disabled={
                   !activeDirty ||
@@ -1205,46 +1394,6 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
               >
                 <Save size={ICON_SIZE.xs} aria-hidden="true" />
                 Save
-              </Button>
-              <Button
-                size="xs"
-                onClick={() =>
-                  void runLspQuery(
-                    "definitions",
-                    cursorRef.current?.file === activeTab.path
-                      ? cursorRef.current.line
-                      : 1,
-                    cursorRef.current?.file === activeTab.path
-                      ? cursorRef.current.column
-                      : 0,
-                  )
-                }
-                disabled={
-                  activeTab.loading || activeTab.binary || activeTab.tooLarge
-                }
-                title="Go to definition (F12 or Ctrl/Cmd+Click)"
-              >
-                Definition
-              </Button>
-              <Button
-                size="xs"
-                onClick={() =>
-                  void runLspQuery(
-                    "references",
-                    cursorRef.current?.file === activeTab.path
-                      ? cursorRef.current.line
-                      : 1,
-                    cursorRef.current?.file === activeTab.path
-                      ? cursorRef.current.column
-                      : 0,
-                  )
-                }
-                disabled={
-                  activeTab.loading || activeTab.binary || activeTab.tooLarge
-                }
-                title="Find references (Shift+F12)"
-              >
-                References
               </Button>
             </div>
           )}
@@ -1340,10 +1489,11 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
               reveal={
                 pendingReveal?.file === activeTab.path ? pendingReveal : null
               }
+              findRequest={findRequest}
               onPersistState={handlePersistState}
               onChange={(text) => handleEditorChange(activeTab.path, text)}
               onCursorChange={(position) =>
-                handleCursorChange(activeTab.path, position)
+                handleCursorChange(activeTab.path, position.line)
               }
               onSaveShortcut={() => void saveTab(activeTab.path)}
               onGoToDefinition={(line, column) =>

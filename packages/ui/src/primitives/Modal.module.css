@@ -36,6 +36,20 @@
       border-bottom: var(--border-w-thin) solid var(--border);
       box-shadow: inset 0 1px 0 var(--edge-highlight);
       flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      letter-spacing: var(--tracking-wide);
+      text-transform: uppercase;
+      color: var(--text-strong);
+
+      & :where(h1, h2, h3, h4, h5, h6) {
+        margin: 0;
+        font: inherit;
+        letter-spacing: inherit;
+        text-transform: inherit;
+        color: inherit;
+      }
     }
 
     & .body {

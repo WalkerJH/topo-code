@@ -16,7 +16,6 @@
     padding: var(--space-12) var(--space-8);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    letter-spacing: 0.02em;
     text-align: center;
   }
 }

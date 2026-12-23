@@ -289,9 +289,7 @@ const CommandAperture: React.FC<CommandApertureProps> = ({
       </div>
       {error && (
         <div className={styles.apertureError}>
-          <ErrorBanner tone="warning" variant="text">
-            {error}
-          </ErrorBanner>
+          <ErrorBanner variant="text">{error}</ErrorBanner>
           <Button size="xs" variant="link" onClick={onOpenSettings}>
             Open Settings
           </Button>

@@ -3,6 +3,9 @@
 
 use anyhow::{Context, Result};
 use code_analysis::{ContentHash, FileClassifier};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use ignore::WalkBuilder;
+use regex::RegexBuilder;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -437,4 +440,516 @@ pub fn save_file(input: SaveInput<'_>) -> Result<Result<SaveFilePayload, SaveCon
         mtime_ms: mtime_ms(&meta),
         size: bytes.len() as u64,
     }))
+}
+
+const MAX_SEARCH_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const DEFAULT_MAX_SEARCH_MATCHES: usize = 1000;
+const HARD_MAX_SEARCH_MATCHES: usize = 5000;
+
+#[derive(Debug, Clone)]
+pub struct SearchInput {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+    pub include: Option<String>,
+    pub exclude: Option<String>,
+    pub max_matches: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchMatchSpan {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchLineMatch {
+    pub line: usize,
+    pub text: String,
+    pub matches: Vec<SearchMatchSpan>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchFileResult {
+    pub file: String,
+    pub hash: String,
+    pub lines: Vec<SearchLineMatch>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchPayload {
+    pub files: Vec<SearchFileResult>,
+    pub total_matches: usize,
+    pub total_files: usize,
+    pub truncated: bool,
+}
+
+fn compile_glob_set(raw: Option<&str>, label: &str) -> Result<Option<GlobSet>> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut builder = GlobSetBuilder::new();
+    let mut added = 0usize;
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cleaned = trimmed.trim_start_matches('/').trim_start_matches("./");
+        if cleaned.is_empty() {
+            continue;
+        }
+        let normalized = if cleaned.ends_with('/') {
+            format!("{}**", cleaned)
+        } else if !cleaned.contains('/') && !cleaned.contains('*') && !cleaned.contains('?') {
+            format!("**/*{cleaned}*")
+        } else if !cleaned.contains('/') {
+            format!("**/{cleaned}")
+        } else {
+            cleaned.to_string()
+        };
+        let glob = GlobBuilder::new(&normalized)
+            .literal_separator(true)
+            .build()
+            .with_context(|| format!("invalid {label} glob `{trimmed}`"))?;
+        builder.add(glob);
+        added += 1;
+    }
+    if added == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        builder
+            .build()
+            .with_context(|| format!("invalid {label} glob set"))?,
+    ))
+}
+
+fn byte_to_utf16_col(line: &str, byte_idx: usize) -> usize {
+    line[..byte_idx.min(line.len())]
+        .chars()
+        .map(char::len_utf16)
+        .sum()
+}
+
+pub fn search_files(repo: &Path, input: SearchInput) -> Result<SearchPayload> {
+    if input.query.is_empty() {
+        return Ok(SearchPayload {
+            files: Vec::new(),
+            total_matches: 0,
+            total_files: 0,
+            truncated: false,
+        });
+    }
+
+    let repo_canon = canonical_repo(repo)?;
+    let pattern = if input.regex {
+        input.query.clone()
+    } else {
+        regex::escape(&input.query)
+    };
+    let pattern = if input.whole_word {
+        format!(r"\b(?:{pattern})\b")
+    } else {
+        pattern
+    };
+    let re = RegexBuilder::new(&pattern)
+        .case_insensitive(!input.case_sensitive)
+        .build()
+        .with_context(|| format!("invalid search pattern: {}", input.query))?;
+
+    let include_set = compile_glob_set(input.include.as_deref(), "include")?;
+    let exclude_set = compile_glob_set(input.exclude.as_deref(), "exclude")?;
+    let max_matches = input
+        .max_matches
+        .unwrap_or(DEFAULT_MAX_SEARCH_MATCHES)
+        .clamp(1, HARD_MAX_SEARCH_MATCHES);
+
+    let classifier = FileClassifier::new(&repo_canon);
+    let mut walker = WalkBuilder::new(&repo_canon);
+    walker
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .filter_entry(|entry| {
+            entry.file_name().to_str().is_none_or(|name| name != ".git")
+        });
+
+    let mut files = Vec::new();
+    let mut total_matches = 0usize;
+    let mut truncated = false;
+
+    for result in walker.build() {
+        if total_matches >= max_matches {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = result else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let abs = entry.path();
+        let Ok(rel_path) = abs.strip_prefix(&repo_canon) else {
+            continue;
+        };
+        let rel = rel_path.to_string_lossy().replace('\\', "/");
+        if rel.is_empty() || rel == ".git" || rel.starts_with(".git/") {
+            continue;
+        }
+        if classifier.is_agent_hidden(&rel) {
+            continue;
+        }
+        if let Some(ref inc) = include_set
+            && !inc.is_match(&rel)
+        {
+            continue;
+        }
+        if let Some(ref exc) = exclude_set
+            && exc.is_match(&rel)
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(abs) else {
+            continue;
+        };
+        if meta.len() > MAX_SEARCH_FILE_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(abs) else {
+            continue;
+        };
+        if is_binary_bytes(&bytes) {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+
+        let mut line_matches = Vec::new();
+        for (idx, line) in text.lines().enumerate() {
+            let line_clean = line.strip_suffix('\r').unwrap_or(line);
+            let mut spans = Vec::new();
+            for m in re.find_iter(line_clean) {
+                if total_matches >= max_matches {
+                    truncated = true;
+                    break;
+                }
+                if m.start() == m.end() {
+                    continue;
+                }
+                let start = byte_to_utf16_col(line_clean, m.start());
+                let end = byte_to_utf16_col(line_clean, m.end());
+                spans.push(SearchMatchSpan { start, end });
+                total_matches += 1;
+            }
+            if !spans.is_empty() {
+                line_matches.push(SearchLineMatch {
+                    line: idx + 1,
+                    text: line_clean.to_string(),
+                    matches: spans,
+                });
+            }
+            if truncated {
+                break;
+            }
+        }
+
+        if !line_matches.is_empty() {
+            files.push(SearchFileResult {
+                file: rel,
+                hash: ContentHash::hash_bytes(&bytes).to_hex(),
+                lines: line_matches,
+            });
+        }
+    }
+
+    let total_files = files.len();
+    Ok(SearchPayload {
+        files,
+        total_matches,
+        total_files,
+        truncated,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplaceFileTarget {
+    pub file: String,
+    pub expected_hash: Option<String>,
+    pub lines: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplaceInput {
+    pub query: String,
+    pub replacement: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+    pub files: Vec<ReplaceFileTarget>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplacedFileEntry {
+    pub file: String,
+    pub count: usize,
+    pub hash: String,
+    pub mtime_ms: u64,
+    pub size: u64,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplaceIssue {
+    pub file: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplacePayload {
+    pub replaced: Vec<ReplacedFileEntry>,
+    pub conflicts: Vec<ReplaceIssue>,
+    pub skipped: Vec<ReplaceIssue>,
+    pub total_replaced: usize,
+    pub total_files: usize,
+}
+
+fn compile_search_regex(
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    is_regex: bool,
+) -> Result<regex::Regex> {
+    let pattern = if is_regex {
+        query.to_string()
+    } else {
+        regex::escape(query)
+    };
+    let pattern = if whole_word {
+        format!(r"\b(?:{pattern})\b")
+    } else {
+        pattern
+    };
+    RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .build()
+        .with_context(|| format!("invalid search pattern: {query}"))
+}
+
+pub fn replace_files(repo: &Path, input: ReplaceInput) -> Result<ReplacePayload> {
+    if input.query.is_empty() || input.files.is_empty() {
+        return Ok(ReplacePayload {
+            replaced: Vec::new(),
+            conflicts: Vec::new(),
+            skipped: Vec::new(),
+            total_replaced: 0,
+            total_files: 0,
+        });
+    }
+
+    let repo_canon = canonical_repo(repo)?;
+    let re = compile_search_regex(
+        &input.query,
+        input.case_sensitive,
+        input.whole_word,
+        input.regex,
+    )?;
+
+    let mut replaced = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut skipped = Vec::new();
+    let mut total_replaced = 0usize;
+
+    for target_req in input.files {
+        let rel = match normalize_rel(&target_req.file) {
+            Ok(r) if !r.is_empty() => r,
+            _ => {
+                skipped.push(ReplaceIssue {
+                    file: target_req.file,
+                    reason: "invalid file path".to_string(),
+                });
+                continue;
+            }
+        };
+        if let Err(err) = reject_agent_hidden(&repo_canon, &rel) {
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: err.to_string(),
+            });
+            continue;
+        }
+        let abs = repo_canon.join(&rel);
+        if let Err(err) = ensure_contained(&repo_canon, &abs, &rel) {
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: err.to_string(),
+            });
+            continue;
+        }
+        let meta = match std::fs::metadata(&abs) {
+            Ok(m) if m.is_file() => m,
+            _ => {
+                skipped.push(ReplaceIssue {
+                    file: rel,
+                    reason: "file does not exist".to_string(),
+                });
+                continue;
+            }
+        };
+        if meta.len() > MAX_SEARCH_FILE_BYTES {
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: "file exceeds maximum size".to_string(),
+            });
+            continue;
+        }
+        let bytes = match std::fs::read(&abs) {
+            Ok(b) => b,
+            Err(err) => {
+                skipped.push(ReplaceIssue {
+                    file: rel,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
+        if is_binary_bytes(&bytes) {
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: "binary file".to_string(),
+            });
+            continue;
+        }
+        let current_hash = ContentHash::hash_bytes(&bytes).to_hex();
+        if let Some(expected) = target_req.expected_hash.as_deref()
+            && !expected.is_empty()
+            && expected != current_hash
+        {
+            conflicts.push(ReplaceIssue {
+                file: rel,
+                reason: "file changed on disk since last search".to_string(),
+            });
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: "file is not valid UTF-8".to_string(),
+            });
+            continue;
+        };
+
+        let line_filter: Option<std::collections::HashSet<usize>> = target_req
+            .lines
+            .map(|ls| ls.into_iter().collect());
+
+        let mut count = 0usize;
+        let mut out = String::with_capacity(text.len());
+        let mut line_no = 1usize;
+        for chunk in text.split_inclusive('\n') {
+            let (body, eol) = if let Some(b) = chunk.strip_suffix("\r\n") {
+                (b, "\r\n")
+            } else if let Some(b) = chunk.strip_suffix('\n') {
+                (b, "\n")
+            } else {
+                (chunk, "")
+            };
+            let allowed = line_filter
+                .as_ref()
+                .is_none_or(|set| set.contains(&line_no));
+            if allowed {
+                let mut last = 0usize;
+                for m in re.find_iter(body) {
+                    if m.start() == m.end() {
+                        continue;
+                    }
+                    out.push_str(&body[last..m.start()]);
+                    if input.regex {
+                        let rep = re.replace(m.as_str(), input.replacement.as_str());
+                        out.push_str(&rep);
+                    } else {
+                        out.push_str(&input.replacement);
+                    }
+                    last = m.end();
+                    count += 1;
+                }
+                out.push_str(&body[last..]);
+            } else {
+                out.push_str(body);
+            }
+            out.push_str(eol);
+            line_no += 1;
+        }
+
+        if count == 0 {
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: "no matching occurrences left".to_string(),
+            });
+            continue;
+        }
+
+        let temp_name = format!(
+            ".topo-code-replace-{}-{}",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let parent = match abs.parent() {
+            Some(p) => p,
+            None => {
+                skipped.push(ReplaceIssue {
+                    file: rel,
+                    reason: "invalid parent directory".to_string(),
+                });
+                continue;
+            }
+        };
+        let temp_path = parent.join(temp_name);
+        let new_bytes = out.as_bytes();
+        let write_res = (|| -> Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)?;
+            file.write_all(new_bytes)?;
+            file.sync_all()?;
+            drop(file);
+            let _ = std::fs::set_permissions(&temp_path, meta.permissions());
+            std::fs::rename(&temp_path, &abs)?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&temp_path);
+            skipped.push(ReplaceIssue {
+                file: rel,
+                reason: err.to_string(),
+            });
+            continue;
+        }
+
+        let new_meta = std::fs::metadata(&abs)?;
+        total_replaced += count;
+        replaced.push(ReplacedFileEntry {
+            file: rel,
+            count,
+            hash: ContentHash::hash_bytes(new_bytes).to_hex(),
+            mtime_ms: mtime_ms(&new_meta),
+            size: new_bytes.len() as u64,
+            content: out,
+        });
+    }
+
+    let total_files = replaced.len();
+    Ok(ReplacePayload {
+        replaced,
+        conflicts,
+        skipped,
+        total_replaced,
+        total_files,
+    })
 }

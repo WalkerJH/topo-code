@@ -40,8 +40,8 @@
   /* Engraved ink */
   --text: #e6e8ed;
   --text-strong: #f4f5f7;
-  --text-soft: #bcc1ca;
-  --muted: #878e99;
+  --text-soft: #cdd2da;
+  --muted: #b0b7c2;
 
   /* Structural flow / links / navigation — cyanotype blue */
   --accent: #45a2f8;
@@ -83,7 +83,7 @@
   --green: #34b393;
   --green-bg: rgba(52, 179, 147, 0.15);
   --green-border: rgba(52, 179, 147, 0.38);
-  --red: #e5484d;
+  --red: #f0686c;
   --red-soft: #ff8e92;
   --red-bg: rgba(229, 72, 77, 0.15);
   --red-bg-hover: rgba(229, 72, 77, 0.26);
@@ -105,13 +105,13 @@
   --diff-del-bg: rgba(206, 76, 82, 0.28);
 
   /* Syntax highlighting (separated from Task viridian and diff washes) */
-  --syntax-keyword: #e58a8e;
-  --syntax-string: #9fd0b7;
-  --syntax-number: #7db6ef;
-  --syntax-function: #93b7e0;
-  --syntax-type: #d9b26f;
-  --syntax-tag: #7cc4c4;
-  --syntax-meta: #b3a4d4;
+  --syntax-keyword: #f29ca0;
+  --syntax-string: #a9dcc1;
+  --syntax-number: #8fc2f7;
+  --syntax-function: #a3c6ee;
+  --syntax-type: #e6c07d;
+  --syntax-tag: #8ad4d4;
+  --syntax-meta: #c4b6e3;
 
   /* Neutral overlays */
   --neutral-bg-faint: rgba(188, 193, 202, 0.04);
@@ -141,7 +141,7 @@
 
   /* Typography */
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: "Intel One Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --text-sm: 0.75rem;
   --text-med: 0.8125rem;
@@ -153,7 +153,6 @@
   --leading-snug: 1.4;
   --leading-normal: 1.55;
 
-  --tracking-tight: -0.015em;
   --tracking-wide: 0.09em;
 
   /* Spacing */
@@ -231,10 +230,10 @@
   --border-strong: rgba(24, 26, 30, 0.3);
   --edge-highlight: rgba(255, 255, 255, 0.85);
 
-  --text: #181a1e;
-  --text-strong: #101216;
-  --text-soft: #3d424b;
-  --muted: #5f6570;
+  --text: #242930;
+  --text-strong: #1b1f24;
+  --text-soft: #3f4650;
+  --muted: #555c68;
 
   --accent: #1764b3;
   --accent-bg-faint: rgba(23, 100, 179, 0.05);
@@ -242,11 +241,11 @@
   --accent-border: rgba(23, 100, 179, 0.35);
 
   --primary: #1764b3;
-  --primary-hover: #1f73c7;
+  --primary-hover: #145ca6;
   --primary-border: #0f4f8f;
   --on-primary: #f4f5f7;
 
-  --viridian: #147a63;
+  --viridian: #11725c;
   --viridian-strong: #0e5a49;
   --viridian-bg: rgba(20, 122, 99, 0.12);
   --viridian-bg-strong: rgba(20, 122, 99, 0.18);
@@ -267,16 +266,16 @@
   --purple-bg-strong: var(--viridian-bg-strong);
   --purple-border-strong: var(--viridian-border-strong);
 
-  --green: #147a63;
+  --green: #11725c;
   --green-bg: rgba(20, 122, 99, 0.12);
   --green-border: rgba(20, 122, 99, 0.35);
-  --red: #d13239;
+  --red: #c42b32;
   --red-soft: #9e1c23;
   --red-bg: rgba(209, 50, 57, 0.12);
   --red-bg-hover: rgba(209, 50, 57, 0.2);
   --red-border: rgba(209, 50, 57, 0.35);
   --red-border-strong: rgba(209, 50, 57, 0.55);
-  --amber: #8f6414;
+  --amber: #855b10;
   --amber-bg: rgba(143, 100, 20, 0.12);
   --amber-border: rgba(143, 100, 20, 0.35);
   --amber-border-strong: rgba(143, 100, 20, 0.55);
@@ -290,13 +289,13 @@
   --diff-add-bg: rgba(36, 132, 68, 0.22);
   --diff-del-bg: rgba(196, 52, 58, 0.2);
 
-  --syntax-keyword: #a8323a;
-  --syntax-string: #1a6b55;
-  --syntax-number: #1764b3;
-  --syntax-function: #2c5f8a;
-  --syntax-type: #825a12;
-  --syntax-tag: #1f6f75;
-  --syntax-meta: #5e4b8a;
+  --syntax-keyword: #9b232b;
+  --syntax-string: #145c48;
+  --syntax-number: #1155a0;
+  --syntax-function: #215078;
+  --syntax-type: #734d0b;
+  --syntax-tag: #165e64;
+  --syntax-meta: #4f3e78;
 
   --neutral-bg-faint: rgba(61, 66, 75, 0.035);
   --neutral-bg: rgba(61, 66, 75, 0.075);

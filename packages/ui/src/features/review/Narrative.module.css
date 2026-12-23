@@ -55,7 +55,6 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
     color: var(--muted);
   }
 
@@ -87,7 +86,6 @@
   margin: 0;
   font-size: var(--text-xl);
   font-weight: 600;
-  letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
   color: var(--text-strong);
   min-width: 0;
@@ -295,7 +293,6 @@
   font-family: var(--font-mono);
   font-size: var(--text-med);
   font-weight: 500;
-  letter-spacing: var(--tracking-tight);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -547,7 +544,7 @@
 }
 
 .symbolGhostBtn {
-  opacity: 0.6;
+  opacity: 0.8;
   transition:
     opacity var(--duration-normal) var(--ease-default),
     background var(--duration-normal) var(--ease-default),
@@ -659,7 +656,6 @@
     white-space: nowrap;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    letter-spacing: var(--tracking-tight);
     color: var(--muted);
   }
 }
@@ -850,7 +846,7 @@
 
     & .crossrefArrow {
       flex-shrink: 0;
-      opacity: 0.7;
+      opacity: 0.85;
     }
   }
 }
@@ -988,7 +984,6 @@
   font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text);
-  letter-spacing: var(--tracking-tight);
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;

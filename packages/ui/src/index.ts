@@ -79,7 +79,6 @@ export type { EmptyStateProps } from "./primitives/EmptyState";
 export { EmptyState } from "./primitives/EmptyState";
 export type {
   ErrorBannerProps,
-  ErrorBannerTone,
   ErrorBannerVariant,
 } from "./primitives/ErrorBanner";
 export { ErrorBanner } from "./primitives/ErrorBanner";

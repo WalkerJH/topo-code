@@ -130,7 +130,6 @@
   padding: 0 var(--space-8) 0 var(--space-8);
   text-align: right;
   color: var(--muted);
-  opacity: 0.6;
   white-space: nowrap;
   user-select: none;
 
@@ -153,7 +152,7 @@
   border: none;
   background: transparent;
   white-space: pre;
-  color: var(--text-soft);
+  color: var(--text);
   font: inherit;
   text-align: left;
   cursor: text;
@@ -251,12 +250,12 @@
 
     & .diffSign {
       color: var(--accent);
-      opacity: 0.7;
+      opacity: 0.85;
     }
   }
 
   &.diffDimmed {
-    opacity: 0.5;
+    opacity: 0.72;
   }
 }
 
@@ -284,7 +283,7 @@
 .diffGapDots {
   display: inline-block;
   vertical-align: middle;
-  opacity: 0.7;
+  opacity: 0.85;
 }
 
 .diffGapContext {

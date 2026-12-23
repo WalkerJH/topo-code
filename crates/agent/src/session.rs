@@ -19,7 +19,6 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
-const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 16;
 /// Maximum number of idle persisted sessions kept in the in-memory cache.
 const MAX_IDLE_SESSIONS: usize = 16;
 /// Maximum number of persisted repo sessions returned by the Tasks list.
@@ -43,17 +42,6 @@ const MIN_RECENT_TURN_GROUPS: usize = 2;
 /// Maximum character length for the deterministic compaction summary message.
 const MAX_COMPACTION_SUMMARY_CHARS: usize = 4_000;
 const COMPACTION_MARKER: &str = "[Earlier conversation compacted";
-
-fn validate_parallel_tool_call_batch(tool_calls: &[ToolCall]) -> Result<()> {
-    if tool_calls.len() > MAX_PARALLEL_TOOL_CALLS_PER_TURN {
-        anyhow::bail!(
-            "model requested {} parallel tool calls in one turn, exceeding the limit of {}; rejected the batch without executing any tools",
-            tool_calls.len(),
-            MAX_PARALLEL_TOOL_CALLS_PER_TURN
-        );
-    }
-    Ok(())
-}
 
 const SYSTEM_PROMPT: &str = include_str!("../system_prompt.md");
 
@@ -1478,8 +1466,6 @@ async fn run_agent_loop(
         )
         .await?;
 
-        validate_parallel_tool_call_batch(&completion.tool_calls)?;
-
         let llm_headers_ms = llm_request_sent_ms.map(|s| s + completion.headers_ms);
         let first_delta_ms = completion
             .first_delta_ms
@@ -1649,9 +1635,8 @@ fn record_turn_timings(
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentRuntime, AgentSession, MAX_IDLE_SESSIONS, MAX_PARALLEL_TOOL_CALLS_PER_TURN,
-        ToolExecEnv, compact_messages_with_budget, execute_tool_phase, prune_idle_session_cache,
-        tool_execution_phases, validate_parallel_tool_call_batch,
+        AgentRuntime, AgentSession, MAX_IDLE_SESSIONS, ToolExecEnv, compact_messages_with_budget,
+        execute_tool_phase, prune_idle_session_cache, tool_execution_phases,
     };
     use crate::store::Store;
     use crate::types::{
@@ -1660,17 +1645,6 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{broadcast, watch};
-
-    fn tool_call(idx: usize) -> ToolCall {
-        ToolCall {
-            id: format!("call_{idx}"),
-            kind: "function".to_string(),
-            function: ToolCallFunction {
-                name: "read".to_string(),
-                arguments: "{}".to_string(),
-            },
-        }
-    }
 
     fn tool_call_with(id: &str, name: &str, arguments: &str) -> ToolCall {
         ToolCall {
@@ -1789,22 +1763,6 @@ mod tests {
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn parallel_tool_call_batch_rejects_more_than_sixteen_calls() {
-        let at_limit: Vec<ToolCall> = (0..MAX_PARALLEL_TOOL_CALLS_PER_TURN)
-            .map(tool_call)
-            .collect();
-        assert!(validate_parallel_tool_call_batch(&at_limit).is_ok());
-
-        let mut over_limit = at_limit;
-        over_limit.push(tool_call(MAX_PARALLEL_TOOL_CALLS_PER_TURN));
-        let err = validate_parallel_tool_call_batch(&over_limit)
-            .expect_err("17 parallel tool calls must be rejected")
-            .to_string();
-        assert!(err.contains("17 parallel tool calls"), "got: {err}");
-        assert!(err.contains("limit of 16"), "got: {err}");
     }
 
     #[tokio::test]

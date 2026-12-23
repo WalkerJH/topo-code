@@ -6,7 +6,7 @@
   font-size: var(--text-sm);
   font-weight: 600;
   line-height: var(--leading-tight);
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   padding: 2px var(--space-6);
@@ -37,17 +37,5 @@
     --pill-fg: var(--red);
     --pill-bg: var(--red-bg);
     --pill-border: var(--red-border);
-  }
-
-  &.amber {
-    --pill-fg: var(--amber);
-    --pill-bg: var(--amber-bg);
-    --pill-border: var(--amber-border);
-  }
-
-  &.purple {
-    --pill-fg: var(--purple);
-    --pill-bg: var(--green-bg);
-    --pill-border: var(--green-border);
   }
 }

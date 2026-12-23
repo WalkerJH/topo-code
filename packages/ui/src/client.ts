@@ -1014,6 +1014,105 @@ export async function saveRepoFile(
   return res.json();
 }
 
+export interface SearchMatchSpan {
+  start: number;
+  end: number;
+}
+
+export interface SearchLineMatch {
+  line: number;
+  text: string;
+  matches: SearchMatchSpan[];
+}
+
+export interface SearchFileResult {
+  file: string;
+  hash: string;
+  lines: SearchLineMatch[];
+}
+
+export interface SearchFilesRequest {
+  repo?: string;
+  query: string;
+  case_sensitive?: boolean;
+  whole_word?: boolean;
+  regex?: boolean;
+  include?: string;
+  exclude?: string;
+  max_matches?: number;
+}
+
+export interface SearchFilesResponse {
+  files: SearchFileResult[];
+  total_matches: number;
+  total_files: number;
+  truncated: boolean;
+}
+
+export async function searchRepoFiles(
+  req: SearchFilesRequest,
+  signal?: AbortSignal,
+): Promise<SearchFilesResponse> {
+  const res = await apiFetch("/api/files/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+    signal,
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export interface ReplaceFileTarget {
+  file: string;
+  expected_hash?: string | null;
+  lines?: number[];
+}
+
+export interface ReplaceFilesRequest {
+  repo?: string;
+  query: string;
+  replacement: string;
+  case_sensitive?: boolean;
+  whole_word?: boolean;
+  regex?: boolean;
+  files: ReplaceFileTarget[];
+}
+
+export interface ReplacedFileEntry {
+  file: string;
+  count: number;
+  hash: string;
+  mtime_ms: number;
+  size: number;
+  content: string;
+}
+
+export interface ReplaceIssue {
+  file: string;
+  reason: string;
+}
+
+export interface ReplaceFilesResponse {
+  replaced: ReplacedFileEntry[];
+  conflicts: ReplaceIssue[];
+  skipped: ReplaceIssue[];
+  total_replaced: number;
+  total_files: number;
+}
+
+export async function replaceInRepoFiles(
+  req: ReplaceFilesRequest,
+): Promise<ReplaceFilesResponse> {
+  const res = await apiFetch("/api/files/replace", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
 export interface EditorBufferRequest {
   repo: string;
   file: string;

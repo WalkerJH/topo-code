@@ -87,28 +87,39 @@ Treat **Dark Mode** and **Light Mode** as first-class sibling environments with 
   - Avoid **olive-brown warm grays** (reads as military/tactical field tech).
 - **Light Mode — *Satin Aluminum & Crisp Paper Drafting Table*:** Modeled on a sunlit Swiss cartographic drafting studio, combining true-neutral light gray tables, crisp matte archival plates, anodized chrome strips, and satin-aluminum detented controls with crisp dark rims.
 
-### Surface & Ink Reference
+### Surface & Ink Roles
+
+Exact hex values live in `packages/ui/src/tokens.css` as the single source of truth. Calibrate each role independently per polarity so both themes hit high instrument-dial legibility without harsh extremes:
 
 | Role | Dark Mode *(Matte Carbon Workbench)* | Light Mode *(Drafting Table)* |
 | :--- | :--- | :--- |
-| **Table / Canvas Base** | `#0d0e10` | `#ececec` |
-| **Recesses / Tracks** | `#101114` | `#efefef` |
-| **Resting Plates** | `#16171a` | `#fafafa` / `#fdfdfd` |
-| **Housings / Chrome Strips** | `#1e2024` | `#f1f1f1` |
-| **Raised Detented Controls** | `#27292f` | `#fdfdfd` → `#f3f3f3` resting; `#ffffff` → `#f3f3f3` active |
-| **Primary Ink** | `#f4f5f7` *(optical white)* | `#181a1e` *(carbon ink)* |
-| **Secondary Ink** | `#bcc1ca` *(anodized silver)* | `#3d424b` *(charcoal)* |
-| **Labels / Chrome Ink** | `#878e99` *(neutral slate)* | `#5f6570` *(muted graphite)* |
+| **Table / Canvas Base** | Deep neutral matte carbon | True-neutral light gray drafting table |
+| **Recesses / Tracks** | Slightly darker inset wells and code recesses | Slightly shaded inset wells and tracks |
+| **Resting Plates** | Grounded matte charcoal plates | Crisp archival paper / off-white matte plates |
+| **Housings / Chrome Strips** | Subtle neutral anodized aluminum bands | Soft neutral satin-aluminum bands |
+| **Raised Detented Controls** | Highest neutral surface with crisp top-edge sheen | Brightest matte face with subtle vertical gradient and crisp rim |
+| **Primary Ink** | Crisp optical white (never harsh neon bloom) | Deep slate-carbon ink (avoid pure-black heaviness on near-white paper) |
+| **Secondary Ink** | Bright anodized silver | Strong graphite charcoal |
+| **Labels / Chrome Ink** | High-legibility neutral slate (strong enough for small uppercase mono) | Firm muted graphite |
+
+### Contrast Targets
+
+Aim above typical SaaS minimums—legibility is core to precision optics:
+
+- **Primary text & code:** Keep default prose, code identifiers, and unchanged diff lines on **primary ink** (not downgraded to secondary/muted ink). Target strong perceptual contrast across both modes (Light mode comfortable deep carbon rather than pure `#000`).
+- **Syntax & operators:** Give operators at least secondary-ink contrast; keep syntax pigments balanced against each other and comfortably readable on both plain code recesses and tinted diff washes.
+- **Labels, metadata & comments:** Target **WCAG ≥ 5.5:1** on primary surfaces and comfortable APCA contrast (**`Lc ≥ 58` dark, `Lc ≥ 70` light**), especially for `12px` uppercase monospace labels.
+- **No stacked dimming on resting text:** Avoid lowering `opacity` on already-muted tokens for readable chrome; reserve strong dimming for genuinely disabled controls.
 
 ### The 90/10 Rule & Flat Enamel Accents
 
-Keep roughly 90% of the UI chrome achromatic. Reserve saturated color strictly for **flat painted-enamel** state and meaning—**zero glowing LED `box-shadow`s**:
+Keep roughly 90% of the UI chrome achromatic. Reserve saturated color strictly for **flat painted-enamel** state and meaning—**zero glowing LED `box-shadow`s**. Tune each pigment separately per polarity so text/icons stay crisp against their surfaces:
 
-| Accent | Dark | Light | Semantic Meaning |
-| :--- | :--- | :--- | :--- |
-| **Leica Carmine / Swiss Signal Red** | `#e5484d` | `#d13239` | Primary signal, high-attention alerts, active triggers, warnings/errors, conflicts, and destructive markers *(do not overuse on ordinary selection)* |
-| **Cyanotype / Survey Blue** | `#45a2f8` | `#1764b3` | Structural flow, directional links, cross-surface references, and jump targets |
-| **Optical Viridian** | `#34b393` | `#147a63` | Inspired by Zeiss/Nikon lens multi-coatings and drafting ink; marks confirmed/verified states, elevated annotation layers, and structural contours |
+| Accent | Semantic Meaning |
+| :--- | :--- |
+| **Leica Carmine / Swiss Signal Red** | Primary signal, high-attention alerts, active triggers, warnings/errors, conflicts, and destructive markers *(do not overuse on ordinary selection)* |
+| **Cyanotype / Survey Blue** | Structural flow, directional links, cross-surface references, and jump targets |
+| **Optical Viridian** | Inspired by Zeiss/Nikon lens multi-coatings and drafting ink; marks confirmed/verified states, elevated annotation layers, and structural contours |
 
 ### Signal Separation & Semantic Tokens
 
@@ -143,9 +154,14 @@ Use typography as the primary tool for organizing dense technical information ca
 
 - **Strict type pairing (no serifs or cursive):**
   - **UI & Prose:** Utilitarian neo-grotesque technical sans (*IBM Plex Sans*).
-  - **Data, Labels & Telemetry:** Razor-sharp, high-legibility monospace (*IBM Plex Mono*).
+  - **Data, Labels & Telemetry:** Razor-sharp, high-legibility monospace (*Intel One Mono*).
   - Do **not** use italic serifs, cursive, or literary display fonts for chrome, section headers, or overlay prose.
-- **Engraved micro-labels with a contrast floor:** Style panel titles, section dividers, and metadata as crisp uppercase tracked-out monospace (`10px–11px`, `0.08em–0.11em` tracking). Ensure every readable label maintains comfortable contrast in both Light and Dark modes (avoid overly faint muted grays on non-Retina displays).
+- **Type scale:**
+  - `--text-sm` (`0.75rem` / `12px`): Engraved micro-labels, pills, badges, compact controls, and tabular metadata.
+  - `--text-med` (`0.8125rem` / `13px`): Standard UI controls, buttons, inputs, code blocks, and body copy.
+  - `--text-lg` (`0.875rem` / `14px`): Multi-line text inputs (`Textarea`), empty states, and prominent prose.
+  - `--text-xl` (`1rem` / `16px`): Section and dialog headings.
+- **Engraved micro-labels with a high contrast floor:** Style panel titles, section dividers, and metadata as crisp uppercase tracked-out monospace (`0.75rem` / `12px`, wide letter-spacing). Because thin uppercase mono is harder to scan than body sans, keep labels comfortably above typical muted-gray floors in both Light and Dark modes and avoid compounding low `opacity` on resting chrome.
 - **Tabular numerals everywhere:** Apply `tabular-nums` to all indices, counts, ratios, timings, and metrics so columns align cleanly and live telemetry stays rock-steady.
 - **Distinct typographic registers:** Visually separate *primary data/content*, *structural chrome* (engraved labels, datum strips), and *annotation/conversational prose* (clean sans typography with crisp inline tokens and link chips).
 

@@ -127,9 +127,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
       )}
       {submitError && (
         <div className={styles.composerError}>
-          <ErrorBanner tone="warning" variant="strip">
-            {submitError}
-          </ErrorBanner>
+          <ErrorBanner variant="strip">{submitError}</ErrorBanner>
         </div>
       )}
 

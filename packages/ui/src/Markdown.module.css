@@ -266,7 +266,7 @@
   & :global(.hljs-template-variable),
   & :global(.hljs-params),
   & :global(.hljs-property) {
-    color: var(--text-soft);
+    color: var(--text);
   }
 
   & :global(.hljs-deletion) {

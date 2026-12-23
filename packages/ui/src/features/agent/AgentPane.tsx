@@ -416,9 +416,7 @@ export const AgentPane: React.FC = () => {
       </div>
 
       {sessionsError && (
-        <ErrorBanner tone="warning" variant="strip">
-          {sessionsError}
-        </ErrorBanner>
+        <ErrorBanner variant="strip">{sessionsError}</ErrorBanner>
       )}
 
       {mode === "open" ? (
@@ -693,9 +691,7 @@ export const AgentPane: React.FC = () => {
             )}
           </p>
           {deleteError && (
-            <ErrorBanner tone="warning" variant="strip">
-              {deleteError}
-            </ErrorBanner>
+            <ErrorBanner variant="strip">{deleteError}</ErrorBanner>
           )}
         </Modal>
       )}

@@ -872,8 +872,8 @@ const edgeRelClass: Record<string, string> = {
 const opTone: Record<string, PillTone> = {
   created: "green",
   deleted: "red",
-  signature_changed: "amber",
-  visibility_changed: "amber",
+  signature_changed: "red",
+  visibility_changed: "red",
 };
 
 const SymbolCard: React.FC<{
@@ -989,7 +989,7 @@ const SymbolCard: React.FC<{
                 {node.qualified_name}
               </span>
               {isSharedHub && hubCallerCount && (
-                <Pill tone="purple" className={styles.hubPill}>
+                <Pill tone="green" className={styles.hubPill}>
                   <span>shared</span>
                   <span>{hubCallerCount} callers</span>
                 </Pill>

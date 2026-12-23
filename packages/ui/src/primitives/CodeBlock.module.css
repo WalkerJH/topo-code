@@ -1,5 +1,5 @@
 .block {
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--bg-code);
   border: var(--border-w-thin) solid var(--border);
   box-shadow: var(--shadow-code);
@@ -7,7 +7,7 @@
 
   &.framed {
     border-color: var(--border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-sm);
     background: var(--surface-plate);
     box-shadow: var(--shadow-plate);
   }
@@ -32,10 +32,11 @@
     & .copyBtn {
       appearance: none;
       border: var(--border-w-thin) solid var(--border);
-      background: var(--surface-plate);
+      background: var(--bg-control);
       color: var(--muted);
       border-radius: var(--radius-sm);
       padding: 2px var(--space-6);
+      box-shadow: var(--shadow-control);
       font-family: var(--font-mono);
       font-size: var(--text-sm);
       text-transform: uppercase;
@@ -45,6 +46,7 @@
         color var(--duration-fast) var(--ease-default),
         border-color var(--duration-fast) var(--ease-default),
         background var(--duration-fast) var(--ease-default),
+        box-shadow var(--duration-fast) var(--ease-default),
         transform var(--duration-fast) var(--ease-default);
 
       &:hover {
@@ -54,11 +56,12 @@
       }
 
       &:active {
+        box-shadow: var(--shadow-pressed);
         transform: translateY(1px);
       }
 
       &:focus-visible {
-        outline: 1px solid var(--accent);
+        outline: 1px solid var(--border-strong);
         outline-offset: 1px;
       }
     }

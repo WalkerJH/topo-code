@@ -1,8 +1,7 @@
 import type React from "react";
 import styles from "./Pill.module.css";
 
-export type PillTone =
-  "neutral" | "accent" | "green" | "red" | "amber" | "purple";
+export type PillTone = "neutral" | "accent" | "green" | "red";
 
 export interface PillProps extends React.ComponentPropsWithoutRef<"span"> {
   tone?: PillTone;
@@ -14,8 +13,6 @@ const toneClass: Record<PillTone, string | undefined> = {
   accent: styles.accent,
   green: styles.green,
   red: styles.red,
-  amber: styles.amber,
-  purple: styles.purple,
 };
 
 export const Pill: React.FC<PillProps> = ({

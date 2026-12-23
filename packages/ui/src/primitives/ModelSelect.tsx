@@ -235,7 +235,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = ({
           </div>
 
           {modelsError && (
-            <ErrorBanner tone="warning" variant="strip">
+            <ErrorBanner variant="strip">
               Using fallback list ({modelsError})
             </ErrorBanner>
           )}

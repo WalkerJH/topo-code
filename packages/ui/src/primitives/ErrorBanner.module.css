@@ -8,12 +8,6 @@
   line-height: var(--leading-snug);
   word-break: break-word;
 
-  &.warning {
-    background: var(--amber-bg);
-    border-color: var(--amber-border-strong);
-    color: var(--amber);
-  }
-
   &.strip {
     padding: var(--space-6) var(--space-16);
     border: none;
@@ -21,14 +15,6 @@
     border-bottom: var(--border-w-thin) solid var(--red-border-strong);
     background: var(--red-bg);
     font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    letter-spacing: 0.01em;
-  }
-
-  &.warning.strip {
-    padding: var(--space-4) var(--space-8);
-    border-bottom: var(--border-w-thin) solid var(--border);
-    background: var(--amber-bg);
     font-size: var(--text-sm);
   }
 

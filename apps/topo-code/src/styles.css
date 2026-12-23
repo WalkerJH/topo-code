@@ -9,27 +9,27 @@
 }
 
 @font-face {
-  font-family: "IBM Plex Mono";
+  font-family: "Intel One Mono";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url("./assets/fonts/ibm-plex-mono-400.woff2") format("woff2");
+  src: url("./assets/fonts/intel-one-mono-400.woff2") format("woff2");
 }
 
 @font-face {
-  font-family: "IBM Plex Mono";
+  font-family: "Intel One Mono";
   font-style: normal;
   font-weight: 500;
   font-display: swap;
-  src: url("./assets/fonts/ibm-plex-mono-500.woff2") format("woff2");
+  src: url("./assets/fonts/intel-one-mono-500.woff2") format("woff2");
 }
 
 @font-face {
-  font-family: "IBM Plex Mono";
+  font-family: "Intel One Mono";
   font-style: normal;
-  font-weight: 600;
+  font-weight: 600 700;
   font-display: swap;
-  src: url("./assets/fonts/ibm-plex-mono-600.woff2") format("woff2");
+  src: url("./assets/fonts/intel-one-mono-700.woff2") format("woff2");
 }
 
 :root {

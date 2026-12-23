@@ -256,6 +256,8 @@ async fn prepare_server(
         .route("/api/files/tree", get(handle_files_tree))
         .route("/api/files/read", get(handle_files_read))
         .route("/api/files/save", post(handle_files_save))
+        .route("/api/files/search", post(handle_files_search))
+        .route("/api/files/replace", post(handle_files_replace))
         .route("/api/file-tree", get(handle_files_tree))
         .route("/api/file-read", get(handle_files_read))
         .route("/api/file-save", post(handle_files_save))
@@ -1549,6 +1551,129 @@ async fn handle_files_read(
         return json_err(anyhow::anyhow!("missing file"));
     };
     let res = tokio::task::spawn_blocking(move || files::read_file(&repo, &file))
+        .await
+        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        .and_then(|r| r);
+    match res {
+        Ok(payload) => serialize_json(&payload),
+        Err(e) => json_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchFilesRequest {
+    #[serde(default)]
+    repo: Option<String>,
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    whole_word: bool,
+    #[serde(default)]
+    regex: bool,
+    #[serde(default)]
+    include: Option<String>,
+    #[serde(default)]
+    exclude: Option<String>,
+    #[serde(default)]
+    max_matches: Option<usize>,
+}
+
+async fn handle_files_search(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SearchFilesRequest>,
+) -> Response {
+    let requested = body
+        .repo
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| active_repo_path(&state));
+    let Some(requested) = requested else {
+        return no_active_repo_response();
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let input = files::SearchInput {
+        query: body.query,
+        case_sensitive: body.case_sensitive,
+        whole_word: body.whole_word,
+        regex: body.regex,
+        include: body.include,
+        exclude: body.exclude,
+        max_matches: body.max_matches,
+    };
+    let res = tokio::task::spawn_blocking(move || files::search_files(&repo, input))
+        .await
+        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        .and_then(|r| r);
+    match res {
+        Ok(payload) => serialize_json(&payload),
+        Err(e) => json_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReplaceFileTargetRequest {
+    file: String,
+    #[serde(default)]
+    expected_hash: Option<String>,
+    #[serde(default)]
+    lines: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReplaceFilesRequest {
+    #[serde(default)]
+    repo: Option<String>,
+    query: String,
+    #[serde(default)]
+    replacement: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    whole_word: bool,
+    #[serde(default)]
+    regex: bool,
+    files: Vec<ReplaceFileTargetRequest>,
+}
+
+async fn handle_files_replace(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ReplaceFilesRequest>,
+) -> Response {
+    let requested = body
+        .repo
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| active_repo_path(&state));
+    let Some(requested) = requested else {
+        return no_active_repo_response();
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let input = files::ReplaceInput {
+        query: body.query,
+        replacement: body.replacement,
+        case_sensitive: body.case_sensitive,
+        whole_word: body.whole_word,
+        regex: body.regex,
+        files: body
+            .files
+            .into_iter()
+            .map(|f| files::ReplaceFileTarget {
+                file: f.file,
+                expected_hash: f.expected_hash,
+                lines: f.lines,
+            })
+            .collect(),
+    };
+    let res = tokio::task::spawn_blocking(move || files::replace_files(&repo, input))
         .await
         .map_err(|e| anyhow::anyhow!("task join error: {e}"))
         .and_then(|r| r);

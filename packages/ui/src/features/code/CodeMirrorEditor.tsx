@@ -26,7 +26,19 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import {
+  closeSearchPanel,
+  findNext,
+  findPrevious,
+  highlightSelectionMatches,
+  openSearchPanel,
+  replaceAll,
+  replaceNext,
+  SearchQuery,
+  search,
+  searchKeymap,
+  setSearchQuery,
+} from "@codemirror/search";
 import {
   Compartment,
   EditorSelection,
@@ -54,8 +66,9 @@ import {
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import type React from "react";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "./CodeWorkspace.module.css";
+import { FindReplacePlate } from "./FindReplacePlate";
 
 export interface ChangedLines {
   added: Set<number>;
@@ -82,6 +95,7 @@ interface CodeMirrorEditorProps {
   initialState?: EditorState;
   initialScrollTop?: number;
   reveal?: RevealLineRequest | null;
+  findRequest?: { showReplace: boolean; seq: number } | null;
   onPersistState: (file: string, state: EditorState, scrollTop: number) => void;
   onChange: (text: string) => void;
   onCursorChange?: (position: CursorPosition) => void;
@@ -222,11 +236,11 @@ const codeHighlightStyle = HighlightStyle.define([
   },
   {
     tag: [t.variableName, t.propertyName, t.attributeName],
-    color: "var(--text-soft)",
+    color: "var(--text)",
   },
   {
     tag: t.operator,
-    color: "var(--muted)",
+    color: "var(--text-soft)",
   },
 ]);
 
@@ -302,23 +316,31 @@ const editorTheme = EditorView.theme({
     color: "var(--text)",
   },
   ".cm-matchingBracket": {
-    backgroundColor: "var(--accent-bg)",
-    outline: "1px solid var(--accent-border)",
+    backgroundColor: "var(--neutral-bg)",
+    outline: "1px solid var(--border-strong)",
   },
   ".cm-selectionMatch": {
-    backgroundColor: "var(--accent-bg)",
+    backgroundColor: "var(--neutral-bg)",
     borderRadius: "2px",
   },
   ".cm-selectionMatch-main": {
-    backgroundColor: "var(--accent-bg-faint)",
+    backgroundColor: "var(--neutral-bg-faint)",
   },
   ".cm-searchMatch": {
-    backgroundColor: "var(--accent-bg)",
-    outline: "1px solid var(--accent-border)",
+    backgroundColor: "var(--amber-bg)",
+    outline: "1px solid var(--amber-border)",
+    borderRadius: "2px",
   },
   ".cm-searchMatch.cm-searchMatch-selected": {
-    backgroundColor: "var(--accent-bg)",
-    outline: "1px solid var(--accent)",
+    backgroundColor: "var(--amber-bg)",
+    outline: "1px solid var(--amber)",
+    borderRadius: "2px",
+  },
+  ".cm-panels:has(.cm-tc-search-shim)": {
+    display: "none",
+  },
+  ".cm-tc-search-shim": {
+    display: "none",
   },
   ".cm-tooltip": {
     backgroundColor: "var(--task-surface)",
@@ -385,6 +407,78 @@ function languageExtension(file: string): Extension {
   }
 }
 
+interface PersistedSearchState {
+  findText: string;
+  replaceText: string;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regexp: boolean;
+  open: boolean;
+  showReplace: boolean;
+}
+
+const MAX_SEARCH_MATCHES = 10_000;
+
+let persistedSearch: PersistedSearchState = {
+  findText: "",
+  replaceText: "",
+  caseSensitive: false,
+  wholeWord: false,
+  regexp: false,
+  open: false,
+  showReplace: false,
+};
+
+function createHiddenSearchPanel() {
+  const dom = document.createElement("div");
+  dom.className = "cm-tc-search-shim";
+  dom.setAttribute("aria-hidden", "true");
+  return { dom };
+}
+
+function buildSearchQuery(s: PersistedSearchState): SearchQuery {
+  return new SearchQuery({
+    search: s.findText,
+    replace: s.replaceText,
+    caseSensitive: s.caseSensitive,
+    wholeWord: s.wholeWord,
+    regexp: s.regexp,
+  });
+}
+
+function countSearchMatches(
+  state: EditorState,
+  query: SearchQuery,
+): { count: number; capped: boolean; activeIndex: number } {
+  if (!query.valid || !query.search) {
+    return { count: 0, capped: false, activeIndex: 0 };
+  }
+  const sel = state.selection.main;
+  let count = 0;
+  let activeIndex = 0;
+  let capped = false;
+  try {
+    const cursor = query.getCursor(state);
+    for (let step = cursor.next(); !step.done; step = cursor.next()) {
+      count += 1;
+      if (
+        activeIndex === 0 &&
+        step.value.from === sel.from &&
+        step.value.to === sel.to
+      ) {
+        activeIndex = count;
+      }
+      if (count >= MAX_SEARCH_MATCHES) {
+        capped = true;
+        break;
+      }
+    }
+  } catch {
+    return { count: 0, capped: false, activeIndex: 0 };
+  }
+  return { count, capped, activeIndex };
+}
+
 interface EditorCallbacks {
   onSaveShortcut: () => void;
   onGoToDefinition: (line: number, column: number) => void;
@@ -392,6 +486,9 @@ interface EditorCallbacks {
   fetchHover: (line: number, column: number) => Promise<string | null>;
   onChange: (text: string) => void;
   onCursorChange: (position: CursorPosition) => void;
+  onOpenFind: (showReplace: boolean, seedText: string | null) => void;
+  onCloseFind: () => boolean;
+  onEditorSearchChange: (state: EditorState) => void;
 }
 
 // EditorState extensions keep references to these callbacks across tab switches, so route
@@ -403,6 +500,9 @@ const editorBridge: EditorCallbacks = {
   fetchHover: () => Promise.resolve(null),
   onChange: () => {},
   onCursorChange: () => {},
+  onOpenFind: () => {},
+  onCloseFind: () => false,
+  onEditorSearchChange: () => {},
 };
 
 function tagVisibleCodeLines(view: EditorView, file: string): void {
@@ -477,6 +577,7 @@ function buildEditorState(
       crosshairCursor(),
       highlightActiveLine(),
       highlightSelectionMatches(),
+      search({ top: true, createPanel: createHiddenSearchPanel }),
       changedLinesField.init(() => changedLines),
       changedLineNumberMarkersField,
       syntaxHighlighting(codeHighlightStyle),
@@ -514,6 +615,38 @@ function buildEditorState(
             return true;
           },
         },
+        {
+          key: "Mod-f",
+          preventDefault: true,
+          run: (view) => {
+            const sel = view.state.selection.main;
+            const selected =
+              !sel.empty && sel.to - sel.from <= 200
+                ? view.state.sliceDoc(sel.from, sel.to)
+                : "";
+            const seed = selected && !selected.includes("\n") ? selected : null;
+            editorBridge.onOpenFind(false, seed);
+            return true;
+          },
+        },
+        {
+          key: "Mod-h",
+          preventDefault: true,
+          run: (view) => {
+            const sel = view.state.selection.main;
+            const selected =
+              !sel.empty && sel.to - sel.from <= 200
+                ? view.state.sliceDoc(sel.from, sel.to)
+                : "";
+            const seed = selected && !selected.includes("\n") ? selected : null;
+            editorBridge.onOpenFind(true, seed);
+            return true;
+          },
+        },
+        {
+          key: "Escape",
+          run: () => editorBridge.onCloseFind(),
+        },
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,
@@ -545,6 +678,7 @@ function buildEditorState(
             line: line.number,
             column: head - line.from,
           });
+          editorBridge.onEditorSearchChange(update.state);
         }
         if (
           update.docChanged ||
@@ -586,6 +720,82 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
   const viewRef = useRef<EditorView | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
+
+  const [searchState, setSearchState] = useState<PersistedSearchState>(() => ({
+    ...persistedSearch,
+  }));
+  const searchStateRef = useRef(searchState);
+  searchStateRef.current = searchState;
+  const [matchStats, setMatchStats] = useState<{
+    count: number;
+    capped: boolean;
+    activeIndex: number;
+    valid: boolean;
+  }>({ count: 0, capped: false, activeIndex: 0, valid: true });
+  const [focusFindSeq, setFocusFindSeq] = useState(0);
+  const [focusReplaceSeq, setFocusReplaceSeq] = useState(0);
+
+  const syncSearchToView = useCallback(
+    (next: PersistedSearchState, viewOverride?: EditorView | null) => {
+      persistedSearch = next;
+      searchStateRef.current = next;
+      setSearchState(next);
+      const view = viewOverride ?? viewRef.current;
+      if (!view) return;
+      const query = buildSearchQuery(next);
+      if (next.open) {
+        openSearchPanel(view);
+        view.dispatch({ effects: setSearchQuery.of(query) });
+        const stats = countSearchMatches(view.state, query);
+        setMatchStats({ ...stats, valid: query.valid });
+      } else {
+        closeSearchPanel(view);
+        setMatchStats({
+          count: 0,
+          capped: false,
+          activeIndex: 0,
+          valid: query.valid,
+        });
+      }
+    },
+    [],
+  );
+
+  const refreshMatchStats = useCallback((state: EditorState) => {
+    const current = searchStateRef.current;
+    if (!current.open) return;
+    const query = buildSearchQuery(current);
+    const stats = countSearchMatches(state, query);
+    setMatchStats({ ...stats, valid: query.valid });
+  }, []);
+
+  const openFindPlate = useCallback(
+    (showReplace: boolean, seedText: string | null) => {
+      const current = searchStateRef.current;
+      const next: PersistedSearchState = {
+        ...current,
+        open: true,
+        showReplace: showReplace ? true : current.showReplace,
+        findText: seedText ?? current.findText,
+      };
+      syncSearchToView(next);
+      if (showReplace) {
+        setFocusReplaceSeq((seq) => seq + 1);
+      } else {
+        setFocusFindSeq((seq) => seq + 1);
+      }
+    },
+    [syncSearchToView],
+  );
+
+  const closeFindPlate = useCallback((): boolean => {
+    const current = searchStateRef.current;
+    if (!current.open) return false;
+    syncSearchToView({ ...current, open: false });
+    viewRef.current?.focus();
+    return true;
+  }, [syncSearchToView]);
+
   editorBridge.onSaveShortcut = () => propsRef.current.onSaveShortcut();
   editorBridge.onGoToDefinition = (line, column) =>
     propsRef.current.onGoToDefinition(line, column);
@@ -596,7 +806,11 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
   editorBridge.onChange = (text) => propsRef.current.onChange(text);
   editorBridge.onCursorChange = (position) =>
     propsRef.current.onCursorChange?.(position);
+  editorBridge.onOpenFind = openFindPlate;
+  editorBridge.onCloseFind = closeFindPlate;
+  editorBridge.onEditorSearchChange = refreshMatchStats;
   const lastRevealSeqRef = useRef<number | null>(null);
+  const lastFindSeqRef = useRef<number | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -638,6 +852,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
         ],
       });
     }
+    if (searchStateRef.current.open) {
+      syncSearchToView(searchStateRef.current, view);
+    }
     if (current.reveal) {
       lastRevealSeqRef.current = current.reveal.seq;
       applyReveal(view, current.reveal);
@@ -650,7 +867,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
       view.destroy();
       viewRef.current = null;
     };
-  }, []);
+  }, [syncSearchToView]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -678,5 +895,111 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
     applyReveal(view, reveal);
   }, [props.reveal]);
 
-  return <div ref={hostRef} className={styles.editorHost} />;
+  useEffect(() => {
+    const req = props.findRequest;
+    if (!req) return;
+    if (lastFindSeqRef.current === req.seq) return;
+    lastFindSeqRef.current = req.seq;
+    const view = viewRef.current;
+    let seed: string | null = null;
+    if (view) {
+      const sel = view.state.selection.main;
+      const selected =
+        !sel.empty && sel.to - sel.from <= 200
+          ? view.state.sliceDoc(sel.from, sel.to)
+          : "";
+      if (selected && !selected.includes("\n")) {
+        seed = selected;
+      }
+    }
+    openFindPlate(req.showReplace, seed);
+  }, [props.findRequest, openFindPlate]);
+
+  const handleFindNext = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    findNext(view);
+    refreshMatchStats(view.state);
+  }, [refreshMatchStats]);
+
+  const handleFindPrevious = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    findPrevious(view);
+    refreshMatchStats(view.state);
+  }, [refreshMatchStats]);
+
+  const handleReplaceNext = useCallback(() => {
+    const view = viewRef.current;
+    if (!view || propsRef.current.readOnly) return;
+    replaceNext(view);
+    refreshMatchStats(view.state);
+  }, [refreshMatchStats]);
+
+  const handleReplaceAll = useCallback(() => {
+    const view = viewRef.current;
+    if (!view || propsRef.current.readOnly) return;
+    replaceAll(view);
+    refreshMatchStats(view.state);
+  }, [refreshMatchStats]);
+
+  return (
+    <div className={styles.editorHost}>
+      <div ref={hostRef} className={styles.editorMount} />
+      {searchState.open && (
+        <FindReplacePlate
+          showReplace={searchState.showReplace}
+          findText={searchState.findText}
+          replaceText={searchState.replaceText}
+          caseSensitive={searchState.caseSensitive}
+          wholeWord={searchState.wholeWord}
+          regexp={searchState.regexp}
+          valid={matchStats.valid}
+          readOnly={props.readOnly}
+          matchCount={matchStats.count}
+          matchCapped={matchStats.capped}
+          activeMatchIndex={matchStats.activeIndex}
+          focusFindSeq={focusFindSeq}
+          focusReplaceSeq={focusReplaceSeq}
+          onToggleReplace={() =>
+            syncSearchToView({
+              ...searchStateRef.current,
+              showReplace: !searchStateRef.current.showReplace,
+            })
+          }
+          onFindChange={(findText) =>
+            syncSearchToView({ ...searchStateRef.current, findText })
+          }
+          onReplaceChange={(replaceText) =>
+            syncSearchToView({ ...searchStateRef.current, replaceText })
+          }
+          onToggleCaseSensitive={() =>
+            syncSearchToView({
+              ...searchStateRef.current,
+              caseSensitive: !searchStateRef.current.caseSensitive,
+            })
+          }
+          onToggleWholeWord={() =>
+            syncSearchToView({
+              ...searchStateRef.current,
+              wholeWord: !searchStateRef.current.wholeWord,
+            })
+          }
+          onToggleRegexp={() =>
+            syncSearchToView({
+              ...searchStateRef.current,
+              regexp: !searchStateRef.current.regexp,
+            })
+          }
+          onFindNext={handleFindNext}
+          onFindPrevious={handleFindPrevious}
+          onReplaceNext={handleReplaceNext}
+          onReplaceAll={handleReplaceAll}
+          onClose={() => {
+            closeFindPlate();
+          }}
+        />
+      )}
+    </div>
+  );
 };
