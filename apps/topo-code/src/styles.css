@@ -58,7 +58,6 @@ body,
 
 ::selection {
   background: var(--selection-bg);
-  color: var(--text-strong);
 }
 
 button,

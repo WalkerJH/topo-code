@@ -30,6 +30,7 @@ import {
   symbolFile,
   type TaskAnchorFields,
 } from "../../types";
+import type { AnchorDraft, TargetScopeKind } from "./targeting";
 import { cleanAnchor, hasTaskAnchor } from "./taskAnchor";
 import {
   anchorFieldsFromView,
@@ -88,6 +89,14 @@ const FALLBACK_MODELS: ModelInfo[] = [
     pricing: null,
   },
 ];
+
+export interface ApertureRequest {
+  id: number;
+  anchor: AnchorDraft;
+  baseKind?: TargetScopeKind;
+  groupId?: string | null;
+  element?: HTMLElement | null;
+}
 
 export interface SendPromptRequest {
   sessionId?: string;
@@ -168,11 +177,25 @@ export interface TasksContextValue {
     sessionId: string,
     anchor?: TaskAnchorFields | null,
   ) => Promise<void>;
+  toggleTaskPlate: (sessionId: string) => void;
   closePlate: () => void;
+  apertureRequest: ApertureRequest | null;
+  requestTaskAperture: (
+    anchor: AnchorDraft,
+    options?: {
+      baseKind?: TargetScopeKind;
+      groupId?: string | null;
+      element?: HTMLElement | null;
+    },
+  ) => void;
+  clearApertureRequest: () => void;
   stopSession: (sessionId?: string) => Promise<void>;
 }
 
 const TasksContext = createContext<TasksContextValue | null>(null);
+
+export const useOptionalTasks = (): TasksContextValue | null =>
+  useContext(TasksContext);
 
 export const useTasks = (): TasksContextValue => {
   const value = useContext(TasksContext);
@@ -223,6 +246,9 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [openPlateTaskId, setOpenPlateTaskId] = useState<string | null>(null);
+  const [apertureRequest, setApertureRequest] =
+    useState<ApertureRequest | null>(null);
+  const apertureRequestSeqRef = useRef(0);
   const [anchorLostIds, setAnchorLostIds] = useState<Set<string>>(new Set());
 
   const [models, setModels] = useState<ModelInfo[]>(FALLBACK_MODELS);
@@ -1217,8 +1243,47 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
     ],
   );
 
+  const toggleTaskPlate = useCallback(
+    (sessionId: string) => {
+      if (openPlateTaskIdRef.current === sessionId) {
+        setOpenPlateTaskId(null);
+        return;
+      }
+      if (!viewsByIdRef.current[sessionId]) {
+        void ensureSessionLoaded(sessionId);
+      }
+      setOpenPlateTaskId(sessionId);
+    },
+    [ensureSessionLoaded],
+  );
+
   const closePlate = useCallback(() => {
     setOpenPlateTaskId(null);
+  }, []);
+
+  const requestTaskAperture = useCallback(
+    (
+      anchor: AnchorDraft,
+      options?: {
+        baseKind?: TargetScopeKind;
+        groupId?: string | null;
+        element?: HTMLElement | null;
+      },
+    ) => {
+      apertureRequestSeqRef.current += 1;
+      setApertureRequest({
+        id: apertureRequestSeqRef.current,
+        anchor,
+        baseKind: options?.baseKind,
+        groupId: options?.groupId,
+        element: options?.element,
+      });
+    },
+    [],
+  );
+
+  const clearApertureRequest = useCallback(() => {
+    setApertureRequest(null);
   }, []);
 
   const stopSession = useCallback(
@@ -1274,7 +1339,11 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
     deleteSession,
     openPlateTaskId,
     openPinnedTask,
+    toggleTaskPlate,
     closePlate,
+    apertureRequest,
+    requestTaskAperture,
+    clearApertureRequest,
     stopSession,
   };
 

@@ -97,14 +97,15 @@
 }
 
 .listSection {
-  flex: 0 0 30%;
-  min-height: 110px;
-  max-height: 45%;
+  flex: 0 0 32%;
+  min-height: 128px;
+  max-height: 46%;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--surface-panel);
-  border-bottom: var(--border-w-thin) solid var(--border);
+  background: var(--surface-recess);
+  border-bottom: var(--border-w-accent) solid var(--border-strong);
+  box-shadow: var(--shadow-recess);
 }
 
 .listScroll {
@@ -113,74 +114,32 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-}
-
-.listFooter {
-  flex-shrink: 0;
-  padding: var(--space-6) var(--space-8);
-  border-top: var(--border-w-thin) solid var(--border-subtle);
-  background: var(--surface-plate);
-}
-
-.newTaskBtn {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   gap: var(--space-6);
-  width: 100%;
-  height: var(--control-h-md);
-  padding: 0 var(--space-8);
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-control);
-  box-shadow: var(--shadow-control);
-  color: var(--text-soft);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-  transition:
-    background var(--duration-fast) var(--ease-default),
-    border-color var(--duration-fast) var(--ease-default),
-    color var(--duration-fast) var(--ease-default),
-    transform var(--duration-fast) var(--ease-default);
-
-  &:hover {
-    background: var(--surface-raised);
-    border-color: var(--task-border-strong);
-    color: var(--text-strong);
-  }
-
-  &:active {
-    box-shadow: var(--shadow-pressed);
-    transform: translateY(1px);
-  }
-
-  &:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: 1px;
-  }
+  padding: var(--space-8);
 }
 
 .taskRow {
   display: flex;
   align-items: stretch;
-  border-bottom: var(--border-w-thin) solid var(--border-subtle);
-  transition: background var(--duration-fast) var(--ease-default);
-
-  &:last-child {
-    border-bottom: none;
-  }
+  flex-shrink: 0;
+  border: var(--border-w-thin) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-plate);
+  box-shadow: var(--shadow-plate);
+  overflow: hidden;
+  transition:
+    background var(--duration-fast) var(--ease-default),
+    border-color var(--duration-fast) var(--ease-default),
+    box-shadow var(--duration-fast) var(--ease-default);
 
   &:hover {
-    background: var(--bg-hover);
+    background: var(--surface-elevated);
+    border-color: var(--border-strong);
   }
 
   &.taskRowActive {
     background: var(--bg-control-active);
-    box-shadow: inset 2px 0 0 var(--task-accent);
+    border-color: var(--border-strong);
   }
 }
 
@@ -190,7 +149,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-6);
   padding: var(--space-8) var(--space-12);
   border: none;
   background: transparent;
@@ -206,17 +165,21 @@
 }
 
 .taskRowTitle {
-  font-size: var(--text-med);
+  font-size: var(--text-lg);
   font-weight: 600;
-  color: var(--text);
+  line-height: var(--leading-snug);
+  color: var(--text-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .taskRowMeta {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-8);
   min-width: 0;
   font-family: var(--font-mono);
@@ -225,16 +188,39 @@
   color: var(--muted);
 }
 
+.taskRowContext {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  overflow: hidden;
+}
+
 .taskRowTime {
   margin-left: auto;
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
   white-space: nowrap;
+  color: var(--muted);
+
+  & svg {
+    flex-shrink: 0;
+    opacity: 0.8;
+  }
 }
 
 .taskRowActions {
   flex-shrink: 0;
   display: inline-flex;
   align-items: stretch;
+}
+
+.taskRowActionsButton {
+  align-items: center;
+  padding: 0 var(--space-8);
+  border-left: var(--border-w-thin) solid var(--border-subtle);
 }
 
 .rowActionBtn {
@@ -251,6 +237,7 @@
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-default),
+    border-color var(--duration-fast) var(--ease-default),
     color var(--duration-fast) var(--ease-default);
 
   &:disabled {

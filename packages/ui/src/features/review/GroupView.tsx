@@ -2,6 +2,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  BotMessageSquare,
   ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
@@ -24,6 +25,9 @@ import {
   symbolExtractedFrom,
   symbolFile,
 } from "../../types";
+import { useOptionalTasks } from "../agent/TasksContext";
+import { buildGroupAnchor, buildSymbolAnchor } from "../agent/targeting";
+import { fileBasename } from "../navigation/trail";
 import {
   type LoadContextFn,
   SymbolDiffContent,
@@ -243,6 +247,7 @@ export const GroupView: React.FC<GroupViewProps> = React.memo(
             {activeItem.kind === "group" && (
               <GroupSection
                 key={activeItem.group.group.id}
+                delta={delta}
                 group={activeItem.group}
                 lineDelta={activeItem.group.lineDelta}
                 summaryState={groupSummaries?.[activeItem.group.group.id]}
@@ -446,6 +451,22 @@ function useRevealable(defaultCollapsed: boolean, revealSeq: number | null) {
   return [collapsed, setCollapsed] as const;
 }
 
+const HeaderTaskButton: React.FC<{
+  title: string;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+}> = ({ title, onClick }) => (
+  <button
+    type="button"
+    className={styles.headerTaskBtn}
+    onClick={onClick}
+    title={title}
+    aria-label={title}
+  >
+    <BotMessageSquare size={ICON_SIZE.xs} aria-hidden="true" />
+    <span>Task</span>
+  </button>
+);
+
 export const Section: React.FC<{
   id?: string;
   dataTaskGroup?: string;
@@ -454,6 +475,7 @@ export const Section: React.FC<{
   subtitle?: React.ReactNode;
   meta?: React.ReactNode;
   metaTitle?: string;
+  headerAction?: React.ReactNode;
   lineDelta?: LineDelta;
   signals?: ChangeSignal[];
   defaultCollapsed?: boolean;
@@ -467,6 +489,7 @@ export const Section: React.FC<{
   subtitle,
   meta,
   metaTitle,
+  headerAction,
   lineDelta,
   signals,
   defaultCollapsed = false,
@@ -487,24 +510,29 @@ export const Section: React.FC<{
       data-task-group={dataTaskGroup}
       className={`${styles.groupSection} ${sectionToneClass[tone]}`}
     >
-      <button
-        type="button"
-        className={styles.groupHeader}
-        onClick={() => setIsCollapsed((v) => !v)}
-      >
-        <div className={styles.groupTitleRow}>
-          <h3 className={styles.groupTitle}>{title}</h3>
-          <div className={styles.groupHeaderRight}>
-            {hasMeta && (
-              <span className={styles.groupMeta} title={metaTitle}>
-                {meta}
-                {lineDelta && <LineDeltaBadge lineDelta={lineDelta} />}
-              </span>
-            )}
-            <Chevron open={!isCollapsed} className={styles.groupChevron} />
+      <div className={styles.groupHeader}>
+        <button
+          type="button"
+          className={styles.groupHeaderToggle}
+          onClick={() => setIsCollapsed((v) => !v)}
+        >
+          <div className={styles.groupTitleRow}>
+            <h3 className={styles.groupTitle}>{title}</h3>
+            <div className={styles.groupHeaderRight}>
+              {hasMeta && (
+                <span className={styles.groupMeta} title={metaTitle}>
+                  {meta}
+                  {lineDelta && <LineDeltaBadge lineDelta={lineDelta} />}
+                </span>
+              )}
+              <Chevron open={!isCollapsed} className={styles.groupChevron} />
+            </div>
           </div>
-        </div>
-      </button>
+        </button>
+        {headerAction && (
+          <div className={styles.groupHeaderAction}>{headerAction}</div>
+        )}
+      </div>
 
       {!isCollapsed && (
         <div className={styles.groupBody}>
@@ -539,6 +567,7 @@ const archetypeBadgeClass: Record<GroupArchetype, string> = {
 };
 
 const GroupSection: React.FC<{
+  delta: SystemDelta;
   group: GroupSectionData;
   lineDelta: LineDelta;
   summaryState?: GroupSummaryState;
@@ -550,6 +579,7 @@ const GroupSection: React.FC<{
   onOpenNeighborhood: (symbolId: string) => void;
   onLoadContext?: LoadContextFn;
 }> = ({
+  delta,
   group,
   lineDelta,
   summaryState,
@@ -561,6 +591,7 @@ const GroupSection: React.FC<{
   onOpenNeighborhood,
   onLoadContext,
 }) => {
+  const tasks = useOptionalTasks();
   const scopeText = group.group.scope || archetypeLabel(group.group.archetype);
   const { primary, secondary } = splitGroupTitle(scopeText);
   const summaryText = summaryState?.text ?? group.group.summary;
@@ -569,11 +600,30 @@ const GroupSection: React.FC<{
     archetypeBadgeClass[group.group.archetype] ?? styles.archetypeLogic;
   const [sharedCollapsed, setSharedCollapsed] = useState(false);
 
+  const handleGroupTask = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const anchor = buildGroupAnchor(delta, group.group.id, "changes");
+    if (!anchor || !tasks) return;
+    tasks.requestTaskAperture(anchor, {
+      baseKind: "group",
+      groupId: group.group.id,
+      element: event.currentTarget,
+    });
+  };
+
   return (
     <Section
       id={groupAnchorId(group.group.id)}
       dataTaskGroup={group.group.id}
       tone="primary"
+      headerAction={
+        tasks ? (
+          <HeaderTaskButton
+            title={`Create a Task for ${scopeText}`}
+            onClick={handleGroupTask}
+          />
+        ) : null
+      }
       title={
         <span className={styles.groupTitleComposite}>
           <span className={`${styles.archetypeBadge} ${badgeClass}`}>
@@ -866,6 +916,7 @@ const SymbolCard: React.FC<{
     signals,
     lineDelta,
   } = item;
+  const tasks = useOptionalTasks();
   const [localRaw, setLocalRaw] = useState(false);
 
   const isCollapsedByDefault =
@@ -1029,6 +1080,20 @@ const SymbolCard: React.FC<{
                 )}
               </span>
             )}
+            {tasks && file && (
+              <HeaderTaskButton
+                title={`Create a Task for ${node.qualified_name}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const anchor = buildSymbolAnchor(node, "changes");
+                  if (!anchor) return;
+                  tasks.requestTaskAperture(anchor, {
+                    baseKind: "symbol",
+                    element: event.currentTarget,
+                  });
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -1093,6 +1158,7 @@ export const FileDiffCard: React.FC<{
   defaultCollapsed: boolean;
   anchorPrefix?: string;
 }> = ({ raw, defaultCollapsed, anchorPrefix }) => {
+  const tasks = useOptionalTasks();
   const [expanded, setExpanded] = useState(!defaultCollapsed);
 
   const lastSlash = raw.file.lastIndexOf("/");
@@ -1106,26 +1172,47 @@ export const FileDiffCard: React.FC<{
       data-task-file={raw.file}
       className={`${styles.fileSymbolBlock} ${styles.fileDiffCard}`}
     >
-      <button
-        type="button"
-        className={styles.fileSymbolBlockHeader}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <div className={styles.fileSymbolBlockTitleRow}>
-          <Chevron open={expanded} />
-          <span className={styles.fileSymbolBlockName} title={raw.file}>
-            {dirPrefix}
-            {fileName}
-          </span>
-          <Pill>{raw.reason}</Pill>
-          <span
-            className={`${styles.fileSymbolBlockCount} ${styles.symbolLineDelta}`}
-          >
-            <span className={styles.deltaAdd}>+{raw.added_lines}</span>
-            <span className={styles.deltaDel}>-{raw.removed_lines}</span>
-          </span>
-        </div>
-      </button>
+      <div className={styles.fileSymbolBlockHeader}>
+        <button
+          type="button"
+          className={styles.fileSymbolBlockToggle}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <div className={styles.fileSymbolBlockTitleRow}>
+            <Chevron open={expanded} />
+            <span className={styles.fileSymbolBlockName} title={raw.file}>
+              {dirPrefix}
+              {fileName}
+            </span>
+            <Pill>{raw.reason}</Pill>
+            <span
+              className={`${styles.fileSymbolBlockCount} ${styles.symbolLineDelta}`}
+            >
+              <span className={styles.deltaAdd}>+{raw.added_lines}</span>
+              <span className={styles.deltaDel}>-{raw.removed_lines}</span>
+            </span>
+          </div>
+        </button>
+        {tasks && (
+          <HeaderTaskButton
+            title={`Create a Task for ${fileBasename(raw.file)}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              tasks.requestTaskAperture(
+                {
+                  surface: "changes",
+                  file: raw.file,
+                  scopeLabel: fileBasename(raw.file),
+                },
+                {
+                  baseKind: "file",
+                  element: event.currentTarget,
+                },
+              );
+            }}
+          />
+        )}
+      </div>
       {expanded && (
         <div className={`${styles.fileSymbolBlockBody} ${styles.fileDiffBody}`}>
           <UnifiedDiffBlock diff={raw.unified_diff} filePath={raw.file} />

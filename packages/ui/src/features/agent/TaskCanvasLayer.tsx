@@ -1,4 +1,11 @@
-import { Check, Loader2, Maximize2, Minimize2, X } from "lucide-react";
+import {
+  BotMessageSquare,
+  Check,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  X,
+} from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
@@ -13,14 +20,13 @@ import { useTasks } from "./TasksContext";
 import { TaskTimeline } from "./TaskTimeline";
 import {
   type AnchorDraft,
+  type AnchorScopeOption,
+  buildAnchorScopes,
   buildCursorTarget,
   findAnchorElement,
   type RectLike,
-  type ResolvedTarget,
   readSelectionTarget,
   rectToLocal,
-  resolveTargetFromElement,
-  type TargetScope,
 } from "./targeting";
 import {
   cleanAnchor,
@@ -38,14 +44,89 @@ import { anchorFieldsFromView, type SessionViewState } from "./taskModel";
 interface TaskCanvasLayerProps {
   delta: SystemDelta | null;
   surface: WorkspaceSurface;
-  aimMode: boolean;
-  onAimModeChange: (active: boolean) => void;
-  tasksLayerVisible: boolean;
   mainPanelRef: React.RefObject<HTMLElement | null>;
   codeCursorRef: {
     current: { file: string; line: number } | null;
   };
   fallbackAnchor: TaskAnchorFields | null;
+}
+
+interface PinnedAnchorTask {
+  sessionId: string;
+  summary: string;
+  anchor: TaskAnchorFields;
+  running: boolean;
+  error: boolean;
+}
+
+interface PositionedAnchorGroup {
+  key: string;
+  left: number;
+  top: number;
+  alignRight: boolean;
+  tasks: PinnedAnchorTask[];
+}
+
+function isRectVisibleInPanel(
+  rect: DOMRect,
+  element: HTMLElement,
+  panel: HTMLElement,
+): boolean {
+  if (rect.width === 0 || rect.height === 0) return false;
+  const panelRect = panel.getBoundingClientRect();
+  if (rect.bottom <= panelRect.top || rect.top >= panelRect.bottom) {
+    return false;
+  }
+  let parent = element.parentElement;
+  while (parent && parent !== panel) {
+    const overflowY = window.getComputedStyle(parent).overflowY;
+    if (
+      overflowY === "auto" ||
+      overflowY === "scroll" ||
+      overflowY === "hidden" ||
+      overflowY === "clip"
+    ) {
+      const parentRect = parent.getBoundingClientRect();
+      if (rect.bottom <= parentRect.top || rect.top >= parentRect.bottom) {
+        return false;
+      }
+    }
+    parent = parent.parentElement;
+  }
+  return true;
+}
+
+function anchorGroupsEqual(
+  a: PositionedAnchorGroup[],
+  b: PositionedAnchorGroup[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ga = a[i];
+    const gb = b[i];
+    if (
+      ga.key !== gb.key ||
+      ga.left !== gb.left ||
+      ga.top !== gb.top ||
+      ga.alignRight !== gb.alignRight ||
+      ga.tasks.length !== gb.tasks.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < ga.tasks.length; j += 1) {
+      const ta = ga.tasks[j];
+      const tb = gb.tasks[j];
+      if (
+        ta.sessionId !== tb.sessionId ||
+        ta.summary !== tb.summary ||
+        ta.running !== tb.running ||
+        ta.error !== tb.error
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -64,21 +145,26 @@ function toLocalRect(rect: RectLike, mainPanel: HTMLElement): RectLike {
 }
 
 interface CommandApertureProps {
-  anchor: AnchorDraft;
+  scopes: AnchorScopeOption[];
   style: React.CSSProperties;
   onClose: () => void;
 }
 
 const CommandAperture: React.FC<CommandApertureProps> = ({
-  anchor,
+  scopes,
   style,
   onClose,
 }) => {
   const { createPinnedTask, onOpenSettings } = useTasks();
+  const [scopeIndex, setScopeIndex] = useState(0);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+
+  const activeScope =
+    scopes[clamp(scopeIndex, 0, Math.max(0, scopes.length - 1))];
+  const anchor = activeScope.anchor;
 
   useEffect(() => {
     formRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
@@ -113,6 +199,30 @@ const CommandAperture: React.FC<CommandApertureProps> = ({
       }}
       aria-label="Command Aperture"
     >
+      {scopes.length > 1 && (
+        <fieldset className={styles.apertureScopes} aria-label="Anchor scope">
+          <span className={styles.apertureScopeCaption}>Scope</span>
+          <div className={styles.apertureScopeGroup}>
+            {scopes.map((scope, index) => {
+              const selected = index === scopeIndex;
+              return (
+                <button
+                  key={`${scope.kind}:${scope.label}`}
+                  type="button"
+                  aria-pressed={selected}
+                  className={`${styles.apertureScopeBtn} ${
+                    selected ? styles.apertureScopeBtnActive : ""
+                  }`}
+                  onClick={() => setScopeIndex(index)}
+                  title={`Anchor to ${scope.label}`}
+                >
+                  {scope.label}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
       <div className={styles.aperturePills}>
         <span className={styles.aperturePill}>{surfaceLabel}</span>
         {fileLabel && (
@@ -281,6 +391,7 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
       style={style}
       role="dialog"
       aria-label="Pinned task"
+      data-task-plate
     >
       <header className={styles.plateHeader}>
         <div className={styles.plateHeading}>
@@ -336,10 +447,10 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
             size="xs"
             disabled={resolvingId === view.sessionId}
             onClick={() => void handleResolveSession(view.sessionId, true)}
-            title="Mark task done and move it to Resolved"
+            title="Resolve task and move it to Resolved"
           >
             <Check size={ICON_SIZE.xs} aria-hidden="true" />
-            {resolvingId === view.sessionId ? "Resolving…" : "Done ✓"}
+            {resolvingId === view.sessionId ? "Resolving…" : "Resolve"}
           </Button>
           <button
             type="button"
@@ -395,14 +506,19 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
 export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
   delta,
   surface,
-  aimMode,
-  onAimModeChange,
-  tasksLayerVisible,
   mainPanelRef,
   codeCursorRef,
   fallbackAnchor,
 }) => {
-  const { viewsById, openPlateTaskId, anchorLostIds } = useTasks();
+  const {
+    openTasks,
+    viewsById,
+    openPlateTaskId,
+    toggleTaskPlate,
+    anchorLostIds,
+    apertureRequest,
+    clearApertureRequest,
+  } = useTasks();
   const deltaRef = useRef(delta);
   deltaRef.current = delta;
   const surfaceRef = useRef(surface);
@@ -412,30 +528,65 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
 
   const [selectionTrigger, setSelectionTrigger] = useState<{
     anchor: AnchorDraft;
+    lineElement: HTMLElement;
     left: number;
     top: number;
     key: string;
   } | null>(null);
   const [aperture, setAperture] = useState<{
-    anchor: AnchorDraft;
+    scopes: AnchorScopeOption[];
     localRect: RectLike | null;
     key: number;
   } | null>(null);
   const apertureSeqRef = useRef(0);
   const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
-  const [aimTarget, setAimTarget] = useState<ResolvedTarget | null>(null);
-  const [aimScopeIndex, setAimScopeIndex] = useState(0);
-  const aimTargetRef = useRef<ResolvedTarget | null>(null);
-  aimTargetRef.current = aimTarget;
-  const aimScopeIndexRef = useRef(aimScopeIndex);
-  aimScopeIndexRef.current = aimScopeIndex;
-  const aimKeyRef = useRef<string | null>(null);
   const hoverRef = useRef<{
     file: string;
     line: number;
     element: HTMLElement;
   } | null>(null);
   const [platePos, setPlatePos] = useState({ left: 16, top: 16 });
+  const [anchorGroups, setAnchorGroups] = useState<PositionedAnchorGroup[]>([]);
+  const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
+
+  const pinnedTasks = useMemo<PinnedAnchorTask[]>(() => {
+    const result: PinnedAnchorTask[] = [];
+    for (const item of openTasks) {
+      if (anchorLostIds.has(item.session_id)) continue;
+      const view = viewsById[item.session_id];
+      const anchor = cleanAnchor(
+        view
+          ? anchorFieldsFromView(view)
+          : {
+              surface: item.surface ?? null,
+              file: item.file ?? null,
+              line_start: item.line_start ?? null,
+              line_end: item.line_end ?? null,
+              symbol: item.symbol ?? null,
+            },
+      );
+      if (!anchor) continue;
+      const status = view?.status ?? item.status;
+      const running = status === "running";
+      const error =
+        status === "error" ||
+        (view != null &&
+          (view.lastError !== null ||
+            view.timeline.some(
+              (entry) => entry.kind === "tool" && entry.isError,
+            )));
+      const summary =
+        view?.summary?.trim() || item.summary?.trim() || "Pinned task";
+      result.push({
+        sessionId: item.session_id,
+        summary,
+        anchor,
+        running,
+        error,
+      });
+    }
+    return result;
+  }, [openTasks, viewsById, anchorLostIds]);
 
   const plateView = openPlateTaskId
     ? (viewsById[openPlateTaskId] ?? null)
@@ -447,21 +598,39 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
   plateAnchorRef.current = plateAnchor;
 
   const openAperture = useCallback(
-    (anchor: AnchorDraft, localRect: RectLike | null) => {
+    (scopes: AnchorScopeOption[], localRect: RectLike | null) => {
+      if (scopes.length === 0) return;
       apertureSeqRef.current += 1;
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed) {
         selection.removeAllRanges();
       }
       setSelectionTrigger(null);
+      setOpenGroupKey(null);
       setAperture({
-        anchor,
+        scopes,
         localRect,
         key: apertureSeqRef.current,
       });
     },
     [],
   );
+
+  useEffect(() => {
+    if (!apertureRequest) return;
+    const panel = mainPanelRef.current;
+    const localRect =
+      panel && apertureRequest.element?.isConnected
+        ? toLocalRect(apertureRequest.element.getBoundingClientRect(), panel)
+        : null;
+    const scopes = buildAnchorScopes(apertureRequest.anchor, deltaRef.current, {
+      baseKind: apertureRequest.baseKind,
+      groupId: apertureRequest.groupId,
+      element: apertureRequest.element,
+    });
+    openAperture(scopes, localRect);
+    clearApertureRequest();
+  }, [apertureRequest, clearApertureRequest, mainPanelRef, openAperture]);
 
   useEffect(() => {
     const panel = mainPanelRef.current;
@@ -485,25 +654,15 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
     };
   }, [mainPanelRef]);
 
-  useEffect(() => {
-    if (!tasksLayerVisible || aimMode) {
-      setAimTarget(null);
-      aimKeyRef.current = null;
-      setAimScopeIndex(0);
-    }
-    if (aimMode) {
-      setAperture(null);
-    }
-  }, [tasksLayerVisible, aimMode]);
-
   // Universal selection trigger.
   useEffect(() => {
     const panel = mainPanelRef.current;
     if (!panel) return;
     let raf = 0;
+    let pointerSelecting = false;
     const update = () => {
       raf = 0;
-      if (!tasksLayerVisible || aimMode || aperture) {
+      if (aperture || pointerSelecting) {
         setSelectionTrigger(null);
         return;
       }
@@ -513,7 +672,7 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
         return;
       }
       const local = toLocalRect(target.rect, panel);
-      const left = surface === "code" ? local.left - 34 : local.left;
+      const left = local.left;
       const top = local.top + Math.max(0, local.height / 2 - 11);
       const key = [
         target.anchor.file,
@@ -524,33 +683,63 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
       setSelectionTrigger((prev) =>
         prev && prev.key === key && prev.left === left && prev.top === top
           ? prev
-          : { anchor: target.anchor, left, top, key },
+          : {
+              anchor: target.anchor,
+              lineElement: target.lineElement,
+              left,
+              top,
+              key,
+            },
       );
     };
     const schedule = () => {
       if (raf) return;
       raf = requestAnimationFrame(update);
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-task-ui]")
+      ) {
+        return;
+      }
+      pointerSelecting = true;
+      setSelectionTrigger(null);
+    };
+    const onPointerUp = () => {
+      if (!pointerSelecting) return;
+      pointerSelecting = false;
+      schedule();
+    };
+    const onWindowBlur = () => {
+      pointerSelecting = false;
+    };
     document.addEventListener("selectionchange", schedule);
+    panel.addEventListener("pointerdown", onPointerDown);
     panel.addEventListener("scroll", schedule, true);
-    panel.addEventListener("pointerup", schedule);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("blur", onWindowBlur);
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
       if (raf) cancelAnimationFrame(raf);
       document.removeEventListener("selectionchange", schedule);
+      panel.removeEventListener("pointerdown", onPointerDown);
       panel.removeEventListener("scroll", schedule, true);
-      panel.removeEventListener("pointerup", schedule);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("resize", schedule);
     };
-  }, [tasksLayerVisible, aimMode, aperture, surface, mainPanelRef]);
+  }, [aperture, surface, mainPanelRef]);
 
   // Remember the last hovered line so Ctrl/Cmd + . can anchor on Changes.
   useEffect(() => {
     const panel = mainPanelRef.current;
     if (!panel) return;
     const onPointerMove = (event: PointerEvent) => {
-      if (aimMode) return;
       if (!(event.target instanceof Element)) return;
       const lineElement = event.target.closest<HTMLElement>("[data-task-line]");
       if (!lineElement || !panel.contains(lineElement)) return;
@@ -566,7 +755,7 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
     };
     panel.addEventListener("pointermove", onPointerMove);
     return () => panel.removeEventListener("pointermove", onPointerMove);
-  }, [aimMode, mainPanelRef]);
+  }, [mainPanelRef]);
 
   // Global Ctrl/Cmd + . shortcut.
   useEffect(() => {
@@ -586,10 +775,15 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
       }
       event.preventDefault();
       event.stopPropagation();
-      if (!tasksLayerVisible || aimMode) return;
       const selection = readSelectionTarget(surface, deltaRef.current, panel);
       if (selection) {
-        openAperture(selection.anchor, toLocalRect(selection.rect, panel));
+        openAperture(
+          buildAnchorScopes(selection.anchor, deltaRef.current, {
+            baseKind: "selection",
+            element: selection.lineElement,
+          }),
+          toLocalRect(selection.rect, panel),
+        );
         return;
       }
       if (surface === "code") {
@@ -602,7 +796,9 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
         );
         if (built) {
           openAperture(
-            built.anchor,
+            buildAnchorScopes(built.anchor, deltaRef.current, {
+              baseKind: "line",
+            }),
             built.rect ? toLocalRect(built.rect, panel) : null,
           );
           return;
@@ -625,7 +821,13 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
           symbol: symbol?.qualified_name,
           scopeLabel: `line ${hover.line}`,
         };
-        openAperture(anchor, toLocalRect(row.getBoundingClientRect(), panel));
+        openAperture(
+          buildAnchorScopes(anchor, deltaRef.current, {
+            baseKind: "line",
+            element: hover.element,
+          }),
+          toLocalRect(row.getBoundingClientRect(), panel),
+        );
         return;
       }
       const built = buildCursorTarget(
@@ -637,121 +839,125 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
       );
       if (built) {
         openAperture(
-          built.anchor,
+          buildAnchorScopes(built.anchor, deltaRef.current),
           built.rect ? toLocalRect(built.rect, panel) : null,
         );
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [
-    aimMode,
-    codeCursorRef,
-    mainPanelRef,
-    openAperture,
-    surface,
-    tasksLayerVisible,
-  ]);
+  }, [codeCursorRef, mainPanelRef, openAperture, surface]);
 
-  // Aim Mode pointer snapping, click-to-target, and key steering.
+  // Position mini-anchor buttons over line numbers for visible pinned tasks.
   useEffect(() => {
-    if (!aimMode || !tasksLayerVisible) return;
     const panel = mainPanelRef.current;
     if (!panel) return;
+    let raf = 0;
+    const recompute = () => {
+      raf = 0;
+      if (pinnedTasks.length === 0) {
+        setAnchorGroups((prev) => (prev.length === 0 ? prev : []));
+        return;
+      }
+      const byElement = new Map<HTMLElement, PinnedAnchorTask[]>();
+      for (const task of pinnedTasks) {
+        const element = findAnchorElement(panel, task.anchor, delta, {
+          crossSurface: true,
+          strictLine: true,
+        });
+        if (!element) continue;
+        const list = byElement.get(element);
+        if (list) {
+          list.push(task);
+        } else {
+          byElement.set(element, [task]);
+        }
+      }
+      const next: PositionedAnchorGroup[] = [];
+      for (const [element, groupTasks] of byElement) {
+        const rect = element.getBoundingClientRect();
+        if (!isRectVisibleInPanel(rect, element, panel)) continue;
+        const local = toLocalRect(rect, panel);
+        const isLine = element.hasAttribute("data-task-line");
+        const top = isLine
+          ? Math.round(local.top + Math.max(0, local.height / 2 - 11))
+          : Math.round(local.top + 6);
+        const multi = groupTasks.length > 1;
+        const minGutterWidth = multi ? 76 : 30;
+        const alignRight = isLine && local.left >= minGutterWidth;
+        const left = alignRight
+          ? Math.round(local.left - 4)
+          : Math.round(Math.max(4, isLine ? 4 : local.left + 4));
+        const key = `${surface}:${groupTasks.map((t) => t.sessionId).join("|")}`;
+        next.push({
+          key,
+          left,
+          top,
+          alignRight,
+          tasks: groupTasks,
+        });
+      }
+      setAnchorGroups((prev) => (anchorGroupsEqual(prev, next) ? prev : next));
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(recompute);
+    };
+    recompute();
+    panel.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(schedule)
+        : null;
+    resizeObserver?.observe(panel);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(schedule)
+        : null;
+    mutationObserver?.observe(panel, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-task-line", "data-task-file", "aria-hidden"],
+    });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      panel.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [mainPanelRef, pinnedTasks, surface, delta]);
 
-    const onPointerMove = (event: PointerEvent) => {
-      const resolved = resolveTargetFromElement(
-        event.target,
-        surface,
-        deltaRef.current,
-        panel,
-      );
-      if (!resolved) {
-        aimKeyRef.current = null;
-        setAimTarget(null);
-        setAimScopeIndex(0);
-        return;
-      }
-      if (aimKeyRef.current !== resolved.key) {
-        aimKeyRef.current = resolved.key;
-        setAimScopeIndex(0);
-      }
-      setAimTarget(resolved);
-    };
-    const onPointerLeave = () => {
-      aimKeyRef.current = null;
-      setAimTarget(null);
-      setAimScopeIndex(0);
-    };
-    const onClickCapture = (event: MouseEvent) => {
-      const resolved =
-        aimTargetRef.current ??
-        resolveTargetFromElement(
-          event.target,
-          surface,
-          deltaRef.current,
-          panel,
-        );
-      if (!resolved) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const idx = clamp(
-        aimScopeIndexRef.current,
-        0,
-        Math.max(0, resolved.scopes.length - 1),
-      );
-      const scope = resolved.scopes[idx];
-      if (scope) {
-        openAperture(scope.anchor, toLocalRect(scope.rect, panel));
-      }
-      onAimModeChange(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onAimModeChange(false);
-        return;
-      }
-      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  // Dismiss the multi-task anchor picker on outside click or Escape.
+  useEffect(() => {
+    if (!openGroupKey) return;
+    const onPointerDown = (event: PointerEvent) => {
       if (
-        isEditableElement(event.target) &&
-        !(event.target instanceof Node && panel.contains(event.target))
+        event.target instanceof Element &&
+        event.target.closest("[data-task-anchor-group]")
       ) {
         return;
       }
-      const count = aimTargetRef.current?.scopes.length ?? 0;
-      if (count === 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setAimScopeIndex((prev) =>
-        clamp(prev + (event.key === "ArrowUp" ? 1 : -1), 0, count - 1),
-      );
+      setOpenGroupKey(null);
     };
-
-    panel.addEventListener("pointermove", onPointerMove);
-    panel.addEventListener("pointerleave", onPointerLeave);
-    panel.addEventListener("click", onClickCapture, true);
-    window.addEventListener("keydown", onKeyDown, true);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpenGroupKey(null);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      panel.removeEventListener("pointermove", onPointerMove);
-      panel.removeEventListener("pointerleave", onPointerLeave);
-      panel.removeEventListener("click", onClickCapture, true);
-      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [
-    aimMode,
-    tasksLayerVisible,
-    surface,
-    mainPanelRef,
-    openAperture,
-    onAimModeChange,
-  ]);
+  }, [openGroupKey]);
 
   // Keep the floating plate near its anchor without disturbing the canvas.
   useEffect(() => {
-    if (!openPlateTaskId || !tasksLayerVisible) return;
+    if (!openPlateTaskId) return;
     const panel = mainPanelRef.current;
     if (!panel) return;
     let cancelled = false;
@@ -761,7 +967,9 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
       const width = Math.min(380, Math.max(240, panelRect.width - 16));
       const anchor = plateAnchorRef.current;
       const element = anchor
-        ? findAnchorElement(panel, anchor, deltaRef.current)
+        ? findAnchorElement(panel, anchor, deltaRef.current, {
+            crossSurface: true,
+          })
         : null;
       const anchorRect = element?.getBoundingClientRect() ?? null;
       const rawLeft = anchorRect
@@ -784,23 +992,39 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
       panel.removeEventListener("scroll", update, true);
       window.removeEventListener("resize", update);
     };
-  }, [openPlateTaskId, tasksLayerVisible, mainPanelRef]);
+  }, [openPlateTaskId, mainPanelRef]);
 
-  if (!tasksLayerVisible) return null;
+  const openGroup = openGroupKey
+    ? (anchorGroups.find((group) => group.key === openGroupKey) ?? null)
+    : null;
 
-  const panel = mainPanelRef.current;
-  const activeScope: TargetScope | null =
-    aimMode && aimTarget
-      ? (aimTarget.scopes[
-          clamp(aimScopeIndex, 0, Math.max(0, aimTarget.scopes.length - 1))
-        ] ?? null)
-      : null;
-  const activeScopeLocal =
-    activeScope && panel ? toLocalRect(activeScope.rect, panel) : null;
+  const groupPopoverStyle = (() => {
+    if (!openGroup) return undefined;
+    const width = Math.min(260, Math.max(180, panelSize.width - 16));
+    const rawLeft = openGroup.alignRight
+      ? Math.max(8, openGroup.left - 72)
+      : openGroup.left;
+    const left = clamp(rawLeft, 8, Math.max(8, panelSize.width - width - 8));
+    const estimatedHeight = Math.min(220, openGroup.tasks.length * 32 + 12);
+    const belowTop = openGroup.top + 26;
+    const top =
+      belowTop + estimatedHeight > panelSize.height
+        ? clamp(
+            openGroup.top - estimatedHeight - 4,
+            8,
+            Math.max(8, panelSize.height - estimatedHeight - 8),
+          )
+        : belowTop;
+    return {
+      left: `${left}px`,
+      top: `${top}px`,
+      width: `${width}px`,
+    } satisfies React.CSSProperties;
+  })();
 
   const apertureStyle = (() => {
     if (!aperture) return undefined;
-    const width = Math.min(360, Math.max(220, panelSize.width - 16));
+    const width = Math.min(380, Math.max(220, panelSize.width - 16));
     const rect = aperture.localRect;
     const rawLeft = rect
       ? rect.left
@@ -808,8 +1032,8 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
     const rawTop = rect ? rect.bottom + 8 : 48;
     const left = clamp(rawLeft, 8, Math.max(8, panelSize.width - width - 8));
     const top =
-      rawTop + 150 > panelSize.height
-        ? clamp((rect?.top ?? 48) - 140, 8, Math.max(8, panelSize.height - 160))
+      rawTop + 170 > panelSize.height
+        ? clamp((rect?.top ?? 48) - 160, 8, Math.max(8, panelSize.height - 180))
         : rawTop;
     return {
       left: `${left}px`,
@@ -819,28 +1043,147 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
   })();
 
   return (
-    <div className={styles.taskCanvasLayer}>
-      {aimMode && activeScope && activeScopeLocal && (
+    <div className={styles.taskCanvasLayer} data-task-ui="true">
+      {anchorGroups.map((group) => {
+        if (group.tasks.length === 1) {
+          const task = group.tasks[0];
+          const active = openPlateTaskId === task.sessionId;
+          const anchorLabel = formatTaskAnchor(task.anchor);
+          const title = [
+            task.summary,
+            anchorLabel ? `(${anchorLabel})` : "",
+            active ? "— Click to hide task" : "— Click to show task",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return (
+            <button
+              key={group.key}
+              type="button"
+              data-task-anchor-group={group.key}
+              aria-pressed={active}
+              aria-label={title}
+              title={title}
+              className={`${styles.anchorButton} ${
+                group.alignRight ? styles.anchorButtonRight : ""
+              } ${active ? styles.anchorButtonActive : ""} ${
+                task.running ? styles.anchorButtonRunning : ""
+              } ${task.error ? styles.anchorButtonError : ""}`}
+              style={{
+                left: `${group.left}px`,
+                top: `${group.top}px`,
+              }}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                setOpenGroupKey(null);
+                toggleTaskPlate(task.sessionId);
+              }}
+            >
+              <BotMessageSquare size={ICON_SIZE.xs} aria-hidden="true" />
+              {task.running && (
+                <Loader2
+                  size={ICON_SIZE.xs}
+                  className={styles.spinner}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          );
+        }
+
+        const anyRunning = group.tasks.some((task) => task.running);
+        const anyError = group.tasks.some((task) => task.error);
+        const anyOpen =
+          openGroupKey === group.key ||
+          group.tasks.some((task) => task.sessionId === openPlateTaskId);
+        const countLabel = `${group.tasks.length} tasks`;
+        return (
+          <button
+            key={group.key}
+            type="button"
+            data-task-anchor-group={group.key}
+            aria-expanded={openGroupKey === group.key}
+            aria-label={`${countLabel} anchored here`}
+            title={`${countLabel} anchored here — click to choose`}
+            className={`${styles.anchorButton} ${styles.anchorButtonMulti} ${
+              group.alignRight ? styles.anchorButtonRight : ""
+            } ${anyOpen ? styles.anchorButtonActive : ""} ${
+              anyRunning ? styles.anchorButtonRunning : ""
+            } ${anyError ? styles.anchorButtonError : ""}`}
+            style={{
+              left: `${group.left}px`,
+              top: `${group.top}px`,
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.stopPropagation();
+              setOpenGroupKey((prev) =>
+                prev === group.key ? null : group.key,
+              );
+            }}
+          >
+            <BotMessageSquare size={ICON_SIZE.xs} aria-hidden="true" />
+            <span>{countLabel}</span>
+            {anyRunning && (
+              <Loader2
+                size={ICON_SIZE.xs}
+                className={styles.spinner}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        );
+      })}
+
+      {openGroup && (
         <div
-          className={styles.aimBracket}
-          style={{
-            left: `${activeScopeLocal.left - 2}px`,
-            top: `${activeScopeLocal.top - 2}px`,
-            width: `${activeScopeLocal.width + 4}px`,
-            height: `${activeScopeLocal.height + 4}px`,
-          }}
-          aria-hidden="true"
+          className={styles.anchorPopover}
+          style={groupPopoverStyle}
+          role="menu"
+          aria-label="Pinned tasks at this anchor"
+          data-task-anchor-group={openGroup.key}
         >
-          <span className={styles.aimLabel}>
-            ⌖ {activeScope.label} · ↑↓ scope · click
-          </span>
+          {openGroup.tasks.map((task) => {
+            const active = openPlateTaskId === task.sessionId;
+            return (
+              <button
+                key={task.sessionId}
+                type="button"
+                role="menuitem"
+                className={`${styles.anchorPopoverItem} ${
+                  active ? styles.anchorPopoverItemActive : ""
+                } ${task.error ? styles.anchorPopoverItemError : ""}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  toggleTaskPlate(task.sessionId);
+                  setOpenGroupKey(null);
+                }}
+                title={task.summary}
+              >
+                <span className={styles.anchorPopoverIcon}>
+                  <BotMessageSquare size={ICON_SIZE.xs} aria-hidden="true" />
+                </span>
+                <span className={styles.anchorPopoverSummary}>
+                  {task.summary}
+                </span>
+                {task.running && (
+                  <Loader2
+                    size={ICON_SIZE.xs}
+                    className={styles.spinner}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {selectionTrigger && !aimMode && !aperture && (
+      {selectionTrigger && !aperture && (
         <button
           type="button"
-          className={styles.selectionTrigger}
+          className={`${styles.selectionTrigger} ${styles.selectionTriggerGutter}`}
           style={{
             left: `${selectionTrigger.left}px`,
             top: `${selectionTrigger.top}px`,
@@ -861,36 +1204,41 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
                     bottom: selectionTrigger.top + 22,
                   }
                 : null;
-            openAperture(selectionTrigger.anchor, rect);
+            openAperture(
+              buildAnchorScopes(selectionTrigger.anchor, deltaRef.current, {
+                baseKind: "selection",
+                element: selectionTrigger.lineElement,
+              }),
+              rect,
+            );
           }}
           title="Create a Task at this selection (Ctrl/Cmd + .)"
         >
-          ⌖ Task
+          <BotMessageSquare size={ICON_SIZE.sm} aria-hidden="true" />
+          <span>Task</span>
         </button>
       )}
 
       {aperture && (
         <CommandAperture
           key={aperture.key}
-          anchor={aperture.anchor}
+          scopes={aperture.scopes}
           style={apertureStyle ?? {}}
           onClose={() => setAperture(null)}
         />
       )}
 
-      {plateView &&
-        tasksLayerVisible &&
-        !anchorLostIds.has(plateView.sessionId) && (
-          <FloatingTaskPlate
-            key={plateView.sessionId}
-            view={plateView}
-            anchor={plateAnchor}
-            style={{
-              left: `${platePos.left}px`,
-              top: `${platePos.top}px`,
-            }}
-          />
-        )}
+      {plateView && !anchorLostIds.has(plateView.sessionId) && (
+        <FloatingTaskPlate
+          key={plateView.sessionId}
+          view={plateView}
+          anchor={plateAnchor}
+          style={{
+            left: `${platePos.left}px`,
+            top: `${platePos.top}px`,
+          }}
+        />
+      )}
     </div>
   );
 };

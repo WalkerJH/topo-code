@@ -101,29 +101,87 @@
   transition: color var(--duration-normal) var(--ease-default);
 }
 
+.headerTaskBtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 22px;
+  padding: 0 var(--space-6);
+  border: var(--border-w-thin) solid var(--task-border);
+  border-radius: var(--radius-xs);
+  background: var(--task-bg);
+  color: var(--task-accent-strong);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) var(--ease-default),
+    background var(--duration-fast) var(--ease-default),
+    border-color var(--duration-fast) var(--ease-default);
+
+  &:hover {
+    background: var(--task-surface);
+    border-color: var(--task-accent);
+  }
+
+  &:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+    outline: 1px solid var(--task-accent);
+    outline-offset: 1px;
+  }
+}
+
 .groupHeader {
   position: sticky;
   top: var(--sticky-top-group);
   z-index: var(--z-sticky);
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: var(--space-8);
   width: 100%;
   height: var(--sticky-group-h);
   padding: 0 var(--space-16);
-  border: none;
   border-bottom: var(--border-w-thin) solid var(--border);
   border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
   background: var(--surface-panel);
   color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
   transition: background var(--duration-fast) var(--ease-default);
 
   &:last-child {
     border-bottom: none;
     border-radius: calc(var(--radius-md) - 1px);
+  }
+
+  & .groupHeaderToggle {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: -1px;
+    }
+  }
+
+  & .groupHeaderAction {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
   }
 
   & .groupTitleRow {
@@ -171,9 +229,10 @@
     }
   }
 
-  &:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
+  &:hover .headerTaskBtn,
+  &:focus-within .headerTaskBtn {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -536,6 +595,12 @@
     flex-shrink: 0;
   }
 
+  &:hover .headerTaskBtn,
+  &:focus-within .headerTaskBtn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   & .symbolHeaderToggle {
     display: inline-flex;
     align-items: center;
@@ -855,8 +920,8 @@
     top: var(--sticky-top-file);
     z-index: var(--z-sticky-file);
     display: flex;
-    flex-direction: column;
-    justify-content: center;
+    align-items: center;
+    gap: var(--space-8);
     width: 100%;
     height: var(--sticky-file-h);
     padding: 0 var(--space-8);
@@ -873,6 +938,30 @@
     &:hover {
       background: var(--surface-housing);
     }
+
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    &:hover .headerTaskBtn,
+    &:focus-within .headerTaskBtn {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  & .fileSymbolBlockToggle {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
 
     &:focus-visible {
       outline: 1px solid var(--accent);

@@ -18,18 +18,13 @@ export interface AnchorDraft extends TaskAnchorFields {
   scopeLabel?: string;
 }
 
-export type TargetScopeKind = "line" | "hunk" | "symbol" | "group" | "file";
+export type TargetScopeKind =
+  "selection" | "line" | "symbol" | "group" | "file";
 
-export interface TargetScope {
+export interface AnchorScopeOption {
   kind: TargetScopeKind;
   label: string;
-  rect: RectLike;
   anchor: AnchorDraft;
-}
-
-export interface ResolvedTarget {
-  key: string;
-  scopes: TargetScope[];
 }
 
 export interface SelectionTarget {
@@ -47,28 +42,6 @@ function rectOf(element: HTMLElement): RectLike {
     height: rect.height,
     right: rect.right,
     bottom: rect.bottom,
-  };
-}
-
-function unionRects(rects: RectLike[]): RectLike | null {
-  if (rects.length === 0) return null;
-  let left = rects[0].left;
-  let top = rects[0].top;
-  let right = rects[0].right;
-  let bottom = rects[0].bottom;
-  for (const rect of rects.slice(1)) {
-    left = Math.min(left, rect.left);
-    top = Math.min(top, rect.top);
-    right = Math.max(right, rect.right);
-    bottom = Math.max(bottom, rect.bottom);
-  }
-  return {
-    left,
-    top,
-    width: right - left,
-    height: bottom - top,
-    right,
-    bottom,
   };
 }
 
@@ -103,7 +76,7 @@ function shortSymbolName(symbol: SymbolDelta): string {
   );
 }
 
-function groupLabel(delta: SystemDelta | null, groupId: string): string {
+export function groupLabel(delta: SystemDelta | null, groupId: string): string {
   const idx =
     delta?.groups
       .filter(
@@ -116,12 +89,12 @@ function groupLabel(delta: SystemDelta | null, groupId: string): string {
     : "Change Group";
 }
 
-function groupAnchor(
+export function buildGroupAnchor(
   delta: SystemDelta | null,
   groupId: string,
-  surface: WorkspaceSurface,
-  fallback: AnchorDraft,
-): AnchorDraft {
+  surface: WorkspaceSurface = "changes",
+  fallback?: AnchorDraft,
+): AnchorDraft | null {
   const group = delta?.groups.find((item) => item.id === groupId);
   if (group) {
     for (const symbolId of group.symbol_ids) {
@@ -140,238 +113,148 @@ function groupAnchor(
       }
     }
   }
-  return {
-    ...fallback,
-    scopeLabel: groupLabel(delta, groupId),
-  };
-}
-
-function symbolCodeRect(
-  mainPanel: HTMLElement,
-  file: string,
-  startLine: number,
-  endLine: number,
-): RectLike | null {
-  const rects: RectLike[] = [];
-  mainPanel
-    .querySelectorAll<HTMLElement>("[data-task-line]")
-    .forEach((element) => {
-      if (!isVisibleElement(element)) return;
-      if (surfaceOfElement(element) !== "code") return;
-      const line = Number.parseInt(element.dataset.taskLine ?? "", 10);
-      if (!Number.isFinite(line)) return;
-      const elFile =
-        element.dataset.taskFile ??
-        element.closest<HTMLElement>("[data-task-file]")?.dataset.taskFile;
-      if (elFile !== file) return;
-      if (line < startLine || line > endLine) return;
-      rects.push(rectOf(element));
-    });
-  return unionRects(rects);
-}
-
-function quoteFromLine(element: HTMLElement): string | undefined {
-  const text = element.textContent?.trim();
-  if (!text) return undefined;
-  return text.slice(0, 240);
-}
-
-export function resolveTargetFromElement(
-  target: EventTarget | null,
-  surface: WorkspaceSurface,
-  delta: SystemDelta | null,
-  mainPanel: HTMLElement,
-): ResolvedTarget | null {
-  if (!(target instanceof Element)) return null;
-  if (!mainPanel.contains(target)) return null;
-  const lineElement = target.closest<HTMLElement>("[data-task-line]");
-  if (lineElement && mainPanel.contains(lineElement)) {
-    if (!isVisibleElement(lineElement)) return null;
-    const elementSurface = surfaceOfElement(lineElement);
-    if (elementSurface && elementSurface !== surface) return null;
-    const lineNo = Number.parseInt(lineElement.dataset.taskLine ?? "", 10);
-    if (!Number.isFinite(lineNo)) return null;
-    const file =
-      lineElement.dataset.taskFile ??
-      lineElement.closest<HTMLElement>("[data-task-file]")?.dataset.taskFile;
-    const rowElement =
-      lineElement.closest<HTMLElement>(".cm-line, .diffRow") ?? lineElement;
-    const lineRect = rectOf(rowElement);
-    const symbolElement =
-      lineElement.closest<HTMLElement>("[data-task-symbol]");
-    const domSymbolId = symbolElement?.dataset.taskSymbol;
-    const symbolFromDom =
-      domSymbolId && delta
-        ? (delta.symbols.find((item) => item.id === domSymbolId) ?? null)
-        : null;
-    const symbol = symbolFromDom ?? findSymbolAtLine(delta, file, lineNo);
-    const symbolSpan = symbol ? spanOf(symbol) : undefined;
-    const symbolFileValue = symbol ? symbolFile(symbol) : file;
-
-    const scopes: TargetScope[] = [];
-    const lineQuote = quoteFromLine(lineElement);
-    scopes.push({
-      kind: "line",
-      label: `line ${lineNo}`,
-      rect: lineRect,
-      anchor: {
-        surface,
-        file: file ?? symbolFileValue,
-        line_start: lineNo,
-        line_end: lineNo,
-        symbol: symbol?.qualified_name,
-        quote: lineQuote,
-      },
-    });
-
-    if (surface === "changes") {
-      const hunkElement =
-        symbolElement ??
-        lineElement.closest<HTMLElement>("[data-task-hunk-file]");
-      if (hunkElement && isVisibleElement(hunkElement)) {
-        if (symbol && symbolSpan && symbolFileValue) {
-          scopes.push({
-            kind: "hunk",
-            label: `hunk ${shortSymbolName(symbol)}`,
-            rect: rectOf(hunkElement),
-            anchor: {
-              surface,
-              file: symbolFileValue,
-              line_start: symbolSpan.start_line,
-              line_end: symbolSpan.end_line,
-              symbol: symbol.qualified_name,
-              scopeLabel: shortSymbolName(symbol),
-            },
-          });
-        } else {
-          const hunkFile =
-            hunkElement.dataset.taskHunkFile ?? file ?? undefined;
-          if (hunkFile) {
-            scopes.push({
-              kind: "hunk",
-              label: `hunk ${fileBasename(hunkFile)}`,
-              rect: rectOf(hunkElement),
-              anchor: {
-                surface,
-                file: hunkFile,
-                line_start: lineNo,
-                line_end: lineNo,
-                scopeLabel: fileBasename(hunkFile),
-              },
-            });
-          }
-        }
-      }
-      const groupElement = (symbolElement ?? lineElement).closest<HTMLElement>(
-        "[data-task-group]",
-      );
-      const groupId = groupElement?.dataset.taskGroup;
-      if (groupElement && groupId && isVisibleElement(groupElement)) {
-        scopes.push({
-          kind: "group",
-          label: groupLabel(delta, groupId),
-          rect: rectOf(groupElement),
-          anchor: groupAnchor(delta, groupId, surface, {
-            surface,
-            file: file ?? symbolFileValue,
-            line_start: symbolSpan?.start_line ?? lineNo,
-            line_end: symbolSpan?.end_line ?? lineNo,
-            symbol: symbol?.qualified_name,
-            scopeLabel: groupLabel(delta, groupId),
-          }),
-        });
-      }
-    } else if (symbol && symbolSpan && symbolFileValue) {
-      const rect =
-        symbolCodeRect(
-          mainPanel,
-          symbolFileValue,
-          symbolSpan.start_line,
-          symbolSpan.end_line,
-        ) ?? lineRect;
-      const name = shortSymbolName(symbol);
-      scopes.push({
-        kind: "symbol",
-        label: `symbol ${name}`,
-        rect,
-        anchor: {
-          surface,
-          file: symbolFileValue,
-          line_start: symbolSpan.start_line,
-          line_end: symbolSpan.end_line,
-          symbol: symbol.qualified_name,
-          scopeLabel: name,
-        },
-      });
-    }
-
-    const key = [
-      surface,
-      file ?? symbolFileValue ?? "",
-      lineNo,
-      symbol?.id ?? "",
-      scopes.find((scope) => scope.kind === "group")?.anchor.symbol ?? "",
-    ].join("|");
-    return { key, scopes };
-  }
-
-  const symbolElement = target.closest<HTMLElement>("[data-task-symbol]");
-  const groupElement = target.closest<HTMLElement>("[data-task-group]");
-  if (symbolElement && isVisibleElement(symbolElement)) {
-    const symbolId = symbolElement.dataset.taskSymbol;
-    const symbol =
-      symbolId && delta
-        ? (delta.symbols.find((item) => item.id === symbolId) ?? null)
-        : null;
-    const symbolSpan = symbol ? spanOf(symbol) : undefined;
-    const file =
-      symbolElement.dataset.taskFile ??
-      (symbol ? symbolFile(symbol) : undefined);
-    if (symbol && symbolSpan && file) {
-      const scopes: TargetScope[] = [
-        {
-          kind: "hunk",
-          label: `hunk ${shortSymbolName(symbol)}`,
-          rect: rectOf(symbolElement),
-          anchor: {
-            surface,
-            file,
-            line_start: symbolSpan.start_line,
-            line_end: symbolSpan.end_line,
-            symbol: symbol.qualified_name,
-            scopeLabel: shortSymbolName(symbol),
-          },
-        },
-      ];
-      if (groupElement?.dataset.taskGroup) {
-        const groupId = groupElement.dataset.taskGroup;
-        scopes.push({
-          kind: "group",
-          label: groupLabel(delta, groupId),
-          rect: rectOf(groupElement),
-          anchor: groupAnchor(delta, groupId, surface, scopes[0].anchor),
-        });
-      }
-      return { key: `symbol|${surface}|${symbol.id}`, scopes };
-    }
-  }
-  if (groupElement?.dataset.taskGroup && isVisibleElement(groupElement)) {
-    const groupId = groupElement.dataset.taskGroup;
-    const anchor = groupAnchor(delta, groupId, surface, { surface });
-    if (!anchor.file && !anchor.symbol) return null;
+  if (fallback) {
     return {
-      key: `group|${surface}|${groupId}`,
-      scopes: [
-        {
-          kind: "group",
-          label: groupLabel(delta, groupId),
-          rect: rectOf(groupElement),
-          anchor,
-        },
-      ],
+      ...fallback,
+      scopeLabel: groupLabel(delta, groupId),
     };
   }
   return null;
+}
+
+export function buildSymbolAnchor(
+  symbol: SymbolDelta,
+  surface: WorkspaceSurface = "changes",
+): AnchorDraft | null {
+  const span = spanOf(symbol);
+  const file = symbolFile(symbol);
+  if (!file) return null;
+  return {
+    surface,
+    file,
+    line_start: span?.start_line,
+    line_end: span?.end_line,
+    symbol: symbol.qualified_name,
+    scopeLabel: shortSymbolName(symbol),
+  };
+}
+
+function findGroupIdForSymbol(
+  delta: SystemDelta | null,
+  symbolId: string | undefined,
+): string | null {
+  if (!delta || !symbolId) return null;
+  const primary = delta.groups.find(
+    (group) =>
+      (group.category === "boundary" || group.category === "logic") &&
+      group.symbol_ids.length >= 2 &&
+      group.symbol_ids.includes(symbolId),
+  );
+  if (primary) return primary.id;
+  const anyGroup = delta.groups.find((group) =>
+    group.symbol_ids.includes(symbolId),
+  );
+  return anyGroup?.id ?? null;
+}
+
+export function buildAnchorScopes(
+  anchor: AnchorDraft,
+  delta: SystemDelta | null,
+  options?: {
+    baseKind?: TargetScopeKind;
+    groupId?: string | null;
+    element?: HTMLElement | null;
+  },
+): AnchorScopeOption[] {
+  const inferredKind: TargetScopeKind =
+    options?.baseKind ??
+    (anchor.scopeLabel === "selection"
+      ? "selection"
+      : anchor.line_start != null
+        ? "line"
+        : anchor.symbol
+          ? "symbol"
+          : "file");
+
+  const baseLabel =
+    inferredKind === "selection"
+      ? "Selection"
+      : inferredKind === "line"
+        ? anchor.line_start != null &&
+          anchor.line_end != null &&
+          anchor.line_end !== anchor.line_start
+          ? `Lines ${anchor.line_start}–${anchor.line_end}`
+          : anchor.line_start != null
+            ? `Line ${anchor.line_start}`
+            : "Line"
+        : inferredKind === "group"
+          ? (anchor.scopeLabel ?? "Change Group")
+          : inferredKind === "symbol"
+            ? (anchor.scopeLabel ??
+              anchor.symbol?.split("::").pop()?.split(".").pop() ??
+              "Symbol")
+            : (anchor.scopeLabel ??
+              (anchor.file ? fileBasename(anchor.file) : "File"));
+
+  const scopes: AnchorScopeOption[] = [
+    {
+      kind: inferredKind,
+      label: baseLabel,
+      anchor,
+    },
+  ];
+
+  const domSymbolId =
+    options?.element?.closest<HTMLElement>("[data-task-symbol]")?.dataset
+      .taskSymbol;
+  const symbolFromDom =
+    domSymbolId && delta
+      ? (delta.symbols.find((item) => item.id === domSymbolId) ?? null)
+      : null;
+  const symbolFromAnchor =
+    symbolFromDom ??
+    findSymbolForAnchor(delta, anchor) ??
+    (anchor.line_start != null
+      ? findSymbolAtLine(delta, anchor.file ?? undefined, anchor.line_start)
+      : null);
+
+  if (
+    symbolFromAnchor &&
+    inferredKind !== "symbol" &&
+    inferredKind !== "group"
+  ) {
+    const symbolAnchor = buildSymbolAnchor(symbolFromAnchor, anchor.surface);
+    if (symbolAnchor) {
+      scopes.push({
+        kind: "symbol",
+        label: shortSymbolName(symbolFromAnchor),
+        anchor: symbolAnchor,
+      });
+    }
+  }
+
+  if (anchor.surface === "changes" && inferredKind !== "group") {
+    const groupId =
+      options?.groupId ??
+      options?.element?.closest<HTMLElement>("[data-task-group]")?.dataset
+        .taskGroup ??
+      findGroupIdForSymbol(delta, symbolFromAnchor?.id);
+    if (groupId) {
+      const groupAnchor = buildGroupAnchor(delta, groupId, anchor.surface, {
+        ...anchor,
+        quote: undefined,
+      });
+      if (groupAnchor) {
+        scopes.push({
+          kind: "group",
+          label: groupLabel(delta, groupId),
+          anchor: groupAnchor,
+        });
+      }
+    }
+  }
+
+  return scopes;
 }
 
 function lineElementFromNode(node: Node | null): HTMLElement | null {
@@ -444,8 +327,6 @@ export function readSelectionTarget(
     startSymbol && endSymbol && startSymbol.id === endSymbol.id
       ? startSymbol
       : null;
-  const rowElement =
-    lineElement.closest<HTMLElement>(".cm-line, .diffRow") ?? lineElement;
   const anchor: AnchorDraft = {
     surface,
     file: file ?? (symbol ? symbolFile(symbol) : undefined),
@@ -457,23 +338,49 @@ export function readSelectionTarget(
   };
   return {
     anchor,
-    rect: rectOf(rowElement),
+    rect: rectOf(lineElement),
     lineElement,
   };
+}
+
+export interface FindAnchorOptions {
+  /** Match line-anchored tasks across both Code and Changes surfaces. */
+  crossSurface?: boolean;
+  /** Do not fall back to a file container when `line_start` is specified. */
+  strictLine?: boolean;
 }
 
 export function findAnchorElement(
   mainPanel: HTMLElement,
   anchor: TaskAnchorFields,
   delta: SystemDelta | null,
+  options?: FindAnchorOptions,
 ): HTMLElement | null {
   const surface: WorkspaceSurface =
     anchor.surface === "code" ? "code" : "changes";
   const matchesSurface = (element: HTMLElement) => {
+    if (options?.crossSurface) return true;
     const elementSurface = surfaceOfElement(element);
     return !elementSurface || elementSurface === surface;
   };
-  if (anchor.symbol && surface === "changes") {
+  if (anchor.file && anchor.line_start != null) {
+    const file = anchor.file;
+    const line = String(anchor.line_start);
+    const candidates = Array.from(
+      mainPanel.querySelectorAll<HTMLElement>("[data-task-line]"),
+    );
+    const match = candidates.find((element) => {
+      if (!isVisibleElement(element) || !matchesSurface(element)) return false;
+      if (element.dataset.taskLine !== line) return false;
+      const elFile =
+        element.dataset.taskFile ??
+        element.closest<HTMLElement>("[data-task-file]")?.dataset.taskFile;
+      return elFile === file;
+    });
+    if (match) return match;
+    if (options?.strictLine) return null;
+  }
+  if (anchor.symbol && (options?.crossSurface || surface === "changes")) {
     const symbol = findSymbolForAnchor(delta, anchor);
     if (symbol) {
       const candidates = Array.from(
@@ -490,22 +397,6 @@ export function findAnchorElement(
   }
   if (anchor.file) {
     const file = anchor.file;
-    if (anchor.line_start != null) {
-      const line = String(anchor.line_start);
-      const candidates = Array.from(
-        mainPanel.querySelectorAll<HTMLElement>("[data-task-line]"),
-      );
-      const match = candidates.find((element) => {
-        if (!isVisibleElement(element) || !matchesSurface(element))
-          return false;
-        if (element.dataset.taskLine !== line) return false;
-        const elFile =
-          element.dataset.taskFile ??
-          element.closest<HTMLElement>("[data-task-file]")?.dataset.taskFile;
-        return elFile === file;
-      });
-      if (match) return match;
-    }
     const fileMatches = Array.from(
       mainPanel.querySelectorAll<HTMLElement>(
         "[data-task-symbol], [data-task-hunk-file], [data-task-file]",

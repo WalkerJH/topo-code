@@ -295,6 +295,11 @@
   min-height: 0;
   min-width: 0;
 
+  &[data-resizing="true"] {
+    cursor: col-resize;
+    user-select: none;
+  }
+
   & .mainPanel {
     position: relative;
     display: flex;
@@ -346,15 +351,97 @@
     color: var(--muted);
   }
 
+  & .tasksResizeHandle {
+    position: relative;
+    flex-shrink: 0;
+    align-self: stretch;
+    height: auto;
+    margin: 0;
+    border: 0;
+    overflow: visible;
+    width: var(--border-w-thin);
+    background: var(--border-strong);
+    cursor: col-resize;
+    touch-action: none;
+    z-index: var(--z-toolbar);
+    transition: background var(--duration-fast) var(--ease-default);
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0 -4px;
+      transition: background var(--duration-fast) var(--ease-default);
+    }
+
+    &::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      box-sizing: border-box;
+      width: 5px;
+      height: 28px;
+      transform: translate(-50%, -50%);
+      border-radius: var(--radius-xs);
+      background: var(--surface-raised);
+      border: var(--border-w-thin) solid var(--border-strong);
+      box-shadow: var(--shadow-control);
+      opacity: 0.55;
+      pointer-events: none;
+      transition:
+        opacity var(--duration-fast) var(--ease-default),
+        height var(--duration-fast) var(--ease-default),
+        background var(--duration-fast) var(--ease-default),
+        border-color var(--duration-fast) var(--ease-default);
+    }
+
+    &:hover,
+    &[data-dragging="true"] {
+      background: var(--text-soft);
+
+      &::before {
+        background: var(--neutral-bg);
+      }
+
+      &::after {
+        opacity: 1;
+        height: 36px;
+        border-color: var(--text-soft);
+      }
+    }
+
+    &[data-dragging="true"] {
+      background: var(--text-strong);
+
+      &::after {
+        height: 40px;
+        background: var(--text-strong);
+        border-color: var(--text-strong);
+      }
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--accent);
+
+      &::after {
+        opacity: 1;
+        height: 36px;
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+    }
+  }
+
   & .tasksPane {
     flex-shrink: 0;
     width: var(--tasks-pane-w);
-    max-width: var(--tasks-pane-w);
+    min-width: 280px;
+    max-width: min(60%, calc(100% - 360px));
     display: flex;
     flex-direction: column;
     min-height: 0;
     background: var(--surface-panel);
-    border-left: var(--border-w-thin) solid var(--border-strong);
   }
 
   & .tasksInner {

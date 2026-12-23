@@ -9,7 +9,7 @@ These north stars guide what we build and how we evaluate every change in **Topo
    AI agents are available at the click of a button from anywhere in the UI.
 
 3. **A golden path for agent reasoning.**
-   Provide AI agents with a "golden path" so they can take full advantage of their innate reasoning capabilities-minimizing tool friction, redundant exploration, and noisy context.
+   Provide AI agents with a "golden path" so they can take full advantage of their innate reasoning capabilities—minimizing tool friction, redundant exploration, and noisy context.
 
 4. **Evidence over assumptions.**
    Develop tools for AI agents based on empirical evidence (benchmarks, traces, and A/B evaluations) rather than assumptions.

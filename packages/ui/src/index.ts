@@ -4,18 +4,22 @@ export { AgentPane } from "./features/agent/AgentPane";
 export { TaskCanvasLayer } from "./features/agent/TaskCanvasLayer";
 export { TaskComposer } from "./features/agent/TaskComposer";
 export type {
+  ApertureRequest,
   SendPromptRequest,
   TasksContextValue,
   TasksProviderProps,
 } from "./features/agent/TasksContext";
-export { TasksProvider, useTasks } from "./features/agent/TasksContext";
+export {
+  TasksProvider,
+  useOptionalTasks,
+  useTasks,
+} from "./features/agent/TasksContext";
 export { TaskTimeline } from "./features/agent/TaskTimeline";
 export type {
   AnchorDraft,
+  AnchorScopeOption,
   RectLike,
-  ResolvedTarget,
   SelectionTarget,
-  TargetScope,
   TargetScopeKind,
 } from "./features/agent/targeting";
 export * from "./features/agent/taskAnchor";
@@ -95,5 +99,11 @@ export type { SelectProps } from "./primitives/Select";
 export { Select } from "./primitives/Select";
 export type { TextareaProps } from "./primitives/Textarea";
 export { Textarea } from "./primitives/Textarea";
+export type {
+  ToggleButtonProps,
+  ToggleButtonSize,
+  ToggleButtonTone,
+} from "./primitives/ToggleButton";
+export { ToggleButton } from "./primitives/ToggleButton";
 export { ICON_SIZE } from "./tokens";
 export * from "./types";

@@ -1,6 +1,20 @@
 # UI Design Direction — Optical Functionalism
 
-> A portable design direction covering **visual design**, **interaction design**, and **general UX guidance**. Its principles, materials, color system, typography, and interaction grammar are app-agnostic and can be applied to any focused software workspace or tool.
+> A portable design reference covering **visual design**, **interaction design**, and **general UX guidance**. Its principles, materials, color system, typography, and interaction grammar are app-agnostic and can be applied to any focused software workspace or tool.
+>
+> For how this design system maps onto Topo Code's specific surfaces and Task workflows, see **[Interaction Model](./INTERACTION_MODEL.md)**.
+
+### Quick Navigation
+1. [Identity & Philosophy](#1-identity--philosophy-optical-functionalism)
+2. [Core Design Qualities](#2-core-design-qualities)
+3. [Interaction Design & General UX Direction](#3-interaction-design--general-ux-direction)
+4. [Color & Surface System](#4-color--surface-system-matte-hardware--painted-enamel)
+5. [Geometry, Layout & Spatial Rhythm](#5-geometry-layout--spatial-rhythm)
+6. [Typography & Information Hierarchy](#6-typography--information-hierarchy)
+7. [Balance, Calibration & Anti-Patterns](#7-balance-calibration--anti-patterns)
+8. [Implementation Checklist](#8-implementation-checklist)
+
+---
 
 ## 1. Identity & Philosophy: Optical Functionalism
 
@@ -10,13 +24,17 @@
 - **Swiss Cartography:** Static structure and spatial orientation draw from Swisstopo maps, survey grids, and scale bars—disciplines that turn vast, complex terrain into legible, self-explaining hierarchy.
 
 ### Metaphors as Guidance, Not Costume
+
 Treat precision optics and cartography as **behavioral and visual north stars**, not literal copy rules or rigid layout constraints:
+
 - **Prefer plainspoken labels over thematic jargon.** Use words users immediately understand rather than literal hardware or cartography cosplay.
 - **Every visual cue should carry real signal.** Avoid decorative motifs—such as arbitrary coordinates, compass bearings, or contour lines that do not encode real data. Keep the craft discipline; skip the costume.
 - **Leave room to invent.** This document defines the material feel, spatial principles, and interaction grammar—not fixed screen layouts or prescribed widget inventories.
 
 ### Core Emotional Truths
+
 Every workflow built with this design language should communicate three feelings:
+
 1. **Calm at high speed:** Even during rapid updates, parallel activity, or complex multi-step work, the workspace stays spatially stable, structured, and under the user's control.
 2. **Genuine understanding:** Structure, state, and cause-and-effect remain immediately legible—empowering users to inspect, verify, and act directly with confidence.
 3. **Flow state:** Moving between thinking, inspecting, editing, and navigating feels fast, kinetic, and genuinely satisfying.
@@ -64,41 +82,57 @@ Apply Optical Functionalism to behavior as well as appearance:
 
 Treat **Dark Mode** and **Light Mode** as first-class sibling environments with distinct material metaphors—never a naive color inversion.
 
-### Dark Mode: *Instruments & Maps on a Matte Carbon Workbench*
-Dark mode should feel awake, crisp, and well-lit—like precision instruments and drafting sheets laid on a matte black workbench under a clean studio lamp, not a sleepy, low-contrast night theme:
-- **Surfaces:** True **neutral matte carbon and obsidian** (reference progression: `#0d0e10` table → `#16171a` plates → `#1e2024` housings → `#27292f` raised controls → `#101114` recesses).
+- **Dark Mode — *Instruments & Maps on a Matte Carbon Workbench*:** Awake, crisp, and well-lit—like precision instruments and drafting sheets laid on a matte black workbench under a clean studio lamp, not a sleepy, low-contrast night theme. Use true **neutral matte carbon and obsidian**.
   - Avoid **cool blue-slate** (reads as corporate SaaS boilerplate).
   - Avoid **olive-brown warm grays** (reads as military/tactical field tech).
-- **Engraved Ink:** Crisp **optical white** (`#f4f5f7`) for primary content and markings, **anodized silver** (`#bcc1ca`) for secondary text, and neutral slate (`#878e99`) for labels.
+- **Light Mode — *Satin Aluminum & Crisp Paper Drafting Table*:** Modeled on a sunlit Swiss cartographic drafting studio, combining true-neutral light gray tables, crisp matte archival plates, anodized chrome strips, and satin-aluminum detented controls with crisp dark rims.
 
-### Light Mode: *Satin Aluminum & Crisp Paper Drafting Table*
-Model light mode on a sunlit Swiss cartographic drafting studio:
-- **Surfaces:** True-neutral light gray table (`#ececec`), crisp matte archival plates (`#fafafa` / `#fdfdfd`), anodized chrome strips (`#f1f1f1`), and **satin-aluminum detented controls** (`#fdfdfd` → `#f3f3f3` resting, `#ffffff` → `#f3f3f3` active, with crisp dark rims and recessed `#efefef` tracks).
-- **Drafting Ink:** Deep **carbon ink** (`#181a1e`) for primary content, charcoal (`#3d424b`) for secondary text, and muted graphite (`#5f6570`) for chrome.
+### Surface & Ink Reference
 
-### The 90/10 Rule, Flat Enamel Accents & Signal Separation
+| Role | Dark Mode *(Matte Carbon Workbench)* | Light Mode *(Drafting Table)* |
+| :--- | :--- | :--- |
+| **Table / Canvas Base** | `#0d0e10` | `#ececec` |
+| **Recesses / Tracks** | `#101114` | `#efefef` |
+| **Resting Plates** | `#16171a` | `#fafafa` / `#fdfdfd` |
+| **Housings / Chrome Strips** | `#1e2024` | `#f1f1f1` |
+| **Raised Detented Controls** | `#27292f` | `#fdfdfd` → `#f3f3f3` resting; `#ffffff` → `#f3f3f3` active |
+| **Primary Ink** | `#f4f5f7` *(optical white)* | `#181a1e` *(carbon ink)* |
+| **Secondary Ink** | `#bcc1ca` *(anodized silver)* | `#3d424b` *(charcoal)* |
+| **Labels / Chrome Ink** | `#878e99` *(neutral slate)* | `#5f6570` *(muted graphite)* |
+
+### The 90/10 Rule & Flat Enamel Accents
+
 Keep roughly 90% of the UI chrome achromatic. Reserve saturated color strictly for **flat painted-enamel** state and meaning—**zero glowing LED `box-shadow`s**:
-- **Primary Signal / Attention / Critical Feedback:** **Leica Carmine / Swiss Signal Red** (`#e5484d` dark / `#d13239` light) — reserve for high-attention signals (critical alerts, active triggers, warnings/errors, conflicts, destructive markers) rather than overusing it on ordinary selection.
-- **Structural Flow / Links / Navigation:** **Cyanotype / Survey Blue** (`#45a2f8` dark / `#1764b3` light) — directional flow, cross-surface links, references, and jump targets.
-- **Verified State / Secondary Accent / Overlay Layer:** **Optical Viridian** (`#34b393` dark / `#147a63` light) — inspired by Zeiss/Nikon lens multi-coatings and drafting ink; marks confirmed/verified states, elevated annotation layers, and structural contours.
-- **Coexisting cleanly with colorful primary content:**
-  - Keep **ordinary selection/focus** primarily achromatic (elevated surface, crisp rim, high-contrast ink) so it does not collide with semantic signals or errors.
-  - When primary content already introduces rich color (data visualizations, media, status washes, or highlighted text), differentiate floating layers primarily by **material, elevation, and geometry** (distinct matte plate surface, crisp machined rim, header bar) rather than relying on hue alone.
-  - Tune low-saturation content washes and inline status indicators separately from enamel UI flags so every layer remains immediately distinguishable at a glance.
+
+| Accent | Dark | Light | Semantic Meaning |
+| :--- | :--- | :--- | :--- |
+| **Leica Carmine / Swiss Signal Red** | `#e5484d` | `#d13239` | Primary signal, high-attention alerts, active triggers, warnings/errors, conflicts, and destructive markers *(do not overuse on ordinary selection)* |
+| **Cyanotype / Survey Blue** | `#45a2f8` | `#1764b3` | Structural flow, directional links, cross-surface references, and jump targets |
+| **Optical Viridian** | `#34b393` | `#147a63` | Inspired by Zeiss/Nikon lens multi-coatings and drafting ink; marks confirmed/verified states, elevated annotation layers, and structural contours |
+
+### Signal Separation & Semantic Tokens
+
+- **Achromatic selection/focus:** Keep ordinary selection and focus primarily achromatic (elevated surface, crisp rim, high-contrast ink) so it does not collide with semantic signals or errors.
+- **Coexisting with colorful primary content:** When primary content already introduces rich color (data visualizations, media, status washes, or highlighted text), differentiate floating layers primarily by **material, elevation, and geometry** (distinct matte plate surface, crisp machined rim, header bar) rather than relying on hue alone.
+- **Separate tuning for content washes:** Tune low-saturation content washes and inline status indicators separately from enamel UI flags so every layer remains immediately distinguishable at a glance.
 - **Theme-ready semantic tokens:** Define all surfaces, rims, inks, enamel pigments, and content washes via semantic tokens so Dark and Light modes share the exact same component grammar.
 
 ---
 
 ## 5. Geometry, Layout & Spatial Rhythm
 
-- **Crisp, tight radii:** Use `2px–4px` corner radii on interactive controls (detented stops, switches, inputs, gauges) and `3px` on resting plates.
-- **Three-level physical surface grammar:**
-  1. **Recessed tracks & wells** (`--recess`): darker tone with crisp inset shadow for scale rails, filter wells, search fields, and tabular readouts.
-  2. **Resting plates** (`--plate`): `1px` machined rim, subtle top-edge light catch, and grounded separation on the workbench.
-  3. **Raised detents & switches** (`--housing-raised`): subtle vertical sheen, stronger rim, and physical `1px` press on `:active`.
-- **Viewport discipline:** Real work happens on 13–16" laptops as well as wide monitors. Protect generous horizontal room for the primary canvas:
-  - Keep seams and gaps tight and avoid stacking redundant header bars or accumulating permanent sidebars.
-  - Let the **primary canvas** command visual calm and prominence while auxiliary panels sit slightly quieter in contrast until focused.
+### Corner Radii
+- **Interactive controls** (detented stops, switches, inputs, gauges): `2px–4px`
+- **Resting plates:** `3px`
+
+### Three-Level Physical Surface Grammar
+1. **Recessed tracks & wells (`--recess`):** Darker tone with crisp inset shadow for scale rails, filter wells, search fields, and tabular readouts.
+2. **Resting plates (`--plate`):** `1px` machined rim, subtle top-edge light catch, and grounded separation on the workbench.
+3. **Raised detents & switches (`--housing-raised`):** Subtle vertical sheen, stronger rim, and physical `1px` press on `:active`.
+
+### Viewport Discipline & Spatial Cues
+- **Protect laptop viewports:** Real work happens on 13–16" laptops as well as wide monitors. Keep seams and gaps tight, avoid stacking redundant header bars, and avoid accumulating permanent sidebars.
+- **Primary canvas prominence:** Let the primary canvas command visual calm and prominence while auxiliary panels sit slightly quieter in contrast until focused.
 - **Honest cartographic cues:** Registration marks, focus brackets, scale rules, and calibrated units are welcome wherever they genuinely aid orientation or encode real data.
 
 ---
@@ -119,7 +153,7 @@ Use typography as the primary tool for organizing dense technical information ca
 
 ## 7. Balance, Calibration & Anti-Patterns
 
-Keep these tensions in balance:
+### Creative Tensions to Balance
 - **Physical yet modern:** Ground controls in crisp mechanical depth and detents without sliding into heavy skeuomorphism.
 - **Metaphor-informed yet plainspoken:** Let precision optics and cartography guide the feel without forcing literal thematic jargon into UI copy.
 - **Awake yet calm:** Maintain crisp contrast and distinct surface separation so dark mode feels like a well-lit studio table rather than a dim lullaby.

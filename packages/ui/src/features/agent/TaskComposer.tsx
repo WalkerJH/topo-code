@@ -1,3 +1,4 @@
+import { Plus, SendHorizontal } from "lucide-react";
 import type React from "react";
 import { useMemo, useState } from "react";
 import { Button } from "../../primitives/Button";
@@ -5,6 +6,7 @@ import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { ModelSelect } from "../../primitives/ModelSelect";
 import { Select } from "../../primitives/Select";
 import { Textarea } from "../../primitives/Textarea";
+import { ICON_SIZE } from "../../tokens";
 import styles from "./AgentPane.module.css";
 import { useTasks } from "./TasksContext";
 
@@ -12,12 +14,14 @@ export interface TaskComposerProps {
   sessionId?: string | null;
   placeholder: string;
   compact?: boolean;
+  onNewTask?: () => void;
 }
 
 export const TaskComposer: React.FC<TaskComposerProps> = ({
   sessionId,
   placeholder,
   compact = false,
+  onNewTask,
 }) => {
   const {
     viewsById,
@@ -192,6 +196,16 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
         </div>
 
         <div className={styles.composerActions}>
+          {onNewTask && (
+            <Button
+              variant="ghost"
+              onClick={onNewTask}
+              title="Start a new unpinned task"
+            >
+              <Plus size={ICON_SIZE.sm} aria-hidden="true" />
+              New Task
+            </Button>
+          )}
           {isRunning && sessionId ? (
             <Button
               variant="danger"
@@ -213,6 +227,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
                 !prompt.trim()
               }
             >
+              <SendHorizontal size={ICON_SIZE.sm} aria-hidden="true" />
               {sending ? "Sending…" : "Send"}
             </Button>
           )}

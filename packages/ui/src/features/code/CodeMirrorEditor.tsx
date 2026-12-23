@@ -109,15 +109,31 @@ const changedLinesField = StateField.define<ChangedLines>({
 
 class ChangedLineNumberMarker extends GutterMarker {
   elementClass: string;
-  constructor(kind: "added" | "removed") {
+  constructor(elementClass: string) {
     super();
-    this.elementClass =
-      kind === "added" ? "cm-line-number-added" : "cm-line-number-removed";
+    this.elementClass = elementClass;
   }
 }
 
-const addedLineNumberMarker = new ChangedLineNumberMarker("added");
-const removedLineNumberMarker = new ChangedLineNumberMarker("removed");
+const lineNumberMarkerCache = new Map<string, ChangedLineNumberMarker>();
+
+function getLineNumberMarker(
+  added: boolean,
+  removedBefore: boolean,
+  removedAfter: boolean,
+): ChangedLineNumberMarker {
+  const classes: string[] = [];
+  if (added) classes.push("cm-line-number-added");
+  if (removedBefore) classes.push("cm-line-number-removed-before");
+  if (removedAfter) classes.push("cm-line-number-removed-after");
+  const key = classes.join(" ");
+  let marker = lineNumberMarkerCache.get(key);
+  if (!marker) {
+    marker = new ChangedLineNumberMarker(key);
+    lineNumberMarkerCache.set(key, marker);
+  }
+  return marker;
+}
 
 function buildLineNumberMarkers(state: EditorState): RangeSet<GutterMarker> {
   const lines = state.field(changedLinesField);
@@ -126,13 +142,24 @@ function buildLineNumberMarkers(state: EditorState): RangeSet<GutterMarker> {
   }
   const builder = new RangeSetBuilder<GutterMarker>();
   const total = state.doc.lines;
+  let hasRemovedAfterEnd = false;
+  for (const n of lines.removed) {
+    if (n > total) {
+      hasRemovedAfterEnd = true;
+      break;
+    }
+  }
   for (let n = 1; n <= total; n += 1) {
-    if (lines.added.has(n) || lines.removed.has(n)) {
+    const added = lines.added.has(n);
+    const removedBefore = lines.removed.has(n);
+    const removedAfter = n === total && hasRemovedAfterEnd;
+    if (added || removedBefore || removedAfter) {
       const line = state.doc.line(n);
-      const marker = lines.added.has(n)
-        ? addedLineNumberMarker
-        : removedLineNumberMarker;
-      builder.add(line.from, line.from, marker);
+      builder.add(
+        line.from,
+        line.from,
+        getLineNumberMarker(added, removedBefore, removedAfter),
+      );
     }
   }
   return builder.finish();
@@ -235,15 +262,37 @@ const editorTheme = EditorView.theme({
     borderRight: "1px solid var(--border-subtle)",
   },
   ".cm-lineNumbers .cm-gutterElement": {
+    position: "relative",
     padding: "0 10px 0 8px",
     minWidth: "32px",
     textAlign: "right",
   },
   ".cm-lineNumbers .cm-gutterElement.cm-line-number-added": {
     backgroundColor: "var(--diff-line-add-bg)",
+    boxShadow: "inset 2px 0 0 var(--diff-line-add-gutter)",
+    color: "var(--diff-line-add-sign)",
   },
-  ".cm-lineNumbers .cm-gutterElement.cm-line-number-removed": {
-    backgroundColor: "var(--diff-line-del-bg)",
+  ".cm-lineNumbers .cm-gutterElement.cm-line-number-removed-before::before": {
+    content: '""',
+    position: "absolute",
+    top: "-1px",
+    left: "0",
+    right: "0",
+    height: "2px",
+    backgroundColor: "var(--diff-line-del-gutter)",
+    pointerEvents: "none",
+    zIndex: "1",
+  },
+  ".cm-lineNumbers .cm-gutterElement.cm-line-number-removed-after::after": {
+    content: '""',
+    position: "absolute",
+    bottom: "-1px",
+    left: "0",
+    right: "0",
+    height: "2px",
+    backgroundColor: "var(--diff-line-del-gutter)",
+    pointerEvents: "none",
+    zIndex: "1",
   },
   ".cm-activeLine": {
     backgroundColor: "var(--bg-hover)",
@@ -256,9 +305,20 @@ const editorTheme = EditorView.theme({
     backgroundColor: "var(--accent-bg)",
     outline: "1px solid var(--accent-border)",
   },
+  ".cm-selectionMatch": {
+    backgroundColor: "var(--accent-bg)",
+    borderRadius: "2px",
+  },
+  ".cm-selectionMatch-main": {
+    backgroundColor: "var(--accent-bg-faint)",
+  },
   ".cm-searchMatch": {
-    backgroundColor: "var(--amber-bg)",
-    outline: "1px solid var(--amber-border)",
+    backgroundColor: "var(--accent-bg)",
+    outline: "1px solid var(--accent-border)",
+  },
+  ".cm-searchMatch.cm-searchMatch-selected": {
+    backgroundColor: "var(--accent-bg)",
+    outline: "1px solid var(--accent)",
   },
   ".cm-tooltip": {
     backgroundColor: "var(--task-surface)",

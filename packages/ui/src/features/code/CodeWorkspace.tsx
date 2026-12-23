@@ -116,7 +116,8 @@ function parseUnifiedDiffLines(
       raw.startsWith("+++") ||
       raw.startsWith("---") ||
       raw.startsWith("diff --git") ||
-      raw.startsWith("index ")
+      raw.startsWith("index ") ||
+      raw.startsWith("\\")
     ) {
       continue;
     }
@@ -147,28 +148,17 @@ function computeChangedLines(
   const removed = new Set<number>();
   if (!delta || !file) return { added, removed };
   const rawFile = delta.files.find((item) => item.file === file);
-  if (rawFile) {
+  if (rawFile?.unified_diff?.includes("@@")) {
     parseUnifiedDiffLines(rawFile.unified_diff, added, removed);
+    return { added, removed };
   }
   for (const symbol of delta.symbols) {
     if (symbolFile(symbol) !== file || symbol.role !== "changed") continue;
+    // Deleted symbols have no after-file position (their text_diff uses +1,0).
+    if (!symbol.after_span) continue;
     if (symbol.text_diff) {
       parseUnifiedDiffLines(symbol.text_diff, added, removed);
-      continue;
-    }
-    const hunks = symbol.structural_hunks ?? [];
-    for (const hunk of hunks) {
-      if (hunk.op === "inserted" || hunk.op === "literal_diff") {
-        addRange(added, hunk.after_lines[0], hunk.after_lines[1]);
-      } else if (hunk.op === "deleted") {
-        addRange(removed, hunk.before_lines[0], hunk.before_lines[0]);
-      } else if (hunk.op === "wrapper") {
-        addRange(added, hunk.outer_lines[0], hunk.outer_lines[0]);
-      }
-    }
-    if (symbol.ops.includes("created") && symbol.after_span) {
-      addRange(added, symbol.after_span.start_line, symbol.after_span.end_line);
-    } else if (hunks.length === 0 && symbol.after_span) {
+    } else if (symbol.ops.includes("created")) {
       addRange(added, symbol.after_span.start_line, symbol.after_span.end_line);
     }
   }

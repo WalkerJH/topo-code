@@ -1,4 +1,4 @@
-import { Check, Loader2, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Clock, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import type { SessionListItem } from "../../client";
@@ -39,6 +39,7 @@ export const AgentPane: React.FC = () => {
     handleOpenTaskItem,
     handleToggleResolvedPeek,
     handleResolveSelected,
+    handleResolveSession,
     handleUnresolve,
     deleteSession,
     openPlateTaskId,
@@ -103,6 +104,18 @@ export const AgentPane: React.FC = () => {
     Math.min(100, Math.round((1 - contextTokens / modelContextLength) * 100)),
   );
   const usageCost = activeSession?.usage.cost_usd ?? 0;
+
+  const renderTaskTime = (label: string, epochMs: number) => (
+    <span
+      className={styles.taskRowTime}
+      title={`${label} ${new Date(epochMs).toLocaleString()}`}
+    >
+      <Clock size={ICON_SIZE.xs} aria-hidden="true" />
+      <span>
+        {label} {formatRelativeTime(epochMs)}
+      </span>
+    </span>
+  );
 
   const renderAnchorChip = (item: TaskAnchorFields) => {
     if (!hasTaskAnchor(item)) return null;
@@ -248,10 +261,10 @@ export const AgentPane: React.FC = () => {
             size="xs"
             disabled={resolvingId === activeSession.sessionId}
             onClick={() => void handleResolveSelected()}
-            title="Mark task done and move it to Resolved"
+            title="Resolve task and move it to Resolved"
           >
             <Check size={ICON_SIZE.xs} aria-hidden="true" />
-            {resolvingId === activeSession.sessionId ? "Resolving…" : "Done ✓"}
+            {resolvingId === activeSession.sessionId ? "Resolving…" : "Resolve"}
           </Button>
         </div>
         <div className={styles.statusBar}>
@@ -283,6 +296,7 @@ export const AgentPane: React.FC = () => {
           key={`reply-${activeSession.sessionId}`}
           sessionId={activeSession.sessionId}
           placeholder="Reply…"
+          onNewTask={handleNewTask}
         />
       </>
     );
@@ -426,58 +440,69 @@ export const AgentPane: React.FC = () => {
                         type="button"
                         className={styles.taskRowMain}
                         onClick={() => handleOpenTaskItem(item)}
+                        aria-current={isActive ? "true" : undefined}
                         title={
                           pinned ? `Jump to pinned task: ${summary}` : summary
                         }
                       >
                         <div className={styles.taskRowTitle}>{summary}</div>
                         <div className={styles.taskRowMeta}>
-                          {item.status === "running" && (
-                            <span className={styles.statusRunning}>
-                              <Loader2
-                                size={ICON_SIZE.xs}
-                                className={styles.spinner}
-                                aria-hidden="true"
-                              />
-                              running
-                            </span>
-                          )}
-                          {item.status === "error" && (
-                            <span className={styles.statusError}>error</span>
-                          )}
-                          {lost ? (
-                            <span className={styles.anchorLostTag}>
-                              Anchor no longer exists
-                            </span>
-                          ) : (
-                            renderAnchorChip({
-                              surface: item.surface,
-                              file: item.file,
-                              line_start: item.line_start,
-                              line_end: item.line_end,
-                              symbol: item.symbol,
-                            })
-                          )}
-                          <span className={styles.taskRowTime}>
-                            {formatRelativeTime(item.updated_at)}
-                          </span>
+                          <div className={styles.taskRowContext}>
+                            {item.status === "running" && (
+                              <span className={styles.statusRunning}>
+                                <Loader2
+                                  size={ICON_SIZE.xs}
+                                  className={styles.spinner}
+                                  aria-hidden="true"
+                                />
+                                running
+                              </span>
+                            )}
+                            {item.status === "error" && (
+                              <span className={styles.statusError}>error</span>
+                            )}
+                            {lost ? (
+                              <span className={styles.anchorLostTag}>
+                                Anchor no longer exists
+                              </span>
+                            ) : (
+                              renderAnchorChip({
+                                surface: item.surface,
+                                file: item.file,
+                                line_start: item.line_start,
+                                line_end: item.line_end,
+                                symbol: item.symbol,
+                              })
+                            )}
+                          </div>
+                          {renderTaskTime("Updated", item.updated_at)}
                         </div>
                       </button>
+                      <div
+                        className={`${styles.taskRowActions} ${styles.taskRowActionsButton}`}
+                      >
+                        <Button
+                          size="xs"
+                          disabled={resolvingId === item.session_id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleResolveSession(item.session_id, true);
+                          }}
+                          aria-label={`Resolve ${summary}`}
+                          title="Resolve task and move it to Resolved"
+                        >
+                          <Check size={ICON_SIZE.xs} aria-hidden="true" />
+                          <span>
+                            {resolvingId === item.session_id
+                              ? "Resolving…"
+                              : "Resolve"}
+                          </span>
+                        </Button>
+                      </div>
                     </div>
                   );
                 })
               )}
-            </div>
-            <div className={styles.listFooter}>
-              <button
-                type="button"
-                className={styles.newTaskBtn}
-                onClick={handleNewTask}
-                title="Start a new unpinned task"
-              >
-                <Plus size={ICON_SIZE.sm} aria-hidden="true" />
-                <span>New Task</span>
-              </button>
             </div>
           </section>
           <section
@@ -516,18 +541,19 @@ export const AgentPane: React.FC = () => {
                       >
                         <div className={styles.taskRowTitle}>{summary}</div>
                         <div className={styles.taskRowMeta}>
-                          {renderAnchorChip({
-                            surface: item.surface,
-                            file: item.file,
-                            line_start: item.line_start,
-                            line_end: item.line_end,
-                            symbol: item.symbol,
-                          })}
-                          <span className={styles.taskRowTime}>
-                            {formatRelativeTime(
-                              item.resolved_at ?? item.updated_at,
-                            )}
-                          </span>
+                          <div className={styles.taskRowContext}>
+                            {renderAnchorChip({
+                              surface: item.surface,
+                              file: item.file,
+                              line_start: item.line_start,
+                              line_end: item.line_end,
+                              symbol: item.symbol,
+                            })}
+                          </div>
+                          {renderTaskTime(
+                            "Resolved",
+                            item.resolved_at ?? item.updated_at,
+                          )}
                         </div>
                       </button>
                       <div className={styles.taskRowActions}>

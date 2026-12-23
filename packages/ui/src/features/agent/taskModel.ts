@@ -193,7 +193,6 @@ export function applySnapshotToList(
     line_end: snap.line_end ?? null,
     symbol: snap.symbol ?? null,
     resolved_at: snap.resolved_at ?? null,
-    updated_at: Date.now(),
   };
 }
 

@@ -8,9 +8,14 @@ Topo Code is an open-source AI coding workspace, powered by codebase indexing.
 
 **Build, review, and edit, all in one.** Build with AI agents, review changes, and edit code by hand, in one integrated interface.
 
-## Development
+## Documentation
 
-See [Guiding Principles](docs/PRINCIPLES.md) for the project direction, and see the [Roadmap](docs/ROADMAP.md) for upcoming feature work.
+- [Guiding Principles](docs/PRINCIPLES.md) — Project north stars for evaluating changes.
+- [Interaction Model](docs/design/INTERACTION_MODEL.md) — Workspace layout, targeting gestures, Task workflows, and navigation.
+- [UI Design Direction](docs/design/UI_DESIGN.md) — Visual language, color system, typography, and UX reference (*Optical Functionalism*).
+- [Roadmap](docs/ROADMAP.md) — Upcoming backend work and deferred explorations.
+
+## Development
 
 ### Prerequisites
 

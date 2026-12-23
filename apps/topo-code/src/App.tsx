@@ -106,6 +106,52 @@ function readInitialTheme(): Theme {
   return "dark";
 }
 
+const TASKS_PANE_STORAGE_KEY = "topo-code-tasks-pane-width";
+const TASKS_PANE_MIN_W = 280;
+// Cap the tasks pane at 60% of the workspace, leaving room for the main panel
+// on standard laptop screens. Mirrored in App.module.css.
+const TASKS_PANE_MAX_SHARE = 0.6;
+const MAIN_PANEL_MIN_W = 360;
+
+function tasksPaneMaxWidth(workspaceWidth?: number): number {
+  const width =
+    workspaceWidth != null && workspaceWidth > 0
+      ? workspaceWidth
+      : window.innerWidth;
+  const byShare = width * TASKS_PANE_MAX_SHARE;
+  const byMainPanel = width - MAIN_PANEL_MIN_W;
+  return Math.round(Math.max(TASKS_PANE_MIN_W, Math.min(byShare, byMainPanel)));
+}
+
+function clampTasksPaneWidth(width: number, workspaceWidth?: number): number {
+  const max = tasksPaneMaxWidth(workspaceWidth);
+  return Math.round(Math.min(max, Math.max(TASKS_PANE_MIN_W, width)));
+}
+
+function readInitialTasksPaneWidth(): number | null {
+  try {
+    const stored = window.localStorage.getItem(TASKS_PANE_STORAGE_KEY);
+    if (stored == null) return null;
+    const parsed = Number(stored);
+    if (!Number.isFinite(parsed)) return null;
+    return clampTasksPaneWidth(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function persistTasksPaneWidth(width: number | null) {
+  try {
+    if (width === null) {
+      window.localStorage.removeItem(TASKS_PANE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(TASKS_PANE_STORAGE_KEY, String(width));
+    }
+  } catch {
+    // Ignore unavailable storage; the width still applies in-memory.
+  }
+}
+
 function buildSymbolCoordinate(
   delta: SystemDelta | null,
   symbolId: string,
@@ -507,12 +553,8 @@ interface TopBarProps {
   surface: WorkspaceSurface;
   settingsOpen: boolean;
   theme: Theme;
-  aimMode: boolean;
-  tasksLayerVisible: boolean;
   onSurfaceChange: (surface: WorkspaceSurface) => void;
   onThemeChange: (theme: Theme) => void;
-  onToggleAim: () => void;
-  onToggleTasksLayer: () => void;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
   onOpenSettings: () => void;
@@ -524,12 +566,8 @@ const TopBar: React.FC<TopBarProps> = ({
   surface,
   settingsOpen,
   theme,
-  aimMode,
-  tasksLayerVisible,
   onSurfaceChange,
   onThemeChange,
-  onToggleAim,
-  onToggleTasksLayer,
   onApplyRepo,
   onRepoError,
   onOpenSettings,
@@ -552,20 +590,6 @@ const TopBar: React.FC<TopBarProps> = ({
       </div>
       <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
       <div className={styles.topRight}>
-        <Button
-          variant={aimMode ? "active" : "default"}
-          onClick={onToggleAim}
-          title="Aim Mode (double-tap Shift, Esc to exit)"
-        >
-          ⌖ Aim
-        </Button>
-        <Button
-          variant={tasksLayerVisible ? "active" : "default"}
-          onClick={onToggleTasksLayer}
-          title="Show or hide the Task layer on the canvas"
-        >
-          Tasks
-        </Button>
         <ThemeToggle theme={theme} onChange={onThemeChange} />
         <Button
           variant={settingsOpen ? "active" : "default"}
@@ -701,9 +725,21 @@ export const App: React.FC = () => {
   const lspTargetEventSeqRef = useRef<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [viewEpoch, setViewEpoch] = useState(0);
-  const [aimMode, setAimMode] = useState(false);
-  const [tasksLayerVisible, setTasksLayerVisible] = useState(true);
+  const [tasksPaneWidth, setTasksPaneWidth] = useState<number | null>(
+    readInitialTasksPaneWidth,
+  );
+  const [resizingTasksPane, setResizingTasksPane] = useState(false);
+  const [workspaceWidthPx, setWorkspaceWidthPx] = useState<number | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const mainPanelRef = useRef<HTMLElement | null>(null);
+  const tasksPaneRef = useRef<HTMLElement | null>(null);
+  const tasksResizeDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    workspaceWidth: number;
+    lastWidth: number;
+  } | null>(null);
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -729,56 +765,30 @@ export const App: React.FC = () => {
     }
   }, [theme]);
 
+  // Keep the resized tasks pane within its allowed share when the workspace
+  // changes size (e.g. window resize or switching repos).
   useEffect(() => {
-    if (!tasksLayerVisible) setAimMode(false);
-  }, [tasksLayerVisible]);
+    // repo is an explicit trigger: the workspace remounts when it changes.
+    void repo;
+    const workspaceEl = workspaceRef.current;
+    if (!workspaceEl) return;
+    const syncWorkspaceWidth = () => {
+      const width = workspaceEl.getBoundingClientRect().width;
+      setWorkspaceWidthPx(width);
+      setTasksPaneWidth((current) =>
+        current === null ? current : clampTasksPaneWidth(current, width),
+      );
+    };
+    syncWorkspaceWidth();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", syncWorkspaceWidth);
+      return () => window.removeEventListener("resize", syncWorkspaceWidth);
+    }
+    const observer = new ResizeObserver(syncWorkspaceWidth);
+    observer.observe(workspaceEl);
+    return () => observer.disconnect();
+  }, [repo]);
 
-  useEffect(() => {
-    let lastShiftUpAt = 0;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Shift") {
-        lastShiftUpAt = 0;
-        return;
-      }
-      if (event.repeat || isEditableTarget(event.target)) {
-        lastShiftUpAt = 0;
-        return;
-      }
-      const now = performance.now();
-      if (lastShiftUpAt > 0 && now - lastShiftUpAt <= 350) {
-        lastShiftUpAt = 0;
-        setAimMode(true);
-      }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key !== "Shift") return;
-      if (isEditableTarget(event.target)) {
-        lastShiftUpAt = 0;
-        return;
-      }
-      lastShiftUpAt = performance.now();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!aimMode) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setAimMode(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [aimMode]);
-
-  // Re-fetch language packs when settings change
   // Re-fetch language packs when settings change
   useEffect(() => {
     // settingsVersion is an explicit trigger, not read directly.
@@ -1689,6 +1699,94 @@ export const App: React.FC = () => {
     ),
   );
 
+  const handleTasksResizePointerDown = (
+    e: React.PointerEvent<HTMLHRElement>,
+  ) => {
+    if (e.button !== 0) return;
+    const tasksEl = tasksPaneRef.current;
+    const workspaceEl = workspaceRef.current;
+    if (!tasksEl || !workspaceEl) return;
+    e.preventDefault();
+    const startWidth = tasksEl.getBoundingClientRect().width;
+    const workspaceWidth = workspaceEl.getBoundingClientRect().width;
+    const clampedStart = clampTasksPaneWidth(startWidth, workspaceWidth);
+    tasksResizeDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth: clampedStart,
+      workspaceWidth,
+      lastWidth: clampedStart,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setResizingTasksPane(true);
+  };
+
+  const handleTasksResizePointerMove = (
+    e: React.PointerEvent<HTMLHRElement>,
+  ) => {
+    const drag = tasksResizeDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const nextWidth = clampTasksPaneWidth(
+      drag.startWidth + (drag.startX - e.clientX),
+      drag.workspaceWidth,
+    );
+    if (nextWidth !== drag.lastWidth) {
+      drag.lastWidth = nextWidth;
+      setTasksPaneWidth(nextWidth);
+    }
+  };
+
+  const finishTasksResize = (
+    pointerId: number,
+    target?: HTMLHRElement | null,
+  ) => {
+    const drag = tasksResizeDragRef.current;
+    if (!drag || drag.pointerId !== pointerId) return;
+    tasksResizeDragRef.current = null;
+    if (target?.hasPointerCapture(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+    setResizingTasksPane(false);
+    persistTasksPaneWidth(drag.lastWidth);
+  };
+
+  const handleTasksResizeKeyDown = (e: React.KeyboardEvent<HTMLHRElement>) => {
+    const workspaceWidth = workspaceRef.current?.getBoundingClientRect().width;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const step = e.shiftKey ? 48 : 16;
+      const currentWidth =
+        tasksPaneWidth ??
+        tasksPaneRef.current?.getBoundingClientRect().width ??
+        TASKS_PANE_MIN_W;
+      const delta = e.key === "ArrowLeft" ? step : -step;
+      const nextWidth = clampTasksPaneWidth(
+        currentWidth + delta,
+        workspaceWidth,
+      );
+      setTasksPaneWidth(nextWidth);
+      persistTasksPaneWidth(nextWidth);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setTasksPaneWidth(TASKS_PANE_MIN_W);
+      persistTasksPaneWidth(TASKS_PANE_MIN_W);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      const maxWidth = tasksPaneMaxWidth(workspaceWidth);
+      setTasksPaneWidth(maxWidth);
+      persistTasksPaneWidth(maxWidth);
+    } else if (e.key === "0") {
+      e.preventDefault();
+      setTasksPaneWidth(null);
+      persistTasksPaneWidth(null);
+    }
+  };
+
+  const handleTasksResizeDoubleClick = () => {
+    setTasksPaneWidth(null);
+    persistTasksPaneWidth(null);
+  };
+
   if (booting) {
     return (
       <div className={styles.app}>
@@ -1718,12 +1816,8 @@ export const App: React.FC = () => {
         surface={surface}
         settingsOpen={showSettingsModal}
         theme={theme}
-        aimMode={aimMode}
-        tasksLayerVisible={tasksLayerVisible}
         onSurfaceChange={handleSurfaceChange}
         onThemeChange={setTheme}
-        onToggleAim={() => setAimMode((value) => !value)}
-        onToggleTasksLayer={() => setTasksLayerVisible((value) => !value)}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
         onOpenSettings={() => setShowSettingsModal(true)}
@@ -1780,7 +1874,11 @@ export const App: React.FC = () => {
           await stopAgent(sessionId);
         }}
       >
-        <div className={styles.workspace}>
+        <div
+          className={styles.workspace}
+          ref={workspaceRef}
+          data-resizing={resizingTasksPane ? "true" : undefined}
+        >
           <main className={styles.mainPanel} ref={mainPanelRef}>
             <div
               className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
@@ -1871,15 +1969,43 @@ export const App: React.FC = () => {
             <TaskCanvasLayer
               delta={delta}
               surface={surface}
-              aimMode={aimMode}
-              onAimModeChange={setAimMode}
-              tasksLayerVisible={tasksLayerVisible}
               mainPanelRef={mainPanelRef}
               codeCursorRef={lastCodeCursorRef}
               fallbackAnchor={fallbackAnchor}
             />
           </main>
-          <aside className={styles.tasksPane} aria-label="Tasks">
+          <hr
+            aria-orientation="vertical"
+            aria-label="Resize tasks pane"
+            aria-valuemin={TASKS_PANE_MIN_W}
+            aria-valuemax={tasksPaneMaxWidth(workspaceWidthPx ?? undefined)}
+            aria-valuenow={tasksPaneWidth ?? undefined}
+            tabIndex={0}
+            title="Drag to resize tasks pane (double-click to reset)"
+            className={styles.tasksResizeHandle}
+            data-dragging={resizingTasksPane ? "true" : undefined}
+            onPointerDown={handleTasksResizePointerDown}
+            onPointerMove={handleTasksResizePointerMove}
+            onPointerUp={(e) => finishTasksResize(e.pointerId, e.currentTarget)}
+            onPointerCancel={(e) =>
+              finishTasksResize(e.pointerId, e.currentTarget)
+            }
+            onLostPointerCapture={(e) => finishTasksResize(e.pointerId)}
+            onKeyDown={handleTasksResizeKeyDown}
+            onDoubleClick={handleTasksResizeDoubleClick}
+          />
+          <aside
+            className={styles.tasksPane}
+            ref={tasksPaneRef}
+            aria-label="Tasks"
+            style={
+              tasksPaneWidth !== null
+                ? ({
+                    "--tasks-pane-w": `${tasksPaneWidth}px`,
+                  } as React.CSSProperties)
+                : undefined
+            }
+          >
             <div className={styles.tasksInner}>
               <AgentPane key={repo} />
             </div>
