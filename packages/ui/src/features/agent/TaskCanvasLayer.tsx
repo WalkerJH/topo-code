@@ -4,6 +4,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Square,
   X,
 } from "lucide-react";
 import type React from "react";
@@ -443,15 +444,27 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
               <Maximize2 size={ICON_SIZE.sm} aria-hidden="true" />
             )}
           </button>
-          <Button
-            size="xs"
-            disabled={resolvingId === view.sessionId}
-            onClick={() => void handleResolveSession(view.sessionId, true)}
-            title="Resolve task and move it to Resolved"
-          >
-            <Check size={ICON_SIZE.xs} aria-hidden="true" />
-            {resolvingId === view.sessionId ? "Resolving…" : "Resolve"}
-          </Button>
+          {running ? (
+            <Button
+              size="xs"
+              variant="danger"
+              onClick={() => void stopSession(view.sessionId)}
+              title="Stop running task"
+            >
+              <Square size={ICON_SIZE.xs} aria-hidden="true" />
+              Stop
+            </Button>
+          ) : (
+            <Button
+              size="xs"
+              disabled={resolvingId === view.sessionId}
+              onClick={() => void handleResolveSession(view.sessionId, true)}
+              title="Resolve task and move it to Resolved"
+            >
+              <Check size={ICON_SIZE.xs} aria-hidden="true" />
+              {resolvingId === view.sessionId ? "Resolving…" : "Resolve"}
+            </Button>
+          )}
           <button
             type="button"
             className={styles.plateIconButton}

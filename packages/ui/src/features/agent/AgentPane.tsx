@@ -1,4 +1,4 @@
-import { Check, Clock, Loader2, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Clock, Loader2, RotateCcw, Square, Trash2 } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import type { SessionListItem } from "../../client";
@@ -42,6 +42,7 @@ export const AgentPane: React.FC = () => {
     handleResolveSession,
     handleUnresolve,
     deleteSession,
+    stopSession,
     openPlateTaskId,
   } = useTasks();
 
@@ -257,15 +258,29 @@ export const AgentPane: React.FC = () => {
                 )}
             </div>
           </div>
-          <Button
-            size="xs"
-            disabled={resolvingId === activeSession.sessionId}
-            onClick={() => void handleResolveSelected()}
-            title="Resolve task and move it to Resolved"
-          >
-            <Check size={ICON_SIZE.xs} aria-hidden="true" />
-            {resolvingId === activeSession.sessionId ? "Resolving…" : "Resolve"}
-          </Button>
+          {activeSession.status === "running" ? (
+            <Button
+              size="xs"
+              variant="danger"
+              onClick={() => void stopSession(activeSession.sessionId)}
+              title="Stop running task"
+            >
+              <Square size={ICON_SIZE.xs} aria-hidden="true" />
+              Stop
+            </Button>
+          ) : (
+            <Button
+              size="xs"
+              disabled={resolvingId === activeSession.sessionId}
+              onClick={() => void handleResolveSelected()}
+              title="Resolve task and move it to Resolved"
+            >
+              <Check size={ICON_SIZE.xs} aria-hidden="true" />
+              {resolvingId === activeSession.sessionId
+                ? "Resolving…"
+                : "Resolve"}
+            </Button>
+          )}
         </div>
         <div className={styles.statusBar}>
           <span
@@ -481,23 +496,39 @@ export const AgentPane: React.FC = () => {
                       <div
                         className={`${styles.taskRowActions} ${styles.taskRowActionsButton}`}
                       >
-                        <Button
-                          size="xs"
-                          disabled={resolvingId === item.session_id}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleResolveSession(item.session_id, true);
-                          }}
-                          aria-label={`Resolve ${summary}`}
-                          title="Resolve task and move it to Resolved"
-                        >
-                          <Check size={ICON_SIZE.xs} aria-hidden="true" />
-                          <span>
-                            {resolvingId === item.session_id
-                              ? "Resolving…"
-                              : "Resolve"}
-                          </span>
-                        </Button>
+                        {item.status === "running" ? (
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void stopSession(item.session_id);
+                            }}
+                            aria-label={`Stop ${summary}`}
+                            title="Stop running task"
+                          >
+                            <Square size={ICON_SIZE.xs} aria-hidden="true" />
+                            <span>Stop</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            size="xs"
+                            disabled={resolvingId === item.session_id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleResolveSession(item.session_id, true);
+                            }}
+                            aria-label={`Resolve ${summary}`}
+                            title="Resolve task and move it to Resolved"
+                          >
+                            <Check size={ICON_SIZE.xs} aria-hidden="true" />
+                            <span>
+                              {resolvingId === item.session_id
+                                ? "Resolving…"
+                                : "Resolve"}
+                            </span>
+                          </Button>
+                        )}
                       </div>
                     </div>
                   );
@@ -556,10 +587,11 @@ export const AgentPane: React.FC = () => {
                           )}
                         </div>
                       </button>
-                      <div className={styles.taskRowActions}>
-                        <button
-                          type="button"
-                          className={styles.rowActionBtn}
+                      <div
+                        className={`${styles.taskRowActions} ${styles.taskRowActionsButton}`}
+                      >
+                        <Button
+                          size="xs"
                           disabled={resolvingId === item.session_id}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -568,11 +600,12 @@ export const AgentPane: React.FC = () => {
                           aria-label={`Unresolve ${summary}`}
                           title="Unresolve task"
                         >
-                          <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.rowActionBtn} ${styles.rowActionDanger}`}
+                          <RotateCcw size={ICON_SIZE.xs} aria-hidden="true" />
+                          <span>Unresolve</span>
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="danger"
                           onClick={(e) => {
                             e.stopPropagation();
                             requestDeleteResolved(
@@ -584,8 +617,9 @@ export const AgentPane: React.FC = () => {
                           aria-label={`Delete ${summary}`}
                           title="Delete task permanently"
                         >
-                          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-                        </button>
+                          <Trash2 size={ICON_SIZE.xs} aria-hidden="true" />
+                          <span>Delete</span>
+                        </Button>
                       </div>
                     </div>
                   );
