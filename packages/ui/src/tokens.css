@@ -1,31 +1,32 @@
 :root {
-  /* Visual layers — matte carbon workbench (dark default)
-     0: deep code recess (#0b0c0e) & recessed wells (#101114)
-     1: workbench table (#0d0e10)
-     2: auxiliary panels & quiet chrome strips (#121316)
-     3: resting plates (#16171a)
-     4: elevated floating plates (#1b1d21) & housings (#1e2024)
-     5: raised detents & interactive switches (#27292f) */
-  --surface-recess: #101114;
-  --surface-panel: #121316;
-  --surface-plate: #16171a;
-  --surface-elevated: #1b1d21;
-  --surface-housing: #1e2024;
-  --surface-raised: #27292f;
+  /* Visual layers — 4-level matte carbon workbench (dark default)
+     0: recessed wells & code (--surface-recess, --bg-code: #0a0b0d)
+     1: workbench canvas (--bg: #101114; shell, chrome, sidebars, scroll grounds)
+     2: resting plates (--surface-plate: #16181c)
+     3: elevated overlays (--surface-elevated: #1c1f24) & raised detents (--surface-raised: #24272e) */
+  --surface-recess: #0a0b0d;
+  --bg: #101114;
+  --surface-plate: #16181c;
+  --surface-elevated: #1c1f24;
+  --surface-raised: #24272e;
+
+  /* Semantic surface aliases unified onto the 4 core roles */
+  --bg-shell: var(--surface-recess);
+  --bg-code: var(--surface-recess);
+  --surface-panel: var(--bg);
+  --surface-housing: var(--surface-plate);
+
   --bg-control: linear-gradient(
     180deg,
-    var(--surface-housing),
+    var(--surface-elevated),
     var(--surface-plate)
   );
   --bg-control-active: linear-gradient(
     180deg,
     var(--surface-raised),
-    var(--surface-housing)
+    var(--surface-elevated)
   );
 
-  --bg-shell: #08090b;
-  --bg: #0d0e10;
-  --bg-code: #0b0c0e;
   --bg-hover: rgba(244, 245, 247, 0.055);
   --selection-bg: rgba(244, 245, 247, 0.16);
   --backdrop: rgba(4, 5, 7, 0.72);
@@ -180,11 +181,12 @@
   --pane-top-h: 40px;
   --pane-header-h: 36px;
   --workspace-sidebar-w: clamp(220px, 20vw, 280px);
+  --task-list-w: clamp(190px, 15vw, 240px);
   --sticky-group-h: 44px;
   --sticky-file-h: 32px;
   --sticky-symbol-h: 38px;
 
-  --tasks-pane-w: clamp(320px, 35vw, 720px);
+  --tasks-pane-w: clamp(480px, 42vw, 760px);
   --agent-pane-w: var(--tasks-pane-w);
   --popover-w-md: 340px;
   --popover-max-h: 300px;
@@ -218,18 +220,20 @@
 
 /* Light mode: crisp archival paper & satin aluminum drafting table */
 :root[data-theme="light"] {
-  --surface-recess: #efefef;
-  --surface-panel: #f4f4f4;
+  --surface-recess: #e5e7ea;
+  --bg: #efefef;
   --surface-plate: #fafafa;
-  --surface-elevated: #fdfdfd;
-  --surface-housing: #f1f1f1;
+  --surface-elevated: #ffffff;
   --surface-raised: #ffffff;
-  --bg-control: linear-gradient(180deg, #fdfdfd, #f3f3f3);
-  --bg-control-active: linear-gradient(180deg, var(--surface-raised), #f3f3f3);
 
-  --bg-shell: #dfe1e4;
-  --bg: #ececec;
+  --bg-shell: var(--surface-recess);
   --bg-code: var(--surface-plate);
+  --surface-panel: var(--bg);
+  --surface-housing: var(--surface-plate);
+
+  --bg-control: linear-gradient(180deg, #ffffff, #f2f3f5);
+  --bg-control-active: linear-gradient(180deg, var(--surface-raised), #f2f3f5);
+
   --bg-hover: rgba(24, 26, 30, 0.055);
   --selection-bg: rgba(24, 26, 30, 0.12);
   --backdrop: rgba(24, 26, 30, 0.42);

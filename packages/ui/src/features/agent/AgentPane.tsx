@@ -1,4 +1,4 @@
-import { Check, Clock, Loader2, RotateCcw, Square, Trash2 } from "lucide-react";
+import { Check, Loader2, RotateCcw, Square, Trash2 } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../primitives/Button";
@@ -113,10 +113,7 @@ export const AgentPane: React.FC = () => {
       className={styles.taskRowTime}
       title={`${label} ${new Date(epochMs).toLocaleString()}`}
     >
-      <Clock size={ICON_SIZE.xs} aria-hidden="true" />
-      <span>
-        {label} {formatRelativeTime(epochMs)}
-      </span>
+      {formatRelativeTime(epochMs)}
     </span>
   );
 
@@ -375,9 +372,11 @@ export const AgentPane: React.FC = () => {
           value={mode}
           onChange={setMode}
         />
-        {mode === "open" && (
-          <span className={styles.headerCount}>{openTasks.length} open</span>
-        )}
+        <div className={styles.tasksHeaderRight}>
+          {mode === "open" && (
+            <span className={styles.headerCount}>{openTasks.length} open</span>
+          )}
+        </div>
       </div>
 
       {sessionsError && (
@@ -416,7 +415,7 @@ export const AgentPane: React.FC = () => {
                     >
                       <button
                         type="button"
-                        className={styles.taskRowMain}
+                        className={styles.taskRowSelect}
                         onClick={() => handleOpenTaskItem(item)}
                         aria-current={isActive ? "true" : undefined}
                         title={
@@ -424,24 +423,23 @@ export const AgentPane: React.FC = () => {
                         }
                       >
                         <div className={styles.taskRowTitle}>{summary}</div>
+                      </button>
+                      <div className={styles.taskRowBottom}>
                         <div className={styles.taskRowMeta}>
                           <div className={styles.taskRowContext}>
                             {item.status === "running" && (
-                              <span className={styles.statusRunning}>
-                                <Loader2
-                                  size={ICON_SIZE.xs}
-                                  className={styles.spinner}
-                                  aria-hidden="true"
-                                />
-                                running
-                              </span>
+                              <Loader2
+                                size={ICON_SIZE.xs}
+                                className={`${styles.spinner} ${styles.taskRowSpinner}`}
+                                aria-label="Running"
+                              />
                             )}
                             {item.status === "error" && (
                               <span className={styles.statusError}>error</span>
                             )}
                             {lost ? (
                               <span className={styles.anchorLostTag}>
-                                Anchor no longer exists
+                                Anchor lost
                               </span>
                             ) : (
                               renderAnchorChip({
@@ -455,42 +453,44 @@ export const AgentPane: React.FC = () => {
                           </div>
                           {renderTaskTime("Updated", item.updated_at)}
                         </div>
-                      </button>
-                      <div
-                        className={`${styles.taskRowActions} ${styles.taskRowActionsButton}`}
-                      >
-                        {item.status === "running" ? (
-                          <Button
-                            size="xs"
-                            variant="danger"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void stopSession(item.session_id);
-                            }}
-                            aria-label={`Stop ${summary}`}
-                            title="Stop running task"
-                          >
-                            <Square size={ICON_SIZE.xs} aria-hidden="true" />
-                            <span>Stop</span>
-                          </Button>
-                        ) : (
-                          <Button
-                            size="xs"
-                            disabled={
-                              resolvingId === item.session_id ||
-                              deletingSessionId !== null
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleResolveSession(item.session_id, true);
-                            }}
-                            aria-label={`Resolve ${summary}`}
-                            title="Resolve task and move it to Resolved"
-                          >
-                            <Check size={ICON_SIZE.xs} aria-hidden="true" />
-                            <span>Resolve</span>
-                          </Button>
-                        )}
+                        <div className={styles.taskRowActions}>
+                          {item.status === "running" ? (
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              className={styles.taskRowActionBtn}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void stopSession(item.session_id);
+                              }}
+                              aria-label={`Stop ${summary}`}
+                              title="Stop running task"
+                            >
+                              <Square size={ICON_SIZE.xs} aria-hidden="true" />
+                            </Button>
+                          ) : (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className={styles.taskRowActionBtn}
+                              disabled={
+                                resolvingId === item.session_id ||
+                                deletingSessionId !== null
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleResolveSession(
+                                  item.session_id,
+                                  true,
+                                );
+                              }}
+                              aria-label={`Resolve ${summary}`}
+                              title="Resolve task and move it to Resolved"
+                            >
+                              <Check size={ICON_SIZE.xs} aria-hidden="true" />
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -507,10 +507,10 @@ export const AgentPane: React.FC = () => {
         </div>
       ) : (
         <div className={styles.resolvedView}>
-          {deleteError && (
-            <ErrorBanner variant="strip">{deleteError}</ErrorBanner>
-          )}
           <section className={styles.listSection} aria-label="Resolved tasks">
+            {deleteError && (
+              <ErrorBanner variant="strip">{deleteError}</ErrorBanner>
+            )}
             <div className={styles.listScroll}>
               {sessionsLoading ? (
                 <EmptyState compact>Loading resolved tasks…</EmptyState>
@@ -529,13 +529,15 @@ export const AgentPane: React.FC = () => {
                     >
                       <button
                         type="button"
-                        className={styles.taskRowMain}
+                        className={styles.taskRowSelect}
                         onClick={() =>
                           handleToggleResolvedPeek(item.session_id)
                         }
                         title={summary}
                       >
                         <div className={styles.taskRowTitle}>{summary}</div>
+                      </button>
+                      <div className={styles.taskRowBottom}>
                         <div className={styles.taskRowMeta}>
                           <div className={styles.taskRowContext}>
                             {renderAnchorChip({
@@ -551,40 +553,39 @@ export const AgentPane: React.FC = () => {
                             item.resolved_at ?? item.updated_at,
                           )}
                         </div>
-                      </button>
-                      <div
-                        className={`${styles.taskRowActions} ${styles.taskRowActionsButton}`}
-                      >
-                        <Button
-                          size="xs"
-                          disabled={
-                            resolvingId === item.session_id ||
-                            deletingSessionId !== null
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleUnresolve(item.session_id);
-                          }}
-                          aria-label={`Unresolve ${summary}`}
-                          title="Unresolve task"
-                        >
-                          <RotateCcw size={ICON_SIZE.xs} aria-hidden="true" />
-                          <span>Unresolve</span>
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="danger"
-                          disabled={deletingSessionId !== null}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteResolved(item.session_id);
-                          }}
-                          aria-label={`Delete ${summary}`}
-                          title="Delete task"
-                        >
-                          <Trash2 size={ICON_SIZE.xs} aria-hidden="true" />
-                          <span>Delete</span>
-                        </Button>
+                        <div className={styles.taskRowActions}>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className={styles.taskRowActionBtn}
+                            disabled={
+                              resolvingId === item.session_id ||
+                              deletingSessionId !== null
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleUnresolve(item.session_id);
+                            }}
+                            aria-label={`Unresolve ${summary}`}
+                            title="Unresolve task"
+                          >
+                            <RotateCcw size={ICON_SIZE.xs} aria-hidden="true" />
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            className={styles.taskRowActionBtn}
+                            disabled={deletingSessionId !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteResolved(item.session_id);
+                            }}
+                            aria-label={`Delete ${summary}`}
+                            title="Delete task"
+                          >
+                            <Trash2 size={ICON_SIZE.xs} aria-hidden="true" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   );

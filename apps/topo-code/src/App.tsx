@@ -109,7 +109,7 @@ function readInitialTheme(): Theme {
 }
 
 const TASKS_PANE_STORAGE_KEY = "topo-code-tasks-pane-width";
-const TASKS_PANE_MIN_W = 280;
+const TASKS_PANE_MIN_W = 440;
 // Cap the tasks pane at 60% of the workspace, leaving room for the main panel
 // on standard laptop screens. Mirrored in App.module.css.
 const TASKS_PANE_MAX_SHARE = 0.6;

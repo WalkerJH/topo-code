@@ -275,7 +275,7 @@
 
 .diffGapCell {
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-panel);
+  background: var(--surface-plate);
   border-top: var(--border-w-thin) solid var(--border-subtle);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   color: var(--muted);
@@ -351,7 +351,7 @@
   align-items: center;
   gap: var(--space-8);
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-panel);
+  background: var(--surface-plate);
   border-top: var(--border-w-thin) solid var(--border-subtle);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   font-family: var(--font-mono);
@@ -427,7 +427,7 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--space-4) var(--space-12);
-  background: var(--surface-panel);
+  background: var(--surface-plate);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -443,7 +443,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   border-bottom: var(--border-w-thin) solid var(--border-subtle);
-  background: var(--surface-housing);
+  background: var(--surface-plate);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);

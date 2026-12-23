@@ -271,7 +271,7 @@ const editorTheme = EditorView.theme({
       backgroundColor: "var(--selection-bg) !important",
     },
   ".cm-gutters": {
-    backgroundColor: "var(--surface-panel)",
+    backgroundColor: "var(--bg-code)",
     color: "var(--muted)",
     borderRight: "1px solid var(--border-subtle)",
   },
@@ -312,7 +312,7 @@ const editorTheme = EditorView.theme({
     backgroundColor: "var(--bg-hover)",
   },
   ".cm-activeLineGutter": {
-    backgroundColor: "var(--surface-housing)",
+    backgroundColor: "var(--bg-hover)",
     color: "var(--text)",
   },
   ".cm-matchingBracket": {

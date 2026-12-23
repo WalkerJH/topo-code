@@ -28,7 +28,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  background: var(--surface-panel);
+  background: var(--bg);
   border-bottom: var(--border-w-thin) solid var(--border);
 }
 
@@ -147,9 +147,9 @@
   width: 100%;
   height: var(--sticky-group-h);
   padding: 0 var(--space-16);
-  border-bottom: var(--border-w-thin) solid var(--border);
+  border-bottom: var(--border-w-thin) solid var(--border-subtle);
   border-radius: calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0 0;
-  background: var(--surface-panel);
+  background: var(--surface-plate);
   color: inherit;
   transition: background var(--duration-fast) var(--ease-default);
 
@@ -216,7 +216,7 @@
   }
 
   &:hover {
-    background: var(--surface-housing);
+    background: var(--surface-elevated);
 
     & .groupTitlePrimary {
       color: var(--text);
@@ -650,10 +650,10 @@
 }
 
 .symbolCard {
-  border: var(--border-w-thin) solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-plate);
-  box-shadow: var(--shadow-plate);
+  border-top: var(--border-w-thin) solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: clip;
   transition:
     border-color var(--duration-slow) var(--ease-default),
@@ -661,10 +661,8 @@
     background var(--duration-normal) var(--ease-default);
 
   &.symbolCardHub:not(.symbolCardEmbedded) {
-    border-color: var(--green-border);
-    box-shadow:
-      inset 0 var(--border-w-accent) 0 var(--purple-border-strong),
-      var(--shadow-plate);
+    border-top-color: var(--green-border);
+    box-shadow: inset var(--border-w-accent) 0 0 var(--purple-border-strong);
   }
 
   &.symbolCardEmbedded {
@@ -918,7 +916,7 @@
     transition: background var(--duration-fast) var(--ease-default);
 
     &:hover {
-      background: var(--surface-housing);
+      background: var(--surface-elevated);
     }
 
     &:focus-visible {
@@ -1115,7 +1113,7 @@
   }
 
   &:hover:not(:disabled) {
-    background: var(--surface-housing);
+    background: var(--surface-elevated);
     border-color: var(--border-strong);
     color: var(--text);
   }

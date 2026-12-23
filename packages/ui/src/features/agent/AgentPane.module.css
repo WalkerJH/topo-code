@@ -4,7 +4,7 @@
   flex: 1;
   height: 100%;
   min-width: 0;
-  background: var(--surface-panel);
+  background: var(--bg);
 }
 
 .tasksHeader {
@@ -16,9 +16,15 @@
   justify-content: space-between;
   gap: var(--space-8);
   padding: 0 var(--space-12);
-  background: var(--surface-plate);
-  border-bottom: var(--border-w-thin) solid var(--border-strong);
-  box-shadow: inset 0 1px 0 var(--edge-highlight);
+  background: var(--bg);
+  border-bottom: var(--border-w-thin) solid var(--border);
+}
+
+.tasksHeaderRight {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-shrink: 0;
 }
 
 .headerCount {
@@ -32,20 +38,21 @@
 .openView,
 .resolvedView {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 
 .listSection {
-  flex: 0 0 32%;
-  min-height: 128px;
-  max-height: 46%;
+  flex: 0 0 var(--task-list-w);
+  width: var(--task-list-w);
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--surface-panel);
-  border-bottom: var(--border-w-thin) solid var(--border);
+  min-height: 0;
+  background: var(--bg);
+  border-right: var(--border-w-thin) solid var(--border);
 }
 
 .listScroll {
@@ -59,9 +66,12 @@
 }
 
 .taskRow {
+  position: relative;
   display: flex;
-  align-items: stretch;
+  flex-direction: column;
+  gap: var(--space-4);
   flex-shrink: 0;
+  padding: var(--space-8);
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -80,16 +90,12 @@
   }
 }
 
-.taskRowMain {
+.taskRowSelect {
   appearance: none;
-  flex: 1;
+  display: block;
+  width: 100%;
   min-width: 0;
-  min-height: var(--control-h-sm);
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-8);
-  padding: var(--space-8) var(--space-12);
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--text);
@@ -97,16 +103,31 @@
   text-align: left;
   cursor: pointer;
 
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
   &:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
+    outline: none;
+
+    &::after {
+      outline: 1px solid var(--accent);
+      outline-offset: -1px;
+      border-radius: var(--radius-sm);
+    }
   }
 }
 
+.taskRowSpinner {
+  flex-shrink: 0;
+  color: var(--task-accent-strong);
+}
+
 .taskRowTitle {
-  flex: 1 1 0;
   min-width: 0;
-  font-size: var(--text-lg);
+  font-size: var(--text-med);
   font-weight: var(--font-weight-semibold);
   line-height: var(--leading-snug);
   color: var(--text);
@@ -115,13 +136,20 @@
   text-overflow: ellipsis;
 }
 
+.taskRowBottom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
 .taskRowMeta {
-  flex: 0 1 auto;
+  flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-8);
+  justify-content: space-between;
+  gap: var(--space-6);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
@@ -131,7 +159,7 @@
 .taskRowContext {
   display: flex;
   align-items: center;
-  gap: var(--space-6);
+  gap: var(--space-4);
   min-width: 0;
   overflow: hidden;
 }
@@ -139,33 +167,22 @@
 .taskRowTime {
   margin-left: auto;
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
   white-space: nowrap;
   color: var(--muted);
-
-  & svg {
-    flex-shrink: 0;
-  }
 }
 
 .taskRowActions {
+  position: relative;
+  z-index: 1;
   flex-shrink: 0;
   display: inline-flex;
-  align-items: stretch;
+  align-items: center;
+  gap: var(--space-2);
 }
 
-.taskRowActionsButton {
-  align-items: center;
-  justify-content: center;
-  min-width: 96px;
-  gap: var(--space-4);
-  padding: 0 var(--space-8);
-
-  & > button {
-    flex: 1;
-  }
+.taskRowActionBtn {
+  min-height: 20px;
+  padding: 2px 4px;
 }
 
 .taskAnchor {
@@ -225,7 +242,7 @@
   padding: 1px var(--space-4);
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-xs);
-  background: var(--surface-housing);
+  background: var(--surface-plate);
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: var(--tracking-wide);
@@ -233,11 +250,12 @@
 }
 
 .detailSection {
-  flex: 1 1 70%;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface-panel);
+  background: var(--bg);
 }
 
 .detailHeader {
@@ -247,8 +265,8 @@
   justify-content: space-between;
   gap: var(--space-8);
   padding: var(--space-8) var(--space-12);
-  background: var(--surface-plate);
-  border-bottom: var(--border-w-thin) solid var(--border-subtle);
+  background: var(--bg);
+  border-bottom: var(--border-w-thin) solid var(--border);
 }
 
 .detailHeading {
@@ -457,7 +475,7 @@
   color: var(--text-soft);
   padding: var(--space-4) var(--space-8);
   border-radius: var(--radius-sm);
-  background: var(--surface-housing);
+  background: var(--surface-plate);
   border: var(--border-w-thin) solid var(--border-subtle);
 }
 
@@ -626,9 +644,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  background: var(--surface-plate);
+  background: var(--bg);
   border-top: var(--border-w-thin) solid var(--border);
-  box-shadow: inset 0 1px 0 var(--edge-highlight);
 }
 
 .textarea {
