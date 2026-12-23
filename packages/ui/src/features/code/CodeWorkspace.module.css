@@ -384,7 +384,6 @@
   & strong {
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    font-weight: var(--font-weight-semibold);
     text-transform: uppercase;
     letter-spacing: var(--tracking-wide);
     color: var(--text-soft);

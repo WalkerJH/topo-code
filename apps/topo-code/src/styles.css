@@ -37,6 +37,10 @@
   font-synthesis-weight: none;
 }
 
+strong {
+  font-weight: var(--font-weight-semibold);
+}
+
 * {
   box-sizing: border-box;
   scrollbar-width: thin;

@@ -261,7 +261,6 @@
   &.sectionToneMuted {
     & .groupTitle {
       font-size: var(--text-med);
-      font-weight: var(--font-weight-medium);
       color: var(--text-soft);
     }
   }
@@ -365,7 +364,6 @@
 
 .groupTitleSecondary {
   color: var(--text-soft);
-  font-weight: var(--font-weight-medium);
   font-size: var(--text-xl);
 }
 
@@ -378,7 +376,6 @@
     margin: 0 0 0 var(--space-24);
     font-family: var(--font-sans);
     font-size: var(--text-med);
-    font-weight: var(--font-weight-regular);
     line-height: var(--leading-snug);
     color: var(--text-soft);
   }
@@ -709,7 +706,6 @@
 
   & strong {
     font-family: var(--font-mono);
-    font-weight: var(--font-weight-semibold);
     color: var(--purple-strong);
   }
 

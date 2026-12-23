@@ -204,7 +204,6 @@
 
 .statusError {
   color: var(--red);
-  font-weight: var(--font-weight-semibold);
 }
 
 .spinner {

@@ -206,7 +206,6 @@
   border: none;
   color: var(--text);
   font-size: var(--text-med);
-  font-weight: var(--font-weight-semibold);
   cursor: pointer;
   text-align: left;
 
@@ -279,7 +278,6 @@
 
     & .groupTitleSub {
       font-size: var(--text-sm);
-      font-weight: var(--font-weight-regular);
       color: var(--text-soft);
       overflow: hidden;
       text-overflow: ellipsis;

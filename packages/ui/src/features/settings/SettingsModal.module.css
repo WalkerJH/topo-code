@@ -115,7 +115,6 @@
 
       & strong {
         font-size: var(--text-med);
-        font-weight: var(--font-weight-semibold);
         color: var(--text);
       }
     }
