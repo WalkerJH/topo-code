@@ -2,6 +2,7 @@ import type {
   NeighborhoodResponse,
   SemanticLocation,
   SystemDelta,
+  TaskAnchorFields,
 } from "./types";
 
 declare global {
@@ -333,6 +334,7 @@ export interface AgentPromptRequest {
   base_url?: string;
   max_turns?: number;
   client_send_at_ms?: number;
+  anchor?: TaskAnchorFields | null;
 }
 
 export interface ModelPricing {
@@ -483,6 +485,18 @@ export async function setAgentSessionResolved(
   );
   if (!res.ok) throw new Error(await extractErr(res));
   return (await res.json()) as ResolveAgentSessionResponse;
+}
+
+export async function unanchorAgentSession(
+  sessionId: string,
+): Promise<boolean> {
+  const res = await apiFetch(
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/unanchor`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { unanchored?: boolean };
+  return Boolean(data.unanchored);
 }
 
 export async function fetchAgentSettings(): Promise<AgentSettings> {

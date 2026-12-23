@@ -732,6 +732,18 @@ fn task_metadata_resolution_and_scope_receipt_persist_roundtrip() {
     let list = runtime.list_sessions(&repo).unwrap();
     assert_eq!(list[0].resolved_at, None);
 
+    runtime.clear_session_anchor("task-1").unwrap();
+    let snap = runtime.load_session("task-1").unwrap();
+    assert_eq!(snap.surface, None);
+    assert_eq!(snap.file, None);
+    assert_eq!(snap.line_start, None);
+    assert_eq!(snap.line_end, None);
+    assert_eq!(snap.symbol, None);
+    let rec = store.load_session("task-1").unwrap().unwrap();
+    assert_eq!(rec.surface, None);
+    assert_eq!(rec.file, None);
+    assert_eq!(rec.symbol, None);
+
     let _ = std::fs::remove_dir_all(&repo);
 }
 

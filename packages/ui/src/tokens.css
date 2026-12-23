@@ -143,10 +143,10 @@
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --text-xs: 0.6875rem;
   --text-sm: 0.75rem;
-  --text-base: 0.8125rem;
-  --text-md: 0.9375rem;
+  --text-med: 0.8125rem;
+  --text-lg: 0.875rem;
+  --text-xl: 1rem;
 
   --leading-none: 1;
   --leading-tight: 1.25;
@@ -172,15 +172,13 @@
   --radius-md: 4px;
 
   /* Layout & chrome */
-  --pane-header-h: 46px;
+  --pane-header-h: 36px;
   --sticky-group-h: 44px;
   --sticky-file-h: 32px;
   --sticky-symbol-h: 38px;
 
   --tasks-pane-w: clamp(320px, 30vw, 440px);
-  --tasks-rail-w: 32px;
   --agent-pane-w: var(--tasks-pane-w);
-  --narrative-max-w: 1180px;
   --popover-w-md: 340px;
   --popover-max-h: 300px;
   --code-scroll-max-h: 220px;

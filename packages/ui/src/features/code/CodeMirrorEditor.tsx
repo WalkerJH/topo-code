@@ -32,24 +32,23 @@ import {
   EditorSelection,
   EditorState,
   type Extension,
+  RangeSet,
   RangeSetBuilder,
   StateEffect,
   StateField,
 } from "@codemirror/state";
 import {
   crosshairCursor,
-  Decoration,
-  type DecorationSet,
   drawSelection,
   dropCursor,
   EditorView,
   GutterMarker,
-  gutter,
   highlightActiveLine,
   highlightActiveLineGutter,
   highlightSpecialChars,
   hoverTooltip,
   keymap,
+  lineNumberMarkers,
   lineNumbers,
   rectangularSelection,
 } from "@codemirror/view";
@@ -108,63 +107,48 @@ const changedLinesField = StateField.define<ChangedLines>({
   },
 });
 
-function buildLineDecorations(state: EditorState): DecorationSet {
+class ChangedLineNumberMarker extends GutterMarker {
+  elementClass: string;
+  constructor(kind: "added" | "removed") {
+    super();
+    this.elementClass =
+      kind === "added" ? "cm-line-number-added" : "cm-line-number-removed";
+  }
+}
+
+const addedLineNumberMarker = new ChangedLineNumberMarker("added");
+const removedLineNumberMarker = new ChangedLineNumberMarker("removed");
+
+function buildLineNumberMarkers(state: EditorState): RangeSet<GutterMarker> {
   const lines = state.field(changedLinesField);
   if (lines.added.size === 0 && lines.removed.size === 0) {
-    return Decoration.none;
+    return RangeSet.empty;
   }
-  const builder = new RangeSetBuilder<Decoration>();
+  const builder = new RangeSetBuilder<GutterMarker>();
   const total = state.doc.lines;
   for (let n = 1; n <= total; n += 1) {
     if (lines.added.has(n) || lines.removed.has(n)) {
       const line = state.doc.line(n);
-      const cls = lines.added.has(n)
-        ? "cm-changed-added"
-        : "cm-changed-removed";
-      builder.add(line.from, line.from, Decoration.line({ class: cls }));
+      const marker = lines.added.has(n)
+        ? addedLineNumberMarker
+        : removedLineNumberMarker;
+      builder.add(line.from, line.from, marker);
     }
   }
   return builder.finish();
 }
 
-const changedLineDecorationField = StateField.define<DecorationSet>({
-  create: (state) => buildLineDecorations(state),
-  update(value, tr) {
-    const changed = tr.effects.some((effect) => effect.is(setChangedLines));
-    if (!changed && !tr.docChanged) return value;
-    return buildLineDecorations(tr.state);
+const changedLineNumberMarkersField = StateField.define<RangeSet<GutterMarker>>(
+  {
+    create: (state) => buildLineNumberMarkers(state),
+    update(value, tr) {
+      const changed = tr.effects.some((effect) => effect.is(setChangedLines));
+      if (!changed && !tr.docChanged) return value;
+      return buildLineNumberMarkers(tr.state);
+    },
+    provide: (field) => lineNumberMarkers.from(field),
   },
-  provide: (field) => EditorView.decorations.from(field),
-});
-
-class ChangedGutterMarker extends GutterMarker {
-  kind: "added" | "removed";
-  elementClass: string;
-  constructor(kind: "added" | "removed") {
-    super();
-    this.kind = kind;
-    this.elementClass =
-      kind === "added" ? "cm-gutter-added" : "cm-gutter-removed";
-  }
-}
-
-const addedMarker = new ChangedGutterMarker("added");
-const removedMarker = new ChangedGutterMarker("removed");
-
-const changedGutter = gutter({
-  class: "cm-changed-gutter",
-  lineMarker(view, line) {
-    const lines = view.state.field(changedLinesField);
-    const lineNo = view.state.doc.lineAt(line.from).number;
-    if (lines.added.has(lineNo)) return addedMarker;
-    if (lines.removed.has(lineNo)) return removedMarker;
-    return null;
-  },
-  lineMarkerChange: (update) =>
-    update.docChanged ||
-    update.state.field(changedLinesField) !==
-      update.startState.field(changedLinesField),
-});
+);
 
 const codeHighlightStyle = HighlightStyle.define([
   {
@@ -224,7 +208,7 @@ const editorTheme = EditorView.theme({
     height: "100%",
     backgroundColor: "var(--bg-code)",
     color: "var(--text)",
-    fontSize: "var(--text-sm)",
+    fontSize: "var(--text-med)",
   },
   ".cm-scroller": {
     fontFamily: "var(--font-mono)",
@@ -255,19 +239,11 @@ const editorTheme = EditorView.theme({
     minWidth: "32px",
     textAlign: "right",
   },
-  ".cm-changed-gutter": {
-    width: "5px",
-    padding: "0",
+  ".cm-lineNumbers .cm-gutterElement.cm-line-number-added": {
+    backgroundColor: "var(--diff-line-add-bg)",
   },
-  ".cm-changed-gutter .cm-gutterElement": {
-    width: "5px",
-    padding: "0",
-  },
-  ".cm-gutter-added": {
-    backgroundColor: "var(--diff-line-add-gutter)",
-  },
-  ".cm-gutter-removed": {
-    backgroundColor: "var(--diff-line-del-gutter)",
+  ".cm-lineNumbers .cm-gutterElement.cm-line-number-removed": {
+    backgroundColor: "var(--diff-line-del-bg)",
   },
   ".cm-activeLine": {
     backgroundColor: "var(--bg-hover)",
@@ -275,12 +251,6 @@ const editorTheme = EditorView.theme({
   ".cm-activeLineGutter": {
     backgroundColor: "var(--surface-housing)",
     color: "var(--text)",
-  },
-  ".cm-line.cm-changed-added": {
-    backgroundColor: "var(--diff-line-add-bg)",
-  },
-  ".cm-line.cm-changed-removed": {
-    backgroundColor: "var(--diff-line-del-bg)",
   },
   ".cm-matchingBracket": {
     backgroundColor: "var(--accent-bg)",
@@ -375,6 +345,25 @@ const editorBridge: EditorCallbacks = {
   onCursorChange: () => {},
 };
 
+function tagVisibleCodeLines(view: EditorView, file: string): void {
+  const elements = view.contentDOM.querySelectorAll<HTMLElement>(".cm-line");
+  for (const element of elements) {
+    try {
+      const pos = view.posAtDOM(element, 0);
+      const line = view.state.doc.lineAt(pos);
+      const lineLabel = String(line.number);
+      if (element.dataset.taskLine !== lineLabel) {
+        element.dataset.taskLine = lineLabel;
+      }
+      if (element.dataset.taskFile !== file) {
+        element.dataset.taskFile = file;
+      }
+    } catch {
+      // Ignore transient DOM nodes that are being recycled by CodeMirror.
+    }
+  }
+}
+
 function buildEditorState(
   file: string,
   initialContent: string,
@@ -429,8 +418,7 @@ function buildEditorState(
       highlightActiveLine(),
       highlightSelectionMatches(),
       changedLinesField.init(() => changedLines),
-      changedLineDecorationField,
-      changedGutter,
+      changedLineNumberMarkersField,
       syntaxHighlighting(codeHighlightStyle),
       languageExtension(file),
       editorTheme,
@@ -498,6 +486,14 @@ function buildEditorState(
             column: head - line.from,
           });
         }
+        if (
+          update.docChanged ||
+          update.viewportChanged ||
+          update.geometryChanged ||
+          update.selectionSet
+        ) {
+          tagVisibleCodeLines(update.view, file);
+        }
       }),
     ],
   });
@@ -534,6 +530,18 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
       );
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    view.dom.dataset.taskFile = current.file;
+    view.contentDOM.dataset.taskFile = current.file;
+    tagVisibleCodeLines(view, current.file);
+    let tagRaf = 0;
+    const onScroll = () => {
+      if (tagRaf) return;
+      tagRaf = requestAnimationFrame(() => {
+        tagRaf = 0;
+        tagVisibleCodeLines(view, current.file);
+      });
+    };
+    view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
     if (current.initialScrollTop) {
       view.scrollDOM.scrollTop = current.initialScrollTop;
     }
@@ -549,6 +557,8 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
       });
     }
     return () => {
+      if (tagRaf) cancelAnimationFrame(tagRaf);
+      view.scrollDOM.removeEventListener("scroll", onScroll);
       const latest = propsRef.current;
       latest.onPersistState(latest.file, view.state, view.scrollDOM.scrollTop);
       view.destroy();

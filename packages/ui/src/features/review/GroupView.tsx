@@ -448,6 +448,7 @@ function useRevealable(defaultCollapsed: boolean, revealSeq: number | null) {
 
 export const Section: React.FC<{
   id?: string;
+  dataTaskGroup?: string;
   tone?: SectionTone;
   title: React.ReactNode;
   subtitle?: React.ReactNode;
@@ -460,6 +461,7 @@ export const Section: React.FC<{
   children: React.ReactNode;
 }> = ({
   id,
+  dataTaskGroup,
   tone = "muted",
   title,
   subtitle,
@@ -482,6 +484,7 @@ export const Section: React.FC<{
   return (
     <section
       id={id}
+      data-task-group={dataTaskGroup}
       className={`${styles.groupSection} ${sectionToneClass[tone]}`}
     >
       <button
@@ -569,6 +572,7 @@ const GroupSection: React.FC<{
   return (
     <Section
       id={groupAnchorId(group.group.id)}
+      dataTaskGroup={group.group.id}
       tone="primary"
       title={
         <span className={styles.groupTitleComposite}>
@@ -900,6 +904,8 @@ const SymbolCard: React.FC<{
   return (
     <div
       id={`${anchorPrefix ?? ""}${symbolAnchorId(node.id)}`}
+      data-task-symbol={node.id}
+      data-task-file={file || undefined}
       data-sticky-depth={stickyDepth}
       className={`${styles.symbolWrapper} ${embedded ? styles.symbolWrapperEmbedded : ""} ${depth > 0 ? styles.depthNested : ""}`}
       style={wrapperStyle}
@@ -1096,6 +1102,8 @@ export const FileDiffCard: React.FC<{
   return (
     <div
       id={`${anchorPrefix ?? ""}${fileDiffAnchorId(raw.file)}`}
+      data-task-hunk-file={raw.file}
+      data-task-file={raw.file}
       className={`${styles.fileSymbolBlock} ${styles.fileDiffCard}`}
     >
       <button

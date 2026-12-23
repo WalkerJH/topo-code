@@ -308,6 +308,10 @@ async fn prepare_server(
             post(handle_agent_session_unresolve).put(handle_agent_session_unresolve),
         )
         .route(
+            "/api/agent/sessions/{id}/unanchor",
+            post(handle_agent_session_unanchor),
+        )
+        .route(
             "/api/agent/settings",
             get(handle_agent_settings_get).put(handle_agent_settings_put),
         )
@@ -2041,6 +2045,25 @@ async fn handle_agent_session_unresolve(
                 "session_id": id,
                 "resolved": false,
                 "resolved_at": resolved_at,
+            })
+            .to_string(),
+        ),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_agent_session_unanchor(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_ready_active(&state) {
+        return resp;
+    }
+    match state.agent.clear_session_anchor(&id) {
+        Ok(()) => json_ok(
+            json!({
+                "session_id": id,
+                "unanchored": true,
             })
             .to_string(),
         ),

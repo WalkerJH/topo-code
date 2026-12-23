@@ -1,6 +1,6 @@
 .markdown {
   font-family: var(--font-sans);
-  font-size: var(--text-base);
+  font-size: var(--text-lg);
   line-height: var(--leading-normal);
   color: var(--text);
   word-break: break-word;
@@ -108,7 +108,7 @@
   & table {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--text-sm);
+    font-size: var(--text-med);
   }
 
   & th,
@@ -121,7 +121,7 @@
   & th {
     background: var(--surface-housing);
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-weight: 600;
     letter-spacing: 0.05em;
     text-transform: uppercase;

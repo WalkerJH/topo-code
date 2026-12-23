@@ -459,21 +459,22 @@ function renderCodeLineSpan(
   language: string | undefined,
   className: string,
   lspLine: number | null,
+  taskLine: number | null,
 ): React.ReactNode {
-  if (lspLine !== null) {
-    return (
-      <span
-        className={className}
-        data-lsp-line={lspLine}
-        tabIndex={-1}
-        title={LSP_LINE_TITLE}
-      >
-        {renderDiffCode(text, highlight, kind, language)}
-      </span>
-    );
-  }
+  const lspProps =
+    lspLine !== null
+      ? {
+          "data-lsp-line": lspLine,
+          tabIndex: -1,
+          title: LSP_LINE_TITLE,
+        }
+      : {};
   return (
-    <span className={className}>
+    <span
+      className={className}
+      data-task-line={taskLine ?? undefined}
+      {...lspProps}
+    >
       {renderDiffCode(text, highlight, kind, language)}
     </span>
   );
@@ -643,6 +644,7 @@ export const UnifiedDiffBlock: React.FC<{
                 language,
                 styles.diffCode,
                 lsp.enabled ? lineNum : null,
+                lineNum,
               )}
             </div>
           );
@@ -795,7 +797,7 @@ export const UnifiedDiffBlock: React.FC<{
   };
 
   return (
-    <div className={styles.unifiedDiff}>
+    <div className={styles.unifiedDiff} data-task-file={effectiveFilePath}>
       {hasExpandedState && (
         <div className={styles.diffResetBar}>
           <span className={styles.diffResetMeta}>
@@ -869,6 +871,7 @@ export const UnifiedDiffBlock: React.FC<{
                         language,
                         styles.diffCode,
                         lsp.enabled ? (er.newNum ?? er.oldNum ?? null) : null,
+                        er.newNum ?? er.oldNum ?? null,
                       )}
                     </div>
                   ))}
@@ -929,6 +932,7 @@ export const UnifiedDiffBlock: React.FC<{
                 lsp.enabled && row.kind !== "del"
                   ? (row.newNum ?? row.oldNum ?? null)
                   : null,
+                row.newNum ?? row.oldNum ?? null,
               )}
             </div>
           );
@@ -965,6 +969,7 @@ export const SplitDiffBlock: React.FC<{
   return (
     <div
       className={`${styles.unifiedDiff} ${styles.splitDiff}`}
+      data-task-file={filePath}
       style={{ "--ln-ch": maxLineDigits } as React.CSSProperties}
     >
       <div className={styles.splitHeader}>
@@ -1024,6 +1029,7 @@ export const SplitDiffBlock: React.FC<{
                     lsp.enabled && item.left.kind !== "del"
                       ? item.left.num
                       : null,
+                    item.left.num,
                   )
                 ) : (
                   <span className={styles.splitCode}> </span>
@@ -1044,6 +1050,7 @@ export const SplitDiffBlock: React.FC<{
                     language,
                     styles.splitCode,
                     lsp.enabled ? item.right.num : null,
+                    item.right.num,
                   )
                 ) : (
                   <span className={styles.splitCode}> </span>

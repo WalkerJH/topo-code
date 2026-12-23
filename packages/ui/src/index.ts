@@ -1,6 +1,24 @@
 export * from "./client";
 export type { TimelineItem } from "./features/agent/AgentPane";
 export { AgentPane } from "./features/agent/AgentPane";
+export { TaskCanvasLayer } from "./features/agent/TaskCanvasLayer";
+export { TaskComposer } from "./features/agent/TaskComposer";
+export type {
+  SendPromptRequest,
+  TasksContextValue,
+  TasksProviderProps,
+} from "./features/agent/TasksContext";
+export { TasksProvider, useTasks } from "./features/agent/TasksContext";
+export { TaskTimeline } from "./features/agent/TaskTimeline";
+export type {
+  AnchorDraft,
+  RectLike,
+  ResolvedTarget,
+  SelectionTarget,
+  TargetScope,
+  TargetScopeKind,
+} from "./features/agent/targeting";
+export * from "./features/agent/taskAnchor";
 export { CodeWorkspace } from "./features/code/CodeWorkspace";
 export type { TrailBarProps } from "./features/navigation/TrailBar";
 export { TrailBar } from "./features/navigation/TrailBar";

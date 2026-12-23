@@ -8,7 +8,7 @@
   padding: var(--space-4) var(--space-8);
   box-shadow: var(--shadow-recess);
   font-family: var(--font-sans);
-  font-size: var(--text-sm);
+  font-size: var(--text-med);
   transition:
     border-color var(--duration-fast) var(--ease-default),
     box-shadow var(--duration-fast) var(--ease-default),
@@ -37,12 +37,12 @@
 
   &.md {
     padding: var(--space-6) var(--space-12);
-    font-size: var(--text-sm);
+    font-size: var(--text-med);
   }
 
   &.sm {
     padding: var(--space-4) var(--space-8);
-    font-size: var(--text-sm);
+    font-size: var(--text-med);
   }
 
   &.select {
@@ -71,7 +71,7 @@
     resize: vertical;
     min-height: 54px;
     padding: var(--space-8) var(--space-12);
-    font-size: var(--text-base);
+    font-size: var(--text-lg);
     line-height: var(--leading-snug);
   }
 }
@@ -106,7 +106,7 @@
 
   & .label {
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-weight: 500;
     letter-spacing: var(--tracking-wide);
     text-transform: uppercase;

@@ -2,6 +2,8 @@ import {
   type AgentEvent,
   AgentPane,
   activeTrailEntry,
+  anchorCoordinate,
+  anchorFromCoordinate,
   Button,
   buildFileLayout,
   buildFileStageItems,
@@ -51,6 +53,9 @@ import {
   stopAgent,
   subscribeServerEvents,
   symbolFile,
+  type TaskAnchorFields,
+  TaskCanvasLayer,
+  TasksProvider,
   TrailBar,
   type TrailState,
   type WorkspaceSurface,
@@ -61,8 +66,6 @@ import {
   Loader2,
   Map as MapIcon,
   Moon,
-  PanelRightClose,
-  PanelRightOpen,
   Sun,
 } from "lucide-react";
 import type React from "react";
@@ -101,17 +104,6 @@ function readInitialTheme(): Theme {
     return "light";
   }
   return "dark";
-}
-
-function readInitialTasksOpen(): boolean {
-  try {
-    const stored = window.localStorage.getItem("topo-code-tasks-open");
-    if (stored === "false") return false;
-    if (stored === "true") return true;
-  } catch {
-    // Ignore unavailable storage and default to open.
-  }
-  return true;
 }
 
 function buildSymbolCoordinate(
@@ -513,12 +505,14 @@ interface TopBarProps {
   repo: string;
   loading: boolean;
   surface: WorkspaceSurface;
-  tasksOpen: boolean;
   settingsOpen: boolean;
   theme: Theme;
+  aimMode: boolean;
+  tasksLayerVisible: boolean;
   onSurfaceChange: (surface: WorkspaceSurface) => void;
-  onToggleTasks: () => void;
   onThemeChange: (theme: Theme) => void;
+  onToggleAim: () => void;
+  onToggleTasksLayer: () => void;
   onApplyRepo: (nextRepo: string) => void;
   onRepoError: (message: string) => void;
   onOpenSettings: () => void;
@@ -528,12 +522,14 @@ const TopBar: React.FC<TopBarProps> = ({
   repo,
   loading,
   surface,
-  tasksOpen,
   settingsOpen,
   theme,
+  aimMode,
+  tasksLayerVisible,
   onSurfaceChange,
-  onToggleTasks,
   onThemeChange,
+  onToggleAim,
+  onToggleTasksLayer,
   onApplyRepo,
   onRepoError,
   onOpenSettings,
@@ -553,9 +549,23 @@ const TopBar: React.FC<TopBarProps> = ({
           onApply={onApplyRepo}
           onError={onRepoError}
         />
-        <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
       </div>
+      <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
       <div className={styles.topRight}>
+        <Button
+          variant={aimMode ? "active" : "default"}
+          onClick={onToggleAim}
+          title="Aim Mode (double-tap Shift, Esc to exit)"
+        >
+          ⌖ Aim
+        </Button>
+        <Button
+          variant={tasksLayerVisible ? "active" : "default"}
+          onClick={onToggleTasksLayer}
+          title="Show or hide the Task layer on the canvas"
+        >
+          Tasks
+        </Button>
         <ThemeToggle theme={theme} onChange={onThemeChange} />
         <Button
           variant={settingsOpen ? "active" : "default"}
@@ -563,20 +573,6 @@ const TopBar: React.FC<TopBarProps> = ({
           title="Open settings for Topo Code"
         >
           Settings
-        </Button>
-        <Button
-          className={styles.tasksToggle}
-          variant={tasksOpen ? "active" : "default"}
-          aria-expanded={tasksOpen}
-          onClick={onToggleTasks}
-          title={tasksOpen ? "Collapse Tasks" : "Expand Tasks"}
-        >
-          {tasksOpen ? (
-            <PanelRightClose size={ICON_SIZE.sm} aria-hidden="true" />
-          ) : (
-            <PanelRightOpen size={ICON_SIZE.sm} aria-hidden="true" />
-          )}
-          <span>Tasks</span>
         </Button>
       </div>
     </header>
@@ -676,7 +672,6 @@ export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [surface, setSurface] = useState<WorkspaceSurface>("changes");
-  const [tasksOpen, setTasksOpen] = useState<boolean>(readInitialTasksOpen);
   const [trail, setTrail] = useState<TrailState>(EMPTY_TRAIL_STATE);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
@@ -706,6 +701,9 @@ export const App: React.FC = () => {
   const lspTargetEventSeqRef = useRef<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [viewEpoch, setViewEpoch] = useState(0);
+  const [aimMode, setAimMode] = useState(false);
+  const [tasksLayerVisible, setTasksLayerVisible] = useState(true);
+  const mainPanelRef = useRef<HTMLElement | null>(null);
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
@@ -732,13 +730,55 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem("topo-code-tasks-open", String(tasksOpen));
-    } catch {
-      // Ignore unavailable storage; the panel state still applies in-memory.
-    }
-  }, [tasksOpen]);
+    if (!tasksLayerVisible) setAimMode(false);
+  }, [tasksLayerVisible]);
 
+  useEffect(() => {
+    let lastShiftUpAt = 0;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Shift") {
+        lastShiftUpAt = 0;
+        return;
+      }
+      if (event.repeat || isEditableTarget(event.target)) {
+        lastShiftUpAt = 0;
+        return;
+      }
+      const now = performance.now();
+      if (lastShiftUpAt > 0 && now - lastShiftUpAt <= 350) {
+        lastShiftUpAt = 0;
+        setAimMode(true);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Shift") return;
+      if (isEditableTarget(event.target)) {
+        lastShiftUpAt = 0;
+        return;
+      }
+      lastShiftUpAt = performance.now();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!aimMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setAimMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [aimMode]);
+
+  // Re-fetch language packs when settings change
   // Re-fetch language packs when settings change
   useEffect(() => {
     // settingsVersion is an explicit trigger, not read directly.
@@ -1114,7 +1154,6 @@ export const App: React.FC = () => {
   const applyCoordinate = useCallback(
     (coord: Coordinate) => {
       if (coord.kind === "task") {
-        setTasksOpen(true);
         return;
       }
 
@@ -1475,6 +1514,20 @@ export const App: React.FC = () => {
     [navigateToCoordinate],
   );
 
+  const handleNavigateAnchor = useCallback(
+    (anchor: TaskAnchorFields) => {
+      const coordinate = anchorCoordinate(
+        deltaRef.current,
+        anchor,
+        modeRef.current,
+      );
+      if (coordinate) {
+        navigateToCoordinate(coordinate);
+      }
+    },
+    [navigateToCoordinate],
+  );
+
   const handleDiffLspNavigate = useCallback(
     (file: string, line: number, column: number, action: DiffLspAction) => {
       navigateToCoordinate({
@@ -1597,6 +1650,10 @@ export const App: React.FC = () => {
     await applyRepoNow(nextRepo);
   }, [pendingSwitchRepo, applyRepoNow]);
 
+  const fallbackAnchor = useMemo(
+    () => anchorFromCoordinate(activeTrailEntry(trail)?.coordinate),
+    [trail],
+  );
   const activeMode = hasVisitedFileView ? mode : deferredMode;
   const showFileView = hasVisitedFileView || deferredMode === "file";
   const lspStatusItems = useMemo(
@@ -1659,12 +1716,14 @@ export const App: React.FC = () => {
         repo={repo}
         loading={loading}
         surface={surface}
-        tasksOpen={tasksOpen}
         settingsOpen={showSettingsModal}
         theme={theme}
+        aimMode={aimMode}
+        tasksLayerVisible={tasksLayerVisible}
         onSurfaceChange={handleSurfaceChange}
-        onToggleTasks={() => setTasksOpen((open) => !open)}
         onThemeChange={setTheme}
+        onToggleAim={() => setAimMode((value) => !value)}
+        onToggleTasksLayer={() => setTasksLayerVisible((value) => !value)}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
         onOpenSettings={() => setShowSettingsModal(true)}
@@ -1684,150 +1743,149 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div className={styles.workspace}>
-        <main className={styles.mainPanel}>
-          <div
-            className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
-            aria-hidden={surface !== "changes"}
-            inert={surface !== "changes"}
-          >
-            <DiffLspContext.Provider value={diffLspContextValue}>
-              {delta ? (
-                <>
-                  <ImpactOutline
-                    delta={delta}
-                    mode={mode}
-                    onModeChange={setMode}
-                    selection={selection}
-                    onSelect={handleSelect}
-                  />
-                  <div className={styles.viewStack}>
-                    <div
-                      className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
-                      aria-hidden={activeMode !== "group"}
-                      inert={activeMode !== "group"}
-                    >
-                      <GroupView
-                        key={viewEpoch}
-                        delta={delta}
-                        selection={selection}
-                        scrollTarget={scrollTargets.group}
-                        onSelect={handleSelect}
-                        onJumpToSymbol={handleJumpToSymbol}
-                        onOpenNeighborhood={handleOpenNeighborhood}
-                        onLoadContext={handleLoadContext}
-                      />
-                    </div>
-                    {showFileView && (
+      <TasksProvider
+        key={repo}
+        repo={repo}
+        snapshotReady={snapshotReady}
+        settingsVersion={settingsVersion}
+        delta={delta}
+        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenPath={handleOpenPath}
+        resolveSymbol={resolveSymbol}
+        subscribeAgentEvents={subscribeAgentEvents}
+        onNavigateAnchor={handleNavigateAnchor}
+        onSendPrompt={({
+          sessionId,
+          prompt,
+          model,
+          reasoningEffort,
+          profileId,
+          apiKey,
+          baseUrl,
+          anchor,
+        }) =>
+          sendAgentPrompt({
+            session_id: sessionId,
+            repo,
+            model,
+            reasoning_effort: reasoningEffort,
+            model_provider_id: profileId,
+            prompt,
+            api_key: apiKey,
+            base_url: baseUrl,
+            anchor: anchor ?? null,
+          })
+        }
+        onStop={async (sessionId) => {
+          await stopAgent(sessionId);
+        }}
+      >
+        <div className={styles.workspace}>
+          <main className={styles.mainPanel} ref={mainPanelRef}>
+            <div
+              className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
+              data-surface="changes"
+              aria-hidden={surface !== "changes"}
+              inert={surface !== "changes"}
+            >
+              <DiffLspContext.Provider value={diffLspContextValue}>
+                {delta ? (
+                  <>
+                    <ImpactOutline
+                      delta={delta}
+                      mode={mode}
+                      onModeChange={setMode}
+                      selection={selection}
+                      onSelect={handleSelect}
+                    />
+                    <div className={styles.viewStack}>
                       <div
-                        className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
-                        aria-hidden={activeMode !== "file"}
-                        inert={activeMode !== "file"}
+                        className={`${styles.viewPane} ${activeMode !== "group" ? styles.viewPaneHidden : ""}`}
+                        aria-hidden={activeMode !== "group"}
+                        inert={activeMode !== "group"}
                       >
-                        <FileView
+                        <GroupView
                           key={viewEpoch}
                           delta={delta}
                           selection={selection}
-                          scrollTarget={scrollTargets.file}
+                          scrollTarget={scrollTargets.group}
                           onSelect={handleSelect}
                           onJumpToSymbol={handleJumpToSymbol}
                           onOpenNeighborhood={handleOpenNeighborhood}
                           onLoadContext={handleLoadContext}
                         />
                       </div>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <EmptyState>
-                  {!snapshotReady
-                    ? "Preparing repository snapshot…"
-                    : loading
-                      ? "Analyzing changes…"
-                      : "No repository loaded."}
-                </EmptyState>
-              )}
-            </DiffLspContext.Provider>
-          </div>
-          <div
-            className={`${styles.surfacePane} ${surface !== "code" ? styles.surfacePaneHidden : ""}`}
-            aria-hidden={surface !== "code"}
-            inert={surface !== "code"}
-          >
-            <CodeWorkspace
-              key={repo}
-              repo={repo}
-              delta={delta}
-              active={surface === "code"}
-              focusRequest={codeFocusRequest}
-              neighborhoodRequest={neighborhoodRequest}
-              lspRequest={codeLspRequest}
-              languagePacks={languagePacks}
-              onNavigate={navigateToCoordinate}
-              onCursorChange={(file, line) => {
-                lastCodeCursorRef.current = { file, line };
-              }}
-              onOpenSettings={() => setShowSettingsModal(true)}
-            />
-          </div>
-        </main>
-        <aside
-          className={`${styles.tasksPane} ${!tasksOpen ? styles.tasksPaneCollapsed : ""}`}
-          aria-label="Tasks"
-        >
-          {!tasksOpen && (
-            <button
-              type="button"
-              className={styles.tasksRail}
-              onClick={() => setTasksOpen(true)}
-              title="Expand Tasks"
-              aria-label="Expand Tasks"
+                      {showFileView && (
+                        <div
+                          className={`${styles.viewPane} ${activeMode !== "file" ? styles.viewPaneHidden : ""}`}
+                          aria-hidden={activeMode !== "file"}
+                          inert={activeMode !== "file"}
+                        >
+                          <FileView
+                            key={viewEpoch}
+                            delta={delta}
+                            selection={selection}
+                            scrollTarget={scrollTargets.file}
+                            onSelect={handleSelect}
+                            onJumpToSymbol={handleJumpToSymbol}
+                            onOpenNeighborhood={handleOpenNeighborhood}
+                            onLoadContext={handleLoadContext}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <EmptyState>
+                    {!snapshotReady
+                      ? "Preparing repository snapshot…"
+                      : loading
+                        ? "Analyzing changes…"
+                        : "No repository loaded."}
+                  </EmptyState>
+                )}
+              </DiffLspContext.Provider>
+            </div>
+            <div
+              className={`${styles.surfacePane} ${surface !== "code" ? styles.surfacePaneHidden : ""}`}
+              data-surface="code"
+              aria-hidden={surface !== "code"}
+              inert={surface !== "code"}
             >
-              <PanelRightOpen size={ICON_SIZE.sm} aria-hidden="true" />
-              <span className={styles.tasksRailLabel}>Tasks</span>
-            </button>
-          )}
-          <div
-            className={`${styles.tasksInner} ${!tasksOpen ? styles.tasksInnerHidden : ""}`}
-            aria-hidden={!tasksOpen}
-            inert={!tasksOpen}
-          >
-            <AgentPane
-              key={repo}
-              repo={repo}
-              snapshotReady={snapshotReady}
-              settingsVersion={settingsVersion}
-              onOpenSettings={() => setShowSettingsModal(true)}
-              subscribeAgentEvents={subscribeAgentEvents}
-              onSendPrompt={({
-                sessionId,
-                prompt,
-                model,
-                reasoningEffort,
-                profileId,
-                apiKey,
-                baseUrl,
-              }) =>
-                sendAgentPrompt({
-                  session_id: sessionId,
-                  repo,
-                  model,
-                  reasoning_effort: reasoningEffort,
-                  model_provider_id: profileId,
-                  prompt,
-                  api_key: apiKey,
-                  base_url: baseUrl,
-                })
-              }
-              onStop={async (sessionId) => {
-                await stopAgent(sessionId);
-              }}
-              onOpenPath={handleOpenPath}
-              resolveSymbol={resolveSymbol}
+              <CodeWorkspace
+                key={repo}
+                repo={repo}
+                delta={delta}
+                active={surface === "code"}
+                focusRequest={codeFocusRequest}
+                neighborhoodRequest={neighborhoodRequest}
+                lspRequest={codeLspRequest}
+                languagePacks={languagePacks}
+                onNavigate={navigateToCoordinate}
+                onCursorChange={(file, line) => {
+                  lastCodeCursorRef.current = { file, line };
+                }}
+                onOpenSettings={() => setShowSettingsModal(true)}
+              />
+            </div>
+            <TaskCanvasLayer
+              delta={delta}
+              surface={surface}
+              aimMode={aimMode}
+              onAimModeChange={setAimMode}
+              tasksLayerVisible={tasksLayerVisible}
+              mainPanelRef={mainPanelRef}
+              codeCursorRef={lastCodeCursorRef}
+              fallbackAnchor={fallbackAnchor}
             />
-          </div>
-        </aside>
-      </div>
+          </main>
+          <aside className={styles.tasksPane} aria-label="Tasks">
+            <div className={styles.tasksInner}>
+              <AgentPane key={repo} />
+            </div>
+          </aside>
+        </div>
+      </TasksProvider>
 
       <StatusBar
         trail={trail}

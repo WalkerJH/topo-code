@@ -81,6 +81,16 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
     activeGroupIndex >= 0 ? groupStageItems[activeGroupIndex] : null;
   const activeFileItem =
     activeFileIndex >= 0 ? fileStageItems[activeFileIndex] : null;
+  const selectedSymbolId = selection?.type === "symbol" ? selection.id : null;
+  const sharedHasSelectedSymbol =
+    selectedSymbolId !== null &&
+    doc.sharedSymbols.some((s) => s.symbol.id === selectedSymbolId);
+  const ungroupedHasSelectedSymbol =
+    selectedSymbolId !== null &&
+    doc.ungroupedSymbols.some((s) => s.symbol.id === selectedSymbolId);
+  const cosmeticHasSelectedSymbol =
+    selectedSymbolId !== null &&
+    doc.cosmeticSymbols.some((s) => s.id === selectedSymbolId);
 
   return (
     <aside className={styles.sidebar}>
@@ -117,7 +127,12 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <TierGroup
               title="Shared Across Groups"
               open={openTiers.shared}
-              active={activeGroupItem?.kind === "shared"}
+              active={
+                activeGroupItem?.kind === "shared" && !sharedHasSelectedSymbol
+              }
+              containsActive={
+                activeGroupItem?.kind === "shared" && sharedHasSelectedSymbol
+              }
               onToggle={() => toggleTier("shared")}
               onSelect={() => onSelect({ type: "section", section: "shared" })}
             >
@@ -149,22 +164,33 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               open={openTiers.groups}
               onToggle={() => toggleTier("groups")}
             >
-              {doc.groups.map((group) => (
-                <GroupOutlineItem
-                  key={group.group.id}
-                  group={group}
-                  summaryState={groupSummaries?.[group.group.id]}
-                  focused={
-                    activeGroupItem?.kind === "group" &&
-                    activeGroupItem.group.group.id === group.group.id
-                  }
-                  selection={selection}
-                  onSelectGroup={() =>
-                    onSelect({ type: "group", id: group.group.id })
-                  }
-                  onSelectSymbol={(id) => onSelect({ type: "symbol", id })}
-                />
-              ))}
+              {doc.groups.map((group) => {
+                const isStageGroup =
+                  activeGroupItem?.kind === "group" &&
+                  activeGroupItem.group.group.id === group.group.id;
+                const groupHasSelectedSymbol =
+                  selectedSymbolId !== null &&
+                  (group.sharedSymbols.some(
+                    (s) => s.symbol.id === selectedSymbolId,
+                  ) ||
+                    group.symbols.some(
+                      (s) => s.symbol.id === selectedSymbolId,
+                    ));
+                return (
+                  <GroupOutlineItem
+                    key={group.group.id}
+                    group={group}
+                    summaryState={groupSummaries?.[group.group.id]}
+                    focused={isStageGroup && !groupHasSelectedSymbol}
+                    containsActive={isStageGroup && groupHasSelectedSymbol}
+                    selection={selection}
+                    onSelectGroup={() =>
+                      onSelect({ type: "group", id: group.group.id })
+                    }
+                    onSelectSymbol={(id) => onSelect({ type: "symbol", id })}
+                  />
+                );
+              })}
             </TierGroup>
           )}
 
@@ -172,7 +198,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <TierGroup
               title="Ungrouped"
               open={openTiers.ungrouped}
-              active={activeGroupItem?.kind === "ungrouped"}
+              active={
+                activeGroupItem?.kind === "ungrouped" &&
+                !ungroupedHasSelectedSymbol
+              }
+              containsActive={
+                activeGroupItem?.kind === "ungrouped" &&
+                ungroupedHasSelectedSymbol
+              }
               onToggle={() => toggleTier("ungrouped")}
               onSelect={() =>
                 onSelect({ type: "section", section: "ungrouped" })
@@ -203,7 +236,14 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
             <TierGroup
               title="Cosmetic"
               open={openTiers.cosmetic}
-              active={activeGroupItem?.kind === "cosmetic"}
+              active={
+                activeGroupItem?.kind === "cosmetic" &&
+                !cosmeticHasSelectedSymbol
+              }
+              containsActive={
+                activeGroupItem?.kind === "cosmetic" &&
+                cosmeticHasSelectedSymbol
+              }
               onToggle={() => toggleTier("cosmetic")}
               onSelect={() =>
                 onSelect({ type: "section", section: "cosmetic" })
@@ -287,11 +327,22 @@ const TierGroup: React.FC<{
   title: string;
   open: boolean;
   active?: boolean;
+  containsActive?: boolean;
   onToggle: () => void;
   onSelect?: () => void;
   children: React.ReactNode;
-}> = ({ title, open, active = false, onToggle, onSelect, children }) => (
-  <section className={styles.tierGroup}>
+}> = ({
+  title,
+  open,
+  active = false,
+  containsActive = false,
+  onToggle,
+  onSelect,
+  children,
+}) => (
+  <section
+    className={`${styles.tierGroup} ${containsActive ? styles.tierGroupContainsActive : ""}`}
+  >
     {onSelect ? (
       <div
         className={`${styles.tierHeaderRow} ${active ? styles.tierHeaderRowActive : ""}`}
@@ -338,6 +389,7 @@ const GroupOutlineItem: React.FC<{
   group: GroupSectionData;
   summaryState?: GroupSummaryState;
   focused: boolean;
+  containsActive?: boolean;
   selection: Selection;
   onSelectGroup: () => void;
   onSelectSymbol: (id: string) => void;
@@ -345,6 +397,7 @@ const GroupOutlineItem: React.FC<{
   group,
   summaryState,
   focused,
+  containsActive = false,
   selection,
   onSelectGroup,
   onSelectSymbol,
@@ -376,7 +429,7 @@ const GroupOutlineItem: React.FC<{
 
   return (
     <div
-      className={`${styles.groupItem} ${focused ? styles.groupFocused : ""}`}
+      className={`${styles.groupItem} ${focused ? styles.groupFocused : ""} ${containsActive ? styles.groupContainsActive : ""}`}
     >
       <div className={styles.groupHeaderRow}>
         <button
@@ -439,33 +492,53 @@ const PackageGroup: React.FC<{
       </button>
       {open && (
         <div className={styles.tierContent}>
-          {pkg.files.map((f) => (
-            <div key={f.file} className={styles.fileSectionGroup}>
-              <button
-                type="button"
-                className={`${styles.fileSectionLabel} ${styles.fileSectionLabelBtn} ${
-                  activeFile === f.file ? styles.fileSectionLabelBtnActive : ""
+          {pkg.files.map((f) => {
+            const isStageFile = activeFile === f.file;
+            const fileHasSelectedSymbol =
+              selection?.type === "symbol" &&
+              f.symbols.some((s) => s.id === selection.id);
+            return (
+              <div
+                key={f.file}
+                className={`${styles.fileSectionGroup} ${
+                  isStageFile && fileHasSelectedSymbol
+                    ? styles.fileSectionContainsActive
+                    : ""
                 }`}
-                title={f.file}
-                onClick={() => onSelect({ type: "file_section", file: f.file })}
               >
-                {f.shortFile}
-              </button>
-              <ul className={`${styles.symbolList} ${styles.treeBranch}`}>
-                {f.symbols.map((symbol) => (
-                  <SymbolRow
-                    key={symbol.id}
-                    symbol={symbol}
-                    depth={0}
-                    active={
-                      selection?.type === "symbol" && selection.id === symbol.id
-                    }
-                    onSelect={() => onSelect({ type: "symbol", id: symbol.id })}
-                  />
-                ))}
-              </ul>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  className={`${styles.fileSectionLabel} ${styles.fileSectionLabelBtn} ${
+                    isStageFile && !fileHasSelectedSymbol
+                      ? styles.fileSectionLabelBtnActive
+                      : ""
+                  }`}
+                  title={f.file}
+                  onClick={() =>
+                    onSelect({ type: "file_section", file: f.file })
+                  }
+                >
+                  {f.shortFile}
+                </button>
+                <ul className={`${styles.symbolList} ${styles.treeBranch}`}>
+                  {f.symbols.map((symbol) => (
+                    <SymbolRow
+                      key={symbol.id}
+                      symbol={symbol}
+                      depth={0}
+                      active={
+                        selection?.type === "symbol" &&
+                        selection.id === symbol.id
+                      }
+                      onSelect={() =>
+                        onSelect({ type: "symbol", id: symbol.id })
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
         </div>
       )}
     </section>

@@ -1364,6 +1364,24 @@ impl Store {
         Ok(Some(rec))
     }
 
+    /// Clears Pinned Task anchor metadata, leaving the session transcript intact.
+    pub fn clear_session_anchor(&self, session_id: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let affected = conn.execute(
+            "UPDATE agent_sessions
+             SET surface = NULL, file = NULL, line_start = NULL, line_end = NULL, symbol = NULL
+             WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("session '{session_id}' not found");
+        }
+        Ok(())
+    }
+
     pub fn set_session_resolved_at(
         &self,
         session_id: &str,

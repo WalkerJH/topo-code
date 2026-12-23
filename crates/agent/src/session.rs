@@ -876,6 +876,31 @@ impl AgentRuntime {
         Ok(resolved_at)
     }
 
+    /// Clears a session's anchor metadata and removes it from the live canvas
+    /// as a Pinned Task. The transcript and resolved state remain untouched.
+    pub fn clear_session_anchor(&self, session_id: &str) -> Result<()> {
+        if let Some(store) = &self.store {
+            store.clear_session_anchor(session_id)?;
+        }
+        let live = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned());
+        if let Some(arc) = live {
+            let mut sess = arc
+                .lock()
+                .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
+            sess.anchor = None;
+            sess.updated_at = now_epoch_ms();
+            return Ok(());
+        }
+        if self.store.is_none() {
+            anyhow::bail!("session '{session_id}' not found");
+        }
+        Ok(())
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         self.close_session(session_id);
         let Some(store) = &self.store else {
@@ -1300,6 +1325,39 @@ async fn execute_tool_phase(
     Ok(false)
 }
 
+/// Appends the session's structural anchor as context on the system message
+/// sent to the model, without altering the persisted transcript.
+fn apply_anchor_context(messages: &mut Vec<ChatMessage>, anchor: &TaskAnchor) {
+    let mut lines = vec!["[Task anchor]".to_string()];
+    if let Some(surface) = anchor.surface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("surface: {surface}"));
+    }
+    if let Some(file) = anchor.file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("file: {file}"));
+    }
+    if let Some(start) = anchor.line_start {
+        let end = anchor.line_end.unwrap_or(start);
+        if end > start {
+            lines.push(format!("lines: {start}-{end}"));
+        } else {
+            lines.push(format!("line: {start}"));
+        }
+    }
+    if let Some(symbol) = anchor.symbol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("symbol: {symbol}"));
+    }
+    if lines.len() <= 1 {
+        return;
+    }
+    let context = lines.join("\n");
+    if let Some(system) = messages.iter_mut().find(|m| m.role == "system") {
+        let existing = system.content.take().unwrap_or_default();
+        system.content = Some(format!("{existing}\n\n{context}"));
+    } else {
+        messages.insert(0, ChatMessage::system(context));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_agent_loop(
     session_id: &str,
@@ -1377,11 +1435,15 @@ async fn run_agent_loop(
                 .map_err(|_| anyhow::anyhow!("session mutex poisoned"))?;
             sess.compact_in_memory(store.as_deref());
             sess.turn += 1;
+            let mut request_messages = sess.messages.clone();
+            if let Some(anchor) = &sess.anchor {
+                apply_anchor_context(&mut request_messages, anchor);
+            }
             let body = build_chat_request_body(
                 provider_kind,
                 &base_url,
                 &model,
-                &sess.messages,
+                &request_messages,
                 &tools,
                 reasoning_effort.as_deref(),
             )?;

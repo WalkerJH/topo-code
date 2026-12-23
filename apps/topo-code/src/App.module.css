@@ -6,12 +6,12 @@
 }
 
 .topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-16);
   flex-shrink: 0;
-  height: 36px;
+  height: 40px;
   padding: 0 var(--space-12);
   background: var(--surface-plate);
   border-bottom: var(--border-w-thin) solid var(--border);
@@ -21,6 +21,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-8);
+    justify-self: start;
     min-width: 0;
   }
 
@@ -28,6 +29,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-8);
+    justify-self: end;
     flex-shrink: 0;
   }
 
@@ -46,8 +48,9 @@
 .surfaceSwitch {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  height: var(--control-h-md);
+  justify-self: center;
+  gap: var(--space-2);
+  height: var(--control-h-lg);
   margin: 0;
   min-width: 0;
   padding: 2px;
@@ -64,16 +67,17 @@
   justify-content: center;
   gap: var(--space-4);
   height: 100%;
-  padding: 0 var(--space-8);
+  padding: 0 var(--space-12);
   border: var(--border-w-thin) solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-default),
@@ -103,12 +107,6 @@
     box-shadow: var(--shadow-control);
     transform: none;
   }
-}
-
-.tasksToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
 }
 
 .themeToggle {
@@ -150,7 +148,7 @@
   background: transparent;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -189,6 +187,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-8);
+  min-width: 0;
 
   & button.repoPickerButton {
     display: inline-flex;
@@ -206,7 +205,7 @@
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: var(--font-mono);
-      font-size: var(--text-xs);
+      font-size: var(--text-sm);
     }
 
     & .repoPickerSpinner {
@@ -239,7 +238,7 @@
   align-items: center;
   gap: var(--space-4);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
@@ -335,7 +334,7 @@
   & .codePlaceholderTitle {
     margin: 0;
     font-family: var(--font-mono);
-    font-size: var(--text-sm);
+    font-size: var(--text-med);
     font-weight: 600;
     color: var(--text-strong);
   }
@@ -343,7 +342,7 @@
   & .codePlaceholderMeta {
     margin: 0;
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     color: var(--muted);
   }
 
@@ -356,11 +355,6 @@
     min-height: 0;
     background: var(--surface-panel);
     border-left: var(--border-w-thin) solid var(--border-strong);
-
-    &.tasksPaneCollapsed {
-      width: var(--tasks-rail-w);
-      max-width: var(--tasks-rail-w);
-    }
   }
 
   & .tasksInner {
@@ -369,48 +363,6 @@
     flex: 1;
     min-height: 0;
     min-width: 0;
-
-    &.tasksInnerHidden {
-      display: none;
-    }
-  }
-
-  & .tasksRail {
-    appearance: none;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-12);
-    width: 100%;
-    padding: var(--space-12) 0;
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default);
-
-    &:hover {
-      background: var(--bg-hover);
-      color: var(--text-strong);
-    }
-
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: -1px;
-    }
-  }
-
-  & .tasksRailLabel {
-    writing-mode: vertical-rl;
-    transform: rotate(180deg);
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    font-weight: 600;
-    letter-spacing: var(--tracking-wide);
-    text-transform: uppercase;
   }
 
   & .viewStack {
@@ -457,7 +409,7 @@
 
   & .welcomeText {
     margin: 0;
-    font-size: var(--text-md);
+    font-size: var(--text-xl);
     color: var(--text-soft);
   }
 }
@@ -465,14 +417,14 @@
 .modalTitle {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: var(--text-md);
+  font-size: var(--text-xl);
   font-weight: 600;
   color: var(--text-strong);
 }
 
 .modalBody {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-med);
   line-height: var(--leading-normal);
   color: var(--muted);
 
@@ -491,7 +443,7 @@
   align-items: center;
   gap: var(--space-12);
   padding: var(--space-6) var(--space-12);
-  font-size: var(--text-sm);
+  font-size: var(--text-med);
   color: var(--text-soft);
   background: var(--surface-panel);
   border-bottom: var(--border-w-thin) solid var(--border);
@@ -504,7 +456,7 @@
 
   & .packSetupIntro {
     margin: 0;
-    font-size: var(--text-sm);
+    font-size: var(--text-med);
     line-height: var(--leading-snug);
     color: var(--text-soft);
   }
@@ -538,13 +490,13 @@
       gap: var(--space-2);
 
       & strong {
-        font-size: var(--text-sm);
+        font-size: var(--text-med);
         font-weight: 600;
         color: var(--text);
       }
 
       & .packOptionDesc {
-        font-size: var(--text-sm);
+        font-size: var(--text-med);
         color: var(--muted);
       }
     }

@@ -4,8 +4,6 @@ import {
   ArrowUpRight,
   FileWarning,
   Loader2,
-  PanelLeftClose,
-  PanelLeftOpen,
   Save,
   X,
 } from "lucide-react";
@@ -98,14 +96,6 @@ function normalizeRepoPath(file: string): string {
 function fileBasename(file: string): string {
   const idx = file.lastIndexOf("/");
   return idx >= 0 ? file.slice(idx + 1) || file : file;
-}
-
-function readFilesOpenPreference(): boolean {
-  try {
-    return window.localStorage.getItem("topo-code-code-files-open") !== "false";
-  } catch {
-    return true;
-  }
 }
 
 function parseUnifiedDiffLines(
@@ -371,7 +361,6 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   const [activePath, setActivePathState] = useState<string | null>(null);
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
-  const [filesOpen, setFilesOpen] = useState<boolean>(readFilesOpenPreference);
   const [pendingReveal, setPendingReveal] = useState<
     (RevealLineRequest & { file: string }) | null
   >(null);
@@ -431,17 +420,6 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       }
     };
   }, [repo]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        "topo-code-code-files-open",
-        String(filesOpen),
-      );
-    } catch {
-      // Ignore unavailable storage.
-    }
-  }, [filesOpen]);
 
   const applyTabs = useCallback(
     (updater: (prev: Record<string, FileTab>) => Record<string, FileTab>) => {
@@ -1146,23 +1124,9 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
 
   return (
     <div className={styles.codeWorkspace}>
-      <aside
-        className={`${styles.filesPanel} ${!filesOpen ? styles.filesPanelHidden : ""}`}
-        aria-label="Files"
-        aria-hidden={!filesOpen}
-        inert={!filesOpen}
-      >
+      <aside className={styles.filesPanel} aria-label="Files">
         <div className={styles.filesHeader}>
           <span>Files</span>
-          <button
-            type="button"
-            className={styles.iconButton}
-            onClick={() => setFilesOpen(false)}
-            title="Collapse file picker"
-            aria-label="Collapse file picker"
-          >
-            <PanelLeftClose size={ICON_SIZE.sm} aria-hidden="true" />
-          </button>
         </div>
         <FileTree
           repo={repo}
@@ -1218,19 +1182,6 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
         </div>
 
         <div className={styles.codeToolbar}>
-          <Button
-            size="xs"
-            variant={filesOpen ? "active" : "default"}
-            onClick={() => setFilesOpen((open) => !open)}
-            title={filesOpen ? "Collapse file picker" : "Expand file picker"}
-          >
-            {filesOpen ? (
-              <PanelLeftClose size={ICON_SIZE.xs} aria-hidden="true" />
-            ) : (
-              <PanelLeftOpen size={ICON_SIZE.xs} aria-hidden="true" />
-            )}
-            Files
-          </Button>
           <span
             className={styles.toolbarPath}
             title={activeTab?.path ?? undefined}

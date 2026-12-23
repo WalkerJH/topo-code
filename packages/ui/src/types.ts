@@ -37,6 +37,14 @@ export type {
   Visibility,
 } from "./generated/change-model";
 
+export interface TaskAnchorFields {
+  surface?: string | null;
+  file?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  symbol?: string | null;
+}
+
 export interface GroupSummaryState {
   text?: string;
   loading?: boolean;

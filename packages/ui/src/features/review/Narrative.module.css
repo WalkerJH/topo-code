@@ -38,11 +38,10 @@
   justify-content: flex-end;
   gap: var(--space-12);
   width: 100%;
-  max-width: var(--narrative-max-w);
   padding: 0 var(--space-24);
 
   & .scopeTitle {
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     display: flex;
     align-items: baseline;
     gap: var(--space-12);
@@ -54,7 +53,7 @@
     flex-wrap: wrap;
     gap: var(--space-8);
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
     color: var(--muted);
@@ -81,13 +80,12 @@
   flex-direction: column;
   gap: var(--space-16);
   width: 100%;
-  max-width: var(--narrative-max-w);
 }
 
 /* Sections & Groups — resting plates on the workbench */
 .groupTitle {
   margin: 0;
-  font-size: var(--text-md);
+  font-size: var(--text-xl);
   font-weight: 600;
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
@@ -150,7 +148,7 @@
     align-items: baseline;
     gap: var(--space-8);
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
     color: var(--muted);
     flex-shrink: 0;
@@ -194,10 +192,6 @@
     padding: var(--space-16);
   }
 
-  &.sectionTonePrimary {
-    /* default section tone: strong title */
-  }
-
   &.sectionToneShared {
     border-color: var(--green-border);
 
@@ -209,7 +203,7 @@
 
   &.sectionToneMuted {
     & .groupTitle {
-      font-size: var(--text-sm);
+      font-size: var(--text-med);
       font-weight: 500;
       color: var(--text-soft);
     }
@@ -240,7 +234,7 @@
 
 .groupScopeText {
   font-family: var(--font-mono);
-  font-size: var(--text-md);
+  font-size: var(--text-med);
   font-weight: 500;
   letter-spacing: var(--tracking-tight);
   min-width: 0;
@@ -254,7 +248,7 @@
   align-items: center;
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -316,7 +310,7 @@
 .groupTitleSecondary {
   color: var(--muted);
   font-weight: 500;
-  font-size: var(--text-md);
+  font-size: var(--text-xl);
 }
 
 .groupBodyMeta {
@@ -327,7 +321,7 @@
   & .groupIntentSubtitle {
     margin: 0 0 0 var(--space-24);
     font-family: var(--font-sans);
-    font-size: var(--text-sm);
+    font-size: var(--text-med);
     font-weight: 400;
     line-height: var(--leading-snug);
     color: var(--text-soft);
@@ -384,7 +378,7 @@
 
     & .sharedSymbolsTitle {
       font-family: var(--font-mono);
-      font-size: var(--text-xs);
+      font-size: var(--text-sm);
       font-weight: 600;
       letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
@@ -450,7 +444,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-family: var(--font-mono);
   color: var(--muted);
 
@@ -580,7 +574,7 @@
 
   & .symbolName {
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-weight: 500;
     color: var(--text);
     flex: 0 1 auto;
@@ -599,7 +593,7 @@
     overflow: hidden;
     white-space: nowrap;
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     letter-spacing: var(--tracking-tight);
     color: var(--muted);
   }
@@ -651,7 +645,7 @@
   align-items: center;
   gap: var(--space-4);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: var(--leading-tight);
   padding: 2px var(--space-8);
   border-radius: var(--radius-sm);
@@ -709,7 +703,7 @@
     align-items: center;
     gap: var(--space-4);
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     padding: 2px var(--space-6);
     border-radius: var(--radius-xs);
     border: var(--border-w-thin) solid transparent;
@@ -823,7 +817,7 @@
   display: inline-flex;
   gap: var(--space-4);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 
   & .deltaAdd {
@@ -902,7 +896,7 @@
 
 .fileSymbolBlockName {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text);
   letter-spacing: var(--tracking-tight);
@@ -915,7 +909,7 @@
 
 .fileSymbolBlockCount {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   margin-left: auto;
@@ -936,7 +930,7 @@
 
 .signalPill {
   font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -1070,7 +1064,7 @@
 .stepperDir {
   flex: none;
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1080,7 +1074,7 @@
 
 .stepperLabel {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1089,7 +1083,7 @@
 
 .stepperIndex {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   white-space: nowrap;
