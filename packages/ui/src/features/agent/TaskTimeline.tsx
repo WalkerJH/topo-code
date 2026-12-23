@@ -1,9 +1,12 @@
+import { Check } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import { Markdown, type ResolvedSymbol } from "../../Markdown";
+import { Button } from "../../primitives/Button";
 import { Chevron } from "../../primitives/Chevron";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
+import { ICON_SIZE } from "../../tokens";
 import styles from "./AgentPane.module.css";
 import {
   extractToolFilePath,
@@ -21,6 +24,8 @@ export interface TaskTimelineProps {
   onOpenPath?: (file: string, line?: number, endLine?: number) => void;
   resolveSymbol?: (symbol: string) => ResolvedSymbol | null;
   compact?: boolean;
+  onResolve?: () => void;
+  resolving?: boolean;
 }
 
 export const TaskTimeline: React.FC<TaskTimelineProps> = ({
@@ -28,6 +33,8 @@ export const TaskTimeline: React.FC<TaskTimelineProps> = ({
   onOpenPath,
   resolveSymbol,
   compact = false,
+  onResolve,
+  resolving = false,
 }) => {
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>(
     {},
@@ -220,6 +227,23 @@ export const TaskTimeline: React.FC<TaskTimelineProps> = ({
       })}
 
       {session.lastError && <ErrorBanner>{session.lastError}</ErrorBanner>}
+
+      {onResolve &&
+        session.status !== "running" &&
+        session.timeline.length > 0 && (
+          <div className={styles.timelineResolveBar}>
+            <Button
+              size="xs"
+              className={styles.timelineResolveBtn}
+              disabled={resolving}
+              onClick={onResolve}
+              title="Resolve task"
+            >
+              <Check size={ICON_SIZE.xs} aria-hidden="true" />
+              Resolve
+            </Button>
+          </div>
+        )}
     </div>
   );
 };

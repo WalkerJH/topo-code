@@ -74,6 +74,11 @@
   }
 }
 
+.track.secondary {
+  background: transparent;
+  box-shadow: none;
+}
+
 .track.primary {
   border-color: var(--border-strong);
 

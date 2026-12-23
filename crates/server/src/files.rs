@@ -228,6 +228,102 @@ pub fn list_tree(repo: &Path, raw_path: Option<&str>) -> Result<TreePayload> {
     })
 }
 
+const MAX_LISTED_FILES: usize = 20_000;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileListEntry {
+    pub path: String,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileListPayload {
+    pub files: Vec<FileListEntry>,
+    pub truncated: bool,
+}
+
+/// Returns a flat, sorted list of every file visible in the file tree.
+/// Paths are relative to the repository and use `/` separators.
+pub fn list_files(repo: &Path) -> Result<FileListPayload> {
+    let repo_canon = canonical_repo(repo)?;
+    let classifier = FileClassifier::new(&repo_canon);
+    let root = repo_canon.clone();
+    let mut builder = WalkBuilder::new(&repo_canon);
+    builder
+        .hidden(false)
+        .parents(false)
+        .ignore(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .sort_by_file_path(|a, b| a.cmp(b));
+    let filter_root = root.clone();
+    let filter_classifier = classifier.clone();
+    builder.filter_entry(move |entry| {
+        if entry.path() == filter_root {
+            return true;
+        }
+        if entry.file_name().to_string_lossy() == ".git" {
+            return false;
+        }
+        if entry.file_type().is_some_and(|t| t.is_dir()) {
+            let Ok(rel) = entry.path().strip_prefix(&filter_root) else {
+                return true;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            return !filter_classifier.is_indexed_ignored_dir(&rel);
+        }
+        true
+    });
+
+    let mut files = Vec::new();
+    let mut truncated = false;
+    for entry in builder.build().flatten() {
+        let Some(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if path == root {
+            continue;
+        }
+        let is_file = if file_type.is_file() {
+            true
+        } else if file_type.is_symlink() {
+            // Match the file tree: include symlinks only when they resolve to a regular
+            // file inside the repository.
+            std::fs::canonicalize(path)
+                .ok()
+                .filter(|canon| canon.starts_with(&root))
+                .and_then(|canon| std::fs::metadata(canon).ok())
+                .is_some_and(|meta| meta.is_file())
+        } else {
+            false
+        };
+        if !is_file {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if rel.is_empty() || classifier.is_indexed_ignored(&rel) {
+            continue;
+        }
+        if files.len() >= MAX_LISTED_FILES {
+            truncated = true;
+            break;
+        }
+        let language =
+            code_analysis::lang::LanguageId::from_path(&rel).map(|lang| lang.key().to_string());
+        files.push(FileListEntry {
+            path: rel,
+            language,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(FileListPayload { files, truncated })
+}
+
 pub fn read_file(repo: &Path, raw_file: &str) -> Result<ReadFilePayload> {
     let raw_file = raw_file.trim();
     if raw_file.is_empty() {

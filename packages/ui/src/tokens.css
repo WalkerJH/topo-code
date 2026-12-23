@@ -1,7 +1,7 @@
 :root {
   /* Visual layers — 4-level matte carbon workbench (dark default)
      0: recessed wells & code (--surface-recess, --bg-code: #0a0b0d)
-     1: workbench canvas (--bg: #101114; shell, chrome, sidebars, scroll grounds)
+     1: workbench canvas (--bg: #101114; sidebars, scroll grounds)
      2: resting plates (--surface-plate: #16181c)
      3: elevated overlays (--surface-elevated: #1c1f24) & raised detents (--surface-raised: #24272e) */
   --surface-recess: #0a0b0d;
@@ -11,7 +11,7 @@
   --surface-raised: #24272e;
 
   /* Semantic surface aliases unified onto the 4 core roles */
-  --bg-shell: var(--surface-recess);
+  --bg-shell: #050607;
   --bg-code: var(--surface-recess);
   --surface-panel: var(--bg);
   --surface-housing: var(--surface-plate);
@@ -35,9 +35,12 @@
   --border: rgba(244, 245, 247, 0.13);
   --border-subtle: rgba(244, 245, 247, 0.075);
   --border-strong: rgba(244, 245, 247, 0.25);
+  --panel-border: rgba(244, 245, 247, 0.17);
+  --panel-border-top: rgba(244, 245, 247, 0.25);
   --border-w-thin: 1px;
   --border-w-accent: 2px;
   --edge-highlight: rgba(255, 255, 255, 0.07);
+  --panel-edge-highlight: rgba(255, 255, 255, 0.075);
 
   /* Engraved ink (3 reading tiers + 1 disabled tier) */
   --text: #e6e8ec;
@@ -128,6 +131,9 @@
   --shadow-primary: var(--shadow-control);
   --shadow-plate:
     inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-panel:
+    0 0 0 1px rgba(0, 0, 0, 0.65), 0 2px 4px rgba(0, 0, 0, 0.5),
+    0 8px 20px -2px rgba(0, 0, 0, 0.65);
   --shadow-recess:
     inset 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.18);
   --shadow-code: var(--shadow-recess);
@@ -220,13 +226,13 @@
 
 /* Light mode: crisp archival paper & satin aluminum drafting table */
 :root[data-theme="light"] {
-  --surface-recess: #e5e7ea;
+  --surface-recess: #e9ebee;
   --bg: #efefef;
   --surface-plate: #fafafa;
   --surface-elevated: #ffffff;
   --surface-raised: #ffffff;
 
-  --bg-shell: var(--surface-recess);
+  --bg-shell: #d8dbdf;
   --bg-code: var(--surface-plate);
   --surface-panel: var(--bg);
   --surface-housing: var(--surface-plate);
@@ -241,7 +247,10 @@
   --border: rgba(24, 26, 30, 0.16);
   --border-subtle: rgba(24, 26, 30, 0.09);
   --border-strong: rgba(24, 26, 30, 0.3);
+  --panel-border: rgba(24, 26, 30, 0.2);
+  --panel-border-top: rgba(24, 26, 30, 0.16);
   --edge-highlight: rgba(255, 255, 255, 0.85);
+  --panel-edge-highlight: rgba(255, 255, 255, 0.88);
 
   --text: #262b32;
   --text-soft: #383f49;
@@ -322,6 +331,8 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 1px rgba(24, 26, 30, 0.12);
   --shadow-plate:
     inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 2px rgba(24, 26, 30, 0.1);
+  --shadow-panel:
+    0 1px 2px rgba(24, 26, 30, 0.12), 0 6px 16px -2px rgba(24, 26, 30, 0.11);
   --shadow-recess:
     inset 0 1px 2px rgba(24, 26, 30, 0.16),
     inset 0 0 0 1px rgba(24, 26, 30, 0.04);

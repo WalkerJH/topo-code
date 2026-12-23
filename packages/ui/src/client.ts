@@ -922,6 +922,26 @@ export async function fetchFileTree(
   return res.json();
 }
 
+export interface RepoFileEntry {
+  path: string;
+  language?: string | null;
+}
+
+export interface RepoFileListResponse {
+  files: RepoFileEntry[];
+  truncated: boolean;
+}
+
+export async function listRepoFiles(
+  repo: string,
+  signal?: AbortSignal,
+): Promise<RepoFileListResponse> {
+  const q = new URLSearchParams({ repo });
+  const res = await apiFetch(`/api/files/list?${q}`, { signal });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
 export interface FileReadResponse {
   file: string;
   content: string | null;

@@ -17,6 +17,7 @@ import {
   EMPTY_TRAIL_STATE,
   EmptyState,
   ErrorBanner,
+  FileJumpPlate,
   FileView,
   fetchAgentStates,
   fetchDelta,
@@ -24,19 +25,22 @@ import {
   fetchHealth,
   fetchLanguagePacks,
   fetchSemanticStatus,
+  fileJumpShortcutHint,
   formatFileLineLabel,
   GroupView,
   type HealthStatus,
   ICON_SIZE,
   ImpactOutline,
-  jumpToTrailIndex,
   type LanguagePackInfo,
   type LspServerState,
   type LspTargetStatus,
+  listRepoFiles,
   loadRepo,
   Modal,
+  type OpenFileEntry,
   pickRepoFolder,
   pushTrailEntry,
+  type RepoFileEntry,
   resolveFileStageIndex,
   resolveGroupStageIndex,
   type ScrollTarget,
@@ -67,6 +71,7 @@ import {
   Loader2,
   Map as MapIcon,
   Moon,
+  Search,
   Settings,
   Sun,
 } from "lucide-react";
@@ -220,7 +225,7 @@ const SURFACE_OPTIONS = [
 
 const SurfaceSwitch: React.FC<SurfaceSwitchProps> = ({ surface, onChange }) => (
   <ToggleButton
-    variant="secondary"
+    variant="primary"
     options={SURFACE_OPTIONS}
     value={surface}
     onChange={onChange}
@@ -583,40 +588,54 @@ const TopBar: React.FC<TopBarProps> = ({
 
 interface WorkspaceTopBarProps {
   surface: WorkspaceSurface;
-  activeCodeFile: string | null;
   onSurfaceChange: (surface: WorkspaceSurface) => void;
+  trail: TrailState;
+  onTrailBack: () => void;
+  onTrailForward: () => void;
+  onOpenFileJump: () => void;
 }
 
 const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
   surface,
-  activeCodeFile,
   onSurfaceChange,
+  trail,
+  onTrailBack,
+  onTrailForward,
+  onOpenFileJump,
 }) => (
   <header className={styles.paneTopBar}>
-    <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
-    {surface === "code" && activeCodeFile && (
-      <span className={styles.workspaceContext} title={activeCodeFile}>
-        {activeCodeFile}
-      </span>
-    )}
+    <div className={styles.paneTopBarSidebar}>
+      <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
+    </div>
+    <div className={styles.paneTopBarMain}>
+      <TrailBar trail={trail} onBack={onTrailBack} onForward={onTrailForward} />
+      <div className={styles.paneTopBarActions}>
+        {trail.entries.length > 0 && (
+          <span className={styles.paneTopBarDivider} aria-hidden="true" />
+        )}
+        <Button
+          size="xs"
+          variant="ghost"
+          className={styles.jumpButton}
+          onClick={onOpenFileJump}
+          title="Jump to file (Ctrl/Cmd+P)"
+        >
+          <Search size={ICON_SIZE.xs} aria-hidden="true" />
+          Jump
+          <kbd className={styles.keyHint}>{fileJumpShortcutHint()}</kbd>
+        </Button>
+      </div>
+    </div>
   </header>
 );
 
 interface StatusBarProps {
-  trail: TrailState;
-  onTrailBack: () => void;
-  onTrailForward: () => void;
-  onTrailJump: (index: number) => void;
   codeMap: CodeMapStatusState;
   lspItems: LspStatusItem[];
   onOpenSettings: () => void;
 }
 
 const StatusBar: React.FC<StatusBarProps> = ({
-  trail,
-  onTrailBack,
-  onTrailForward,
-  onTrailJump,
   codeMap,
   lspItems,
   onOpenSettings,
@@ -639,15 +658,6 @@ const StatusBar: React.FC<StatusBarProps> = ({
 
   return (
     <footer className={styles.statusbar}>
-      <TrailBar
-        trail={trail}
-        onBack={onTrailBack}
-        onForward={onTrailForward}
-        onJump={onTrailJump}
-      />
-      {trail.entries.length > 0 && (
-        <span className={styles.statusDivider} aria-hidden="true" />
-      )}
       <div className={styles.statusItems}>
         {lspItems.map((item) => (
           <button
@@ -699,6 +709,13 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [surface, setSurface] = useState<WorkspaceSurface>("changes");
   const [activeCodeFile, setActiveCodeFile] = useState<string | null>(null);
+  const [openFiles, setOpenFiles] = useState<OpenFileEntry[]>([]);
+  const [fileJumpOpen, setFileJumpOpen] = useState(false);
+  const [fileJumpFiles, setFileJumpFiles] = useState<RepoFileEntry[]>([]);
+  const [fileJumpTruncated, setFileJumpTruncated] = useState(false);
+  const [fileJumpLoading, setFileJumpLoading] = useState(false);
+  const [fileJumpError, setFileJumpError] = useState<string | null>(null);
+  const [fileJumpSeq, setFileJumpSeq] = useState(0);
   const [trail, setTrail] = useState<TrailState>(EMPTY_TRAIL_STATE);
   const [booting, setBooting] = useState(true);
   const [delta, setDelta] = useState<SystemDelta | null>(null);
@@ -768,29 +785,30 @@ export const App: React.FC = () => {
     }
   }, [theme]);
 
-  // Keep the resized tasks pane within its allowed share when the workspace
-  // changes size (e.g. window resize or switching repos).
-  useEffect(() => {
-    // repo is an explicit trigger: the workspace remounts when it changes.
-    void repo;
-    const workspaceEl = workspaceRef.current;
-    if (!workspaceEl) return;
+  // The tasks pane width is clamped by CSS (see App.module.css), so this only
+  // tracks the measured workspace width for the resize handle's aria-valuemax.
+  // A callback ref re-subscribes when the workspace remounts on repo switch.
+  const handleWorkspaceRef = useCallback((el: HTMLDivElement | null) => {
+    workspaceRef.current = el;
+    if (!el) return;
     const syncWorkspaceWidth = () => {
-      const width = workspaceEl.getBoundingClientRect().width;
-      setWorkspaceWidthPx(width);
-      setTasksPaneWidth((current) =>
-        current === null ? current : clampTasksPaneWidth(current, width),
-      );
+      setWorkspaceWidthPx(el.getBoundingClientRect().width);
     };
     syncWorkspaceWidth();
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", syncWorkspaceWidth);
-      return () => window.removeEventListener("resize", syncWorkspaceWidth);
+      return () => {
+        workspaceRef.current = null;
+        window.removeEventListener("resize", syncWorkspaceWidth);
+      };
     }
     const observer = new ResizeObserver(syncWorkspaceWidth);
-    observer.observe(workspaceEl);
-    return () => observer.disconnect();
-  }, [repo]);
+    observer.observe(el);
+    return () => {
+      workspaceRef.current = null;
+      observer.disconnect();
+    };
+  }, []);
 
   // Re-fetch language packs when settings change
   useEffect(() => {
@@ -1155,6 +1173,66 @@ export const App: React.FC = () => {
     };
   }, [repo, snapshotReady, settingsVersion, semanticVersion]);
 
+  useEffect(() => {
+    // repo is an explicit trigger: reset jump state when switching repositories.
+    void repo;
+    setOpenFiles([]);
+    setFileJumpOpen(false);
+    setFileJumpFiles([]);
+    setFileJumpTruncated(false);
+    setFileJumpError(null);
+  }, [repo]);
+
+  useEffect(() => {
+    if (showSettingsModal || pendingSwitchRepo || packSetupOpen) {
+      setFileJumpOpen(false);
+    }
+  }, [showSettingsModal, pendingSwitchRepo, packSetupOpen]);
+
+  useEffect(() => {
+    if (!repo) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.key.toLowerCase() !== "p") return;
+      if (showSettingsModal || pendingSwitchRepo || packSetupOpen) return;
+      event.preventDefault();
+      setFileJumpOpen(true);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [repo, showSettingsModal, pendingSwitchRepo, packSetupOpen]);
+
+  useEffect(() => {
+    // delta and fileJumpSeq are explicit triggers to refresh the list/retry.
+    void delta;
+    void fileJumpSeq;
+    if (!fileJumpOpen || !repo) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    setFileJumpLoading(true);
+    setFileJumpError(null);
+    listRepoFiles(repo, controller.signal)
+      .then((res) => {
+        if (cancelled) return;
+        setFileJumpFiles(res.files);
+        setFileJumpTruncated(res.truncated);
+        setFileJumpError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setFileJumpError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setFileJumpLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [fileJumpOpen, repo, delta, fileJumpSeq]);
+
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const surfaceRef = useRef(surface);
@@ -1355,16 +1433,6 @@ export const App: React.FC = () => {
     applyCoordinate(result.entry.coordinate);
   }, [applyCoordinate]);
 
-  const handleTrailJump = useCallback(
-    (index: number) => {
-      const result = jumpToTrailIndex(trailRef.current, index);
-      if (!result.entry) return;
-      setTrail(result.state);
-      applyCoordinate(result.entry.coordinate);
-    },
-    [applyCoordinate],
-  );
-
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -1527,6 +1595,18 @@ export const App: React.FC = () => {
     [navigateToCoordinate],
   );
 
+  const handleFileJumpOpen = useCallback(
+    (path: string) => {
+      setFileJumpOpen(false);
+      handleOpenPath(path, 1);
+    },
+    [handleOpenPath],
+  );
+
+  const handleFileJumpRetry = useCallback(() => {
+    setFileJumpSeq((seq) => seq + 1);
+  }, []);
+
   const handleNavigateAnchor = useCallback(
     (anchor: TaskAnchorFields) => {
       const coordinate = anchorCoordinate(
@@ -1667,6 +1747,12 @@ export const App: React.FC = () => {
     () => anchorFromCoordinate(activeTrailEntry(trail)?.coordinate),
     [trail],
   );
+  const fileJumpContextFile = useMemo(() => {
+    const coordinate = activeTrailEntry(trail)?.coordinate;
+    const file =
+      coordinate && "file" in coordinate ? (coordinate.file ?? null) : null;
+    return file ?? activeCodeFile;
+  }, [trail, activeCodeFile]);
   const activeMode = hasVisitedFileView ? mode : deferredMode;
   const showFileView = hasVisitedFileView || deferredMode === "file";
   const lspStatusItems = useMemo(
@@ -1759,8 +1845,8 @@ export const App: React.FC = () => {
       e.preventDefault();
       const step = e.shiftKey ? 48 : 16;
       const currentWidth =
-        tasksPaneWidth ??
         tasksPaneRef.current?.getBoundingClientRect().width ??
+        tasksPaneWidth ??
         TASKS_PANE_MIN_W;
       const delta = e.key === "ArrowRight" ? step : -step;
       const nextWidth = clampTasksPaneWidth(
@@ -1877,7 +1963,7 @@ export const App: React.FC = () => {
       >
         <div
           className={styles.workspace}
-          ref={workspaceRef}
+          ref={handleWorkspaceRef}
           data-resizing={resizingTasksPane ? "true" : undefined}
         >
           <aside
@@ -1901,7 +1987,14 @@ export const App: React.FC = () => {
             aria-label="Resize tasks pane"
             aria-valuemin={TASKS_PANE_MIN_W}
             aria-valuemax={tasksPaneMaxWidth(workspaceWidthPx ?? undefined)}
-            aria-valuenow={tasksPaneWidth ?? undefined}
+            aria-valuenow={
+              tasksPaneWidth === null
+                ? undefined
+                : clampTasksPaneWidth(
+                    tasksPaneWidth,
+                    workspaceWidthPx ?? undefined,
+                  )
+            }
             tabIndex={0}
             title="Drag to resize tasks pane (double-click to reset)"
             className={styles.tasksResizeHandle}
@@ -1919,8 +2012,11 @@ export const App: React.FC = () => {
           <main className={styles.mainPanel}>
             <WorkspaceTopBar
               surface={surface}
-              activeCodeFile={activeCodeFile}
               onSurfaceChange={handleSurfaceChange}
+              trail={trail}
+              onTrailBack={handleTrailBack}
+              onTrailForward={handleTrailForward}
+              onOpenFileJump={() => setFileJumpOpen(true)}
             />
             <div className={styles.surfaceViewport} ref={mainPanelRef}>
               <div
@@ -2007,6 +2103,7 @@ export const App: React.FC = () => {
                     lastCodeCursorRef.current = { file, line };
                   }}
                   onActiveFileChange={setActiveCodeFile}
+                  onOpenFilesChange={setOpenFiles}
                   onOpenSettings={() => setShowSettingsModal(true)}
                 />
               </div>
@@ -2017,16 +2114,25 @@ export const App: React.FC = () => {
                 codeCursorRef={lastCodeCursorRef}
                 fallbackAnchor={fallbackAnchor}
               />
+              {fileJumpOpen && repo && (
+                <FileJumpPlate
+                  files={fileJumpFiles}
+                  openFiles={openFiles}
+                  contextFile={fileJumpContextFile}
+                  loading={fileJumpLoading}
+                  error={fileJumpError}
+                  truncated={fileJumpTruncated}
+                  onOpen={handleFileJumpOpen}
+                  onClose={() => setFileJumpOpen(false)}
+                  onRetry={handleFileJumpRetry}
+                />
+              )}
             </div>
           </main>
         </div>
       </TasksProvider>
 
       <StatusBar
-        trail={trail}
-        onTrailBack={handleTrailBack}
-        onTrailForward={handleTrailForward}
-        onTrailJump={handleTrailJump}
         codeMap={codeMapState}
         lspItems={lspStatusItems}
         onOpenSettings={() => setShowSettingsModal(true)}

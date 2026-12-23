@@ -83,26 +83,28 @@
   }
 
   &.ghost {
-    border-color: transparent;
+    border-color: var(--border-subtle);
     background: transparent;
     box-shadow: none;
     color: var(--text-soft);
 
     &:disabled {
-      border-color: transparent;
+      border-color: var(--border-subtle);
       background: transparent;
       color: var(--text-disabled);
     }
 
     &:hover:not(:disabled) {
       background: var(--bg-hover);
-      border-color: transparent;
+      border-color: var(--border);
+      box-shadow: none;
       color: var(--text);
     }
 
     &:active:not(:disabled) {
-      background: var(--neutral-bg);
-      box-shadow: none;
+      background: var(--surface-recess);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-pressed);
       transform: translateY(1px);
     }
   }

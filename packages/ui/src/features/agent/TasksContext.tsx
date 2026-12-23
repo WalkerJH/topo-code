@@ -600,7 +600,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
         };
       })
       .filter((item) => item.resolved_at == null)
-      .sort((a, b) => b.updated_at - a.updated_at);
+      .sort((a, b) => b.created_at - a.created_at);
   }, [sessions, viewsById, repo]);
 
   const resolvedTasks = useMemo(() => {

@@ -539,12 +539,6 @@
   }
 }
 
-.symbolGhostBtn {
-  transition:
-    background var(--duration-normal) var(--ease-default),
-    color var(--duration-normal) var(--ease-default);
-}
-
 .symbolCardHeader {
   position: sticky;
   top: calc(

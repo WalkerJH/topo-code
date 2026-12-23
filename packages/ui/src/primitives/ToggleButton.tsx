@@ -23,7 +23,7 @@ export interface ToggleButtonProps<T extends string = string>
 
 const variantClass: Record<ToggleButtonVariant, string | undefined> = {
   primary: styles.primary,
-  secondary: undefined,
+  secondary: styles.secondary,
 };
 
 export function ToggleButton<T extends string = string>({

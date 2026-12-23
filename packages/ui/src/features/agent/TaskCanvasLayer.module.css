@@ -359,11 +359,6 @@
   pointer-events: auto;
   z-index: 40;
 
-  &.plateExpanded {
-    max-height: calc(100% - 16px);
-    min-height: min(320px, calc(100% - 16px));
-  }
-
   &.plateError {
     border-color: var(--red-border-strong);
   }
@@ -509,7 +504,6 @@
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-8);
   padding: var(--space-4) var(--space-10, 10px);
   background: var(--surface-recess);

@@ -1,6 +1,6 @@
 # Roadmap
 
-This document tracks the upcoming work planned for **Topo Code**, aligning the technical roadmap with the product and interaction direction in [`docs/design/INTERACTION_MODEL.md`](./design/INTERACTION_MODEL.md) and [`docs/design/UI_DESIGN.md`](./design/UI_DESIGN.md).
+This document tracks the upcoming work planned for **Topo Code**, aligning the technical roadmap with the product and design direction in [`docs/DESIGN.md`](./DESIGN.md).
 
 ## 1. 11-Language Coverage & Core Accuracy *(Parallel Backend Track)*
 
@@ -35,7 +35,7 @@ Expand `code-analysis` with **8 additional languages** (11 total alongside exist
 
 ## 3. Future Interaction Explorations *(Post-v1 / Deferred)*
 
-Intentionally excluded from the current [Interaction Model](./design/INTERACTION_MODEL.md) until real usage traces show what earns its complexity:
+Intentionally excluded from the current [Design Guide](./DESIGN.md) until real usage traces show what earns its complexity:
 
 - **Evidence-based cross-Task context sharing:** Pull-based `task_read`/`task_search` tools over SQLite/FTS5, explicit `@` task references, or Seed Packets / topology-matched task injection.
 - **Change Group provenance tags & `Verify` latches:** Attaching Task provenance and fold-on-verify latches once hunk-level attribution is reliable across multi-agent and manual edits.

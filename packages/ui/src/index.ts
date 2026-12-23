@@ -24,6 +24,14 @@ export type {
 } from "./features/agent/targeting";
 export * from "./features/agent/taskAnchor";
 export { CodeWorkspace } from "./features/code/CodeWorkspace";
+export type { FileJumpPlateProps } from "./features/code/FileJumpPlate";
+export { FileJumpPlate } from "./features/code/FileJumpPlate";
+export type {
+  FileJumpRanking,
+  FileJumpResult,
+  OpenFileEntry,
+} from "./features/code/fileJump";
+export { fileJumpShortcutHint, rankFileJump } from "./features/code/fileJump";
 export type { TrailBarProps } from "./features/navigation/TrailBar";
 export { TrailBar } from "./features/navigation/TrailBar";
 export * from "./features/navigation/trail";

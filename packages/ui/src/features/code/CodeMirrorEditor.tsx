@@ -830,7 +830,9 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
     view.contentDOM.dataset.taskFile = current.file;
     tagVisibleCodeLines(view, current.file);
     let tagRaf = 0;
+    let lastScrollTop = current.initialScrollTop ?? 0;
     const onScroll = () => {
+      lastScrollTop = view.scrollDOM.scrollTop;
       if (tagRaf) return;
       tagRaf = requestAnimationFrame(() => {
         tagRaf = 0;
@@ -863,7 +865,13 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
       if (tagRaf) cancelAnimationFrame(tagRaf);
       view.scrollDOM.removeEventListener("scroll", onScroll);
       const latest = propsRef.current;
-      latest.onPersistState(latest.file, view.state, view.scrollDOM.scrollTop);
+      // React runs passive effect cleanups after the DOM has been detached for
+      // unmounted trees, where scrollTop reads as 0. Fall back to the last value
+      // observed while the editor was still attached.
+      const scrollTop = view.scrollDOM.isConnected
+        ? view.scrollDOM.scrollTop
+        : lastScrollTop;
+      latest.onPersistState(latest.file, view.state, scrollTop);
       view.destroy();
       viewRef.current = null;
     };

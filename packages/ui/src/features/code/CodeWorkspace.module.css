@@ -235,7 +235,6 @@
   align-items: center;
   gap: var(--space-6);
   padding: 0 var(--space-8);
-  border-left: var(--border-w-thin) solid var(--border-subtle);
   flex-shrink: 0;
 }
 

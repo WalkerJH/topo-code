@@ -1,4 +1,4 @@
-import { Check, Loader2, RotateCcw, Square, Trash2 } from "lucide-react";
+import { Check, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../primitives/Button";
@@ -45,7 +45,6 @@ export const AgentPane: React.FC = () => {
     handleNewTask,
     handleOpenTaskItem,
     handleToggleResolvedPeek,
-    handleResolveSelected,
     handleResolveSession,
     handleUnresolve,
     deleteSession,
@@ -152,7 +151,7 @@ export const AgentPane: React.FC = () => {
             <div className={styles.detailHeading}>
               <div className={styles.detailTitle}>New Task</div>
               <div className={styles.detailMeta}>
-                <span>Unpinned task</span>
+                <span>&nbsp;</span>
               </div>
             </div>
           </div>
@@ -202,6 +201,13 @@ export const AgentPane: React.FC = () => {
             session={activeSession}
             onOpenPath={onOpenPath}
             resolveSymbol={resolveSymbol}
+            onResolve={() =>
+              void handleResolveSession(activeSession.sessionId, true)
+            }
+            resolving={
+              resolvingId === activeSession.sessionId ||
+              deletingSessionId !== null
+            }
           />
         </>
       );
@@ -210,8 +216,20 @@ export const AgentPane: React.FC = () => {
       <>
         <div className={styles.detailHeader}>
           <div className={styles.detailHeading}>
-            <div className={styles.detailTitle}>
-              {activeSession.summary?.trim() || "Untitled task"}
+            <div className={styles.detailTitleRow}>
+              <div className={styles.detailTitle}>
+                {activeSession.summary?.trim() || "Untitled task"}
+              </div>
+              {activeSession.status === "running" && (
+                <span className={styles.statusRunning}>
+                  <Loader2
+                    size={ICON_SIZE.xs}
+                    className={styles.spinner}
+                    aria-label="Running"
+                  />
+                  Working
+                </span>
+              )}
             </div>
             <div className={styles.detailMeta}>
               {renderAnchorChip({
@@ -221,16 +239,6 @@ export const AgentPane: React.FC = () => {
                 line_end: activeSession.lineEnd,
                 symbol: activeSession.symbol,
               })}
-              {activeSession.status === "running" && (
-                <span className={styles.statusRunning}>
-                  <Loader2
-                    size={ICON_SIZE.xs}
-                    className={styles.spinner}
-                    aria-hidden="true"
-                  />
-                  running
-                </span>
-              )}
               {activeSession.status === "error" && (
                 <span className={styles.statusError}>error</span>
               )}
@@ -240,57 +248,40 @@ export const AgentPane: React.FC = () => {
                     {formatScopeReceipt(activeSession.scopeReceipt)}
                   </span>
                 )}
+              <div className={styles.detailMetaRight}>
+                <span
+                  className={styles.contextLabel}
+                  title={`${contextTokens.toLocaleString()} of ${modelContextLength.toLocaleString()} tokens in current context`}
+                >
+                  {contextRemainingPct}% Context Remaining
+                </span>
+                <span
+                  className={styles.costValue}
+                  title="Total session cost (AI + web search)"
+                >
+                  ${usageCost.toFixed(4)}
+                </span>
+                <span
+                  className={styles.timeValue}
+                  title="Total working time across the session"
+                >
+                  {workingTimeLabel}
+                </span>
+              </div>
             </div>
           </div>
-          {activeSession.status === "running" ? (
-            <Button
-              size="xs"
-              variant="danger"
-              onClick={() => void stopSession(activeSession.sessionId)}
-              title="Stop running task"
-            >
-              <Square size={ICON_SIZE.xs} aria-hidden="true" />
-              Stop
-            </Button>
-          ) : (
-            <Button
-              size="xs"
-              disabled={
-                resolvingId === activeSession.sessionId ||
-                deletingSessionId !== null
-              }
-              onClick={() => void handleResolveSelected()}
-              title="Resolve task and move it to Resolved"
-            >
-              <Check size={ICON_SIZE.xs} aria-hidden="true" />
-              Resolve
-            </Button>
-          )}
-        </div>
-        <div className={styles.statusBar}>
-          <span
-            className={styles.contextLabel}
-            title={`${contextTokens.toLocaleString()} of ${modelContextLength.toLocaleString()} tokens in current context`}
-          >
-            {contextRemainingPct}% Context Remaining
-          </span>
-          <span
-            className={styles.costValue}
-            title="Total session cost (AI + web search)"
-          >
-            ${usageCost.toFixed(4)}
-          </span>
-          <span
-            className={styles.timeValue}
-            title="Total working time across the session"
-          >
-            {workingTimeLabel}
-          </span>
         </div>
         <TaskTimeline
           session={activeSession}
           onOpenPath={onOpenPath}
           resolveSymbol={resolveSymbol}
+          onResolve={() =>
+            void handleResolveSession(activeSession.sessionId, true)
+          }
+          resolving={
+            resolvingId === activeSession.sessionId ||
+            deletingSessionId !== null
+          }
         />
         <TaskComposer
           key={`reply-${activeSession.sessionId}`}
@@ -366,7 +357,7 @@ export const AgentPane: React.FC = () => {
     <aside className={styles.pane} aria-label="Tasks">
       <div className={styles.tasksHeader}>
         <ToggleButton
-          variant="secondary"
+          variant="primary"
           aria-label="Tasks view"
           options={TASK_VIEW_OPTIONS}
           value={mode}
@@ -485,7 +476,7 @@ export const AgentPane: React.FC = () => {
                                 );
                               }}
                               aria-label={`Resolve ${summary}`}
-                              title="Resolve task and move it to Resolved"
+                              title="Resolve task"
                             >
                               <Check size={ICON_SIZE.xs} aria-hidden="true" />
                             </Button>
@@ -496,6 +487,17 @@ export const AgentPane: React.FC = () => {
                   );
                 })
               )}
+            </div>
+            <div className={styles.listNewTask}>
+              <Button
+                variant="ghost"
+                className={styles.listNewTaskBtn}
+                onClick={handleNewTask}
+                title="Start a new task"
+              >
+                <Plus size={ICON_SIZE.sm} aria-hidden="true" />
+                New Task
+              </Button>
             </div>
           </section>
           <section

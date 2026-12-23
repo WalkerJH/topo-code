@@ -1,6 +1,6 @@
-import { Plus, SendHorizontal } from "lucide-react";
+import { Plus, SendHorizontal, Square } from "lucide-react";
 import type React from "react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { ModelSelect } from "../../primitives/ModelSelect";
@@ -9,6 +9,11 @@ import { Textarea } from "../../primitives/Textarea";
 import { ICON_SIZE } from "../../tokens";
 import styles from "./AgentPane.module.css";
 import { useTasks } from "./TasksContext";
+import { type TopoToolActivity, TopoWaitCanvas } from "./TopoWaitCanvas";
+
+type WaitOverlayPhase = "hidden" | "entering" | "active" | "exiting";
+
+const WAIT_FADE_MS = 180;
 
 export interface TaskComposerProps {
   sessionId?: string | null;
@@ -52,6 +57,109 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
     : draftReasoningEffort;
   const status = activeSession ? activeSession.status : "idle";
   const isRunning = status === "running";
+  const turnToolCalls = useMemo<TopoToolActivity[]>(() => {
+    if (!isRunning || !activeSession) return [];
+    const timeline = activeSession.timeline;
+    let lastUserIdx = -1;
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      if (timeline[i].kind === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const calls: TopoToolActivity[] = [];
+    for (let i = lastUserIdx + 1; i < timeline.length; i++) {
+      const item = timeline[i];
+      if (item.kind === "tool") {
+        calls.push({
+          id: item.id,
+          running: item.running,
+          isError: item.isError,
+        });
+      }
+    }
+    return calls;
+  }, [isRunning, activeSession]);
+
+  const [waitPhase, setWaitPhase] = useState<WaitOverlayPhase>(() =>
+    isRunning ? "active" : "hidden",
+  );
+  const prevSessionIdRef = useRef<string | null | undefined>(sessionId);
+  const prevRunningRef = useRef<boolean>(isRunning);
+  const draftSubmittedRef = useRef<boolean>(false);
+  const frozenToolCallsRef = useRef<readonly TopoToolActivity[]>(turnToolCalls);
+
+  if (isRunning) {
+    frozenToolCallsRef.current = turnToolCalls;
+  }
+
+  useLayoutEffect(() => {
+    const prevSessionId = prevSessionIdRef.current;
+    const prevRunning = prevRunningRef.current;
+    prevSessionIdRef.current = sessionId;
+    prevRunningRef.current = isRunning;
+
+    const sessionChanged = prevSessionId !== sessionId;
+    const reducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+
+    if (sessionChanged) {
+      const launchedFromDraft =
+        !prevSessionId &&
+        Boolean(sessionId) &&
+        !prevRunning &&
+        isRunning &&
+        draftSubmittedRef.current;
+      draftSubmittedRef.current = false;
+
+      if (launchedFromDraft && !reducedMotion) {
+        setWaitPhase("entering");
+        const timer = window.setTimeout(
+          () => setWaitPhase("active"),
+          WAIT_FADE_MS,
+        );
+        return () => window.clearTimeout(timer);
+      }
+
+      // Instant cut when switching between different sessions (or reduced motion).
+      setWaitPhase(isRunning ? "active" : "hidden");
+      return;
+    }
+
+    if (prevRunning === isRunning) return;
+
+    if (reducedMotion) {
+      setWaitPhase(isRunning ? "active" : "hidden");
+      return;
+    }
+
+    if (isRunning) {
+      setWaitPhase("entering");
+      const timer = window.setTimeout(
+        () => setWaitPhase("active"),
+        WAIT_FADE_MS,
+      );
+      return () => window.clearTimeout(timer);
+    }
+
+    setWaitPhase("exiting");
+    const timer = window.setTimeout(() => setWaitPhase("hidden"), WAIT_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, isRunning]);
+
+  const showWaitCanvas = waitPhase !== "hidden";
+  const displayedToolCalls = isRunning
+    ? turnToolCalls
+    : frozenToolCallsRef.current;
+  const waitClassName = [
+    styles.topoWait,
+    waitPhase === "entering"
+      ? styles.topoWaitEntering
+      : waitPhase === "exiting"
+        ? styles.topoWaitExiting
+        : styles.topoWaitActive,
+  ].join(" ");
   const hasSelectedModel = model.trim().length > 0;
   const selectedModelInfo = useMemo(
     () => models.find((m) => m.id === model) ?? null,
@@ -97,6 +205,9 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
     }
     setSending(true);
     setSubmitError(null);
+    if (!sessionId) {
+      draftSubmittedRef.current = true;
+    }
     const result = await sendMessage({
       sessionId: sessionId ?? undefined,
       prompt: trimmed,
@@ -106,6 +217,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
     if (result.ok) {
       setPrompt("");
     } else {
+      draftSubmittedRef.current = false;
       setSubmitError(result.error ?? "Unable to send prompt");
     }
     setSending(false);
@@ -131,25 +243,43 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
         </div>
       )}
 
-      <Textarea
-        className={styles.textarea}
-        value={prompt}
-        onChange={(event) => setPrompt(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            void handleSubmit();
+      <div
+        className={styles.composerWell}
+        data-running={isRunning ? "true" : undefined}
+      >
+        <Textarea
+          className={
+            isRunning
+              ? `${styles.textarea} ${styles.textareaHidden}`
+              : styles.textarea
           }
-        }}
-        placeholder={richPlaceholder}
-        disabled={
-          !snapshotReady ||
-          !hasModelProvider ||
-          !hasSelectedModel ||
-          isRunning ||
-          sending
-        }
-      />
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              void handleSubmit();
+            }
+          }}
+          placeholder={richPlaceholder}
+          disabled={
+            isRunning ||
+            !snapshotReady ||
+            !hasModelProvider ||
+            !hasSelectedModel ||
+            sending
+          }
+          tabIndex={isRunning ? -1 : undefined}
+          aria-hidden={isRunning || undefined}
+        />
+        {showWaitCanvas && (
+          <TopoWaitCanvas
+            seed={sessionId}
+            toolCalls={displayedToolCalls}
+            className={waitClassName}
+          />
+        )}
+      </div>
 
       <div className={styles.composerFooter}>
         <div className={styles.composerPickers}>
@@ -198,7 +328,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
             <Button
               variant="ghost"
               onClick={onNewTask}
-              title="Start a new unpinned task"
+              title="Start a new task"
             >
               <Plus size={ICON_SIZE.sm} aria-hidden="true" />
               New Task
@@ -210,7 +340,8 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
               disabled={!snapshotReady}
               onClick={() => void stopSession(sessionId)}
             >
-              {compact ? "Cancel" : "Stop"}
+              <Square size={ICON_SIZE.sm} aria-hidden="true" />
+              Stop
             </Button>
           ) : (
             <Button

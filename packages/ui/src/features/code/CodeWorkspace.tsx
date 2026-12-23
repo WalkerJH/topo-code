@@ -48,13 +48,14 @@ import {
 } from "./CodeMirrorEditor";
 import styles from "./CodeWorkspace.module.css";
 import { FileTree } from "./FileTree";
+import type { OpenFileEntry } from "./fileJump";
 import {
   type OpenTabReplaceQuery,
   ProjectSearchPanel,
 } from "./ProjectSearchPanel";
 
 const SIDEBAR_OPTIONS: ToggleButtonOption<"files" | "search">[] = [
-  { value: "files", label: "Files" },
+  { value: "files", label: "Explore" },
   {
     value: "search",
     label: "Search",
@@ -104,6 +105,7 @@ interface CodeWorkspaceProps {
   onNavigate: (coordinate: Coordinate) => void;
   onCursorChange?: (file: string, line: number) => void;
   onActiveFileChange?: (file: string | null) => void;
+  onOpenFilesChange?: (entries: OpenFileEntry[]) => void;
   onOpenSettings: () => void;
 }
 
@@ -361,6 +363,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   onNavigate,
   onCursorChange,
   onActiveFileChange,
+  onOpenFilesChange,
   onOpenSettings,
 }) => {
   const [tabs, setTabsState] = useState<Record<string, FileTab>>({});
@@ -434,6 +437,27 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
     }
     return set;
   }, [tabs]);
+  const dirtyOpenFilesRef = useRef(dirtyOpenFiles);
+  dirtyOpenFilesRef.current = dirtyOpenFiles;
+  const openFilesSignature = useMemo(
+    () =>
+      order
+        .map((path) => `${dirtyOpenFiles.has(path) ? "1" : "0"}${path}`)
+        .join("\n"),
+    [order, dirtyOpenFiles],
+  );
+
+  useEffect(() => {
+    // The signature encodes tab order and dirty state, so content edits that do not
+    // change dirtiness do not re-notify the parent.
+    void openFilesSignature;
+    onOpenFilesChange?.(
+      orderRef.current.map((path) => ({
+        path,
+        dirty: dirtyOpenFilesRef.current.has(path),
+      })),
+    );
+  }, [openFilesSignature, onOpenFilesChange]);
 
   const handleDiskFileReplaced = useCallback((entry: ReplacedFileEntry) => {
     setTabsState((prev) => {

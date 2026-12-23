@@ -1,12 +1,4 @@
-import {
-  BotMessageSquare,
-  Check,
-  Loader2,
-  Maximize2,
-  Minimize2,
-  Square,
-  X,
-} from "lucide-react";
+import { BotMessageSquare, Check, Loader2, X } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
@@ -313,12 +305,10 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
   const {
     closePlate,
     handleResolveSession,
-    stopSession,
     onOpenPath,
     resolveSymbol,
     resolvingId,
   } = useTasks();
-  const [expanded, setExpanded] = useState(false);
   const [tick, setTick] = useState(0);
 
   const running = view.status === "running";
@@ -384,9 +374,7 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
 
   return (
     <section
-      className={`${styles.plate} ${expanded ? styles.plateExpanded : ""} ${
-        errorState ? styles.plateError : ""
-      }`}
+      className={`${styles.plate} ${errorState ? styles.plateError : ""}`}
       style={style}
       role="dialog"
       aria-label="Pinned task"
@@ -429,35 +417,12 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
           </div>
         </div>
         <div className={styles.plateActions}>
-          <button
-            type="button"
-            className={styles.plateIconButton}
-            onClick={() => setExpanded((value) => !value)}
-            title={expanded ? "Collapse task plate" : "Expand task plate"}
-            aria-label={expanded ? "Collapse task plate" : "Expand task plate"}
-          >
-            {expanded ? (
-              <Minimize2 size={ICON_SIZE.sm} aria-hidden="true" />
-            ) : (
-              <Maximize2 size={ICON_SIZE.sm} aria-hidden="true" />
-            )}
-          </button>
-          {running ? (
-            <Button
-              size="xs"
-              variant="danger"
-              onClick={() => void stopSession(view.sessionId)}
-              title="Stop running task"
-            >
-              <Square size={ICON_SIZE.xs} aria-hidden="true" />
-              Stop
-            </Button>
-          ) : (
+          {!running && (
             <Button
               size="xs"
               disabled={resolvingId === view.sessionId}
               onClick={() => void handleResolveSession(view.sessionId, true)}
-              title="Resolve task and move it to Resolved"
+              title="Resolve task"
             >
               <Check size={ICON_SIZE.xs} aria-hidden="true" />
               Resolve
@@ -480,13 +445,6 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
           <span className={styles.inFlightText}>
             {inFlightParts.join(" · ")}
           </span>
-          <Button
-            size="xs"
-            variant="danger"
-            onClick={() => void stopSession(view.sessionId)}
-          >
-            Cancel
-          </Button>
         </div>
       )}
 

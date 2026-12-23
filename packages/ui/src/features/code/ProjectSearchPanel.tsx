@@ -34,6 +34,7 @@ export interface ProjectSearchPanelProps {
 }
 
 const DEBOUNCE_MS = 220;
+const LOADING_INDICATOR_DELAY_MS = 200;
 const MAX_MATCHES = 1000;
 const SNIPPET_LEAD_CHARS = 24;
 
@@ -157,6 +158,7 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
   const [excludeGlob, setExcludeGlob] = useState("");
 
   const [loading, setLoading] = useState(false);
+  const [loadingDelayed, setLoadingDelayed] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string | null>(null);
@@ -280,6 +282,19 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
     excludeGlob,
     runSearch,
   ]);
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadingDelayed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLoadingDelayed(true);
+    }, LOADING_INDICATOR_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [loading]);
 
   useEffect(() => {
     return () => {
@@ -427,6 +442,7 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
     0,
   );
   const totalFiles = results.length;
+  const showLoading = loading && loadingDelayed;
   const hasFilters = Boolean(includeGlob.trim() || excludeGlob.trim());
 
   const replacePreviewOpts = showReplace
@@ -640,7 +656,7 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
         )}
 
         <div className={styles.summary} aria-live="polite">
-          {loading && (
+          {showLoading && (
             <>
               <Loader2
                 size={ICON_SIZE.xs}
@@ -650,13 +666,13 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
               <span>Searching…</span>
             </>
           )}
-          {!loading && error && (
+          {!showLoading && error && (
             <span className={styles.summaryError}>{error}</span>
           )}
-          {!loading && !error && receipt && (
+          {!showLoading && !error && receipt && (
             <span className={styles.summaryReceipt}>{receipt}</span>
           )}
-          {!loading && !error && !receipt && hasSearched && (
+          {!showLoading && !error && !receipt && hasSearched && (
             <>
               <span>
                 {totalMatches} {totalMatches === 1 ? "match" : "matches"} ·{" "}

@@ -33,6 +33,18 @@ struct WorktreeDeltaCache {
     delta: Option<SystemDelta>,
 }
 
+#[derive(Default)]
+struct FileListCache {
+    /// Keyed by `(canonical repo, working snapshot generation)`.
+    key: Option<(PathBuf, Option<u64>)>,
+    fetched_at: Option<Instant>,
+    payload: Option<Arc<files::FileListPayload>>,
+}
+
+/// Short TTL so non-indexed file additions/removals (which do not bump the indexed
+/// working generation) still show up after reopening the jump plate.
+const FILE_LIST_CACHE_TTL: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone, Serialize)]
 struct DeltaUpdatedPayload {
     repo: String,
@@ -72,6 +84,7 @@ struct ActiveRepo {
 struct AppState {
     index_cache: Arc<Mutex<analysis_cache::RepoIndexCache>>,
     latest_worktree_delta: Arc<Mutex<WorktreeDeltaCache>>,
+    file_list_cache: Arc<Mutex<FileListCache>>,
     events_tx: broadcast::Sender<DeltaUpdatedPayload>,
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     language_packs: Arc<Mutex<analysis_cache::LanguagePackRegistry>>,
@@ -209,6 +222,7 @@ async fn prepare_server(
     let (progress_tx, _) = broadcast::channel::<IndexProgressPayload>(64);
     let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::open_default()));
     let latest_worktree_delta = Arc::new(Mutex::new(WorktreeDeltaCache::default()));
+    let file_list_cache = Arc::new(Mutex::new(FileListCache::default()));
     let language_packs_registry = analysis_cache::LanguagePackRegistry::open_default();
     let language_packs = Arc::new(Mutex::new(language_packs_registry));
     let lsp = LspManager::new(language_packs.clone());
@@ -217,6 +231,7 @@ async fn prepare_server(
     let state = Arc::new(AppState {
         index_cache,
         latest_worktree_delta,
+        file_list_cache,
         events_tx,
         progress_tx,
         language_packs,
@@ -254,6 +269,7 @@ async fn prepare_server(
         .route("/api/symbol", get(handle_symbol_detail))
         .route("/api/file-lines", get(handle_file_lines))
         .route("/api/files/tree", get(handle_files_tree))
+        .route("/api/files/list", get(handle_files_list))
         .route("/api/files/read", get(handle_files_read))
         .route("/api/files/save", post(handle_files_save))
         .route("/api/files/search", post(handle_files_search))
@@ -1531,6 +1547,53 @@ async fn handle_files_tree(
         .and_then(|r| r);
     match res {
         Ok(payload) => serialize_json(&payload),
+        Err(e) => json_err(e),
+    }
+}
+
+async fn handle_files_list(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let requested = match requested_repo_from_params(&state, &params) {
+        Some(repo) => repo,
+        None => return no_active_repo_response(),
+    };
+    let repo = match require_active_repo(&state, &requested) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let generation = state
+        .index_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.working_generation(&repo));
+    let key = (repo.clone(), generation);
+    if let Ok(cache) = state.file_list_cache.lock()
+        && cache.key.as_ref() == Some(&key)
+        && cache
+            .fetched_at
+            .is_some_and(|at| at.elapsed() < FILE_LIST_CACHE_TTL)
+        && let Some(payload) = cache.payload.clone()
+    {
+        return serialize_json(&*payload);
+    }
+
+    let repo_for_list = repo.clone();
+    let res = tokio::task::spawn_blocking(move || files::list_files(&repo_for_list))
+        .await
+        .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        .and_then(|r| r);
+    match res {
+        Ok(payload) => {
+            let payload = Arc::new(payload);
+            if let Ok(mut cache) = state.file_list_cache.lock() {
+                cache.key = Some(key);
+                cache.fetched_at = Some(Instant::now());
+                cache.payload = Some(payload.clone());
+            }
+            serialize_json(&*payload)
+        }
         Err(e) => json_err(e),
     }
 }
@@ -2886,6 +2949,7 @@ mod tests {
         Arc::new(AppState {
             index_cache,
             latest_worktree_delta: Arc::new(Mutex::new(WorktreeDeltaCache::default())),
+            file_list_cache: Arc::new(Mutex::new(FileListCache::default())),
             events_tx,
             progress_tx,
             language_packs,
@@ -3733,6 +3797,47 @@ mod tests {
             .lock()
             .unwrap()
             .is_dirty(&repo, "src/lib.rs"));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn files_list_respects_tree_visibility() {
+        let repo = init_temp_repo("files_list");
+        std::fs::write(repo.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(repo.join(".topoagentignore"), "secret.txt\n").unwrap();
+        std::fs::create_dir_all(repo.join("ignored")).unwrap();
+        std::fs::create_dir_all(repo.join("src/nested")).unwrap();
+        std::fs::write(repo.join("ignored/skip.rs"), "fn skip() {}\n").unwrap();
+        std::fs::write(repo.join("src/nested/mod.rs"), "pub fn nested() {}\n").unwrap();
+        std::fs::write(repo.join("secret.txt"), "hide me\n").unwrap();
+        std::fs::write(repo.join("README.md"), "# hello\n").unwrap();
+        let state = test_state(repo.clone(), true, "ready");
+
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo.to_string_lossy().to_string());
+        let resp = handle_files_list(State(state.clone()), Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = response_json(resp).await;
+        assert_eq!(body["truncated"], false);
+        let files = body["files"].as_array().unwrap();
+        let paths: Vec<&str> = files
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"src/lib.rs"));
+        assert!(paths.contains(&"src/nested/mod.rs"));
+        assert!(paths.contains(&"README.md"));
+        assert!(paths.contains(&".gitignore"));
+        assert!(!paths.iter().any(|p| p.starts_with("ignored/")));
+        assert!(!paths.contains(&"secret.txt"));
+        assert!(!paths.iter().any(|p| p.starts_with(".git/")));
+        assert!(paths.windows(2).all(|w| w[0] <= w[1]));
+        let lib = files
+            .iter()
+            .find(|f| f["path"] == "src/lib.rs")
+            .unwrap();
+        assert_eq!(lib["language"], "rust");
 
         let _ = std::fs::remove_dir_all(&repo);
     }

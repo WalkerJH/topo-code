@@ -1058,7 +1058,6 @@ const SymbolCard: React.FC<{
               <Button
                 size="xs"
                 variant={useRaw ? "active" : "ghost"}
-                className={styles.symbolGhostBtn}
                 onClick={() => setLocalRaw((v) => !v)}
               >
                 {isReplacement
