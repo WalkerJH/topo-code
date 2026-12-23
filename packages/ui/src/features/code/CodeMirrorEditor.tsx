@@ -499,6 +499,28 @@ function buildEditorState(
   });
 }
 
+function applyReveal(view: EditorView, reveal: RevealLineRequest): void {
+  const totalLines = view.state.doc.lines;
+  const lineNo = Math.max(1, Math.min(totalLines, reveal.line));
+  const line = view.state.doc.line(lineNo);
+  const column = Math.max(0, Math.min(line.length, reveal.column ?? 0));
+  const anchor = line.from + column;
+  const endLineNo =
+    reveal.endLine !== undefined
+      ? Math.max(lineNo, Math.min(totalLines, reveal.endLine))
+      : lineNo;
+  const end = view.state.doc.line(endLineNo).to;
+  const selection = EditorSelection.range(anchor, end);
+  view.dispatch({
+    selection,
+    effects: EditorView.scrollIntoView(anchor, {
+      y: "center",
+      x: "nearest",
+    }),
+  });
+  view.focus();
+}
+
 export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -556,6 +578,10 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
         ],
       });
     }
+    if (current.reveal) {
+      lastRevealSeqRef.current = current.reveal.seq;
+      applyReveal(view, current.reveal);
+    }
     return () => {
       if (tagRaf) cancelAnimationFrame(tagRaf);
       view.scrollDOM.removeEventListener("scroll", onScroll);
@@ -589,25 +615,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = (props) => {
     if (!view || !reveal) return;
     if (lastRevealSeqRef.current === reveal.seq) return;
     lastRevealSeqRef.current = reveal.seq;
-    const totalLines = view.state.doc.lines;
-    const lineNo = Math.max(1, Math.min(totalLines, reveal.line));
-    const line = view.state.doc.line(lineNo);
-    const column = Math.max(0, Math.min(line.length, reveal.column ?? 0));
-    const anchor = line.from + column;
-    const endLineNo =
-      reveal.endLine !== undefined
-        ? Math.max(lineNo, Math.min(totalLines, reveal.endLine))
-        : lineNo;
-    const end = view.state.doc.line(endLineNo).to;
-    const selection = EditorSelection.range(anchor, end);
-    view.dispatch({
-      selection,
-      effects: EditorView.scrollIntoView(anchor, {
-        y: "center",
-        x: "nearest",
-      }),
-    });
-    view.focus();
+    applyReveal(view, reveal);
   }, [props.reveal]);
 
   return <div ref={hostRef} className={styles.editorHost} />;
