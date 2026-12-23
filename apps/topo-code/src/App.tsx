@@ -1727,7 +1727,7 @@ export const App: React.FC = () => {
     const drag = tasksResizeDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     const nextWidth = clampTasksPaneWidth(
-      drag.startWidth + (drag.startX - e.clientX),
+      drag.startWidth + (e.clientX - drag.startX),
       drag.workspaceWidth,
     );
     if (nextWidth !== drag.lastWidth) {
@@ -1759,7 +1759,7 @@ export const App: React.FC = () => {
         tasksPaneWidth ??
         tasksPaneRef.current?.getBoundingClientRect().width ??
         TASKS_PANE_MIN_W;
-      const delta = e.key === "ArrowLeft" ? step : -step;
+      const delta = e.key === "ArrowRight" ? step : -step;
       const nextWidth = clampTasksPaneWidth(
         currentWidth + delta,
         workspaceWidth,
@@ -1879,6 +1879,42 @@ export const App: React.FC = () => {
           ref={workspaceRef}
           data-resizing={resizingTasksPane ? "true" : undefined}
         >
+          <aside
+            className={styles.tasksPane}
+            ref={tasksPaneRef}
+            aria-label="Tasks"
+            style={
+              tasksPaneWidth !== null
+                ? ({
+                    "--tasks-pane-w": `${tasksPaneWidth}px`,
+                  } as React.CSSProperties)
+                : undefined
+            }
+          >
+            <div className={styles.tasksInner}>
+              <AgentPane key={repo} />
+            </div>
+          </aside>
+          <hr
+            aria-orientation="vertical"
+            aria-label="Resize tasks pane"
+            aria-valuemin={TASKS_PANE_MIN_W}
+            aria-valuemax={tasksPaneMaxWidth(workspaceWidthPx ?? undefined)}
+            aria-valuenow={tasksPaneWidth ?? undefined}
+            tabIndex={0}
+            title="Drag to resize tasks pane (double-click to reset)"
+            className={styles.tasksResizeHandle}
+            data-dragging={resizingTasksPane ? "true" : undefined}
+            onPointerDown={handleTasksResizePointerDown}
+            onPointerMove={handleTasksResizePointerMove}
+            onPointerUp={(e) => finishTasksResize(e.pointerId, e.currentTarget)}
+            onPointerCancel={(e) =>
+              finishTasksResize(e.pointerId, e.currentTarget)
+            }
+            onLostPointerCapture={(e) => finishTasksResize(e.pointerId)}
+            onKeyDown={handleTasksResizeKeyDown}
+            onDoubleClick={handleTasksResizeDoubleClick}
+          />
           <main className={styles.mainPanel} ref={mainPanelRef}>
             <div
               className={`${styles.surfacePane} ${surface !== "changes" ? styles.surfacePaneHidden : ""}`}
@@ -1974,42 +2010,6 @@ export const App: React.FC = () => {
               fallbackAnchor={fallbackAnchor}
             />
           </main>
-          <hr
-            aria-orientation="vertical"
-            aria-label="Resize tasks pane"
-            aria-valuemin={TASKS_PANE_MIN_W}
-            aria-valuemax={tasksPaneMaxWidth(workspaceWidthPx ?? undefined)}
-            aria-valuenow={tasksPaneWidth ?? undefined}
-            tabIndex={0}
-            title="Drag to resize tasks pane (double-click to reset)"
-            className={styles.tasksResizeHandle}
-            data-dragging={resizingTasksPane ? "true" : undefined}
-            onPointerDown={handleTasksResizePointerDown}
-            onPointerMove={handleTasksResizePointerMove}
-            onPointerUp={(e) => finishTasksResize(e.pointerId, e.currentTarget)}
-            onPointerCancel={(e) =>
-              finishTasksResize(e.pointerId, e.currentTarget)
-            }
-            onLostPointerCapture={(e) => finishTasksResize(e.pointerId)}
-            onKeyDown={handleTasksResizeKeyDown}
-            onDoubleClick={handleTasksResizeDoubleClick}
-          />
-          <aside
-            className={styles.tasksPane}
-            ref={tasksPaneRef}
-            aria-label="Tasks"
-            style={
-              tasksPaneWidth !== null
-                ? ({
-                    "--tasks-pane-w": `${tasksPaneWidth}px`,
-                  } as React.CSSProperties)
-                : undefined
-            }
-          >
-            <div className={styles.tasksInner}>
-              <AgentPane key={repo} />
-            </div>
-          </aside>
         </div>
       </TasksProvider>
 
