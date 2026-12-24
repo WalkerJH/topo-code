@@ -155,21 +155,17 @@ export const AgentPane: React.FC = () => {
 
   const openDetail = () => {
     if (!selectedSessionId) {
+      const repoName = repo ? repo.split(/[/\\]/).filter(Boolean).pop() : null;
       return (
-        <>
-          <TaskDetailHeader
-            seed={`new-task:${repo}`}
-            title="New Task"
-            showTerrain={false}
-            muted
-          />
-          <div className={styles.freshArea}>
-            <EmptyState fill={false} className={styles.emptyState}>
-              Start a new task for this repository.
-            </EmptyState>
+        <div className={styles.freshArea}>
+          <div className={styles.freshContent}>
+            <TaskComposer
+              key="new-task"
+              variant="hero"
+              placeholder="Describe the task you want to start…"
+            />
           </div>
-          <TaskComposer key="new-task" placeholder="Describe a task…" />
-        </>
+        </div>
       );
     }
     if (!activeSession) {
@@ -286,7 +282,6 @@ export const AgentPane: React.FC = () => {
         <TaskComposer
           key={`reply-${activeSession.sessionId}`}
           sessionId={activeSession.sessionId}
-          placeholder="Reply…"
           onNewTask={handleNewTask}
         />
       </>

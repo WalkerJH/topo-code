@@ -463,7 +463,6 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
         ) : (
           <TaskComposer
             sessionId={view.sessionId}
-            placeholder="Reply…"
             compact
           />
         )}

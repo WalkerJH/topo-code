@@ -14,6 +14,7 @@ export interface TaskComposerProps {
   sessionId?: string | null;
   placeholder: string;
   compact?: boolean;
+  variant?: "default" | "hero";
   onNewTask?: () => void;
 }
 
@@ -21,8 +22,10 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
   sessionId,
   placeholder,
   compact = false,
+  variant = "default",
   onNewTask,
 }) => {
+  const isHero = variant === "hero";
   const {
     viewsById,
     snapshotReady,
@@ -115,7 +118,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
 
   return (
     <form
-      className={`${styles.composer} ${compact ? styles.composerCompact : ""}`}
+      className={`${styles.composer} ${compact ? styles.composerCompact : ""} ${isHero ? styles.composerHero : ""}`}
       onSubmit={handleSubmit}
     >
       {!hasModelProvider && (
@@ -175,7 +178,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
               void loadModels(activeModelProvider?.id, true);
             }}
             disabled={isRunning}
-            placement="top-start"
+            placement={isHero ? "bottom-start" : "top-start"}
             placeholder="Select a model"
             title={hasSelectedModel ? `Model: ${model}` : "Select a model"}
           />

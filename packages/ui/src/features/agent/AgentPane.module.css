@@ -395,6 +395,38 @@
 
 .freshArea {
   background: var(--surface-recess);
+  justify-content: center;
+  padding-bottom: 12vh;
+}
+
+.freshContent {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.freshHeader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  text-align: center;
+}
+
+.freshHeading {
+  margin: 0;
+  font-size: var(--text-lg, 18px);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.freshSubtitle {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
 }
 
 .composerError {
@@ -740,10 +772,25 @@
   align-items: flex-start;
   width: 100%;
   box-sizing: border-box;
+  padding: var(--space-8) var(--space-10, 10px);
+  background: var(--surface-recess);
+  border: var(--border-w-thin) solid var(--border-strong);
+  border-radius: var(--radius-sm);
   cursor: text;
+  transition:
+    border-color var(--duration-fast) var(--ease-default),
+    box-shadow var(--duration-fast) var(--ease-default),
+    background-color var(--duration-fast) var(--ease-default);
+
+  &:focus-within {
+    border-color: var(--text-soft);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
 
   &[data-disabled="true"] {
     cursor: not-allowed;
+    background: var(--surface-plate);
+    border-color: var(--border);
   }
 }
 
@@ -817,4 +864,21 @@
 .composerCompact {
   padding: var(--space-8) var(--space-10, 10px);
   gap: var(--space-6);
+
+  & .composerInputRow {
+    padding: var(--space-6) var(--space-8);
+  }
+}
+
+.composerHero {
+  border: var(--border-w-thin) solid var(--border-strong);
+  border-radius: var(--radius-md, var(--radius-sm));
+  box-shadow: var(--shadow-plate);
+  padding: var(--space-16);
+  gap: var(--space-12);
+
+  & .composerInputRow {
+    min-height: 96px;
+    padding: var(--space-10, 10px) var(--space-12);
+  }
 }
