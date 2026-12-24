@@ -12,6 +12,7 @@ import { ICON_SIZE } from "../../tokens";
 import type { TaskAnchorFields } from "../../types";
 import styles from "./AgentPane.module.css";
 import { TaskComposer } from "./TaskComposer";
+import { deriveSurveyState, TaskDetailHeader } from "./TaskDetailHeader";
 import { useTasks } from "./TasksContext";
 import { TaskTimeline } from "./TaskTimeline";
 import { formatTaskAnchor, hasTaskAnchor } from "./taskAnchor";
@@ -27,6 +28,7 @@ const TASK_VIEW_OPTIONS: ToggleButtonOption<TaskMode>[] = [
 
 export const AgentPane: React.FC = () => {
   const {
+    repo,
     onOpenPath,
     resolveSymbol,
     sessionsLoading,
@@ -65,6 +67,14 @@ export const AgentPane: React.FC = () => {
 
   const isRunning = activeSession?.status === "running";
   const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
+  const activeSurvey = useMemo(
+    () => deriveSurveyState(activeSession),
+    [activeSession],
+  );
+  const peekSurvey = useMemo(
+    () => deriveSurveyState(peekSession),
+    [peekSession],
+  );
 
   useEffect(() => {
     if (!isRunning || activeTurnStartedAt === null) {
@@ -147,14 +157,7 @@ export const AgentPane: React.FC = () => {
     if (!selectedSessionId) {
       return (
         <>
-          <div className={styles.detailHeader}>
-            <div className={styles.detailHeading}>
-              <div className={styles.detailTitle}>New Task</div>
-              <div className={styles.detailMeta}>
-                <span>&nbsp;</span>
-              </div>
-            </div>
-          </div>
+          <TaskDetailHeader seed={`new-task:${repo}`} title="New Task" muted />
           <div className={styles.freshArea}>
             <EmptyState fill={false} className={styles.emptyState}>
               Start a new task for this repository.
@@ -178,12 +181,13 @@ export const AgentPane: React.FC = () => {
     if (anchorLostIds.has(selectedSessionId)) {
       return (
         <>
-          <div className={styles.detailHeader}>
-            <div className={styles.detailHeading}>
-              <div className={styles.detailTitle}>
-                {activeSession.summary?.trim() || "Untitled task"}
-              </div>
-              <div className={styles.detailMeta}>
+          <TaskDetailHeader
+            seed={activeSession.sessionId}
+            title={activeSession.summary?.trim() || "Untitled task"}
+            stations={activeSurvey.stations}
+            muted
+            meta={
+              <>
                 {activeSession.scopeReceipt &&
                   activeSession.scopeReceipt.files > 0 && (
                     <span className={styles.scopeReceipt}>
@@ -191,9 +195,9 @@ export const AgentPane: React.FC = () => {
                     </span>
                   )}
                 <span className={styles.readOnlyTag}>Read-only</span>
-              </div>
-            </div>
-          </div>
+              </>
+            }
+          />
           <div className={styles.anchorLostNotice} role="status">
             Anchor no longer exists
           </div>
@@ -214,24 +218,14 @@ export const AgentPane: React.FC = () => {
     }
     return (
       <>
-        <div className={styles.detailHeader}>
-          <div className={styles.detailHeading}>
-            <div className={styles.detailTitleRow}>
-              <div className={styles.detailTitle}>
-                {activeSession.summary?.trim() || "Untitled task"}
-              </div>
-              {activeSession.status === "running" && (
-                <span className={styles.statusRunning}>
-                  <Loader2
-                    size={ICON_SIZE.xs}
-                    className={styles.spinner}
-                    aria-label="Running"
-                  />
-                  Working
-                </span>
-              )}
-            </div>
-            <div className={styles.detailMeta}>
+        <TaskDetailHeader
+          seed={activeSession.sessionId}
+          title={activeSession.summary?.trim() || "Untitled task"}
+          phase={activeSurvey.phase}
+          stations={activeSurvey.stations}
+          statusHint={activeSurvey.statusHint}
+          meta={
+            <>
               {renderAnchorChip({
                 surface: activeSession.surface,
                 file: activeSession.file,
@@ -239,9 +233,6 @@ export const AgentPane: React.FC = () => {
                 line_end: activeSession.lineEnd,
                 symbol: activeSession.symbol,
               })}
-              {activeSession.status === "error" && (
-                <span className={styles.statusError}>error</span>
-              )}
               {activeSession.scopeReceipt &&
                 activeSession.scopeReceipt.files > 0 && (
                   <span className={styles.scopeReceipt}>
@@ -268,9 +259,9 @@ export const AgentPane: React.FC = () => {
                   {workingTimeLabel}
                 </span>
               </div>
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        />
         <TaskTimeline
           session={activeSession}
           onOpenPath={onOpenPath}
@@ -316,12 +307,13 @@ export const AgentPane: React.FC = () => {
     }
     return (
       <>
-        <div className={styles.detailHeader}>
-          <div className={styles.detailHeading}>
-            <div className={styles.detailTitle}>
-              {peekSession.summary?.trim() || "Untitled task"}
-            </div>
-            <div className={styles.detailMeta}>
+        <TaskDetailHeader
+          seed={peekSession.sessionId}
+          title={peekSession.summary?.trim() || "Untitled task"}
+          stations={peekSurvey.stations}
+          muted
+          meta={
+            <>
               {renderAnchorChip({
                 surface: peekSession.surface,
                 file: peekSession.file,
@@ -341,9 +333,9 @@ export const AgentPane: React.FC = () => {
                   </span>
                 )}
               <span className={styles.readOnlyTag}>Read-only</span>
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        />
         <TaskTimeline
           session={peekSession}
           onOpenPath={onOpenPath}

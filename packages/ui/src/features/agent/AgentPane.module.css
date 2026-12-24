@@ -78,7 +78,7 @@
   gap: var(--space-4);
   flex-shrink: 0;
   padding: var(--space-8);
-  border: var(--border-w-thin) solid transparent;
+  border: var(--border-w-thin) solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: transparent;
   overflow: hidden;
@@ -209,7 +209,6 @@
   line-height: var(--leading-snug);
 }
 
-.statusRunning,
 .statusError {
   display: inline-flex;
   align-items: center;
@@ -219,13 +218,6 @@
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
-}
-
-.statusRunning {
-  color: var(--task-accent-strong);
-}
-
-.statusError {
   color: var(--red);
 }
 
@@ -265,22 +257,56 @@
 }
 
 .detailHeader {
+  position: relative;
   flex-shrink: 0;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-8);
-  padding: var(--space-8) var(--space-12);
+  align-items: stretch;
+  min-height: 92px;
+  padding: var(--space-10) var(--space-12);
   background: var(--bg);
   border-bottom: var(--border-w-thin) solid var(--border);
+  overflow: hidden;
+  transition: border-color var(--duration-base) var(--ease-default);
+
+  &[data-phase="error"] {
+    border-bottom-color: var(--red-border);
+  }
+}
+
+.detailHeaderCanvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.detailHeaderScrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  /* Softly feather top title and bottom meta bands while leaving the middle terrain crisp. */
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg) 74%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 18%, transparent) 38%,
+    color-mix(in srgb, var(--bg) 18%, transparent) 64%,
+    color-mix(in srgb, var(--bg) 78%, transparent) 100%
+  );
 }
 
 .detailHeading {
+  position: relative;
+  z-index: 2;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  justify-content: space-between;
+  gap: var(--space-12);
+  margin: var(--space-8) var(--space-12);
 }
 
 .detailTitleRow {
@@ -300,6 +326,44 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.surveyCartouche {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-8);
+  background: color-mix(in srgb, var(--surface-recess) 84%, transparent);
+  backdrop-filter: blur(3px);
+  border: var(--border-w-thin) solid var(--viridian-border);
+  border-radius: var(--radius-xs);
+  color: var(--viridian-strong);
+  user-select: none;
+}
+
+.surveyCartoucheError {
+  border-color: var(--red-border);
+  color: var(--red);
+}
+
+.surveyCartoucheLabel {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-wide);
+  opacity: 1;
+  transition: opacity 450ms ease-in-out;
+}
+
+.surveyCartoucheLabelFading {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surveyCartoucheLabel {
+    transition: none;
+  }
 }
 
 .detailMeta {
@@ -658,136 +722,30 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  background: var(--bg);
+  background: var(--surface-plate);
   border-top: var(--border-w-thin) solid var(--border);
+  transition: border-color var(--duration-fast) var(--ease-default);
 
-  & textarea.textarea {
-    display: block;
-    width: 100%;
-    min-height: 96px;
-    max-height: 200px;
-    background: transparent;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-    transition: opacity 140ms var(--ease-default);
+  &:focus-within {
+    border-top-color: var(--border-strong);
   }
 }
 
-.composerWell {
-  position: relative;
+.composerInputRow {
+  display: flex;
+  align-items: flex-start;
   width: 100%;
   box-sizing: border-box;
-  background: var(--surface-recess);
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-recess);
-  overflow: hidden;
-  transition:
-    border-color var(--duration-fast) var(--ease-default),
-    box-shadow var(--duration-fast) var(--ease-default);
+  cursor: text;
 
-  &:focus-within:not([data-running="true"]) {
-    border-color: var(--border-strong);
-    box-shadow:
-      var(--shadow-recess),
-      0 0 0 1px var(--border-strong);
-  }
-
-  &:hover:not([data-running="true"]):has(textarea:not(:disabled)) {
-    border-color: var(--border-strong);
+  &[data-disabled="true"] {
+    cursor: not-allowed;
   }
 }
 
-.composer textarea.textareaHidden {
-  opacity: 0;
-  pointer-events: none;
-  resize: none;
-}
-
-.topoWait {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  background: var(--surface-recess);
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.topoLegend {
-  position: absolute;
-  left: var(--space-6);
-  bottom: var(--space-6);
-  display: inline-flex;
-  align-items: center;
-  padding: 2px var(--space-6);
-  background: color-mix(in srgb, var(--surface-recess) 86%, transparent);
-  backdrop-filter: blur(2px);
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-xs);
-  pointer-events: none;
-  user-select: none;
-}
-
-.topoLegendVerb {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: var(--leading-tight);
-  letter-spacing: var(--tracking-wide);
-  color: var(--text-soft);
-  opacity: 1;
-  transition: opacity 500ms ease-in-out;
-}
-
-.topoLegendVerbFading {
-  opacity: 0;
-}
-
-.topoWaitEntering {
-  animation: topoWaitFadeIn 180ms ease-out forwards;
-}
-
-.topoWaitActive {
-  opacity: 1;
-}
-
-.topoWaitExiting {
-  animation: topoWaitFadeOut 180ms ease-out forwards;
-}
-
-@keyframes topoWaitFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes topoWaitFadeOut {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer textarea.textarea {
-    transition: none;
-  }
-
-  .topoWaitEntering,
-  .topoWaitExiting {
-    animation: none;
-  }
-
-  .topoLegendVerb {
-    transition: none;
-  }
+.composerEditor {
+  flex: 1;
+  min-width: 0;
 }
 
 .composerFooter {
@@ -855,16 +813,4 @@
 .composerCompact {
   padding: var(--space-8) var(--space-10, 10px);
   gap: var(--space-6);
-
-  & textarea.textarea {
-    min-height: 80px;
-    max-height: 140px;
-    font-size: var(--text-med);
-    padding: var(--space-6) var(--space-8);
-  }
-}
-
-.composerWell textarea.textarea:focus {
-  box-shadow: none;
-  border-color: transparent;
 }
