@@ -1,14 +1,12 @@
 /**
  * Swiss-style topographic survey canvas backing the task detail header.
  *
- * Each task gets a deterministic alpine terrain fingerprint seeded by sessionId.
- * Motion and cartographic annotations respond directly to live agent phases:
- * - idle / muted: stationary engraved contours + settled stations (zero RAF loop).
- * - thinking: passing warm light wave across the contours.
- * - tool: brisker passing light wave + differentiated survey stations
- *   (△ read/explore, □ edit/write/shell, × error) with lock-in ripples.
- * - streaming: calmer passing light wave as the response is drafted.
- * - active -> idle transition: one final settle sweep before cleanly parking RAF.
+ * Stationary `+` survey registration markers are always visible. Tasks with
+ * content (`showTerrain = true`) also display their persistent, deterministic
+ * alpine iso-contours as a visual identity. While an agent is running, the
+ * passing light wave and tool-call survey stations (△ read/explore,
+ * □ edit/write/shell, × error) quickly fade in, and fade smoothly back out
+ * when the agent stops, parking the animation loop cleanly.
  */
 import type React from "react";
 import { useEffect, useRef } from "react";
@@ -31,6 +29,8 @@ export interface TopoSurveyCanvasProps {
   phase: SurveyPhase;
   /** Tool-call survey stations from the current/latest turn (oldest -> newest). */
   stations?: readonly TopoSurveyStation[];
+  /** Whether to render the task's persistent topo contours (false for blank new tasks). */
+  showTerrain?: boolean;
   /** Lower-contrast archival rendering for new, resolved, or read-only headers. */
   muted?: boolean;
   className?: string;
@@ -60,7 +60,13 @@ const CONTOUR_LEVELS: readonly ContourLevel[] = [
 
 const TICK_SPACING_PX = 40;
 const MAX_VISIBLE_COMPLETED = 24;
-const SETTLE_DURATION_SEC = 1.15;
+const FADE_IN_DURATION_SEC = 0.28;
+const FADE_OUT_DURATION_SEC = 0.5;
+
+function smoothstep(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped * clamped * (3 - 2 * clamped);
+}
 
 // R2 quasirandom sequence constants for non-clumping 2D station placement.
 const R2_ALPHA_X = 0.7548776662466927;
@@ -606,6 +612,7 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
   seed,
   phase,
   stations = [],
+  showTerrain = true,
   muted = false,
   className,
 }) => {
@@ -614,26 +621,17 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
 
   const phaseRef = useRef<SurveyPhase>(phase);
   const stationsRef = useRef<readonly TopoSurveyStation[]>(stations);
+  const showTerrainRef = useRef<boolean>(showTerrain);
   const mutedRef = useRef<boolean>(muted);
-  const prevActiveRef = useRef<boolean>(isActivePhase(phase));
-  const prevSeedRef = useRef<string>(seed);
-  const syncAnimationRef = useRef<((triggerSettle: boolean) => void) | null>(
-    null,
-  );
+  const syncAnimationRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    const sameSeed = prevSeedRef.current === seed;
-    const wasActive = prevActiveRef.current;
-    const nowActive = isActivePhase(phase);
-    const shouldSettle =
-      sameSeed && wasActive && !nowActive && phase === "idle" && !muted;
-    prevSeedRef.current = seed;
-    prevActiveRef.current = nowActive;
     phaseRef.current = phase;
     stationsRef.current = stations;
+    showTerrainRef.current = showTerrain;
     mutedRef.current = muted;
-    syncAnimationRef.current?.(shouldSettle);
-  }, [seed, phase, stations, muted]);
+    syncAnimationRef.current?.();
+  }, [phase, stations, showTerrain, muted]);
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -653,22 +651,43 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
 
     const markTimings = new Map<string, MarkTiming>();
     let hydratedMarks = false;
-
-    // Continuous wave phase in [0, 1) so speed shifts between phases stay seamless.
-    let wavePhase = 0;
-    let elapsedSec = 0;
-    let settleStartSec: number | null = null;
-    let rafId = 0;
-    let lastTimestamp: number | null = null;
+    let cachedStations: readonly TopoSurveyStation[] = [];
 
     const reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
 
+    const isEffectivelyActive = () =>
+      isActivePhase(phaseRef.current) && !mutedRef.current;
+
+    // Continuous fade progress in [0, 1]. Starts at 0 on seed mount so idle tasks
+    // never flash contours, while newly started or active tasks quickly fade in
+    // (or snap immediately under reduced motion).
+    let fadeProgress = reducedMotion && isEffectivelyActive() ? 1 : 0;
+    // Continuous wave phase in [0, 1) so speed shifts between phases stay seamless.
+    let wavePhase = 0;
+    let elapsedSec = 0;
+    let rafId = 0;
+    let lastTimestamp: number | null = null;
+
     const syncMarkTimings = (nowSec: number) => {
       const list = stationsRef.current;
+      const active = isEffectivelyActive();
+      if (active) {
+        cachedStations = list;
+      } else if (list.length > 0) {
+        cachedStations = list;
+      } else if (fadeProgress <= 0.001) {
+        cachedStations = [];
+      }
+
+      const activeList = active
+        ? list
+        : list.length > 0
+          ? list
+          : cachedStations;
       const liveIds = new Set<string>();
-      for (const st of list) {
+      for (const st of activeList) {
         liveIds.add(st.id);
         const existing = markTimings.get(st.id);
         if (!existing) {
@@ -718,11 +737,14 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
     const drawStations = (
       scanX: number | null,
       nowSec: number,
-      active: boolean,
-      isMuted: boolean,
+      visAlpha: number,
     ) => {
-      const list = stationsRef.current;
-      if (list.length === 0) return;
+      const list = isEffectivelyActive()
+        ? stationsRef.current
+        : stationsRef.current.length > 0
+          ? stationsRef.current
+          : cachedStations;
+      if (list.length === 0 || visAlpha <= 0.001) return;
 
       let completedCount = 0;
       for (const st of list) {
@@ -752,8 +774,6 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
       }
 
       if (visible.length === 0) return;
-
-      const presenceScale = isMuted ? 0.45 : active ? 1 : 0.62;
 
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -785,16 +805,17 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
             traceStationShape(ctx, station.kind, pos.x, pos.y, 4 + eased * 9.5);
             ctx.strokeStyle = colors.viridianStrong;
             ctx.lineWidth = 1;
-            ctx.globalAlpha = (1 - t) * 0.58;
+            ctx.globalAlpha = (1 - t) * 0.58 * visAlpha;
             ctx.stroke();
           }
 
           const breath = 0.76 + 0.24 * Math.sin(nowSec * 2.8 + index * 1.1);
-          const alpha = Math.min(1, breath * 0.94 + scanHighlight * 0.16);
+          const alpha =
+            Math.min(1, breath * 0.94 + scanHighlight * 0.16) * visAlpha;
 
           traceStationShape(ctx, station.kind, pos.x, pos.y, 3.8);
           ctx.fillStyle = colors.surfaceBg;
-          ctx.globalAlpha = 0.8;
+          ctx.globalAlpha = 0.8 * visAlpha;
           ctx.fill();
           ctx.strokeStyle = colors.viridianStrong;
           ctx.lineWidth = 1.3;
@@ -811,11 +832,10 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
               : 10;
           const settleBoost = doneAge < 0.45 ? (1 - doneAge / 0.45) * 0.34 : 0;
 
-          const baseAlpha = (0.28 + recency * 0.4) * presenceScale;
-          const alpha = Math.min(
-            0.96,
-            baseAlpha + scanHighlight * 0.5 + settleBoost,
-          );
+          const baseAlpha = 0.28 + recency * 0.4;
+          const alpha =
+            Math.min(0.96, baseAlpha + scanHighlight * 0.5 + settleBoost) *
+            visAlpha;
 
           if (station.isError) {
             const arm = 2.7;
@@ -826,12 +846,12 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
             ctx.lineTo(pos.x - arm, pos.y + arm);
             ctx.strokeStyle = colors.amber;
             ctx.lineWidth = 1.35;
-            ctx.globalAlpha = Math.min(0.95, alpha + 0.16);
+            ctx.globalAlpha = Math.min(0.95, alpha + 0.16 * visAlpha);
             ctx.stroke();
           } else {
             traceStationShape(ctx, station.kind, pos.x, pos.y, 3.2);
             ctx.fillStyle = colors.surfaceBg;
-            ctx.globalAlpha = 0.72 * presenceScale;
+            ctx.globalAlpha = 0.72 * visAlpha;
             ctx.fill();
             ctx.strokeStyle =
               scanHighlight > 0.28 ? colors.viridianStrong : colors.viridian;
@@ -848,20 +868,19 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
       waveHalfW: number,
       wavePeakScale: number,
       nowSec: number,
+      visAlpha: number,
     ) => {
       if (width <= 0 || height <= 0 || !geometry) return;
       syncMarkTimings(nowSec);
 
-      const currentPhase = phaseRef.current;
       const isMuted = mutedRef.current;
-      const active = isActivePhase(currentPhase);
-      const contourScale = isMuted ? 0.65 : active ? 1.08 : 0.88;
+      const hasTerrain = showTerrainRef.current;
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      // 1. Pixel-snapped `+` survey registration grid.
+      // 1. Pixel-snapped `+` survey registration grid (always present).
       drawSurveyTicks(
         ctx,
         width,
@@ -869,96 +888,102 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
         dpr,
         colors.tick,
         colors.isLight,
-        isMuted ? 0.65 : active ? 1 : 0.82,
+        isMuted ? 0.68 : 0.85 + 0.15 * visAlpha,
       );
 
-      // 2. Stationary engraved iso-contours.
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.strokeStyle = colors.contour;
+      // 2. Persistent engraved iso-contours for tasks with content.
+      if (hasTerrain) {
+        const contourScale = isMuted ? 0.65 : 0.88 + 0.18 * visAlpha;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = colors.contour;
 
-      ctx.lineWidth = 0.9;
-      ctx.globalAlpha = (colors.isLight ? 0.24 : 0.2) * contourScale;
-      ctx.stroke(geometry.minorPath);
+        ctx.lineWidth = 0.9;
+        ctx.globalAlpha = (colors.isLight ? 0.24 : 0.2) * contourScale;
+        ctx.stroke(geometry.minorPath);
 
-      ctx.lineWidth = 1.35;
-      ctx.globalAlpha = (colors.isLight ? 0.46 : 0.42) * contourScale;
-      ctx.stroke(geometry.indexPath);
+        ctx.lineWidth = 1.35;
+        ctx.globalAlpha = (colors.isLight ? 0.46 : 0.42) * contourScale;
+        ctx.stroke(geometry.indexPath);
 
-      // 3. Passing warm light wave gliding across contours (active or settling).
-      if (scanX !== null && wavePeakScale > 0.01) {
-        const bandLeft = scanX - waveHalfW;
-        const bandRight = scanX + waveHalfW;
-        const clipLeft = Math.max(0, bandLeft);
-        const clipRight = Math.min(width, bandRight);
-        if (clipRight > clipLeft) {
-          const makeBellGrad = (peakAlpha: number) => {
-            const grad = ctx.createLinearGradient(bandLeft, 0, bandRight, 0);
-            grad.addColorStop(0, rgba(colors.contourLightRgb, 0));
-            grad.addColorStop(
-              0.18,
-              rgba(colors.contourLightRgb, peakAlpha * 0.16),
+        // 3. Passing warm light wave gliding across contours while active.
+        const effectiveWavePeak = wavePeakScale * visAlpha;
+        if (scanX !== null && effectiveWavePeak > 0.01) {
+          const bandLeft = scanX - waveHalfW;
+          const bandRight = scanX + waveHalfW;
+          const clipLeft = Math.max(0, bandLeft);
+          const clipRight = Math.min(width, bandRight);
+          if (clipRight > clipLeft) {
+            const makeBellGrad = (peakAlpha: number) => {
+              const grad = ctx.createLinearGradient(bandLeft, 0, bandRight, 0);
+              grad.addColorStop(0, rgba(colors.contourLightRgb, 0));
+              grad.addColorStop(
+                0.18,
+                rgba(colors.contourLightRgb, peakAlpha * 0.16),
+              );
+              grad.addColorStop(
+                0.36,
+                rgba(colors.contourLightRgb, peakAlpha * 0.68),
+              );
+              grad.addColorStop(0.5, rgba(colors.contourLightRgb, peakAlpha));
+              grad.addColorStop(
+                0.64,
+                rgba(colors.contourLightRgb, peakAlpha * 0.68),
+              );
+              grad.addColorStop(
+                0.82,
+                rgba(colors.contourLightRgb, peakAlpha * 0.16),
+              );
+              grad.addColorStop(1, rgba(colors.contourLightRgb, 0));
+              return grad;
+            };
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(clipLeft, 0, clipRight - clipLeft, height);
+            ctx.clip();
+
+            ctx.strokeStyle = makeBellGrad(
+              (colors.isLight ? 0.34 : 0.44) * effectiveWavePeak,
             );
-            grad.addColorStop(
-              0.36,
-              rgba(colors.contourLightRgb, peakAlpha * 0.68),
+            ctx.lineWidth = 1.05;
+            ctx.globalAlpha = 1;
+            ctx.stroke(geometry.minorPath);
+
+            ctx.strokeStyle = makeBellGrad(
+              (colors.isLight ? 0.64 : 0.84) * effectiveWavePeak,
             );
-            grad.addColorStop(0.5, rgba(colors.contourLightRgb, peakAlpha));
-            grad.addColorStop(
-              0.64,
-              rgba(colors.contourLightRgb, peakAlpha * 0.68),
-            );
-            grad.addColorStop(
-              0.82,
-              rgba(colors.contourLightRgb, peakAlpha * 0.16),
-            );
-            grad.addColorStop(1, rgba(colors.contourLightRgb, 0));
-            return grad;
-          };
+            ctx.lineWidth = 1.6;
+            ctx.globalAlpha = 1;
+            ctx.stroke(geometry.indexPath);
 
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(clipLeft, 0, clipRight - clipLeft, height);
-          ctx.clip();
-
-          ctx.strokeStyle = makeBellGrad(
-            (colors.isLight ? 0.34 : 0.44) * wavePeakScale,
-          );
-          ctx.lineWidth = 1.05;
-          ctx.globalAlpha = 1;
-          ctx.stroke(geometry.minorPath);
-
-          ctx.strokeStyle = makeBellGrad(
-            (colors.isLight ? 0.64 : 0.84) * wavePeakScale,
-          );
-          ctx.lineWidth = 1.6;
-          ctx.globalAlpha = 1;
-          ctx.stroke(geometry.indexPath);
-
-          ctx.restore();
+            ctx.restore();
+          }
         }
       }
 
-      // 4. Survey stations.
-      drawStations(scanX, nowSec, active, isMuted);
+      // 4. Survey stations (fade in/out with agent activity).
+      if (visAlpha > 0.001) {
+        drawStations(scanX, nowSec, visAlpha);
+      }
 
       ctx.restore();
     };
 
     const drawStatic = () => {
-      const active = isActivePhase(phaseRef.current);
-      // Reduced-motion active tasks still get a calm static highlight band; idle stays uniform.
+      const visAlpha = smoothstep(fadeProgress);
       drawFrame(
-        active && !mutedRef.current ? width * 0.56 : null,
+        visAlpha > 0.001 ? width * 0.56 : null,
         84,
-        active && !mutedRef.current ? 0.85 : 0,
+        visAlpha > 0.001 ? 0.85 : 0,
         elapsedSec,
+        visAlpha,
       );
     };
 
     const needsAnimation = () => {
-      if (reducedMotion || document.hidden || mutedRef.current) return false;
-      return isActivePhase(phaseRef.current) || settleStartSec !== null;
+      if (reducedMotion || document.hidden) return false;
+      return isEffectivelyActive() || fadeProgress > 0.001;
     };
 
     const stop = () => {
@@ -977,41 +1002,41 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
       }
       lastTimestamp = now;
 
-      const currentPhase = phaseRef.current;
-      if (isActivePhase(currentPhase)) {
-        settleStartSec = null;
-        const cycleSec =
-          currentPhase === "tool"
-            ? 8.5
-            : currentPhase === "streaming"
-              ? 13.5
-              : 10.2;
-        const waveHalfW = currentPhase === "streaming" ? 96 : 80;
-        const peakScale = currentPhase === "streaming" ? 0.72 : 1;
-
-        wavePhase = (wavePhase + dt / cycleSec) % 1;
-        const travel = width + waveHalfW * 2;
-        const scanX = -waveHalfW + wavePhase * travel;
-        drawFrame(scanX, waveHalfW, peakScale, elapsedSec);
-      } else if (settleStartSec !== null) {
-        const progress = (elapsedSec - settleStartSec) / SETTLE_DURATION_SEC;
-        if (progress >= 1) {
-          settleStartSec = null;
-          drawStatic();
-          stop();
-          return;
-        }
-        const waveHalfW = 88;
-        const eased = 1 - (1 - progress) * (1 - progress) * 0.45;
-        const travel = width + waveHalfW * 2;
-        const scanX = -waveHalfW + eased * travel;
-        const fadeOut = Math.sin(progress * Math.PI);
-        drawFrame(scanX, waveHalfW, 0.9 * fadeOut, elapsedSec);
+      const active = isEffectivelyActive();
+      if (active) {
+        fadeProgress = Math.min(1, fadeProgress + dt / FADE_IN_DURATION_SEC);
       } else {
+        fadeProgress = Math.max(0, fadeProgress - dt / FADE_OUT_DURATION_SEC);
+      }
+
+      if (!active && fadeProgress <= 0.001) {
+        fadeProgress = 0;
+        cachedStations = [];
         drawStatic();
         stop();
         return;
       }
+
+      const currentPhase = phaseRef.current;
+      const cycleSec =
+        currentPhase === "tool"
+          ? 8.5
+          : currentPhase === "streaming"
+            ? 13.5
+            : 10.2;
+      const waveHalfW = currentPhase === "streaming" ? 96 : 80;
+      const peakScale = currentPhase === "streaming" ? 0.72 : 1;
+
+      wavePhase = (wavePhase + dt / cycleSec) % 1;
+      const travel = width + waveHalfW * 2;
+      const scanX = -waveHalfW + wavePhase * travel;
+      drawFrame(
+        scanX,
+        waveHalfW,
+        peakScale,
+        elapsedSec,
+        smoothstep(fadeProgress),
+      );
 
       if (needsAnimation()) {
         rafId = window.requestAnimationFrame(tick);
@@ -1020,11 +1045,14 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
       }
     };
 
-    const syncAnimation = (triggerSettle: boolean) => {
-      if (triggerSettle && !reducedMotion && !document.hidden) {
-        settleStartSec = elapsedSec;
-      } else if (isActivePhase(phaseRef.current)) {
-        settleStartSec = null;
+    const syncAnimation = () => {
+      const active = isEffectivelyActive();
+      if (reducedMotion) {
+        fadeProgress = active ? 1 : 0;
+        if (!active) cachedStations = [];
+        stop();
+        drawStatic();
+        return;
       }
 
       if (needsAnimation()) {
@@ -1033,6 +1061,8 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
           rafId = window.requestAnimationFrame(tick);
         }
       } else {
+        fadeProgress = active ? 1 : 0;
+        if (!active) cachedStations = [];
         stop();
         drawStatic();
       }
@@ -1041,13 +1071,17 @@ export const TopoSurveyCanvas: React.FC<TopoSurveyCanvasProps> = ({
     syncAnimationRef.current = syncAnimation;
 
     syncSize();
-    syncAnimation(false);
+    syncAnimation();
 
     const onVisibilityChange = () => {
       if (document.hidden) {
         stop();
       } else {
-        syncAnimation(false);
+        if (!isEffectivelyActive()) {
+          fadeProgress = 0;
+          cachedStations = [];
+        }
+        syncAnimation();
       }
     };
 

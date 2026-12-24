@@ -1,5 +1,4 @@
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
 import styles from "./AgentPane.module.css";
 import {
   type SurveyPhase,
@@ -8,34 +7,6 @@ import {
   type TopoSurveyStation,
 } from "./TopoSurveyCanvas";
 import type { SessionViewState } from "./taskModel";
-
-const SURVEY_VERBS: readonly string[] = [
-  "Surveying",
-  "Triangulating",
-  "Charting",
-  "Wayfinding",
-  "Contouring",
-  "Sighting",
-  "Mapping",
-  "Traversing",
-  "Sounding",
-  "Levelling",
-  "Plotting",
-  "Orienting",
-  "Bearing",
-];
-
-const VERB_ROTATE_MS = 6800;
-const VERB_FADE_MS = 450;
-
-function hashSeed(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
 
 function classifyToolKind(name: string): SurveyStationKind {
   const lower = name.toLowerCase();
@@ -138,6 +109,7 @@ export interface TaskDetailHeaderProps {
   title: string;
   phase?: SurveyPhase;
   stations?: readonly TopoSurveyStation[];
+  showTerrain?: boolean;
   muted?: boolean;
   statusHint?: string;
   meta?: React.ReactNode;
@@ -148,55 +120,11 @@ export const TaskDetailHeader: React.FC<TaskDetailHeaderProps> = ({
   title,
   phase = "idle",
   stations = [],
+  showTerrain = true,
   muted = false,
   statusHint,
   meta,
 }) => {
-  const isActive =
-    phase === "thinking" || phase === "tool" || phase === "streaming";
-
-  // Rotate starting verb deterministically per task seed.
-  const orderedVerbs = useMemo(() => {
-    const start = hashSeed(seed.trim() || "topo-default") % SURVEY_VERBS.length;
-    return [...SURVEY_VERBS.slice(start), ...SURVEY_VERBS.slice(0, start)];
-  }, [seed]);
-
-  const [verbState, setVerbState] = useState<{ seed: string; idx: number }>({
-    seed,
-    idx: 0,
-  });
-  const [verbFading, setVerbFading] = useState(false);
-
-  const verbIdx = verbState.seed === seed ? verbState.idx : 0;
-
-  useEffect(() => {
-    if (!isActive || phase === "streaming") {
-      setVerbFading(false);
-      return;
-    }
-    let fadeTimeoutId = 0;
-    const intervalId = window.setInterval(() => {
-      setVerbFading(true);
-      fadeTimeoutId = window.setTimeout(() => {
-        setVerbState((prev) => ({
-          seed,
-          idx: ((prev.seed === seed ? prev.idx : 0) + 1) % orderedVerbs.length,
-        }));
-        setVerbFading(false);
-      }, VERB_FADE_MS);
-    }, VERB_ROTATE_MS);
-
-    return () => {
-      window.clearInterval(intervalId);
-      window.clearTimeout(fadeTimeoutId);
-    };
-  }, [isActive, phase, seed, orderedVerbs]);
-
-  const statusLabel =
-    phase === "streaming"
-      ? "Drafting"
-      : (orderedVerbs[verbIdx] ?? SURVEY_VERBS[0]);
-
   return (
     <header
       className={styles.detailHeader}
@@ -207,6 +135,7 @@ export const TaskDetailHeader: React.FC<TaskDetailHeaderProps> = ({
         seed={seed}
         phase={phase}
         stations={stations}
+        showTerrain={showTerrain}
         muted={muted}
         className={styles.detailHeaderCanvas}
       />
@@ -216,24 +145,6 @@ export const TaskDetailHeader: React.FC<TaskDetailHeaderProps> = ({
           <div className={styles.detailTitle} title={title}>
             {title}
           </div>
-          {isActive && (
-            <div
-              className={styles.surveyCartouche}
-              role="status"
-              aria-live="polite"
-              title={statusHint || `${statusLabel}…`}
-            >
-              <span
-                className={
-                  verbFading
-                    ? `${styles.surveyCartoucheLabel} ${styles.surveyCartoucheLabelFading}`
-                    : styles.surveyCartoucheLabel
-                }
-              >
-                {statusLabel}…
-              </span>
-            </div>
-          )}
           {phase === "error" && (
             <div
               className={`${styles.surveyCartouche} ${styles.surveyCartoucheError}`}

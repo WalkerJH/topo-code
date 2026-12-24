@@ -339,6 +339,16 @@
   border-radius: var(--radius-xs);
   color: var(--viridian-strong);
   user-select: none;
+  animation: surveyCartoucheIn 200ms ease-out;
+}
+
+@keyframes surveyCartoucheIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .surveyCartoucheError {
@@ -352,17 +362,11 @@
   font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-wide);
-  opacity: 1;
-  transition: opacity 450ms ease-in-out;
-}
-
-.surveyCartoucheLabelFading {
-  opacity: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .surveyCartoucheLabel {
-    transition: none;
+  .surveyCartouche {
+    animation: none;
   }
 }
 

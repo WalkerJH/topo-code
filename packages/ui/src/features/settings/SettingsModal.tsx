@@ -252,6 +252,9 @@ export function SettingsModal({
     null,
   );
   const [languagePackBusy, setLanguagePackBusy] = useState<string | null>(null);
+  const [openPackDetails, setOpenPackDetails] = useState<
+    Record<string, boolean>
+  >({});
 
   const loadLanguagePacks = useCallback(async () => {
     try {
@@ -966,7 +969,15 @@ export function SettingsModal({
                     </div>
                   )}
                   <details
-                    open={pack.diagnostics.length > 0}
+                    open={openPackDetails[pack.id] ?? false}
+                    onToggle={(event) => {
+                      const isOpen = event.currentTarget.open;
+                      setOpenPackDetails((prev) =>
+                        prev[pack.id] === isOpen
+                          ? prev
+                          : { ...prev, [pack.id]: isOpen },
+                      );
+                    }}
                     className={styles.packDetails}
                   >
                     <summary className={styles.packDetailsSummary}>

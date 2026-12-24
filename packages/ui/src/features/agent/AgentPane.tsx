@@ -157,7 +157,12 @@ export const AgentPane: React.FC = () => {
     if (!selectedSessionId) {
       return (
         <>
-          <TaskDetailHeader seed={`new-task:${repo}`} title="New Task" muted />
+          <TaskDetailHeader
+            seed={`new-task:${repo}`}
+            title="New Task"
+            showTerrain={false}
+            muted
+          />
           <div className={styles.freshArea}>
             <EmptyState fill={false} className={styles.emptyState}>
               Start a new task for this repository.
@@ -223,6 +228,10 @@ export const AgentPane: React.FC = () => {
           title={activeSession.summary?.trim() || "Untitled task"}
           phase={activeSurvey.phase}
           stations={activeSurvey.stations}
+          showTerrain={
+            activeSession.timeline.length > 0 ||
+            activeSession.status === "running"
+          }
           statusHint={activeSurvey.statusHint}
           meta={
             <>

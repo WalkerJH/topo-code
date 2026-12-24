@@ -84,8 +84,8 @@ import {
   useRef,
   useState,
 } from "react";
-import appLogo from "../src-tauri/icons/64x64.png";
 import styles from "./App.module.css";
+import appLogo from "./assets/logo.svg";
 
 function repoBasename(repoKey: string): string {
   const trimmed = repoKey.replace(/[\\/]+$/, "");
