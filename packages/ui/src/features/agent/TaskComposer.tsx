@@ -1,6 +1,6 @@
 import { Plus, SendHorizontal, Square } from "lucide-react";
 import type React from "react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { ModelSelect } from "../../primitives/ModelSelect";
@@ -12,20 +12,23 @@ import { useTasks } from "./TasksContext";
 
 export interface TaskComposerProps {
   sessionId?: string | null;
-  placeholder: string;
+  placeholder?: string;
   compact?: boolean;
-  variant?: "default" | "hero";
+  variant?: "default" | "hero" | "docked";
+  pending?: boolean;
   onNewTask?: () => void;
 }
 
 export const TaskComposer: React.FC<TaskComposerProps> = ({
   sessionId,
-  placeholder,
+  placeholder = "Ask a follow-up…",
   compact = false,
   variant = "default",
+  pending = false,
   onNewTask,
 }) => {
   const isHero = variant === "hero";
+  const isDocked = variant === "docked";
   const {
     viewsById,
     snapshotReady,
@@ -48,6 +51,22 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
   const [sending, setSending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const inputRowRef = useRef<HTMLDivElement | null>(null);
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
+  const prevSessionIdRef = useRef<string | null>(sessionId ?? null);
+
+  useEffect(() => {
+    const prev = prevSessionIdRef.current;
+    const next = sessionId ?? null;
+    prevSessionIdRef.current = next;
+    // Clear draft reply text & errors when switching away from a real session
+    // to a new task, while preserving draft text if a new-task create fails
+    // and rolls back (undefined -> undefined).
+    if (prev !== null && next === null) {
+      setPrompt("");
+      setSubmitError(null);
+    }
+  }, [sessionId]);
 
   const activeSession = sessionId ? (viewsById[sessionId] ?? null) : null;
   const model = activeSession ? activeSession.model : draftModel;
@@ -56,6 +75,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
     : draftReasoningEffort;
   const status = activeSession ? activeSession.status : "idle";
   const isRunning = status === "running";
+  const isBusy = isRunning || pending;
   const hasSelectedModel = model.trim().length > 0;
   const selectedModelInfo = useMemo(
     () => models.find((m) => m.id === model) ?? null,
@@ -78,7 +98,11 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
   );
 
   const editorDisabled =
-    !snapshotReady || !hasModelProvider || !hasSelectedModel || sending;
+    !snapshotReady ||
+    !hasModelProvider ||
+    !hasSelectedModel ||
+    sending ||
+    pending;
 
   const richPlaceholder = !snapshotReady
     ? "Waiting for repository snapshot…"
@@ -94,14 +118,19 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
     if (
       !trimmed ||
       sending ||
-      isRunning ||
+      isBusy ||
       !hasModelProvider ||
       !hasSelectedModel
     ) {
       return;
     }
+    const isNewTask = !sessionId;
+    const rawPrompt = prompt;
     setSending(true);
     setSubmitError(null);
+    if (isNewTask) {
+      setPrompt("");
+    }
     const result = await sendMessage({
       sessionId: sessionId ?? undefined,
       prompt: trimmed,
@@ -109,8 +138,13 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
       reasoningEffort: effectiveReasoningEffort || undefined,
     });
     if (result.ok) {
-      setPrompt("");
+      if (!isNewTask) {
+        setPrompt("");
+      }
     } else {
+      if (isNewTask && !promptRef.current.trim()) {
+        setPrompt(rawPrompt);
+      }
       setSubmitError(result.error ?? "Unable to send prompt");
     }
     setSending(false);
@@ -118,7 +152,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
 
   return (
     <form
-      className={`${styles.composer} ${compact ? styles.composerCompact : ""} ${isHero ? styles.composerHero : ""}`}
+      className={`${styles.composer} ${compact ? styles.composerCompact : ""} ${isHero ? styles.composerHero : ""} ${isDocked ? styles.composerDocked : ""}`}
       onSubmit={handleSubmit}
     >
       {!hasModelProvider && (
@@ -177,7 +211,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
             onRefresh={() => {
               void loadModels(activeModelProvider?.id, true);
             }}
-            disabled={isRunning}
+            disabled={isBusy}
             placement={isHero ? "bottom-start" : "top-start"}
             placeholder="Select a model"
             title={hasSelectedModel ? `Model: ${model}` : "Select a model"}
@@ -190,7 +224,7 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
             onChange={(event) =>
               setSessionReasoningEffort(sessionId ?? null, event.target.value)
             }
-            disabled={isRunning || reasoningOptions.length === 0}
+            disabled={isBusy || reasoningOptions.length === 0}
             aria-label="Reasoning effort"
             title={
               reasoningOptions.length > 0
@@ -208,9 +242,10 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
         </div>
 
         <div className={styles.composerActions}>
-          {onNewTask && (
+          {onNewTask && !isHero && (
             <Button
               variant="ghost"
+              className={styles.composerNewTaskBtn}
               onClick={onNewTask}
               title="Start a new task"
             >
@@ -235,13 +270,13 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
                 !snapshotReady ||
                 !hasModelProvider ||
                 !hasSelectedModel ||
-                isRunning ||
+                isBusy ||
                 sending ||
                 !prompt.trim()
               }
             >
               <SendHorizontal size={ICON_SIZE.sm} aria-hidden="true" />
-              {sending ? "Sending…" : "Send"}
+              {sending || pending ? "Sending…" : "Send"}
             </Button>
           )}
         </div>

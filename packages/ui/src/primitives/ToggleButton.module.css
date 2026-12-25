@@ -12,6 +12,28 @@
   border-radius: var(--radius-sm);
   background: var(--surface-recess);
   box-shadow: var(--shadow-recess);
+
+  &.secondary {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  &.primary {
+    border-color: var(--border-strong);
+
+    & .option[aria-selected="true"] {
+      background: var(--primary);
+      border-color: var(--primary-border);
+      color: var(--on-primary);
+      box-shadow: var(--shadow-primary);
+
+      &:hover:not(:disabled) {
+        background: var(--primary-hover);
+        border-color: var(--primary-border);
+        color: var(--on-primary);
+      }
+    }
+  }
 }
 
 .option {
@@ -70,28 +92,6 @@
       background: var(--bg-control-active);
       border-color: var(--border-strong);
       color: var(--text);
-    }
-  }
-}
-
-.track.secondary {
-  background: transparent;
-  box-shadow: none;
-}
-
-.track.primary {
-  border-color: var(--border-strong);
-
-  & .option[aria-selected="true"] {
-    background: var(--primary);
-    border-color: var(--primary-border);
-    color: var(--on-primary);
-    box-shadow: var(--shadow-primary);
-
-    &:hover:not(:disabled) {
-      background: var(--primary-hover);
-      border-color: var(--primary-border);
-      color: var(--on-primary);
     }
   }
 }

@@ -193,95 +193,95 @@
       outline-offset: 1px;
     }
   }
-}
 
-.groupHeader {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  padding: var(--space-4) var(--space-6) var(--space-4) var(--space-2);
-  background: transparent;
-  border: none;
-  color: var(--text);
-  font-size: var(--text-med);
-  cursor: pointer;
-  text-align: left;
-
-  &:hover {
-    color: var(--text);
-  }
-
-  &:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
-  }
-
-  & .groupTitleStack {
+  & .groupHeader {
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
+    align-items: center;
+    gap: var(--space-6);
+    padding: var(--space-4) var(--space-6) var(--space-4) var(--space-2);
+    background: transparent;
+    border: none;
+    color: var(--text);
+    font-size: var(--text-med);
+    cursor: pointer;
+    text-align: left;
 
-    & .groupArchetypeTag {
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      font-weight: var(--font-weight-semibold);
-      letter-spacing: var(--tracking-wide);
-      text-transform: uppercase;
-      flex-shrink: 0;
-
-      &.archetypeApi {
-        color: var(--accent);
-      }
-
-      &.archetypeNewCode {
-        color: var(--green);
-      }
-
-      &.archetypeRemoval {
-        color: var(--red);
-      }
-
-      &.archetypeRestructure {
-        color: var(--purple);
-      }
-
-      &.archetypeWiring {
-        color: var(--accent);
-      }
-
-      &.archetypeTests {
-        color: var(--green);
-      }
-
-      &.archetypeLogic {
-        color: var(--text-soft);
-      }
-
-      &.archetypeCosmetic {
-        color: var(--muted);
-      }
+    &:hover {
+      color: var(--text);
     }
 
-    & .groupTitleText {
+    &:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    & .groupTitleStack {
       flex: 1;
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      font-weight: var(--font-weight-medium);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
 
-    & .groupTitleSub {
-      font-size: var(--text-sm);
-      color: var(--text-soft);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      & .groupArchetypeTag {
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        font-weight: var(--font-weight-semibold);
+        letter-spacing: var(--tracking-wide);
+        text-transform: uppercase;
+        flex-shrink: 0;
+
+        &.archetypeApi {
+          color: var(--accent);
+        }
+
+        &.archetypeNewCode {
+          color: var(--green);
+        }
+
+        &.archetypeRemoval {
+          color: var(--red);
+        }
+
+        &.archetypeRestructure {
+          color: var(--purple);
+        }
+
+        &.archetypeWiring {
+          color: var(--accent);
+        }
+
+        &.archetypeTests {
+          color: var(--green);
+        }
+
+        &.archetypeLogic {
+          color: var(--text-soft);
+        }
+
+        &.archetypeCosmetic {
+          color: var(--muted);
+        }
+      }
+
+      & .groupTitleText {
+        flex: 1;
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        font-weight: var(--font-weight-medium);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      & .groupTitleSub {
+        font-size: var(--text-sm);
+        color: var(--text-soft);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
     }
   }
 }
@@ -343,70 +343,52 @@
       border-left-color: var(--border);
     }
   }
-}
 
-.fileSectionLabel {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  color: var(--text-soft);
-  padding: var(--space-4) var(--space-6);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  & .fileSectionLabel {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--text-soft);
+    padding: var(--space-4) var(--space-6);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 
-  &.fileSectionLabelBtn {
-    position: relative;
-    display: block;
-    width: 100%;
-    padding: var(--space-4) var(--space-6) var(--space-4) var(--space-8);
-    text-align: left;
-    background: transparent;
-    border: var(--border-w-thin) solid transparent;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      border-color var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default);
+    &.fileSectionLabelBtn {
+      position: relative;
+      display: block;
+      width: 100%;
+      padding: var(--space-4) var(--space-6) var(--space-4) var(--space-8);
+      text-align: left;
+      background: transparent;
+      border: var(--border-w-thin) solid transparent;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition:
+        background var(--duration-fast) var(--ease-default),
+        border-color var(--duration-fast) var(--ease-default),
+        color var(--duration-fast) var(--ease-default);
 
-    &:hover {
-      background: var(--bg-hover);
-      color: var(--text);
-    }
+      &:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
 
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: -1px;
-    }
+      &:focus-visible {
+        outline: 1px solid var(--accent);
+        outline-offset: -1px;
+      }
 
-    &.fileSectionLabelBtnActive {
-      background: var(--surface-elevated);
-      border-color: var(--border);
-      color: var(--text);
+      &.fileSectionLabelBtnActive {
+        background: var(--surface-elevated);
+        border-color: var(--border);
+        color: var(--text);
+      }
     }
   }
 }
 
 .symbolItem {
   padding-left: calc(var(--tree-depth, 0) * var(--tree-indent));
-}
-
-.treeConnector {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-
-  &.relAdded {
-    color: var(--green);
-  }
-
-  &.relRemoved {
-    color: var(--red);
-  }
 }
 
 .symbolBtn {
@@ -437,6 +419,17 @@
     outline-offset: -1px;
   }
 
+  &.symbolBtnActive {
+    background: var(--surface-elevated);
+    border-color: var(--border);
+    color: var(--text);
+
+    & .symbolRowFile,
+    & .symbolOpTag {
+      color: var(--text-soft);
+    }
+  }
+
   & .symbolName {
     flex: 1;
     overflow: hidden;
@@ -452,49 +445,56 @@
     font-variant-numeric: tabular-nums;
     color: var(--muted);
   }
-}
 
-.symbolRowContent {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-
-  & .symbolRowMain {
-    display: flex;
-    align-items: center;
-    gap: var(--space-6);
+  & .symbolRowContent {
+    width: 100%;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
 
-    & .symbolRelTag {
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      color: var(--accent);
+    & .symbolRowMain {
+      display: flex;
+      align-items: center;
+      gap: var(--space-6);
+      min-width: 0;
 
-      &.relShared {
-        color: var(--purple);
+      & .treeConnector {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-4);
+        color: var(--muted);
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        white-space: nowrap;
+
+        &.relAdded {
+          color: var(--green);
+        }
+
+        &.relRemoved {
+          color: var(--red);
+        }
+      }
+
+      & .symbolRelTag {
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        color: var(--accent);
+
+        &.relShared {
+          color: var(--purple);
+        }
       }
     }
-  }
 
-  & .symbolRowFile {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    color: var(--text-soft);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
-.symbolBtn.symbolBtnActive {
-  background: var(--surface-elevated);
-  border-color: var(--border);
-  color: var(--text);
-
-  & .symbolRowFile,
-  & .symbolOpTag {
-    color: var(--text-soft);
+    & .symbolRowFile {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      color: var(--text-soft);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
 }

@@ -62,6 +62,13 @@
     color: var(--on-primary);
     box-shadow: var(--shadow-primary);
 
+    &:disabled {
+      background: var(--surface-recess);
+      border-color: var(--border-subtle);
+      color: var(--text-disabled);
+      box-shadow: none;
+    }
+
     &:hover:not(:disabled) {
       background: var(--primary-hover);
       border-color: var(--primary-border);

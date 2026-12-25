@@ -19,28 +19,29 @@
   padding-bottom: var(--space-16);
   border-bottom: var(--border-w-thin) solid var(--border);
   box-shadow: 0 1px 0 var(--border-subtle);
+
   &:last-child {
     padding-bottom: 0;
     border-bottom: none;
     box-shadow: none;
   }
-}
 
-.sectionHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-}
+  & .sectionHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+  }
 
-.sectionTitle {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
-  color: var(--text-soft);
+  & .sectionTitle {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-wide);
+    color: var(--text-soft);
+  }
 }
 
 .selectRow {
@@ -90,238 +91,238 @@
   flex-direction: column;
   gap: var(--space-8);
   margin-top: var(--space-4);
-}
 
-.packCard {
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-md);
-  padding: var(--space-12);
-  background: var(--surface-plate);
-  box-shadow: var(--shadow-plate);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-
-  & .packCardHeader {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-8);
-
-    & .packCardTitle {
-      display: flex;
-      align-items: center;
-      gap: var(--space-8);
-
-      & strong {
-        font-size: var(--text-med);
-        color: var(--text);
-      }
-    }
-  }
-
-  & .packPrereqWarning {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    color: var(--amber);
-  }
-}
-
-.packStatus {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
-}
-
-.packDetails {
-  font-size: var(--text-med);
-  color: var(--text-soft);
-
-  & .packDetailsSummary {
-    cursor: pointer;
-    user-select: none;
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    letter-spacing: var(--tracking-wide);
-    text-transform: uppercase;
-    color: var(--text-soft);
-
-    &:hover {
-      color: var(--text);
-    }
-  }
-
-  & .packDetailsBody {
+  & .packCard {
+    border: var(--border-w-thin) solid var(--border);
+    border-radius: var(--radius-md);
+    padding: var(--space-12);
+    background: var(--surface-plate);
+    box-shadow: var(--shadow-plate);
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
-    margin-top: var(--space-8);
 
-    & .packServerLine {
+    & .packCardHeader {
       display: flex;
-      align-items: baseline;
-      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
       gap: var(--space-8);
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      color: var(--muted);
-    }
 
-    & .packPrereqList {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--space-6);
-    }
+      & .packCardTitle {
+        display: flex;
+        align-items: center;
+        gap: var(--space-8);
 
-    & .packPrereqChip {
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      padding: 2px var(--space-6);
-      border-radius: var(--radius-sm);
-      border: var(--border-w-thin) solid var(--neutral-border);
-      background: var(--surface-plate);
+        & strong {
+          font-size: var(--text-med);
+          color: var(--text);
+        }
 
-      &.packPrereqFound {
-        color: var(--green);
-        border-color: var(--green-border);
-        background: var(--green-bg);
-      }
-
-      &.packPrereqMissing {
-        color: var(--red);
-        border-color: var(--red-border);
-        background: var(--red-bg);
+        & .packStatus {
+          font-family: var(--font-mono);
+          font-size: var(--text-sm);
+          font-weight: var(--font-weight-semibold);
+          text-transform: uppercase;
+          letter-spacing: var(--tracking-wide);
+        }
       }
     }
 
-    & .packDiagnostics {
-      margin: 0;
-      padding: var(--space-8);
-      border-radius: var(--radius-sm);
-      border: var(--border-w-thin) solid var(--border);
-      background: var(--bg-code);
-      box-shadow: var(--shadow-code);
+    & .packPrereqWarning {
       font-family: var(--font-mono);
       font-size: var(--text-sm);
-      color: var(--text);
-      overflow-x: auto;
-      max-height: 120px;
+      color: var(--amber);
+    }
+
+    & .packDetails {
+      font-size: var(--text-med);
+      color: var(--text-soft);
+
+      & .packDetailsSummary {
+        cursor: pointer;
+        user-select: none;
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        letter-spacing: var(--tracking-wide);
+        text-transform: uppercase;
+        color: var(--text-soft);
+
+        &:hover {
+          color: var(--text);
+        }
+      }
+
+      & .packDetailsBody {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-6);
+        margin-top: var(--space-8);
+
+        & .packServerLine {
+          display: flex;
+          align-items: baseline;
+          flex-wrap: wrap;
+          gap: var(--space-8);
+          font-family: var(--font-mono);
+          font-size: var(--text-sm);
+          color: var(--muted);
+        }
+
+        & .packPrereqList {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--space-6);
+        }
+
+        & .packPrereqChip {
+          font-family: var(--font-mono);
+          font-size: var(--text-sm);
+          padding: 2px var(--space-6);
+          border-radius: var(--radius-sm);
+          border: var(--border-w-thin) solid var(--neutral-border);
+          background: var(--surface-plate);
+
+          &.packPrereqFound {
+            color: var(--green);
+            border-color: var(--green-border);
+            background: var(--green-bg);
+          }
+
+          &.packPrereqMissing {
+            color: var(--red);
+            border-color: var(--red-border);
+            background: var(--red-bg);
+          }
+        }
+
+        & .packDiagnostics {
+          margin: 0;
+          padding: var(--space-8);
+          border-radius: var(--radius-sm);
+          border: var(--border-w-thin) solid var(--border);
+          background: var(--bg-code);
+          box-shadow: var(--shadow-code);
+          font-family: var(--font-mono);
+          font-size: var(--text-sm);
+          color: var(--text);
+          overflow-x: auto;
+          max-height: 120px;
+        }
+      }
     }
   }
 }
 
 .dropdownWrap {
   position: relative;
-}
 
-.dropdownMenu {
-  min-width: var(--popover-w-md);
-  max-width: 420px;
-  max-height: var(--popover-max-h);
-  overflow-y: auto;
-  padding: var(--space-4);
+  & .dropdownMenu {
+    min-width: var(--popover-w-md);
+    max-width: 420px;
+    max-height: var(--popover-max-h);
+    overflow-y: auto;
+    padding: var(--space-4);
 
-  & .dropdownList {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-}
-
-.dropdownItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
-  padding: var(--space-6) var(--space-8);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-default);
-
-  &:hover,
-  &:focus-visible {
-    background: var(--bg-hover);
-    outline: none;
-  }
-
-  &.dropdownItemActive {
-    background: var(--surface-housing);
-    box-shadow: inset 0 0 0 1px var(--border-strong);
-  }
-
-  & .dropdownItemInfo {
-    min-width: 0;
-    flex: 1;
-
-    & .dropdownItemHeader {
+    & .dropdownList {
       display: flex;
-      align-items: baseline;
+      flex-direction: column;
+      gap: var(--space-2);
+    }
+
+    & .dropdownItem {
+      display: flex;
+      align-items: center;
       justify-content: space-between;
       gap: var(--space-8);
-    }
+      padding: var(--space-6) var(--space-8);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-default);
 
-    & .dropdownItemPath {
-      font-size: var(--text-sm);
-      color: var(--text-soft);
-      font-family: var(--font-mono);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      margin-top: var(--space-2);
+      &:hover,
+      &:focus-visible {
+        background: var(--bg-hover);
+        outline: none;
+      }
+
+      &.dropdownItemActive {
+        background: var(--surface-housing);
+        box-shadow: inset 0 0 0 1px var(--border-strong);
+      }
+
+      & .dropdownItemInfo {
+        min-width: 0;
+        flex: 1;
+
+        & .dropdownItemHeader {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: var(--space-8);
+
+          & .dropdownItemName {
+            font-size: var(--text-med);
+            font-weight: var(--font-weight-semibold);
+            color: var(--text);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          & .dropdownItemMeta {
+            display: inline-flex;
+            align-items: baseline;
+            gap: var(--space-8);
+            font-family: var(--font-mono);
+            font-size: var(--text-sm);
+            font-variant-numeric: tabular-nums;
+            color: var(--muted);
+            white-space: nowrap;
+            flex-shrink: 0;
+          }
+        }
+
+        & .dropdownItemPath {
+          font-size: var(--text-sm);
+          color: var(--text-soft);
+          font-family: var(--font-mono);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          margin-top: var(--space-2);
+        }
+      }
+
+      & .dropdownDeleteBtn {
+        flex-shrink: 0;
+        width: var(--control-h-sm);
+        height: var(--control-h-sm);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: var(--border-w-thin) solid transparent;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--muted);
+        font-size: var(--text-xl);
+        line-height: var(--leading-none);
+        cursor: pointer;
+        transition:
+          background var(--duration-fast) var(--ease-default),
+          color var(--duration-fast) var(--ease-default),
+          border-color var(--duration-fast) var(--ease-default);
+
+        &:disabled {
+          color: var(--text-disabled);
+          cursor: default;
+        }
+
+        &:hover:not(:disabled) {
+          background: var(--red-bg);
+          border-color: var(--red-border);
+          color: var(--red);
+        }
+      }
     }
   }
-
-  & .dropdownDeleteBtn {
-    flex-shrink: 0;
-    width: var(--control-h-sm);
-    height: var(--control-h-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: var(--border-w-thin) solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--muted);
-    font-size: var(--text-xl);
-    line-height: var(--leading-none);
-    cursor: pointer;
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default),
-      border-color var(--duration-fast) var(--ease-default);
-
-    &:disabled {
-      color: var(--text-disabled);
-      cursor: default;
-    }
-
-    &:hover:not(:disabled) {
-      background: var(--red-bg);
-      border-color: var(--red-border);
-      color: var(--red);
-    }
-  }
-}
-
-.dropdownItemName {
-  font-size: var(--text-med);
-  font-weight: var(--font-weight-semibold);
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dropdownItemMeta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-8);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  white-space: nowrap;
-  flex-shrink: 0;
 }

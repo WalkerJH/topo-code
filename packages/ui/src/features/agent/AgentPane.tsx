@@ -1,6 +1,6 @@
 import { Check, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
@@ -17,7 +17,12 @@ import { useTasks } from "./TasksContext";
 import { TaskTimeline } from "./TaskTimeline";
 import { formatTaskAnchor, hasTaskAnchor } from "./taskAnchor";
 import { formatRelativeTime, formatScopeReceipt } from "./taskFormat";
-import type { TaskMode, TimelineItem } from "./taskModel";
+import {
+  createEmptySessionView,
+  type SessionViewState,
+  type TaskMode,
+  type TimelineItem,
+} from "./taskModel";
 
 export type { TimelineItem };
 
@@ -26,9 +31,20 @@ const TASK_VIEW_OPTIONS: ToggleButtonOption<TaskMode>[] = [
   { value: "resolved", label: "Resolved", title: "Resolved tasks" },
 ];
 
+const COMPOSER_EASE = "cubic-bezier(0.2, 0, 0, 1)";
+const COMPOSER_TO_ACTIVE_MS = 260;
+const COMPOSER_TO_HERO_MS = 200;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 export const AgentPane: React.FC = () => {
   const {
-    repo,
     onOpenPath,
     resolveSymbol,
     sessionsLoading,
@@ -37,6 +53,7 @@ export const AgentPane: React.FC = () => {
     mode,
     setMode,
     selectedSessionId,
+    pendingCreate,
     peekSessionId,
     loadingSessionId,
     openTasks,
@@ -59,22 +76,178 @@ export const AgentPane: React.FC = () => {
   );
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [liveTurnMs, setLiveTurnMs] = useState(0);
+  const [shellTransition, setShellTransition] = useState<
+    "idle" | "to-active" | "to-hero"
+  >("idle");
+
+  const detailSectionRef = useRef<HTMLElement | null>(null);
+  const composerInnerRef = useRef<HTMLDivElement | null>(null);
+  const lastComposerRectRef = useRef<DOMRect | null>(null);
+  const prevIsHeroRef = useRef<boolean | null>(null);
+  const composerAnimRef = useRef<Animation | null>(null);
+  const transitionTimerRef = useRef<number | null>(null);
+
+  const composerKeyRef = useRef("draft");
+  const lastActiveIdRef = useRef<string | null>(null);
+  const wasPendingRef = useRef(false);
 
   const activeSession = selectedSessionId
     ? (viewsById[selectedSessionId] ?? null)
     : null;
+  const pendingSessionView = useMemo<SessionViewState | null>(() => {
+    if (!pendingCreate || selectedSessionId) return null;
+    return {
+      ...createEmptySessionView(pendingCreate.id, pendingCreate.model),
+      status: "running",
+      reasoningEffort: pendingCreate.reasoningEffort,
+      summary: "New task",
+      turnStartedAt: pendingCreate.startedAt,
+      timeline: [
+        {
+          kind: "user",
+          id: pendingCreate.userMsgId,
+          text: pendingCreate.prompt,
+        },
+      ],
+    };
+  }, [pendingCreate, selectedSessionId]);
+  const detailSession = activeSession ?? pendingSessionView;
+  const isPendingCreate = Boolean(pendingCreate && !selectedSessionId);
+  const isHeroMode = !selectedSessionId && !pendingCreate;
+  const isAnchorLost = Boolean(
+    selectedSessionId && activeSession && anchorLostIds.has(selectedSessionId),
+  );
+  const isActiveEditable = Boolean(
+    isPendingCreate || (selectedSessionId && activeSession && !isAnchorLost),
+  );
+  const showComposer = isHeroMode || isActiveEditable;
+
+  if (isPendingCreate) {
+    composerKeyRef.current = "draft";
+    wasPendingRef.current = true;
+  } else if (selectedSessionId) {
+    if (wasPendingRef.current) {
+      wasPendingRef.current = false;
+    } else if (lastActiveIdRef.current !== selectedSessionId) {
+      composerKeyRef.current = `reply-${selectedSessionId}`;
+    }
+    lastActiveIdRef.current = selectedSessionId;
+  } else {
+    wasPendingRef.current = false;
+    lastActiveIdRef.current = null;
+  }
+
   const peekSession = peekSessionId ? (viewsById[peekSessionId] ?? null) : null;
 
-  const isRunning = activeSession?.status === "running";
-  const activeTurnStartedAt = activeSession?.turnStartedAt ?? null;
+  const isRunning = detailSession?.status === "running";
+  const activeTurnStartedAt = detailSession?.turnStartedAt ?? null;
   const activeSurvey = useMemo(
-    () => deriveSurveyState(activeSession),
-    [activeSession],
+    () => deriveSurveyState(detailSession),
+    [detailSession],
   );
   const peekSurvey = useMemo(
     () => deriveSurveyState(peekSession),
     [peekSession],
   );
+
+  useEffect(() => {
+    if (mode !== "open" || !showComposer) return;
+    const section = detailSectionRef.current;
+    const inner = composerInnerRef.current;
+    if (!section || !inner || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (composerAnimRef.current?.playState === "running") return;
+      lastComposerRectRef.current = inner.getBoundingClientRect();
+    });
+    observer.observe(section);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [mode, showComposer]);
+
+  useEffect(() => {
+    return () => {
+      composerAnimRef.current?.cancel();
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const inner = composerInnerRef.current;
+    if (mode !== "open" || !showComposer || !inner) {
+      prevIsHeroRef.current = null;
+      lastComposerRectRef.current = null;
+      return;
+    }
+
+    const prevIsHero = prevIsHeroRef.current;
+    const prevRect = lastComposerRectRef.current;
+    prevIsHeroRef.current = isHeroMode;
+
+    if (prevIsHero !== null && prevIsHero !== isHeroMode) {
+      const reduced = prefersReducedMotion();
+      const duration = isHeroMode ? COMPOSER_TO_HERO_MS : COMPOSER_TO_ACTIVE_MS;
+
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+
+      if (reduced) {
+        setShellTransition("idle");
+        composerAnimRef.current?.cancel();
+        composerAnimRef.current = null;
+        lastComposerRectRef.current = inner.getBoundingClientRect();
+        return;
+      }
+
+      setShellTransition(isHeroMode ? "to-hero" : "to-active");
+      transitionTimerRef.current = window.setTimeout(() => {
+        transitionTimerRef.current = null;
+        setShellTransition("idle");
+      }, duration + 40);
+
+      composerAnimRef.current?.cancel();
+      const nextRect = inner.getBoundingClientRect();
+      if (prevRect) {
+        const dy = prevRect.bottom - nextRect.bottom;
+        if (Math.abs(dy) > 1 && typeof inner.animate === "function") {
+          const anim = inner.animate(
+            [
+              { transform: `translate3d(0, ${dy}px, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ],
+            {
+              duration,
+              easing: COMPOSER_EASE,
+            },
+          );
+          composerAnimRef.current = anim;
+          anim.onfinish = () => {
+            if (composerAnimRef.current === anim) {
+              composerAnimRef.current = null;
+            }
+            if (composerInnerRef.current) {
+              lastComposerRectRef.current =
+                composerInnerRef.current.getBoundingClientRect();
+            }
+          };
+          anim.oncancel = () => {
+            if (composerAnimRef.current === anim) {
+              composerAnimRef.current = null;
+            }
+          };
+        }
+      }
+      lastComposerRectRef.current = nextRect;
+      return;
+    }
+
+    if (composerAnimRef.current?.playState !== "running") {
+      lastComposerRectRef.current = inner.getBoundingClientRect();
+    }
+  }, [isHeroMode, mode, showComposer]);
 
   useEffect(() => {
     if (!isRunning || activeTurnStartedAt === null) {
@@ -92,13 +265,13 @@ export const AgentPane: React.FC = () => {
   }, [isRunning, activeTurnStartedAt]);
 
   const totalWorkingMs = useMemo(() => {
-    if (!activeSession) return 0;
+    if (!detailSession) return 0;
     let sum = 0;
-    for (const pt of activeSession.promptTimings) {
+    for (const pt of detailSession.promptTimings) {
       for (const t of pt.turns) sum += t.completed_ms;
     }
     return sum;
-  }, [activeSession]);
+  }, [detailSession]);
 
   const workingMs =
     totalWorkingMs +
@@ -108,14 +281,14 @@ export const AgentPane: React.FC = () => {
   ).padStart(2, "0")}s`;
 
   const modelContextLength =
-    models.find((model) => model.id === activeSession?.model)?.context_length ??
+    models.find((model) => model.id === detailSession?.model)?.context_length ??
     200000;
-  const contextTokens = activeSession?.usage.context_tokens ?? 0;
+  const contextTokens = detailSession?.usage.context_tokens ?? 0;
   const contextRemainingPct = Math.max(
     0,
     Math.min(100, Math.round((1 - contextTokens / modelContextLength) * 100)),
   );
-  const usageCost = activeSession?.usage.cost_usd ?? 0;
+  const usageCost = detailSession?.usage.cost_usd ?? 0;
 
   const renderTaskTime = (label: string, epochMs: number) => (
     <span
@@ -154,21 +327,7 @@ export const AgentPane: React.FC = () => {
   };
 
   const openDetail = () => {
-    if (!selectedSessionId) {
-      const repoName = repo ? repo.split(/[/\\]/).filter(Boolean).pop() : null;
-      return (
-        <div className={styles.freshArea}>
-          <div className={styles.freshContent}>
-            <TaskComposer
-              key="new-task"
-              variant="hero"
-              placeholder="Describe the task you want to start…"
-            />
-          </div>
-        </div>
-      );
-    }
-    if (!activeSession) {
+    if (!isHeroMode && !detailSession) {
       return (
         <div className={styles.detailEmpty}>
           {loadingSessionId === selectedSessionId ? (
@@ -179,7 +338,8 @@ export const AgentPane: React.FC = () => {
         </div>
       );
     }
-    if (anchorLostIds.has(selectedSessionId)) {
+
+    if (isAnchorLost && activeSession) {
       return (
         <>
           <TaskDetailHeader
@@ -217,73 +377,118 @@ export const AgentPane: React.FC = () => {
         </>
       );
     }
+
+    const headerEnterClass =
+      shellTransition === "to-active" ? styles.detailHeaderEnter : "";
+    const timelineEnterClass =
+      shellTransition === "to-active" ? styles.timelineEnter : "";
+
     return (
       <>
-        <TaskDetailHeader
-          seed={activeSession.sessionId}
-          title={activeSession.summary?.trim() || "Untitled task"}
-          phase={activeSurvey.phase}
-          stations={activeSurvey.stations}
-          showTerrain={
-            activeSession.timeline.length > 0 ||
-            activeSession.status === "running"
-          }
-          statusHint={activeSurvey.statusHint}
-          meta={
-            <>
-              {renderAnchorChip({
-                surface: activeSession.surface,
-                file: activeSession.file,
-                line_start: activeSession.lineStart,
-                line_end: activeSession.lineEnd,
-                symbol: activeSession.symbol,
-              })}
-              {activeSession.scopeReceipt &&
-                activeSession.scopeReceipt.files > 0 && (
-                  <span className={styles.scopeReceipt}>
-                    {formatScopeReceipt(activeSession.scopeReceipt)}
-                  </span>
-                )}
-              <div className={styles.detailMetaRight}>
-                <span
-                  className={styles.contextLabel}
-                  title={`${contextTokens.toLocaleString()} of ${modelContextLength.toLocaleString()} tokens in current context`}
-                >
-                  {contextRemainingPct}% Context Remaining
-                </span>
-                <span
-                  className={styles.costValue}
-                  title="Total session cost (AI + web search)"
-                >
-                  ${usageCost.toFixed(4)}
-                </span>
-                <span
-                  className={styles.timeValue}
-                  title="Total working time across the session"
-                >
-                  {workingTimeLabel}
-                </span>
-              </div>
-            </>
-          }
-        />
-        <TaskTimeline
-          session={activeSession}
-          onOpenPath={onOpenPath}
-          resolveSymbol={resolveSymbol}
-          onResolve={() =>
-            void handleResolveSession(activeSession.sessionId, true)
-          }
-          resolving={
-            resolvingId === activeSession.sessionId ||
-            deletingSessionId !== null
-          }
-        />
-        <TaskComposer
-          key={`reply-${activeSession.sessionId}`}
-          sessionId={activeSession.sessionId}
-          onNewTask={handleNewTask}
-        />
+        {!isHeroMode && detailSession && (
+          <>
+            <div className={`${styles.detailHeaderWrap} ${headerEnterClass}`}>
+              <TaskDetailHeader
+                seed={detailSession.sessionId}
+                title={detailSession.summary?.trim() || "Untitled task"}
+                phase={activeSurvey.phase}
+                stations={activeSurvey.stations}
+                showTerrain={
+                  !isPendingCreate &&
+                  (detailSession.timeline.length > 0 ||
+                    detailSession.status === "running")
+                }
+                statusHint={activeSurvey.statusHint}
+                meta={
+                  <>
+                    {renderAnchorChip({
+                      surface: detailSession.surface,
+                      file: detailSession.file,
+                      line_start: detailSession.lineStart,
+                      line_end: detailSession.lineEnd,
+                      symbol: detailSession.symbol,
+                    })}
+                    {detailSession.scopeReceipt &&
+                      detailSession.scopeReceipt.files > 0 && (
+                        <span className={styles.scopeReceipt}>
+                          {formatScopeReceipt(detailSession.scopeReceipt)}
+                        </span>
+                      )}
+                    <div className={styles.detailMetaRight}>
+                      <span
+                        className={styles.contextLabel}
+                        title={`${contextTokens.toLocaleString()} of ${modelContextLength.toLocaleString()} tokens in current context`}
+                      >
+                        {contextRemainingPct}% Context Remaining
+                      </span>
+                      <span
+                        className={styles.costValue}
+                        title="Total session cost (AI + web search)"
+                      >
+                        ${usageCost.toFixed(4)}
+                      </span>
+                      <span
+                        className={styles.timeValue}
+                        title="Total working time across the session"
+                      >
+                        {workingTimeLabel}
+                      </span>
+                    </div>
+                  </>
+                }
+              />
+            </div>
+            <div className={`${styles.timelineWrap} ${timelineEnterClass}`}>
+              <TaskTimeline
+                session={detailSession}
+                onOpenPath={onOpenPath}
+                resolveSymbol={resolveSymbol}
+                onResolve={
+                  activeSession
+                    ? () =>
+                        void handleResolveSession(activeSession.sessionId, true)
+                    : undefined
+                }
+                resolving={
+                  activeSession !== null &&
+                  (resolvingId === activeSession.sessionId ||
+                    deletingSessionId !== null)
+                }
+              />
+            </div>
+          </>
+        )}
+
+        {showComposer && (
+          <div
+            className={`${styles.composerSlot} ${
+              isHeroMode ? styles.composerSlotHero : styles.composerSlotDocked
+            }`}
+            data-transition={
+              shellTransition !== "idle" ? shellTransition : undefined
+            }
+          >
+            <div className={styles.composerDockBackdrop} aria-hidden="true" />
+            <div ref={composerInnerRef} className={styles.composerInner}>
+              <TaskComposer
+                key={composerKeyRef.current}
+                sessionId={
+                  isHeroMode || isPendingCreate
+                    ? undefined
+                    : (activeSession?.sessionId ?? undefined)
+                }
+                variant={isHeroMode ? "hero" : "docked"}
+                pending={isPendingCreate}
+                placeholder={
+                  isHeroMode
+                    ? "Describe the task you want to start…"
+                    : "Ask a follow-up…"
+                }
+                onNewTask={handleNewTask}
+              />
+            </div>
+          </div>
+        )}
       </>
     );
   };
@@ -497,6 +702,7 @@ export const AgentPane: React.FC = () => {
             </div>
           </section>
           <section
+            ref={detailSectionRef}
             className={styles.detailSection}
             aria-label="Task conversation"
           >

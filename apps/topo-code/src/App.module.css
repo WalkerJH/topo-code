@@ -15,21 +15,64 @@
   box-sizing: border-box;
   padding: 0 var(--space-12);
   background: var(--bg-shell);
-}
 
-.topbarLeft {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  flex: 1;
-}
+  & .topbarLeft {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-8);
+    min-width: 0;
+    flex: 1;
 
-.topbarRight {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  flex-shrink: 0;
+    & .logo {
+      display: block;
+      width: var(--control-h-md);
+      height: var(--control-h-md);
+      border-radius: var(--radius-sm);
+      border: var(--border-w-thin) solid var(--border);
+      box-shadow: var(--shadow-control);
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    & .repoPicker {
+      display: flex;
+      align-items: center;
+      gap: var(--space-8);
+      min-width: 0;
+      flex: 0 1 auto;
+
+      & button.repoPickerButton {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-6);
+        max-width: 100%;
+        min-width: 0;
+
+        & svg {
+          flex-shrink: 0;
+        }
+
+        & .repoPickerLabel {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          font-family: var(--font-mono);
+          font-size: var(--text-sm);
+        }
+
+        & .repoPickerSpinner {
+          animation: statusSpin var(--duration-spin) linear infinite;
+        }
+      }
+    }
+  }
+
+  & .topbarRight {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    flex-shrink: 0;
+  }
 }
 
 .paneTopBar {
@@ -41,94 +84,51 @@
   padding: 0 var(--space-12) 0 0;
   background: var(--bg);
   border-bottom: var(--border-w-thin) solid var(--border);
-}
 
-.paneTopBarSidebar {
-  display: flex;
-  align-items: center;
-  width: var(--workspace-sidebar-w);
-  flex-shrink: 0;
-  padding-left: var(--space-12);
-  min-width: 0;
-}
-
-.paneTopBarMain {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
-  flex: 1;
-  min-width: 0;
-}
-
-.paneTopBarActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  flex-shrink: 0;
-}
-
-.logo {
-  display: block;
-  width: var(--control-h-md);
-  height: var(--control-h-md);
-  border-radius: var(--radius-sm);
-  border: var(--border-w-thin) solid var(--border);
-  box-shadow: var(--shadow-control);
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.paneTopBarDivider {
-  width: var(--border-w-thin);
-  height: 14px;
-  background: var(--border);
-  flex-shrink: 0;
-}
-
-.jumpButton {
-  flex-shrink: 0;
-}
-
-.keyHint {
-  flex-shrink: 0;
-  padding: 0 4px;
-  border: var(--border-w-thin) solid var(--border);
-  border-radius: var(--radius-xs);
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-
-.repoPicker {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  flex: 0 1 auto;
-
-  & button.repoPickerButton {
-    display: inline-flex;
+  & .paneTopBarSidebar {
+    display: flex;
     align-items: center;
-    gap: var(--space-6);
-    max-width: 100%;
+    width: var(--workspace-sidebar-w);
+    flex-shrink: 0;
+    padding-left: var(--space-12);
+    min-width: 0;
+  }
+
+  & .paneTopBarMain {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    flex: 1;
     min-width: 0;
 
-    & svg {
+    & .paneTopBarActions {
+      display: flex;
+      align-items: center;
+      gap: var(--space-8);
       flex-shrink: 0;
-    }
 
-    & .repoPickerLabel {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-    }
+      & .paneTopBarDivider {
+        width: var(--border-w-thin);
+        height: 14px;
+        background: var(--border);
+        flex-shrink: 0;
+      }
 
-    & .repoPickerSpinner {
-      animation: statusSpin var(--duration-spin) linear infinite;
+      & .jumpButton {
+        flex-shrink: 0;
+
+        & .keyHint {
+          flex-shrink: 0;
+          padding: 0 4px;
+          border: var(--border-w-thin) solid var(--border);
+          border-radius: var(--radius-xs);
+          color: var(--muted);
+          font-family: var(--font-mono);
+          font-size: var(--text-sm);
+          line-height: 1.4;
+        }
+      }
     }
   }
 }
@@ -148,55 +148,55 @@
     align-items: center;
     gap: var(--space-12);
     flex-shrink: 0;
-  }
-}
 
-.statusItem {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-medium);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--muted);
+    & .statusItem {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-4);
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: var(--font-weight-medium);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      color: var(--muted);
 
-  &.statusButton {
-    background: transparent;
-    border: none;
-    padding: var(--space-2) var(--space-6);
-    margin: 0 calc(-1 * var(--space-6));
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    font: inherit;
-    line-height: var(--leading-none);
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default);
+      &.statusButton {
+        background: transparent;
+        border: none;
+        padding: var(--space-2) var(--space-6);
+        margin: 0 calc(-1 * var(--space-6));
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+        font: inherit;
+        line-height: var(--leading-none);
+        transition:
+          background var(--duration-fast) var(--ease-default),
+          color var(--duration-fast) var(--ease-default);
 
-    &:hover {
-      background: var(--bg-hover);
-      color: var(--text);
+        &:hover {
+          background: var(--bg-hover);
+          color: var(--text);
+        }
+
+        &:focus-visible {
+          outline: 1px solid var(--accent);
+          outline-offset: 1px;
+        }
+      }
+
+      &.statusError {
+        color: var(--red);
+
+        &:hover {
+          color: var(--red);
+          background: var(--red-bg);
+        }
+      }
+
+      & .statusSpinner {
+        animation: statusSpin var(--duration-spin) linear infinite;
+      }
     }
-
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: 1px;
-    }
-  }
-
-  &.statusError {
-    color: var(--red);
-
-    &:hover {
-      color: var(--red);
-      background: var(--red-bg);
-    }
-  }
-
-  & .statusSpinner {
-    animation: statusSpin var(--duration-spin) linear infinite;
   }
 }
 
@@ -371,21 +371,21 @@
     min-height: 0;
     display: flex;
     isolation: isolate;
-  }
-}
 
-.viewPane {
-  position: absolute;
-  inset: 0;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
+    & .viewPane {
+      position: absolute;
+      inset: 0;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
 
-  &.viewPaneHidden {
-    content-visibility: hidden;
-    visibility: hidden;
-    pointer-events: none;
-    z-index: -1;
+      &.viewPaneHidden {
+        content-visibility: hidden;
+        visibility: hidden;
+        pointer-events: none;
+        z-index: -1;
+      }
+    }
   }
 }
 

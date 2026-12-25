@@ -124,6 +124,15 @@ export interface TasksProviderProps {
   children: React.ReactNode;
 }
 
+export interface PendingTaskCreate {
+  id: string;
+  userMsgId: string;
+  prompt: string;
+  model: string;
+  reasoningEffort: string;
+  startedAt: number;
+}
+
 export interface TasksContextValue {
   repo: string;
   snapshotReady: boolean;
@@ -137,6 +146,7 @@ export interface TasksContextValue {
   mode: TaskMode;
   setMode: (mode: TaskMode) => void;
   selectedSessionId: string | null;
+  pendingCreate: PendingTaskCreate | null;
   peekSessionId: string | null;
   loadingSessionId: string | null;
   openTasks: SessionListItem[];
@@ -242,6 +252,14 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null,
   );
+  const [pendingCreate, setPendingCreate] = useState<PendingTaskCreate | null>(
+    null,
+  );
+  const pendingCreateIdRef = useRef<string | null>(null);
+  const clearPendingCreate = useCallback(() => {
+    pendingCreateIdRef.current = null;
+    setPendingCreate(null);
+  }, []);
   const [peekSessionId, setPeekSessionId] = useState<string | null>(null);
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
@@ -735,6 +753,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
       const wasOpenOnCanvas = openPlateTaskIdRef.current === sessionId;
       setOpenPlateTaskId((prev) => (prev === sessionId ? null : prev));
       if (wasOpenOnCanvas) {
+        clearPendingCreate();
         setMode("open");
         setPeekSessionId(null);
         setSelectedSessionId(sessionId);
@@ -742,7 +761,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
       clearLocalAnchor(sessionId);
       void unanchorAgentSession(sessionId).catch(() => {});
     },
-    [clearLocalAnchor],
+    [clearLocalAnchor, clearPendingCreate],
   );
 
   useEffect(() => {
@@ -825,14 +844,16 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
   );
 
   const handleNewTask = useCallback(() => {
+    clearPendingCreate();
     setMode("open");
     setSelectedSessionId(null);
     setPeekSessionId(null);
     setSessionsError(null);
-  }, []);
+  }, [clearPendingCreate]);
 
   const handleSelectOpenTask = useCallback(
     (sessionId: string) => {
+      clearPendingCreate();
       setMode("open");
       setPeekSessionId(null);
       setSelectedSessionId(sessionId);
@@ -840,7 +861,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
         void ensureSessionLoaded(sessionId);
       }
     },
-    [ensureSessionLoaded],
+    [clearPendingCreate, ensureSessionLoaded],
   );
 
   const openPinnedTask = useCallback(
@@ -947,6 +968,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
             ),
           );
           setPeekSessionId((prev) => (prev === sessionId ? null : prev));
+          clearPendingCreate();
           setMode("open");
           setSelectedSessionId(sessionId);
           if (!viewsByIdRef.current[sessionId]) {
@@ -960,7 +982,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
         setResolvingId((prev) => (prev === sessionId ? null : prev));
       }
     },
-    [ensureSessionLoaded, resolvingId, updateView],
+    [clearPendingCreate, ensureSessionLoaded, resolvingId, updateView],
   );
 
   const handleResolveSelected = useCallback(async () => {
@@ -983,6 +1005,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
           ),
         );
         setPeekSessionId((prev) => (prev === sessionId ? null : prev));
+        clearPendingCreate();
         setMode("open");
         setSelectedSessionId(sessionId);
         if (!viewsByIdRef.current[sessionId]) {
@@ -995,7 +1018,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
         setResolvingId((prev) => (prev === sessionId ? null : prev));
       }
     },
-    [ensureSessionLoaded, resolvingId, updateView],
+    [clearPendingCreate, ensureSessionLoaded, resolvingId, updateView],
   );
 
   const deleteSession = useCallback(async (sessionId: string) => {
@@ -1043,6 +1066,23 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
 
       const userMsgId = `usr-${Date.now()}`;
       setSessionsError(null);
+
+      let pendingId: string | null = null;
+      if (!targetSessionId && opts.selectOnCreate) {
+        pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        pendingCreateIdRef.current = pendingId;
+        setMode("open");
+        setPeekSessionId(null);
+        setSelectedSessionId(null);
+        setPendingCreate({
+          id: pendingId,
+          userMsgId,
+          prompt: trimmed,
+          model: chosenModel,
+          reasoningEffort: opts.reasoningEffort || "",
+          startedAt: performance.now(),
+        });
+      }
 
       if (targetSessionId && targetView) {
         updateView(targetSessionId, (existing) => ({
@@ -1152,13 +1192,21 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
         });
 
         if (!targetSessionId && opts.selectOnCreate) {
-          setMode("open");
-          setPeekSessionId(null);
-          setSelectedSessionId(sid);
+          if (!pendingId || pendingCreateIdRef.current === pendingId) {
+            pendingCreateIdRef.current = null;
+            setMode("open");
+            setPeekSessionId(null);
+            setSelectedSessionId(sid);
+            setPendingCreate(null);
+          }
         }
         return snap;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (pendingId && pendingCreateIdRef.current === pendingId) {
+          pendingCreateIdRef.current = null;
+          setPendingCreate(null);
+        }
         if (targetSessionId) {
           updateView(targetSessionId, (existing) => ({
             ...existing,
@@ -1310,6 +1358,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
     mode,
     setMode,
     selectedSessionId,
+    pendingCreate,
     peekSessionId,
     loadingSessionId,
     openTasks,
