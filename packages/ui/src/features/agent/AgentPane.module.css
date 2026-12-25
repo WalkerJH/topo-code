@@ -322,7 +322,6 @@
   flex-shrink: 0;
   display: flex;
   align-items: stretch;
-  min-height: 92px;
   padding: var(--space-10) var(--space-12);
   background: var(--bg);
   border-bottom: var(--border-w-thin) solid var(--border);

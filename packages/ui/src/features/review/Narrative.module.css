@@ -1048,8 +1048,10 @@
 }
 
 .emptyState {
+  width: 100%;
   margin: 0 auto;
   padding: var(--space-32) var(--space-16);
+  background: var(--bg-code);
 }
 
 .structuralList {
