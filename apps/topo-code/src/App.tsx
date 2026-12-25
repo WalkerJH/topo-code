@@ -610,9 +610,7 @@ const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
     <div className={styles.paneTopBarMain}>
       <TrailBar trail={trail} onBack={onTrailBack} onForward={onTrailForward} />
       <div className={styles.paneTopBarActions}>
-        {trail.entries.length > 0 && (
-          <span className={styles.paneTopBarDivider} aria-hidden="true" />
-        )}
+        <span className={styles.paneTopBarDivider} aria-hidden="true" />
         <Button
           size="xs"
           variant="ghost"

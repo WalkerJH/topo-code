@@ -19,10 +19,6 @@ export const TrailBar: React.FC<TrailBarProps> = ({
   const canBack = trail.index > 0;
   const canForward = trail.index >= 0 && trail.index < trail.entries.length - 1;
 
-  if (trail.entries.length === 0) {
-    return null;
-  }
-
   return (
     <nav className={styles.trail} aria-label="Navigation trail">
       <div className={styles.navControls}>
