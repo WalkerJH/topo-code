@@ -375,10 +375,77 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
   const [activePath, setActivePathState] = useState<string | null>(null);
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  const onActiveFileChangeRef = useRef(onActiveFileChange);
+  onActiveFileChangeRef.current = onActiveFileChange;
+  const onOpenFilesChangeRef = useRef(onOpenFilesChange);
+  onOpenFilesChangeRef.current = onOpenFilesChange;
+  const lastOpenFilesSigRef = useRef("");
 
-  useEffect(() => {
-    onActiveFileChange?.(activePath);
-  }, [activePath, onActiveFileChange]);
+  const notifyOpenFilesIfChanged = useCallback(
+    (nextOrder: string[], nextTabs: Record<string, FileTab>) => {
+      // The signature encodes tab order and dirty state, so content edits that
+      // do not change dirtiness do not re-notify the parent.
+      const sig = nextOrder
+        .map((path) => {
+          const tab = nextTabs[path];
+          const dirty = Boolean(tab && tab.content !== tab.savedContent);
+          return `${dirty ? "1" : "0"}${path}`;
+        })
+        .join("\n");
+      if (sig === lastOpenFilesSigRef.current) return;
+      lastOpenFilesSigRef.current = sig;
+      onOpenFilesChangeRef.current?.(
+        nextOrder.map((path) => {
+          const tab = nextTabs[path];
+          return {
+            path,
+            dirty: Boolean(tab && tab.content !== tab.savedContent),
+          };
+        }),
+      );
+    },
+    [],
+  );
+
+  const applyTabs = useCallback(
+    (updater: (prev: Record<string, FileTab>) => Record<string, FileTab>) => {
+      const next = updater(tabsRef.current);
+      if (next === tabsRef.current) return;
+      tabsRef.current = next;
+      setTabsState(next);
+      notifyOpenFilesIfChanged(orderRef.current, next);
+    },
+    [notifyOpenFilesIfChanged],
+  );
+
+  const updateTab = useCallback(
+    (path: string, updater: (tab: FileTab) => FileTab) => {
+      applyTabs((prev) => {
+        const tab = prev[path];
+        if (!tab) return prev;
+        return { ...prev, [path]: updater(tab) };
+      });
+    },
+    [applyTabs],
+  );
+
+  const applyOrder = useCallback(
+    (updater: (prev: string[]) => string[]) => {
+      const next = updater(orderRef.current);
+      if (next === orderRef.current) return;
+      orderRef.current = next;
+      setOrder(next);
+      notifyOpenFilesIfChanged(next, tabsRef.current);
+    },
+    [notifyOpenFilesIfChanged],
+  );
+
+  const setActivePath = useCallback((path: string | null) => {
+    if (activePathRef.current === path) return;
+    activePathRef.current = path;
+    setActivePathState(path);
+    onActiveFileChangeRef.current?.(path);
+  }, []);
   const [pendingReveal, setPendingReveal] = useState<
     (RevealLineRequest & { file: string }) | null
   >(null);
@@ -437,53 +504,35 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
     }
     return set;
   }, [tabs]);
-  const dirtyOpenFilesRef = useRef(dirtyOpenFiles);
-  dirtyOpenFilesRef.current = dirtyOpenFiles;
-  const openFilesSignature = useMemo(
-    () =>
-      order
-        .map((path) => `${dirtyOpenFiles.has(path) ? "1" : "0"}${path}`)
-        .join("\n"),
-    [order, dirtyOpenFiles],
+
+  const handleDiskFileReplaced = useCallback(
+    (entry: ReplacedFileEntry) => {
+      applyTabs((prev) => {
+        const existing = prev[entry.file];
+        if (!existing) return prev;
+        // Only update clean tabs directly; dirty tabs are handled via handleReplaceDirtyTab
+        if (existing.content !== existing.savedContent) return prev;
+        editorStatesRef.current.delete(entry.file);
+        return {
+          ...prev,
+          [entry.file]: {
+            ...existing,
+            content: entry.content,
+            savedContent: entry.content,
+            baseHash: entry.hash,
+            baseMtimeMs: entry.mtime_ms,
+            conflict: null,
+            generation: existing.generation + 1,
+          },
+        };
+      });
+    },
+    [applyTabs],
   );
-
-  useEffect(() => {
-    // The signature encodes tab order and dirty state, so content edits that do not
-    // change dirtiness do not re-notify the parent.
-    void openFilesSignature;
-    onOpenFilesChange?.(
-      orderRef.current.map((path) => ({
-        path,
-        dirty: dirtyOpenFilesRef.current.has(path),
-      })),
-    );
-  }, [openFilesSignature, onOpenFilesChange]);
-
-  const handleDiskFileReplaced = useCallback((entry: ReplacedFileEntry) => {
-    setTabsState((prev) => {
-      const existing = prev[entry.file];
-      if (!existing) return prev;
-      // Only update clean tabs directly; dirty tabs are handled via handleReplaceDirtyTab
-      if (existing.content !== existing.savedContent) return prev;
-      editorStatesRef.current.delete(entry.file);
-      return {
-        ...prev,
-        [entry.file]: {
-          ...existing,
-          content: entry.content,
-          savedContent: entry.content,
-          baseHash: entry.hash,
-          baseMtimeMs: entry.mtime_ms,
-          conflict: null,
-          generation: existing.generation + 1,
-        },
-      };
-    });
-  }, []);
 
   const handleReplaceDirtyTab = useCallback(
     (file: string, req: OpenTabReplaceQuery): number => {
-      const existing = tabs[file];
+      const existing = tabsRef.current[file];
       if (!existing) return 0;
       const lineSet = new Set(req.lines);
       const source = req.regexp
@@ -518,7 +567,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       if (replacedCount === 0) return 0;
       const nextContent = lines.join("");
       editorStatesRef.current.delete(file);
-      setTabsState((prev) => {
+      applyTabs((prev) => {
         const cur = prev[file];
         if (!cur) return prev;
         return {
@@ -532,7 +581,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       });
       return replacedCount;
     },
-    [tabs],
+    [applyTabs],
   );
   const [pendingClose, setPendingClose] = useState<string | null>(null);
   const [sidePanelMode, setSidePanelMode] = useState<
@@ -585,33 +634,6 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       }
     };
   }, [repo]);
-
-  const applyTabs = useCallback(
-    (updater: (prev: Record<string, FileTab>) => Record<string, FileTab>) => {
-      setTabsState((prev) => {
-        const next = updater(prev);
-        tabsRef.current = next;
-        return next;
-      });
-    },
-    [],
-  );
-
-  const updateTab = useCallback(
-    (path: string, updater: (tab: FileTab) => FileTab) => {
-      applyTabs((prev) => {
-        const tab = prev[path];
-        if (!tab) return prev;
-        return { ...prev, [path]: updater(tab) };
-      });
-    },
-    [applyTabs],
-  );
-
-  const setActivePath = useCallback((path: string | null) => {
-    activePathRef.current = path;
-    setActivePathState(path);
-  }, []);
 
   const clearBufferTimer = useCallback((path: string) => {
     const timer = bufferTimersRef.current.get(path);
@@ -677,11 +699,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
         conflict: null,
       };
       applyTabs((prev) => ({ ...prev, [file]: loadingTab }));
-      setOrder((prev) => {
-        const next = prev.includes(file) ? prev : [...prev, file];
-        orderRef.current = next;
-        return next;
-      });
+      applyOrder((prev) => (prev.includes(file) ? prev : [...prev, file]));
       setActivePath(file);
       try {
         const res = await readRepoFile(repo, file);
@@ -710,7 +728,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
         }));
       }
     },
-    [repo, applyTabs, updateTab, setActivePath],
+    [repo, applyTabs, applyOrder, updateTab, setActivePath],
   );
 
   useEffect(() => {
@@ -892,8 +910,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       editorStatesRef.current.delete(path);
       const idx = orderRef.current.indexOf(path);
       const nextOrder = orderRef.current.filter((item) => item !== path);
-      orderRef.current = nextOrder;
-      setOrder(nextOrder);
+      applyOrder(() => nextOrder);
       if (activePathRef.current === path) {
         const nextPath =
           nextOrder.length > 0
@@ -909,7 +926,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
       });
       setPendingClose((current) => (current === path ? null : current));
     },
-    [applyTabs, clearBufferTimer, sendBufferClean, setActivePath],
+    [applyTabs, applyOrder, clearBufferTimer, sendBufferClean, setActivePath],
   );
 
   const requestCloseTab = useCallback(
@@ -1308,6 +1325,7 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
         </div>
         {sidebarMode === "files" ? (
           <FileTree
+            key={repo}
             repo={repo}
             activePath={activePath}
             onOpenFile={handleOpenFromTree}

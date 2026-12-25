@@ -3,6 +3,13 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type FileTreeEntry, fetchFileTree } from "../../client";
 import { Chevron } from "../../primitives/Chevron";
+import {
+  TreeBranch,
+  TreeItem,
+  TreeList,
+  TreeRow,
+  TreeStatus,
+} from "../../primitives/Tree";
 import { ICON_SIZE } from "../../tokens";
 import styles from "./CodeWorkspace.module.css";
 
@@ -86,9 +93,6 @@ export const FileTree: React.FC<FileTreeProps> = ({
   );
 
   useEffect(() => {
-    setDirs({});
-    setExpanded({ "": true });
-    requestSeqRef.current = {};
     void loadDir("");
   }, [loadDir]);
 
@@ -100,39 +104,51 @@ export const FileTree: React.FC<FileTreeProps> = ({
     }
   };
 
-  const renderEntries = (path: string, depth: number): React.ReactNode => {
+  const renderEntries = (path: string): React.ReactNode => {
     const state = dirs[path];
     if (!state) {
-      return <div className={styles.treeMuted}>Loading…</div>;
+      return (
+        <TreeItem>
+          <TreeStatus>Loading…</TreeStatus>
+        </TreeItem>
+      );
     }
     if (state.loading && state.entries.length === 0) {
       return (
-        <div className={styles.treeMuted}>
-          <Loader2
-            size={ICON_SIZE.xs}
-            className={styles.spinner}
-            aria-hidden="true"
-          />
-          Loading…
-        </div>
+        <TreeItem>
+          <TreeStatus>
+            <Loader2
+              size={ICON_SIZE.xs}
+              className={styles.spinner}
+              aria-hidden="true"
+            />
+            Loading…
+          </TreeStatus>
+        </TreeItem>
       );
     }
     if (state.error) {
       return (
-        <div className={styles.treeError}>
-          <span>{state.error}</span>
-          <button
-            type="button"
-            className={styles.treeRetry}
-            onClick={() => void loadDir(path)}
-          >
-            Retry
-          </button>
-        </div>
+        <TreeItem>
+          <TreeStatus tone="error">
+            <span>{state.error}</span>
+            <button
+              type="button"
+              className={styles.treeRetry}
+              onClick={() => void loadDir(path)}
+            >
+              Retry
+            </button>
+          </TreeStatus>
+        </TreeItem>
       );
     }
     if (state.entries.length === 0) {
-      return <div className={styles.treeMuted}>Empty</div>;
+      return (
+        <TreeItem>
+          <TreeStatus>Empty</TreeStatus>
+        </TreeItem>
+      );
     }
     return (
       <>
@@ -141,44 +157,51 @@ export const FileTree: React.FC<FileTreeProps> = ({
           const isOpen = isDir && Boolean(expanded[entry.path]);
           const isActive = !isDir && entry.path === activePath;
           return (
-            <div key={entry.path}>
-              <button
-                type="button"
-                className={`${styles.treeRow} ${isActive ? styles.treeRowActive : ""}`}
-                style={{ paddingLeft: `${6 + depth * 12}px` }}
+            <TreeItem key={entry.path}>
+              <TreeRow
+                leading={
+                  isDir ? (
+                    <Chevron open={isOpen} />
+                  ) : (
+                    <span
+                      className={styles.treeFileSpacer}
+                      aria-hidden="true"
+                    />
+                  )
+                }
+                icon={
+                  isDir ? (
+                    isOpen ? (
+                      <FolderOpen size={ICON_SIZE.xs} aria-hidden="true" />
+                    ) : (
+                      <Folder size={ICON_SIZE.xs} aria-hidden="true" />
+                    )
+                  ) : entry.language ? (
+                    <FileCode2 size={ICON_SIZE.xs} aria-hidden="true" />
+                  ) : (
+                    <FileText size={ICON_SIZE.xs} aria-hidden="true" />
+                  )
+                }
+                label={entry.name}
+                selected={isActive}
                 onClick={() =>
                   isDir ? toggleDir(entry.path) : onOpenFile(entry.path)
                 }
                 title={entry.path}
-              >
-                {isDir ? (
-                  <Chevron open={isOpen} />
-                ) : (
-                  <span className={styles.treeFileSpacer} />
-                )}
-                {isDir ? (
-                  isOpen ? (
-                    <FolderOpen size={ICON_SIZE.xs} aria-hidden="true" />
-                  ) : (
-                    <Folder size={ICON_SIZE.xs} aria-hidden="true" />
-                  )
-                ) : entry.language ? (
-                  <FileCode2 size={ICON_SIZE.xs} aria-hidden="true" />
-                ) : (
-                  <FileText size={ICON_SIZE.xs} aria-hidden="true" />
-                )}
-                <span className={styles.treeName}>{entry.name}</span>
-              </button>
+                aria-expanded={isDir ? isOpen : undefined}
+              />
               {isDir && isOpen && (
-                <div>{renderEntries(entry.path, depth + 1)}</div>
+                <TreeBranch>{renderEntries(entry.path)}</TreeBranch>
               )}
-            </div>
+            </TreeItem>
           );
         })}
         {state.truncated && (
-          <div className={styles.treeMuted}>
-            Showing first {state.entries.length} entries
-          </div>
+          <TreeItem>
+            <TreeStatus>
+              Showing first {state.entries.length} entries
+            </TreeStatus>
+          </TreeItem>
         )}
       </>
     );
@@ -186,7 +209,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
   return (
     <nav className={styles.fileTree} aria-label="Repository files">
-      {renderEntries("", 0)}
+      <TreeList>{renderEntries("")}</TreeList>
     </nav>
   );
 };

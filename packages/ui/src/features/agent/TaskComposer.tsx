@@ -1,6 +1,6 @@
 import { Plus, SendHorizontal, Square } from "lucide-react";
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/Button";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { ModelSelect } from "../../primitives/ModelSelect";
@@ -53,20 +53,20 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
   const inputRowRef = useRef<HTMLDivElement | null>(null);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
-  const prevSessionIdRef = useRef<string | null>(sessionId ?? null);
-
-  useEffect(() => {
-    const prev = prevSessionIdRef.current;
-    const next = sessionId ?? null;
-    prevSessionIdRef.current = next;
+  const normalizedSessionId = sessionId ?? null;
+  const [prevSessionId, setPrevSessionId] = useState<string | null>(
+    normalizedSessionId,
+  );
+  if (prevSessionId !== normalizedSessionId) {
+    setPrevSessionId(normalizedSessionId);
     // Clear draft reply text & errors when switching away from a real session
     // to a new task, while preserving draft text if a new-task create fails
     // and rolls back (undefined -> undefined).
-    if (prev !== null && next === null) {
+    if (prevSessionId !== null && normalizedSessionId === null) {
       setPrompt("");
       setSubmitError(null);
     }
-  }, [sessionId]);
+  }
 
   const activeSession = sessionId ? (viewsById[sessionId] ?? null) : null;
   const model = activeSession ? activeSession.model : draftModel;

@@ -333,30 +333,6 @@
     border-bottom-color: var(--red-border);
   }
 
-  & .detailHeaderCanvas {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
-
-  & .detailHeaderScrim {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    pointer-events: none;
-    /* Softly feather top title and bottom meta bands while leaving the middle terrain crisp. */
-    background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--bg) 74%, transparent) 0%,
-      color-mix(in srgb, var(--bg) 18%, transparent) 38%,
-      color-mix(in srgb, var(--bg) 18%, transparent) 64%,
-      color-mix(in srgb, var(--bg) 78%, transparent) 100%
-    );
-  }
-
   & .detailHeading {
     position: relative;
     z-index: 2;
@@ -1055,5 +1031,14 @@
   .composerSlotDocked[data-transition="to-active"] .composerDockBackdrop,
   .composerSlotDocked[data-transition="to-active"] .composerNewTaskBtn {
     animation: none;
+  }
+}
+
+.composerSlot.composerSlotHero[data-transition="snap"],
+.composerSlot.composerSlotDocked[data-transition="snap"] {
+  & .composer,
+  & .composerInputRow,
+  & .composerDockBackdrop {
+    transition: none;
   }
 }

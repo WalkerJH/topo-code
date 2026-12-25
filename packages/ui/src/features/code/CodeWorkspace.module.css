@@ -34,61 +34,13 @@
     min-height: 0;
     overflow: auto;
     padding: var(--space-8);
-
-    & .treeRow {
-      appearance: none;
-      display: flex;
-      align-items: center;
-      gap: var(--space-4);
-      width: 100%;
-      padding: var(--space-4) var(--space-8);
-      border: var(--border-w-thin) solid transparent;
-      border-radius: var(--radius-sm);
-      background: transparent;
-      color: var(--text-soft);
-      font-family: var(--font-mono);
-      font-size: var(--text-med);
-      line-height: 1.5;
-      text-align: left;
-      cursor: pointer;
-      transition:
-        background var(--duration-fast) var(--ease-default),
-        border-color var(--duration-fast) var(--ease-default),
-        color var(--duration-fast) var(--ease-default);
-
-      &:hover {
-        background: var(--bg-hover);
-        color: var(--text);
-      }
-
-      &:focus-visible {
-        outline: 1px solid var(--accent);
-        outline-offset: -1px;
-      }
-
-      &.treeRowActive {
-        background: var(--surface-elevated);
-        border-color: var(--border);
-        color: var(--text);
-      }
-
-      & svg {
-        flex-shrink: 0;
-      }
-
-      & .treeFileSpacer {
-        display: inline-block;
-        width: 10px;
-        flex-shrink: 0;
-      }
-
-      & .treeName {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
   }
+}
+
+.treeFileSpacer {
+  display: inline-block;
+  width: var(--text-med);
+  flex-shrink: 0;
 }
 
 .treeMuted {
@@ -101,25 +53,16 @@
   font-size: var(--text-sm);
 }
 
-.treeError {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-6) var(--space-12);
-  color: var(--red-soft);
-  font-size: var(--text-sm);
-
-  & .treeRetry {
-    align-self: flex-start;
-    appearance: none;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--accent);
-    font: inherit;
-    cursor: pointer;
-    text-decoration: underline;
-  }
+.treeRetry {
+  align-self: flex-start;
+  appearance: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 .editorArea {

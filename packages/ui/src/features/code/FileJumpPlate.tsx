@@ -83,29 +83,23 @@ export const FileJumpPlate: React.FC<FileJumpPlateProps> = ({
   );
   const results = ranking.results;
   const hasQuery = query.trim().length > 0;
+  const clampedActiveIndex =
+    results.length > 0 ? Math.min(activeIndex, results.length - 1) : 0;
   const activeOptionId =
-    results.length > 0
-      ? optionId(Math.min(activeIndex, results.length - 1))
-      : undefined;
+    results.length > 0 ? optionId(clampedActiveIndex) : undefined;
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
   useEffect(() => {
-    if (activeIndex >= results.length) {
-      setActiveIndex(results.length > 0 ? results.length - 1 : 0);
-    }
-  }, [activeIndex, results.length]);
-
-  useEffect(() => {
-    void activeIndex;
+    void clampedActiveIndex;
     void results;
     const active = listRef.current?.querySelector<HTMLElement>(
       '[data-active="true"]',
     );
     active?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, results]);
+  }, [clampedActiveIndex, results]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
@@ -128,7 +122,7 @@ export const FileJumpPlate: React.FC<FileJumpPlateProps> = ({
       return;
     }
     if (event.key === "Enter") {
-      const target = results[Math.min(activeIndex, results.length - 1)];
+      const target = results[clampedActiveIndex];
       if (!target) return;
       event.preventDefault();
       event.stopPropagation();
@@ -162,7 +156,7 @@ export const FileJumpPlate: React.FC<FileJumpPlateProps> = ({
     const dirPart = result.path.slice(0, basenameStart);
     const basePart = result.path.slice(basenameStart);
     const indices = new Set(result.matchIndices);
-    const isActive = index === Math.min(activeIndex, results.length - 1);
+    const isActive = index === clampedActiveIndex;
     rows.push(
       <button
         key={result.path}

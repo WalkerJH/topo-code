@@ -144,18 +144,34 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const lastFocusSeqRef = useRef<number | null>(null);
   const lastExpandReplaceSeqRef = useRef<number>(0);
-  const lastSeedSeqRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [query, setQuery] = useState("");
+  const [prevSeedSeq, setPrevSeedSeq] = useState<number | null>(
+    seedQuery?.seq ?? null,
+  );
+  const [prevExpandReplaceSeq, setPrevExpandReplaceSeq] =
+    useState<number>(expandReplaceSeq);
+  const [query, setQuery] = useState(() => seedQuery?.text ?? "");
   const [replaceText, setReplaceText] = useState("");
-  const [showReplace, setShowReplace] = useState(false);
+  const [showReplace, setShowReplace] = useState(() => expandReplaceSeq > 0);
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const [regexp, setRegexp] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [includeGlob, setIncludeGlob] = useState("");
   const [excludeGlob, setExcludeGlob] = useState("");
+
+  if (seedQuery && seedQuery.seq !== prevSeedSeq) {
+    setPrevSeedSeq(seedQuery.seq);
+    if (seedQuery.text) {
+      setQuery(seedQuery.text);
+    }
+  }
+
+  if (expandReplaceSeq !== prevExpandReplaceSeq) {
+    setPrevExpandReplaceSeq(expandReplaceSeq);
+    setShowReplace(true);
+  }
 
   const [loading, setLoading] = useState(false);
   const [loadingDelayed, setLoadingDelayed] = useState(false);
@@ -182,20 +198,9 @@ export const ProjectSearchPanel: React.FC<ProjectSearchPanelProps> = ({
   useEffect(() => {
     if (expandReplaceSeq === lastExpandReplaceSeqRef.current) return;
     lastExpandReplaceSeqRef.current = expandReplaceSeq;
-    setShowReplace(true);
-    window.requestAnimationFrame(() => {
-      replaceInputRef.current?.focus();
-      replaceInputRef.current?.select();
-    });
+    replaceInputRef.current?.focus();
+    replaceInputRef.current?.select();
   }, [expandReplaceSeq]);
-
-  useEffect(() => {
-    if (!seedQuery || lastSeedSeqRef.current === seedQuery.seq) return;
-    lastSeedSeqRef.current = seedQuery.seq;
-    if (seedQuery.text) {
-      setQuery(seedQuery.text);
-    }
-  }, [seedQuery]);
 
   const runSearch = useCallback(
     async (

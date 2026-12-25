@@ -484,8 +484,7 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
     openPlateTaskId,
     toggleTaskPlate,
     anchorLostIds,
-    apertureRequest,
-    clearApertureRequest,
+    registerApertureHandler,
   } = useTasks();
   const deltaRef = useRef(delta);
   deltaRef.current = delta;
@@ -584,21 +583,23 @@ export const TaskCanvasLayer: React.FC<TaskCanvasLayerProps> = ({
     [],
   );
 
-  useEffect(() => {
-    if (!apertureRequest) return;
-    const panel = mainPanelRef.current;
-    const localRect =
-      panel && apertureRequest.element?.isConnected
-        ? toLocalRect(apertureRequest.element.getBoundingClientRect(), panel)
-        : null;
-    const scopes = buildAnchorScopes(apertureRequest.anchor, deltaRef.current, {
-      baseKind: apertureRequest.baseKind,
-      groupId: apertureRequest.groupId,
-      element: apertureRequest.element,
-    });
-    openAperture(scopes, localRect);
-    clearApertureRequest();
-  }, [apertureRequest, clearApertureRequest, mainPanelRef, openAperture]);
+  useEffect(
+    () =>
+      registerApertureHandler((request) => {
+        const panel = mainPanelRef.current;
+        const localRect =
+          panel && request.element?.isConnected
+            ? toLocalRect(request.element.getBoundingClientRect(), panel)
+            : null;
+        const scopes = buildAnchorScopes(request.anchor, deltaRef.current, {
+          baseKind: request.baseKind,
+          groupId: request.groupId,
+          element: request.element,
+        });
+        openAperture(scopes, localRect);
+      }),
+    [mainPanelRef, openAperture, registerApertureHandler],
+  );
 
   useEffect(() => {
     const panel = mainPanelRef.current;

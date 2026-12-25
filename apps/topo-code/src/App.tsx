@@ -762,6 +762,10 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const openSettingsModal = useCallback(() => {
+    setFileJumpOpen(false);
+    setShowSettingsModal(true);
+  }, []);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [semanticVersion, setSemanticVersion] = useState(0);
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
@@ -821,6 +825,7 @@ export const App: React.FC = () => {
         if (cancelled) return;
         setLanguagePacks(res.packs);
         if (res.needs_setup) {
+          setFileJumpOpen(false);
           setPackSetupPacks(res.packs);
           setPackSetupOpen(true);
         }
@@ -1172,22 +1177,6 @@ export const App: React.FC = () => {
       cancelled = true;
     };
   }, [repo, snapshotReady, settingsVersion, semanticVersion]);
-
-  useEffect(() => {
-    // repo is an explicit trigger: reset jump state when switching repositories.
-    void repo;
-    setOpenFiles([]);
-    setFileJumpOpen(false);
-    setFileJumpFiles([]);
-    setFileJumpTruncated(false);
-    setFileJumpError(null);
-  }, [repo]);
-
-  useEffect(() => {
-    if (showSettingsModal || pendingSwitchRepo || packSetupOpen) {
-      setFileJumpOpen(false);
-    }
-  }, [showSettingsModal, pendingSwitchRepo, packSetupOpen]);
 
   useEffect(() => {
     if (!repo) return;
@@ -1689,6 +1678,12 @@ export const App: React.FC = () => {
         const loaded = await loadRepo(nextRepo);
         const canonical = loaded.repo;
         setRepo(canonical);
+        setOpenFiles([]);
+        setActiveCodeFile(null);
+        setFileJumpOpen(false);
+        setFileJumpFiles([]);
+        setFileJumpTruncated(false);
+        setFileJumpError(null);
         let health = await fetchHealth();
         setCodeMapState(codeMapStateFromHealth(health));
         while (health.ready === false && health.phase !== "error") {
@@ -1719,6 +1714,7 @@ export const App: React.FC = () => {
         try {
           const state = await fetchAgentStates();
           if (state.running_session_ids.length > 0) {
+            setFileJumpOpen(false);
             setPendingSwitchRepo(nextRepo);
             return;
           }
@@ -1907,7 +1903,7 @@ export const App: React.FC = () => {
         onThemeChange={setTheme}
         onApplyRepo={handleApplyRepo}
         onRepoError={(message) => setError(message)}
-        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenSettings={openSettingsModal}
       />
 
       {error && <ErrorBanner variant="strip">{error}</ErrorBanner>}
@@ -1918,7 +1914,7 @@ export const App: React.FC = () => {
             Deeper indexing isn&apos;t set up for{" "}
             {missingPackLanguages.join(", ")}. Using basic analysis.
           </span>
-          <Button variant="link" onClick={() => setShowSettingsModal(true)}>
+          <Button variant="link" onClick={openSettingsModal}>
             Open Language Servers
           </Button>
         </div>
@@ -1930,7 +1926,7 @@ export const App: React.FC = () => {
         snapshotReady={snapshotReady}
         settingsVersion={settingsVersion}
         delta={delta}
-        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenSettings={openSettingsModal}
         onOpenPath={handleOpenPath}
         resolveSymbol={resolveSymbol}
         subscribeAgentEvents={subscribeAgentEvents}
@@ -2104,7 +2100,7 @@ export const App: React.FC = () => {
                   }}
                   onActiveFileChange={setActiveCodeFile}
                   onOpenFilesChange={setOpenFiles}
-                  onOpenSettings={() => setShowSettingsModal(true)}
+                  onOpenSettings={openSettingsModal}
                 />
               </div>
               <TaskCanvasLayer
@@ -2135,7 +2131,7 @@ export const App: React.FC = () => {
       <StatusBar
         codeMap={codeMapState}
         lspItems={lspStatusItems}
-        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenSettings={openSettingsModal}
       />
 
       {pendingSwitchRepo && (

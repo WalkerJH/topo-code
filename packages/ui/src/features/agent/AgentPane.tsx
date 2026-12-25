@@ -12,7 +12,7 @@ import { ICON_SIZE } from "../../tokens";
 import type { TaskAnchorFields } from "../../types";
 import styles from "./AgentPane.module.css";
 import { TaskComposer } from "./TaskComposer";
-import { deriveSurveyState, TaskDetailHeader } from "./TaskDetailHeader";
+import { TaskDetailHeader } from "./TaskDetailHeader";
 import { useTasks } from "./TasksContext";
 import { TaskTimeline } from "./TaskTimeline";
 import { formatTaskAnchor, hasTaskAnchor } from "./taskAnchor";
@@ -33,7 +33,7 @@ const TASK_VIEW_OPTIONS: ToggleButtonOption<TaskMode>[] = [
 
 const COMPOSER_EASE = "cubic-bezier(0.2, 0, 0, 1)";
 const COMPOSER_TO_ACTIVE_MS = 260;
-const COMPOSER_TO_HERO_MS = 200;
+const COMPOSER_SNAP_MS = 200;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -77,7 +77,7 @@ export const AgentPane: React.FC = () => {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [liveTurnMs, setLiveTurnMs] = useState(0);
   const [shellTransition, setShellTransition] = useState<
-    "idle" | "to-active" | "to-hero"
+    "idle" | "to-active" | "snap"
   >("idle");
 
   const detailSectionRef = useRef<HTMLElement | null>(null);
@@ -141,14 +141,6 @@ export const AgentPane: React.FC = () => {
 
   const isRunning = detailSession?.status === "running";
   const activeTurnStartedAt = detailSession?.turnStartedAt ?? null;
-  const activeSurvey = useMemo(
-    () => deriveSurveyState(detailSession),
-    [detailSession],
-  );
-  const peekSurvey = useMemo(
-    () => deriveSurveyState(peekSession),
-    [peekSession],
-  );
 
   useEffect(() => {
     if (mode !== "open" || !showComposer) return;
@@ -187,22 +179,35 @@ export const AgentPane: React.FC = () => {
 
     if (prevIsHero !== null && prevIsHero !== isHeroMode) {
       const reduced = prefersReducedMotion();
-      const duration = isHeroMode ? COMPOSER_TO_HERO_MS : COMPOSER_TO_ACTIVE_MS;
 
       if (transitionTimerRef.current !== null) {
         window.clearTimeout(transitionTimerRef.current);
         transitionTimerRef.current = null;
       }
 
-      if (reduced) {
-        setShellTransition("idle");
+      // Only animate when creating a new task from the hero composer
+      // (hero -> pending create). Returning to a new task, or jumping from
+      // the hero to an existing task, should snap instantly: "snap" disables
+      // the composer transitions in CSS and we skip the localized slide.
+      const shouldAnimate = !isHeroMode && isPendingCreate;
+      if (!shouldAnimate || reduced) {
         composerAnimRef.current?.cancel();
         composerAnimRef.current = null;
+        if (reduced) {
+          setShellTransition("idle");
+        } else {
+          setShellTransition("snap");
+          transitionTimerRef.current = window.setTimeout(() => {
+            transitionTimerRef.current = null;
+            setShellTransition("idle");
+          }, COMPOSER_SNAP_MS);
+        }
         lastComposerRectRef.current = inner.getBoundingClientRect();
         return;
       }
 
-      setShellTransition(isHeroMode ? "to-hero" : "to-active");
+      const duration = COMPOSER_TO_ACTIVE_MS;
+      setShellTransition("to-active");
       transitionTimerRef.current = window.setTimeout(() => {
         transitionTimerRef.current = null;
         setShellTransition("idle");
@@ -247,7 +252,7 @@ export const AgentPane: React.FC = () => {
     if (composerAnimRef.current?.playState !== "running") {
       lastComposerRectRef.current = inner.getBoundingClientRect();
     }
-  }, [isHeroMode, mode, showComposer]);
+  }, [isHeroMode, isPendingCreate, mode, showComposer]);
 
   useEffect(() => {
     if (!isRunning || activeTurnStartedAt === null) {
@@ -343,10 +348,8 @@ export const AgentPane: React.FC = () => {
       return (
         <>
           <TaskDetailHeader
-            seed={activeSession.sessionId}
             title={activeSession.summary?.trim() || "Untitled task"}
-            stations={activeSurvey.stations}
-            muted
+            phase={activeSession.status === "error" ? "error" : "idle"}
             meta={
               <>
                 {activeSession.scopeReceipt &&
@@ -389,16 +392,8 @@ export const AgentPane: React.FC = () => {
           <>
             <div className={`${styles.detailHeaderWrap} ${headerEnterClass}`}>
               <TaskDetailHeader
-                seed={detailSession.sessionId}
                 title={detailSession.summary?.trim() || "Untitled task"}
-                phase={activeSurvey.phase}
-                stations={activeSurvey.stations}
-                showTerrain={
-                  !isPendingCreate &&
-                  (detailSession.timeline.length > 0 ||
-                    detailSession.status === "running")
-                }
-                statusHint={activeSurvey.statusHint}
+                phase={detailSession.status === "error" ? "error" : "idle"}
                 meta={
                   <>
                     {renderAnchorChip({
@@ -517,10 +512,8 @@ export const AgentPane: React.FC = () => {
     return (
       <>
         <TaskDetailHeader
-          seed={peekSession.sessionId}
           title={peekSession.summary?.trim() || "Untitled task"}
-          stations={peekSurvey.stations}
-          muted
+          phase={peekSession.status === "error" ? "error" : "idle"}
           meta={
             <>
               {renderAnchorChip({

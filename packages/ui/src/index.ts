@@ -112,5 +112,25 @@ export type {
   ToggleButtonVariant,
 } from "./primitives/ToggleButton";
 export { ToggleButton } from "./primitives/ToggleButton";
+export type {
+  TreeBranchProps,
+  TreeHeaderProps,
+  TreeHeaderVariant,
+  TreeItemProps,
+  TreeListProps,
+  TreeRowProps,
+  TreeSectionProps,
+  TreeStatusProps,
+  TreeStatusTone,
+} from "./primitives/Tree";
+export {
+  TreeBranch,
+  TreeHeader,
+  TreeItem,
+  TreeList,
+  TreeRow,
+  TreeSection,
+  TreeStatus,
+} from "./primitives/Tree";
 export { ICON_SIZE } from "./tokens";
 export * from "./types";

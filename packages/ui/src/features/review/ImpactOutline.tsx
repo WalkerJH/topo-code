@@ -1,11 +1,18 @@
-import { CornerDownRight } from "lucide-react";
+import { CornerDownRight, FileCode2, FileText } from "lucide-react";
 import type React from "react";
 import { useMemo, useState } from "react";
-import { Chevron } from "../../primitives/Chevron";
 import {
   ToggleButton,
   type ToggleButtonOption,
 } from "../../primitives/ToggleButton";
+import {
+  TreeBranch,
+  TreeHeader,
+  TreeItem,
+  TreeRow,
+  TreeSection,
+} from "../../primitives/Tree";
+import { languageFromPath } from "../../syntaxHighlight";
 import { ICON_SIZE } from "../../tokens";
 import {
   archetypeLabel,
@@ -128,25 +135,23 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
               onToggle={() => toggleTier("shared")}
               onSelect={() => onSelect({ type: "section", section: "shared" })}
             >
-              <ul className={styles.symbolList}>
-                {doc.sharedSymbols.map((item) => (
-                  <SymbolRow
-                    key={item.symbol.id}
-                    symbol={item.symbol}
-                    depth={0}
-                    relation="shared"
-                    edgeChange={item.edgeChange}
-                    showFile
-                    active={
-                      selection?.type === "symbol" &&
-                      selection.id === item.symbol.id
-                    }
-                    onSelect={() =>
-                      onSelect({ type: "symbol", id: item.symbol.id })
-                    }
-                  />
-                ))}
-              </ul>
+              {doc.sharedSymbols.map((item) => (
+                <SymbolRow
+                  key={item.symbol.id}
+                  symbol={item.symbol}
+                  depth={0}
+                  relation="shared"
+                  edgeChange={item.edgeChange}
+                  showFile
+                  active={
+                    selection?.type === "symbol" &&
+                    selection.id === item.symbol.id
+                  }
+                  onSelect={() =>
+                    onSelect({ type: "symbol", id: item.symbol.id })
+                  }
+                />
+              ))}
             </TierGroup>
           )}
 
@@ -203,24 +208,22 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                 onSelect({ type: "section", section: "ungrouped" })
               }
             >
-              <ul className={styles.symbolList}>
-                {doc.ungroupedSymbols.map((item) => (
-                  <SymbolRow
-                    key={item.symbol.id}
-                    symbol={item.symbol}
-                    depth={0}
-                    edgeChange={item.edgeChange}
-                    showFile
-                    active={
-                      selection?.type === "symbol" &&
-                      selection.id === item.symbol.id
-                    }
-                    onSelect={() =>
-                      onSelect({ type: "symbol", id: item.symbol.id })
-                    }
-                  />
-                ))}
-              </ul>
+              {doc.ungroupedSymbols.map((item) => (
+                <SymbolRow
+                  key={item.symbol.id}
+                  symbol={item.symbol}
+                  depth={0}
+                  edgeChange={item.edgeChange}
+                  showFile
+                  active={
+                    selection?.type === "symbol" &&
+                    selection.id === item.symbol.id
+                  }
+                  onSelect={() =>
+                    onSelect({ type: "symbol", id: item.symbol.id })
+                  }
+                />
+              ))}
             </TierGroup>
           )}
 
@@ -241,20 +244,18 @@ export const ImpactOutline: React.FC<ImpactOutlineProps> = ({
                 onSelect({ type: "section", section: "cosmetic" })
               }
             >
-              <ul className={styles.symbolList}>
-                {doc.cosmeticSymbols.map((symbol) => (
-                  <SymbolRow
-                    key={symbol.id}
-                    symbol={symbol}
-                    depth={0}
-                    showFile
-                    active={
-                      selection?.type === "symbol" && selection.id === symbol.id
-                    }
-                    onSelect={() => onSelect({ type: "symbol", id: symbol.id })}
-                  />
-                ))}
-              </ul>
+              {doc.cosmeticSymbols.map((symbol) => (
+                <SymbolRow
+                  key={symbol.id}
+                  symbol={symbol}
+                  depth={0}
+                  showFile
+                  active={
+                    selection?.type === "symbol" && selection.id === symbol.id
+                  }
+                  onSelect={() => onSelect({ type: "symbol", id: symbol.id })}
+                />
+              ))}
             </TierGroup>
           )}
 
@@ -332,38 +333,21 @@ const TierGroup: React.FC<{
   onSelect,
   children,
 }) => (
-  <section
-    className={`${styles.tierGroup} ${containsActive ? styles.tierGroupContainsActive : ""}`}
-  >
-    {onSelect ? (
-      <div
-        className={`${styles.tierHeaderRow} ${active ? styles.tierHeaderRowActive : ""}`}
-      >
-        <button
-          type="button"
-          className={styles.tierChevronBtn}
-          onClick={onToggle}
-          aria-label={open ? `Collapse ${title}` : `Expand ${title}`}
-        >
-          <Chevron open={open} />
-        </button>
-        <button
-          type="button"
-          className={styles.tierSelectBtn}
-          onClick={onSelect}
-          title={`Open ${title}`}
-        >
-          <span className={styles.tierTitle}>{title}</span>
-        </button>
-      </div>
-    ) : (
-      <button type="button" className={styles.tierHeader} onClick={onToggle}>
-        <Chevron open={open} />
-        <span className={styles.tierTitle}>{title}</span>
-      </button>
-    )}
-    {open && <div className={styles.tierContent}>{children}</div>}
-  </section>
+  <TreeSection>
+    <TreeHeader
+      label={title}
+      open={open}
+      onToggle={onToggle}
+      onSelect={onSelect}
+      selected={active}
+      containsSelected={containsActive}
+      toggleLabel={
+        onSelect ? (open ? `Collapse ${title}` : `Expand ${title}`) : undefined
+      }
+      selectTitle={onSelect ? `Open ${title}` : undefined}
+    />
+    {open && <TreeBranch active={containsActive}>{children}</TreeBranch>}
+  </TreeSection>
 );
 
 const outlineArchetypeClass: Record<GroupArchetype, string> = {
@@ -420,24 +404,10 @@ const GroupOutlineItem: React.FC<{
     : `${title} - click to open this group`;
 
   return (
-    <div
-      className={`${styles.groupItem} ${focused ? styles.groupFocused : ""} ${containsActive ? styles.groupContainsActive : ""}`}
-    >
-      <div className={styles.groupHeaderRow}>
-        <button
-          type="button"
-          className={styles.groupChevronBtn}
-          onClick={() => setOpen((v) => !v)}
-          aria-label={open ? "Collapse group" : "Expand group"}
-        >
-          <Chevron open={open} />
-        </button>
-        <button
-          type="button"
-          className={styles.groupHeader}
-          onClick={onSelectGroup}
-          title={tooltip}
-        >
+    <TreeItem className={styles.groupItem}>
+      <TreeHeader
+        variant="item"
+        label={
           <span className={styles.groupTitleStack}>
             <span className={`${styles.groupArchetypeTag} ${archetypeClass}`}>
               {archetypeText}
@@ -447,15 +417,22 @@ const GroupOutlineItem: React.FC<{
               <span className={styles.groupTitleSub}>{summaryText}</span>
             )}
           </span>
-        </button>
-      </div>
+        }
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        onSelect={onSelectGroup}
+        selected={focused}
+        containsSelected={containsActive}
+        toggleLabel={open ? "Collapse group" : "Expand group"}
+        selectTitle={tooltip}
+      />
       {open && (
-        <ul className={`${styles.symbolList} ${styles.treeBranch}`}>
+        <TreeBranch active={containsActive}>
           {group.sharedSymbols.map(renderSymbolRow)}
           {group.symbols.map(renderSymbolRow)}
-        </ul>
+        </TreeBranch>
       )}
-    </div>
+    </TreeItem>
   );
 };
 
@@ -473,46 +450,32 @@ const PackageGroup: React.FC<{
   const [open, setOpen] = useState(true);
 
   return (
-    <section className={styles.tierGroup}>
-      <button
-        type="button"
-        className={styles.tierHeader}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <Chevron open={open} />
-        <span className={styles.tierTitle}>{pkg.name}</span>
-      </button>
+    <TreeSection>
+      <TreeHeader
+        label={pkg.name}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+      />
       {open && (
-        <div className={styles.tierContent}>
+        <TreeBranch>
           {pkg.files.map((f) => {
             const isStageFile = activeFile === f.file;
             const fileHasSelectedSymbol =
               selection?.type === "symbol" &&
               f.symbols.some((s) => s.id === selection.id);
             return (
-              <div
-                key={f.file}
-                className={`${styles.fileSectionGroup} ${
-                  isStageFile && fileHasSelectedSymbol
-                    ? styles.fileSectionContainsActive
-                    : ""
-                }`}
-              >
-                <button
-                  type="button"
-                  className={`${styles.fileSectionLabel} ${styles.fileSectionLabelBtn} ${
-                    isStageFile && !fileHasSelectedSymbol
-                      ? styles.fileSectionLabelBtnActive
-                      : ""
-                  }`}
+              <TreeItem key={f.file} className={styles.fileSectionGroup}>
+                <TreeRow
+                  icon={fileIconForPath(f.file)}
+                  label={f.shortFile}
                   title={f.file}
+                  selected={isStageFile && !fileHasSelectedSymbol}
+                  containsSelected={isStageFile && fileHasSelectedSymbol}
                   onClick={() =>
                     onSelect({ type: "file_section", file: f.file })
                   }
-                >
-                  {f.shortFile}
-                </button>
-                <ul className={`${styles.symbolList} ${styles.treeBranch}`}>
+                />
+                <TreeBranch active={isStageFile && fileHasSelectedSymbol}>
                   {f.symbols.map((symbol) => (
                     <SymbolRow
                       key={symbol.id}
@@ -527,13 +490,13 @@ const PackageGroup: React.FC<{
                       }
                     />
                   ))}
-                </ul>
-              </div>
+                </TreeBranch>
+              </TreeItem>
             );
           })}
-        </div>
+        </TreeBranch>
       )}
-    </section>
+    </TreeSection>
   );
 };
 
@@ -553,52 +516,39 @@ const SymbolRow: React.FC<{
       : edgeChange === "removed"
         ? styles.relRemoved
         : "";
+  const leading =
+    depth > 0 ? (
+      <span
+        className={`${styles.treeConnector} ${relation ? relChangeClass : ""}`}
+        title={
+          relation
+            ? treeRelationTooltip(relation, edgeChange)
+            : "Nested under the symbol above"
+        }
+      >
+        <CornerDownRight size={ICON_SIZE.xs} aria-hidden="true" />
+        {relation}
+      </span>
+    ) : relation ? (
+      <span
+        className={`${styles.symbolRelTag} ${relation === "shared" ? styles.relShared : ""}`}
+        title={treeRelationTooltip(relation, edgeChange)}
+      >
+        {relation}
+      </span>
+    ) : undefined;
+
   return (
-    <li
-      className={styles.symbolItem}
-      style={
-        depth > 0
-          ? ({ "--tree-depth": depth } as React.CSSProperties)
-          : undefined
-      }
-    >
-      <button
-        type="button"
-        className={`${styles.symbolBtn} ${active ? styles.symbolBtnActive : ""}`}
+    <TreeItem depth={depth}>
+      <TreeRow
+        leading={leading}
+        label={symbol.qualified_name}
+        secondary={showFile && file ? compactFileLabel(file) : undefined}
+        selected={active}
         onClick={onSelect}
         title={`${symbol.qualified_name} (${file})`}
-      >
-        <div className={styles.symbolRowContent}>
-          <div className={styles.symbolRowMain}>
-            {depth > 0 && (
-              <span
-                className={`${styles.treeConnector} ${relation ? relChangeClass : ""}`}
-                title={
-                  relation
-                    ? treeRelationTooltip(relation, edgeChange)
-                    : "Nested under the symbol above"
-                }
-              >
-                <CornerDownRight size={ICON_SIZE.xs} aria-hidden="true" />
-                {relation}
-              </span>
-            )}
-            {relation && depth === 0 && (
-              <span
-                className={`${styles.symbolRelTag} ${relation === "shared" ? styles.relShared : ""}`}
-                title={treeRelationTooltip(relation, edgeChange)}
-              >
-                {relation}
-              </span>
-            )}
-            <span className={styles.symbolName}>{symbol.qualified_name}</span>
-          </div>
-          {showFile && file && (
-            <div className={styles.symbolRowFile}>{compactFileLabel(file)}</div>
-          )}
-        </div>
-      </button>
-    </li>
+      />
+    </TreeItem>
   );
 };
 
@@ -607,26 +557,31 @@ const FileDiffList: React.FC<{
   activeFile: string | null;
   onSelect: (sel: Selection) => void;
 }> = ({ files, activeFile, onSelect }) => (
-  <ul className={styles.symbolList}>
+  <>
     {files.map((raw) => {
       const active = activeFile === raw.file;
       return (
-        <li key={`${raw.file}:${raw.reason}`}>
-          <button
-            type="button"
-            className={`${styles.symbolBtn} ${active ? styles.symbolBtnActive : ""}`}
+        <TreeItem key={`${raw.file}:${raw.reason}`}>
+          <TreeRow
+            icon={fileIconForPath(raw.file)}
+            label={raw.file}
+            trailing={`+${raw.added_lines}/-${raw.removed_lines}`}
+            selected={active}
             onClick={() => onSelect({ type: "file", file: raw.file })}
-          >
-            <span className={styles.symbolName}>{raw.file}</span>
-            <span className={styles.symbolOpTag}>
-              +{raw.added_lines}/-{raw.removed_lines}
-            </span>
-          </button>
-        </li>
+          />
+        </TreeItem>
       );
     })}
-  </ul>
+  </>
 );
+
+function fileIconForPath(file: string): React.ReactNode {
+  return languageFromPath(file) ? (
+    <FileCode2 size={ICON_SIZE.xs} aria-hidden="true" />
+  ) : (
+    <FileText size={ICON_SIZE.xs} aria-hidden="true" />
+  );
+}
 
 function buildFileTree(nodes: SymbolDelta[]): PkgGroupData[] {
   const pkgMap = new Map<string, Map<string, SymbolDelta[]>>();

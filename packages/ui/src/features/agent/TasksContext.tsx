@@ -189,7 +189,6 @@ export interface TasksContextValue {
   ) => Promise<void>;
   toggleTaskPlate: (sessionId: string) => void;
   closePlate: () => void;
-  apertureRequest: ApertureRequest | null;
   requestTaskAperture: (
     anchor: AnchorDraft,
     options?: {
@@ -198,7 +197,9 @@ export interface TasksContextValue {
       element?: HTMLElement | null;
     },
   ) => void;
-  clearApertureRequest: () => void;
+  registerApertureHandler: (
+    handler: ((request: ApertureRequest) => void) | null,
+  ) => () => void;
   stopSession: (sessionId?: string) => Promise<void>;
 }
 
@@ -264,8 +265,9 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [openPlateTaskId, setOpenPlateTaskId] = useState<string | null>(null);
-  const [apertureRequest, setApertureRequest] =
-    useState<ApertureRequest | null>(null);
+  const apertureHandlerRef = useRef<
+    ((request: ApertureRequest) => void) | null
+  >(null);
   const apertureRequestSeqRef = useRef(0);
   const [anchorLostIds, setAnchorLostIds] = useState<Set<string>>(new Set());
 
@@ -1319,7 +1321,7 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
       },
     ) => {
       apertureRequestSeqRef.current += 1;
-      setApertureRequest({
+      apertureHandlerRef.current?.({
         id: apertureRequestSeqRef.current,
         anchor,
         baseKind: options?.baseKind,
@@ -1330,9 +1332,17 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
     [],
   );
 
-  const clearApertureRequest = useCallback(() => {
-    setApertureRequest(null);
-  }, []);
+  const registerApertureHandler = useCallback(
+    (handler: ((request: ApertureRequest) => void) | null) => {
+      apertureHandlerRef.current = handler;
+      return () => {
+        if (apertureHandlerRef.current === handler) {
+          apertureHandlerRef.current = null;
+        }
+      };
+    },
+    [],
+  );
 
   const stopSession = useCallback(
     async (sessionId?: string) => {
@@ -1390,9 +1400,8 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
     openPinnedTask,
     toggleTaskPlate,
     closePlate,
-    apertureRequest,
     requestTaskAperture,
-    clearApertureRequest,
+    registerApertureHandler,
     stopSession,
   };
 

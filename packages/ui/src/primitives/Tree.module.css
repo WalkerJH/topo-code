@@ -1,0 +1,273 @@
+.list,
+.branch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.branch {
+  margin-top: var(--space-2);
+  margin-left: var(--space-4);
+  padding-left: var(--space-8);
+  border-left: var(--border-w-thin) solid var(--border-subtle);
+  transition: border-color var(--duration-fast) var(--ease-default);
+}
+
+.branchActive {
+  border-left-color: var(--border);
+}
+
+.section {
+  margin-bottom: var(--space-12);
+}
+
+.item {
+  padding-left: calc(var(--tree-depth, 0) * var(--tree-indent));
+}
+
+.headerButton,
+.headerRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  border: var(--border-w-thin) solid transparent;
+  border-radius: var(--radius-sm);
+  transition:
+    background var(--duration-fast) var(--ease-default),
+    border-color var(--duration-fast) var(--ease-default),
+    color var(--duration-fast) var(--ease-default);
+}
+
+.headerButton {
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  background: transparent;
+  color: var(--header-color, var(--text-soft));
+  font-family: var(--font-mono);
+  font-size: var(--header-font-size, var(--text-sm));
+  font-weight: var(--header-font-weight, var(--font-weight-semibold));
+  letter-spacing: var(--header-letter-spacing, var(--tracking-wide));
+  text-transform: var(--header-transform, uppercase);
+  line-height: var(--leading-snug);
+  text-align: left;
+  cursor: pointer;
+}
+
+.headerRow {
+  position: relative;
+  --header-color: var(--text-soft);
+}
+
+.headerChevron {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-4) var(--space-2) var(--space-4) var(--space-8);
+  background: transparent;
+  border: none;
+  color: var(--header-chevron-color, var(--muted));
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-default);
+}
+
+.headerSelect {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: var(--space-4) var(--space-6) var(--space-4) var(--space-2);
+  background: transparent;
+  border: none;
+  color: var(--header-color, var(--text-soft));
+  font-family: var(--font-mono);
+  font-size: var(--header-font-size, var(--text-sm));
+  font-weight: var(--header-font-weight, var(--font-weight-semibold));
+  letter-spacing: var(--header-letter-spacing, var(--tracking-wide));
+  text-transform: var(--header-transform, uppercase);
+  line-height: var(--leading-snug);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-default);
+}
+
+.headerItem {
+  --header-color: var(--text);
+  --header-font-weight: var(--font-weight-regular);
+  --header-letter-spacing: normal;
+  --header-transform: none;
+}
+
+.headerContainsSelected {
+  --header-color: var(--text);
+}
+
+.headerLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-8);
+  border: var(--border-w-thin) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  text-align: left;
+  cursor: pointer;
+  --row-leading-color: var(--muted);
+  --row-icon-color: var(--muted);
+  --row-trailing-color: var(--muted);
+  --row-secondary-color: var(--text-soft);
+  transition:
+    background var(--duration-fast) var(--ease-default),
+    border-color var(--duration-fast) var(--ease-default),
+    color var(--duration-fast) var(--ease-default);
+}
+
+.rowContainsSelected {
+  color: var(--text);
+}
+
+.leading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  color: var(--row-leading-color);
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--row-icon-color);
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trailing {
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--row-trailing-color);
+}
+
+.secondary {
+  font-size: var(--text-sm);
+  color: var(--row-secondary-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-12);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.statusError {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  color: var(--red-soft);
+}
+
+.headerButton:hover {
+  background: var(--bg-hover);
+  --header-color: var(--text);
+}
+
+.headerButton:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.headerButton.headerButtonSelected {
+  background: var(--surface-elevated);
+  border-color: var(--border);
+  --header-color: var(--text);
+}
+
+.headerRow:hover {
+  background: var(--bg-hover);
+  --header-color: var(--text);
+}
+
+.headerRow.headerRowSelected {
+  background: var(--surface-elevated);
+  border-color: var(--border);
+  --header-color: var(--text);
+  --header-chevron-color: var(--text);
+}
+
+.headerChevron:hover {
+  color: var(--text);
+}
+
+.headerChevron:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.headerSelect:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.row:hover {
+  background: var(--bg-hover);
+}
+
+.row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.row.rowSelected {
+  background: var(--surface-elevated);
+  border-color: var(--border);
+  color: var(--text);
+  --row-icon-color: var(--text-soft);
+  --row-trailing-color: var(--text-soft);
+  --row-secondary-color: var(--text-soft);
+}

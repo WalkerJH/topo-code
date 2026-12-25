@@ -24,477 +24,104 @@
   padding: var(--space-8);
 }
 
-.tierGroup {
-  margin-bottom: var(--space-12);
-
-  & .tierHeader {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: var(--space-6);
-    padding: var(--space-4) var(--space-6);
-    background: transparent;
-    border: var(--border-w-thin) solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--text-soft);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    font-weight: var(--font-weight-semibold);
-    letter-spacing: var(--tracking-wide);
-    text-transform: uppercase;
-    cursor: pointer;
-    text-align: left;
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default);
-
-    &:hover {
-      background: var(--bg-hover);
-      color: var(--text);
-    }
-
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: 1px;
-    }
-
-    & .tierTitle {
-      flex: 1;
-    }
-  }
-
-  & .tierHeaderRow {
-    position: relative;
-    display: flex;
-    align-items: center;
-    border: var(--border-w-thin) solid transparent;
-    border-radius: var(--radius-sm);
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      border-color var(--duration-fast) var(--ease-default);
-
-    & .tierChevronBtn {
-      background: transparent;
-      border: none;
-      padding: var(--space-4) var(--space-2) var(--space-4) var(--space-8);
-      cursor: pointer;
-      color: var(--muted);
-      display: inline-flex;
-      align-items: center;
-      transition: color var(--duration-fast) var(--ease-default);
-
-      &:hover {
-        color: var(--text);
-      }
-
-      &:focus-visible {
-        outline: 1px solid var(--accent);
-        outline-offset: 1px;
-      }
-    }
-
-    & .tierSelectBtn {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      align-items: center;
-      padding: var(--space-4) var(--space-6) var(--space-4) var(--space-2);
-      background: transparent;
-      border: none;
-      color: var(--text-soft);
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      font-weight: var(--font-weight-semibold);
-      letter-spacing: var(--tracking-wide);
-      text-transform: uppercase;
-      cursor: pointer;
-      text-align: left;
-      transition: color var(--duration-fast) var(--ease-default);
-
-      &:focus-visible {
-        outline: 1px solid var(--accent);
-        outline-offset: -1px;
-      }
-
-      & .tierTitle {
-        flex: 1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
-
-    &:hover {
-      background: var(--bg-hover);
-
-      & .tierSelectBtn {
-        color: var(--text);
-      }
-    }
-
-    &.tierHeaderRowActive {
-      background: var(--surface-elevated);
-      border-color: var(--border);
-
-      & .tierChevronBtn,
-      & .tierSelectBtn {
-        color: var(--text);
-      }
-    }
-  }
-
-  & .tierContent {
-    padding-left: var(--space-8);
-    margin-top: var(--space-4);
-    margin-left: var(--space-4);
-    border-left: var(--border-w-thin) solid var(--border-subtle);
-    transition: border-color var(--duration-fast) var(--ease-default);
-  }
-
-  &.tierGroupContainsActive {
-    & > .tierHeaderRow .tierSelectBtn {
-      color: var(--text);
-    }
-
-    & > .tierContent {
-      border-left-color: var(--border);
-    }
-  }
-}
-
-.groupHeaderRow {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border: var(--border-w-thin) solid transparent;
-  border-radius: var(--radius-sm);
-  transition:
-    background var(--duration-fast) var(--ease-default),
-    border-color var(--duration-fast) var(--ease-default);
-
-  &:hover {
-    background: var(--bg-hover);
-  }
-
-  & .groupChevronBtn {
-    background: transparent;
-    border: none;
-    padding: var(--space-4) var(--space-2) var(--space-4) var(--space-8);
-    cursor: pointer;
-    color: var(--muted);
-    transition: color var(--duration-fast) var(--ease-default);
-
-    &:hover {
-      color: var(--text);
-    }
-
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: 1px;
-    }
-  }
-
-  & .groupHeader {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: var(--space-6);
-    padding: var(--space-4) var(--space-6) var(--space-4) var(--space-2);
-    background: transparent;
-    border: none;
-    color: var(--text);
-    font-size: var(--text-med);
-    cursor: pointer;
-    text-align: left;
-
-    &:hover {
-      color: var(--text);
-    }
-
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: -1px;
-    }
-
-    & .groupTitleStack {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: var(--space-2);
-
-      & .groupArchetypeTag {
-        font-family: var(--font-mono);
-        font-size: var(--text-sm);
-        font-weight: var(--font-weight-semibold);
-        letter-spacing: var(--tracking-wide);
-        text-transform: uppercase;
-        flex-shrink: 0;
-
-        &.archetypeApi {
-          color: var(--accent);
-        }
-
-        &.archetypeNewCode {
-          color: var(--green);
-        }
-
-        &.archetypeRemoval {
-          color: var(--red);
-        }
-
-        &.archetypeRestructure {
-          color: var(--purple);
-        }
-
-        &.archetypeWiring {
-          color: var(--accent);
-        }
-
-        &.archetypeTests {
-          color: var(--green);
-        }
-
-        &.archetypeLogic {
-          color: var(--text-soft);
-        }
-
-        &.archetypeCosmetic {
-          color: var(--muted);
-        }
-      }
-
-      & .groupTitleText {
-        flex: 1;
-        font-family: var(--font-mono);
-        font-size: var(--text-sm);
-        font-weight: var(--font-weight-medium);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      & .groupTitleSub {
-        font-size: var(--text-sm);
-        color: var(--text-soft);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
-  }
-}
-
 .groupItem {
   margin-bottom: var(--space-8);
-
-  &.groupFocused > .groupHeaderRow {
-    background: var(--surface-elevated);
-    border-color: var(--border);
-
-    & .groupChevronBtn,
-    & .groupHeader {
-      color: var(--text);
-    }
-
-    & .groupTitleSub {
-      color: var(--text-soft);
-    }
-  }
-
-  &.groupContainsActive {
-    & > .groupHeaderRow .groupHeader {
-      color: var(--text);
-    }
-
-    & > .treeBranch {
-      border-left-color: var(--border);
-    }
-  }
 }
 
-.symbolList {
+.groupTitleStack {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  list-style: none;
-  padding: 0;
-  margin: 0;
+}
 
-  &.treeBranch {
-    padding-left: var(--space-8);
-    margin-top: var(--space-2);
-    margin-left: var(--space-4);
-    border-left: var(--border-w-thin) solid var(--border-subtle);
-    transition: border-color var(--duration-fast) var(--ease-default);
+.groupArchetypeTag {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  flex-shrink: 0;
+
+  &.archetypeApi {
+    color: var(--accent);
   }
+
+  &.archetypeNewCode {
+    color: var(--green);
+  }
+
+  &.archetypeRemoval {
+    color: var(--red);
+  }
+
+  &.archetypeRestructure {
+    color: var(--purple);
+  }
+
+  &.archetypeWiring {
+    color: var(--accent);
+  }
+
+  &.archetypeTests {
+    color: var(--green);
+  }
+
+  &.archetypeLogic {
+    color: var(--text-soft);
+  }
+
+  &.archetypeCosmetic {
+    color: var(--muted);
+  }
+}
+
+.groupTitleText {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groupTitleSub {
+  font-size: var(--text-sm);
+  color: var(--text-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fileSectionGroup {
   margin-bottom: var(--space-8);
-
-  &.fileSectionContainsActive {
-    & > .fileSectionLabelBtn {
-      color: var(--text);
-    }
-
-    & > .treeBranch {
-      border-left-color: var(--border);
-    }
-  }
-
-  & .fileSectionLabel {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    color: var(--text-soft);
-    padding: var(--space-4) var(--space-6);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-
-    &.fileSectionLabelBtn {
-      position: relative;
-      display: block;
-      width: 100%;
-      padding: var(--space-4) var(--space-6) var(--space-4) var(--space-8);
-      text-align: left;
-      background: transparent;
-      border: var(--border-w-thin) solid transparent;
-      border-radius: var(--radius-sm);
-      cursor: pointer;
-      transition:
-        background var(--duration-fast) var(--ease-default),
-        border-color var(--duration-fast) var(--ease-default),
-        color var(--duration-fast) var(--ease-default);
-
-      &:hover {
-        background: var(--bg-hover);
-        color: var(--text);
-      }
-
-      &:focus-visible {
-        outline: 1px solid var(--accent);
-        outline-offset: -1px;
-      }
-
-      &.fileSectionLabelBtnActive {
-        background: var(--surface-elevated);
-        border-color: var(--border);
-        color: var(--text);
-      }
-    }
-  }
 }
 
-.symbolItem {
-  padding-left: calc(var(--tree-depth, 0) * var(--tree-indent));
-}
-
-.symbolBtn {
-  position: relative;
-  width: 100%;
-  display: flex;
+.treeConnector {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-6);
-  padding: var(--space-4) var(--space-8);
-  border: var(--border-w-thin) solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font-size: var(--text-med);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background var(--duration-fast) var(--ease-default),
-    border-color var(--duration-fast) var(--ease-default),
-    color var(--duration-fast) var(--ease-default);
+  gap: var(--space-4);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 
-  &:hover {
-    background: var(--bg-hover);
+  &.relAdded {
+    color: var(--green);
   }
 
-  &:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
+  &.relRemoved {
+    color: var(--red);
   }
+}
 
-  &.symbolBtnActive {
-    background: var(--surface-elevated);
-    border-color: var(--border);
-    color: var(--text);
+.symbolRelTag {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--accent);
 
-    & .symbolRowFile,
-    & .symbolOpTag {
-      color: var(--text-soft);
-    }
-  }
-
-  & .symbolName {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-  }
-
-  & .symbolOpTag {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-    color: var(--muted);
-  }
-
-  & .symbolRowContent {
-    width: 100%;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-
-    & .symbolRowMain {
-      display: flex;
-      align-items: center;
-      gap: var(--space-6);
-      min-width: 0;
-
-      & .treeConnector {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--space-4);
-        color: var(--muted);
-        font-family: var(--font-mono);
-        font-size: var(--text-sm);
-        white-space: nowrap;
-
-        &.relAdded {
-          color: var(--green);
-        }
-
-        &.relRemoved {
-          color: var(--red);
-        }
-      }
-
-      & .symbolRelTag {
-        font-family: var(--font-mono);
-        font-size: var(--text-sm);
-        color: var(--accent);
-
-        &.relShared {
-          color: var(--purple);
-        }
-      }
-    }
-
-    & .symbolRowFile {
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      color: var(--text-soft);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+  &.relShared {
+    color: var(--purple);
   }
 }
