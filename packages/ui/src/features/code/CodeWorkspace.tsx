@@ -263,7 +263,14 @@ function packCoversLanguage(
 ): boolean {
   if (languageKey === "typescript") {
     return pack.languages.some((lang) =>
-      ["typescript", "tsx", "typescriptreact"].includes(lang.toLowerCase()),
+      [
+        "typescript",
+        "tsx",
+        "typescriptreact",
+        "javascript",
+        "jsx",
+        "javascriptreact",
+      ].includes(lang.toLowerCase()),
     );
   }
   return pack.languages.some(

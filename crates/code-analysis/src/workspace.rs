@@ -86,7 +86,7 @@ pub fn discover_index_targets(repo: &Path) -> Vec<IndexTarget> {
                     ts_workspaces.insert(rel_dir);
                 }
             }
-            "tsconfig.json" => {
+            "tsconfig.json" | "jsconfig.json" => {
                 ts_configs.insert(rel_dir);
             }
             "go.mod" => {
@@ -95,7 +95,7 @@ pub fn discover_index_targets(repo: &Path) -> Vec<IndexTarget> {
             _ => {
                 if !has_ts_files
                     && let Some(ext) = path.extension().and_then(|e| e.to_str())
-                    && matches!(ext, "ts" | "tsx" | "mts" | "cts")
+                    && matches!(ext, "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
                 {
                     has_ts_files = true;
                 }

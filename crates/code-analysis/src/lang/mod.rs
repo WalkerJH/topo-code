@@ -1,4 +1,5 @@
 pub mod go;
+pub mod javascript;
 pub mod rust;
 pub mod typescript;
 
@@ -12,6 +13,7 @@ use code_model::{NodeKind, SourceSpan, Visibility};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 
 use self::go::GoAdapter;
+use self::javascript::JavaScriptAdapter;
 use self::rust::RustAdapter;
 use self::typescript::TypeScriptAdapter;
 
@@ -19,18 +21,23 @@ use self::typescript::TypeScriptAdapter;
 pub enum LanguageId {
     TypeScript,
     Tsx,
+    JavaScript,
+    Jsx,
     Rust,
     Go,
 }
 
 impl LanguageId {
-    /// Returns true if two languages share the same type/module ecosystem (e.g. TS and TSX).
+    /// Returns true if two languages share the same type/module ecosystem (e.g. TS, TSX, JS, JSX).
     pub fn is_compatible_with(self, other: Self) -> bool {
         matches!(
             (self, other),
             (Self::Rust, Self::Rust)
                 | (Self::Go, Self::Go)
-                | (Self::TypeScript | Self::Tsx, Self::TypeScript | Self::Tsx)
+                | (
+                    Self::TypeScript | Self::Tsx | Self::JavaScript | Self::Jsx,
+                    Self::TypeScript | Self::Tsx | Self::JavaScript | Self::Jsx
+                )
         )
     }
 }
@@ -237,6 +244,8 @@ pub fn canonical_owner_name(canonical_id: &str) -> Option<&str> {
 
 static TS_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: false };
 static TSX_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: true };
+static JS_ADAPTER: JavaScriptAdapter = JavaScriptAdapter { is_jsx: false };
+static JSX_ADAPTER: JavaScriptAdapter = JavaScriptAdapter { is_jsx: true };
 static RUST_ADAPTER: RustAdapter = RustAdapter;
 static GO_ADAPTER: GoAdapter = GoAdapter;
 
@@ -246,6 +255,8 @@ impl LanguageId {
         match ext {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
+            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
+            "jsx" => Some(Self::Jsx),
             "rs" => Some(Self::Rust),
             "go" => Some(Self::Go),
             _ => None,
@@ -255,6 +266,7 @@ impl LanguageId {
     pub fn key(self) -> &'static str {
         match self {
             Self::TypeScript | Self::Tsx => "ts",
+            Self::JavaScript | Self::Jsx => "js",
             Self::Rust => "rust",
             Self::Go => "go",
         }
@@ -264,6 +276,8 @@ impl LanguageId {
         match self {
             Self::TypeScript => &TS_ADAPTER,
             Self::Tsx => &TSX_ADAPTER,
+            Self::JavaScript => &JS_ADAPTER,
+            Self::Jsx => &JSX_ADAPTER,
             Self::Rust => &RUST_ADAPTER,
             Self::Go => &GO_ADAPTER,
         }
@@ -276,12 +290,14 @@ impl LanguageId {
     fn compiled_queries(self) -> &'static CompiledQueries {
         static TS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static TSX_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static JS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static RUST_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static GO_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
 
         let cell = match self {
             Self::TypeScript => &TS_QUERIES,
             Self::Tsx => &TSX_QUERIES,
+            Self::JavaScript | Self::Jsx => &JS_QUERIES,
             Self::Rust => &RUST_QUERIES,
             Self::Go => &GO_QUERIES,
         };

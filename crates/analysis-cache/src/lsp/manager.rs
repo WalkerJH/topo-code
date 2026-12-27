@@ -1689,7 +1689,12 @@ fn is_lsp_target_manifest(path: &str) -> bool {
         .unwrap_or("");
     matches!(
         name,
-        "Cargo.toml" | "package.json" | "pnpm-workspace.yaml" | "tsconfig.json" | "go.mod"
+        "Cargo.toml"
+            | "package.json"
+            | "pnpm-workspace.yaml"
+            | "tsconfig.json"
+            | "jsconfig.json"
+            | "go.mod"
     )
 }
 
@@ -1700,7 +1705,9 @@ fn manifest_pack_for_path(path: &str) -> Option<&'static str> {
         .unwrap_or("");
     match name {
         "Cargo.toml" | "Cargo.lock" => Some("rust"),
-        "package.json" | "pnpm-workspace.yaml" | "tsconfig.json" => Some("typescript"),
+        "package.json" | "pnpm-workspace.yaml" | "tsconfig.json" | "jsconfig.json" => {
+            Some("typescript")
+        }
         "go.mod" | "go.sum" => Some("go"),
         _ => None,
     }
@@ -2333,6 +2340,8 @@ pub(crate) fn language_id_for_path(rel_path: &str) -> &'static str {
     match LanguageId::from_path(rel_path) {
         Some(LanguageId::TypeScript) => "typescript",
         Some(LanguageId::Tsx) => "typescriptreact",
+        Some(LanguageId::JavaScript) => "javascript",
+        Some(LanguageId::Jsx) => "javascriptreact",
         Some(LanguageId::Rust) => "rust",
         Some(LanguageId::Go) => "go",
         None => match Path::new(rel_path)
@@ -2340,8 +2349,6 @@ pub(crate) fn language_id_for_path(rel_path: &str) -> &'static str {
             .and_then(|e| e.to_str())
             .unwrap_or("")
         {
-            "js" | "mjs" | "cjs" => "javascript",
-            "jsx" => "javascriptreact",
             "json" => "json",
             "toml" => "toml",
             _ => "plaintext",

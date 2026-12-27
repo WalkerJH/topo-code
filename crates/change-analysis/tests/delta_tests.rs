@@ -1,7 +1,7 @@
 use change_analysis::{compute_delta, compute_delta_from_files};
 use change_model::{
-    AggregateSignal, GroupArchetype, GroupCategory, EdgeChange, EdgeKind, EditOp, NodeKind,
-    SymbolSignal, RecommendedView, RelatedKind, StructuralHunk, Visibility,
+    AggregateSignal, EdgeChange, EdgeKind, EditOp, Fidelity, GroupArchetype, GroupCategory,
+    NodeKind, RecommendedView, RelatedKind, StructuralHunk, SymbolRole, SymbolSignal, Visibility,
 };
 use code_analysis::lang::{LanguageId, ParseOptions, parse_file_with_options};
 use repo_git::{ChangedFile, FileStatus};
@@ -1257,4 +1257,204 @@ export function cleanText(input: string) {
             node.related_symbols
         );
     }
+}
+
+#[test]
+fn javascript_jsx_golden_ops_composition_and_caller_enrichment() {
+    let wrapped_before = r#"export function loadUser(id) {
+  const row = fetchRow(id);
+  const parsed = parseRow(row);
+  return formatUser(parsed);
+}
+"#;
+    let wrapped_after = r#"export function loadUser(id) {
+  try {
+    const row = fetchRow(id);
+    const parsed = parseRow(row);
+    return formatUser(parsed);
+  } catch (err) {
+    return null;
+  }
+}
+"#;
+
+    let rewritten_before = r#"export function scoreItems(items) {
+  let total = 0;
+  for (const item of items) {
+    total += item.price * item.qty;
+  }
+  return total;
+}
+"#;
+    let rewritten_after = r#"export function scoreItems(items) {
+  const weights = items.map((x) => x.weight || 1);
+  const base = Math.max(...weights, 0);
+  if (base === 0) {
+    return -1;
+  }
+  return JSON.stringify({ base, count: items.length }).length;
+}
+"#;
+
+    let cosmetic_before = "export function add(a, b) {\n  return a + b;\n}\n";
+    let cosmetic_after =
+        "export function add( a , b ) {\n  // keep sum\n  return a + b;\n}\n";
+
+    let app_before = r#"import { Panel } from "./Panel.jsx";
+
+export const App = () => {
+  return <div><Panel title="old" /></div>;
+};
+"#;
+    let app_after = r#"import { Panel } from "./Panel.jsx";
+
+export const App = () => {
+  return <main><Panel title="new" /></main>;
+};
+"#;
+    let panel_before = r#"export const Panel = ({ title }) => {
+  return <span>{title}</span>;
+};
+"#;
+    let panel_after = r#"export const Panel = ({ title }) => {
+  return <strong>{title}</strong>;
+};
+"#;
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "src/wrapped.js".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(wrapped_before.into()),
+                after_content: Some(wrapped_after.into()),
+            },
+            ChangedFile {
+                path: "src/rewrite.mjs".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(rewritten_before.into()),
+                after_content: Some(rewritten_after.into()),
+            },
+            ChangedFile {
+                path: "src/cosmetic.cjs".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(cosmetic_before.into()),
+                after_content: Some(cosmetic_after.into()),
+            },
+            ChangedFile {
+                path: "src/App.jsx".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(app_before.into()),
+                after_content: Some(app_after.into()),
+            },
+            ChangedFile {
+                path: "src/Panel.jsx".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(panel_before.into()),
+                after_content: Some(panel_after.into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(delta.fidelity.get("js"), Some(&Fidelity::Syntax));
+    assert!(delta.files.is_empty(), "expected clean AST parse: {:?}", delta.files);
+
+    let sym = |name: &str| {
+        delta
+            .symbols
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("missing symbol {name}"))
+    };
+    assert!(
+        sym("loadUser").ops.contains(&EditOp::Wrapped),
+        "ops: {:?}",
+        sym("loadUser").ops
+    );
+    assert!(
+        sym("scoreItems").ops.contains(&EditOp::BodyRewritten),
+        "ops: {:?}",
+        sym("scoreItems").ops
+    );
+    assert!(
+        sym("add").ops.contains(&EditOp::CosmeticOnly),
+        "ops: {:?}",
+        sym("add").ops
+    );
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls && e.from.contains("App") && e.to.contains("Panel")
+    }));
+}
+
+#[test]
+fn javascript_fallback_caller_enrichment_conserves_diff() {
+    use change_analysis::enrich::enrich_delta_excluding;
+    use code_analysis::index::RepoIndex;
+    use std::collections::HashSet;
+
+    let dir = std::env::temp_dir().join(format!(
+        "topo_code_js_enrich_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+
+    let api_before = "export function compute(x) {\n  return x + 1;\n}\n";
+    let api_after = "export function compute(x, y = 0) {\n  return x + y;\n}\n";
+    let caller_src = r#"import { compute } from "./api.js";
+
+export function runCaller() {
+  return compute(10);
+}
+"#;
+    std::fs::write(dir.join("src/api.js"), api_after).unwrap();
+    std::fs::write(dir.join("src/caller.js"), caller_src).unwrap();
+
+    let excluded: HashSet<String> = ["src/api.js".to_string()].into_iter().collect();
+    let index = RepoIndex::build(&dir, &excluded).unwrap();
+    let files = [ChangedFile {
+        path: "src/api.js".into(),
+        before_path: None,
+        status: FileStatus::Modified,
+        before_content: Some(api_before.into()),
+        after_content: Some(api_after.into()),
+    }];
+    let mut delta = compute_delta_from_files("main", "wt", &files).unwrap();
+    enrich_delta_excluding(&index, &mut delta, &excluded);
+
+    assert!(
+        delta
+            .symbols
+            .iter()
+            .any(|s| s.name == "runCaller" && s.role == SymbolRole::Context),
+        "expected context caller runCaller: {:?}",
+        delta.symbols
+    );
+    assert!(delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.change == EdgeChange::UnchangedImpacted
+            && e.from.contains("runCaller")
+            && e.to.contains("compute")
+    }));
+    let api_node = delta.symbols.iter().find(|s| s.name == "compute").unwrap();
+    assert_eq!(api_node.role, SymbolRole::Changed);
+    assert_eq!(
+        delta
+            .symbols
+            .iter()
+            .filter(|s| s.role == SymbolRole::Changed)
+            .count(),
+        1,
+        "enrichment must not alter changed symbol count"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -71,7 +71,12 @@ impl LspPackAdapter for TypeScriptPackAdapter {
     fn supports_path(&self, path: &str) -> bool {
         matches!(
             LanguageId::from_path(path),
-            Some(LanguageId::TypeScript | LanguageId::Tsx)
+            Some(
+                LanguageId::TypeScript
+                    | LanguageId::Tsx
+                    | LanguageId::JavaScript
+                    | LanguageId::Jsx
+            )
         )
     }
 
@@ -79,6 +84,8 @@ impl LspPackAdapter for TypeScriptPackAdapter {
         match LanguageId::from_path(path) {
             Some(LanguageId::TypeScript) => Some("typescript"),
             Some(LanguageId::Tsx) => Some("typescriptreact"),
+            Some(LanguageId::JavaScript) => Some("javascript"),
+            Some(LanguageId::Jsx) => Some("javascriptreact"),
             _ => None,
         }
     }

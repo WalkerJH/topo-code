@@ -1763,6 +1763,14 @@ export const App: React.FC = () => {
           normalized === "ts"
         );
       }
+      if (langKey === "js") {
+        return (
+          normalized === "javascript" ||
+          normalized === "jsx" ||
+          normalized === "js" ||
+          normalized === "javascriptreact"
+        );
+      }
       return normalized === langKey;
     });
   const missingPackLanguages = Array.from(

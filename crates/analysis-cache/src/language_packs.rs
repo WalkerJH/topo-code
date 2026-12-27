@@ -84,8 +84,8 @@ struct PackSpec {
 const PACK_SPECS: &[PackSpec] = &[
     PackSpec {
         id: "typescript",
-        name: "TypeScript / TSX",
-        languages: &["typescript", "tsx"],
+        name: "TypeScript / JavaScript",
+        languages: &["typescript", "tsx", "javascript", "jsx"],
         description: "Uses typescript-language-server.",
         distribution: "managed npm package",
         server: "typescript-language-server",
@@ -559,7 +559,7 @@ impl LanguagePackRegistry {
 
 fn normalize_language_key(key: &str) -> &str {
     match key.to_ascii_lowercase().as_str() {
-        "typescript" | "tsx" | "ts" | "javascript" | "js" => "ts",
+        "typescript" | "tsx" | "ts" | "javascript" | "jsx" | "js" | "mjs" | "cjs" => "ts",
         "rust" | "rs" => "rust",
         "go" | "golang" => "go",
         _ => key,

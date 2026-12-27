@@ -2614,7 +2614,9 @@ async fn handle_agent_models(
 
 fn normalize_pack_id(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "typescript" | "ts" | "tsx" | "javascript" | "js" => Some("typescript"),
+        "typescript" | "ts" | "tsx" | "javascript" | "jsx" | "js" | "mjs" | "cjs" => {
+            Some("typescript")
+        }
         "rust" | "rs" => Some("rust"),
         "go" | "golang" => Some("go"),
         _ => None,

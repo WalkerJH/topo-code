@@ -281,7 +281,7 @@ impl LanguageAdapter for TypeScriptAdapter {
     }
 }
 
-fn collect_tsx_jsx_calls(
+pub(super) fn collect_tsx_jsx_calls(
     node: Node,
     source: &str,
     symbols: &[ExtractedSymbol],
@@ -318,7 +318,7 @@ fn collect_tsx_jsx_calls(
     }
 }
 
-fn ts_module_key(file: &str) -> String {
+pub(super) fn ts_module_key(file: &str) -> String {
     let mut key = file.trim_start_matches("./").to_string();
     for ext in [".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"] {
         if let Some(stripped) = key.strip_suffix(ext) {
@@ -332,7 +332,7 @@ fn ts_module_key(file: &str) -> String {
     key
 }
 
-fn ts_resolve_relative(base_dir: &str, specifier: &str) -> String {
+pub(super) fn ts_resolve_relative(base_dir: &str, specifier: &str) -> String {
     let mut parts: Vec<&str> = base_dir
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
@@ -350,7 +350,7 @@ fn ts_resolve_relative(base_dir: &str, specifier: &str) -> String {
     ts_module_key(&joined)
 }
 
-fn ts_imp_matches_pkg(imp: &str, pkg: &str) -> bool {
+pub(super) fn ts_imp_matches_pkg(imp: &str, pkg: &str) -> bool {
     let ib = imp.trim_start_matches('@').as_bytes();
     let pb = pkg.as_bytes();
     if ib.len() < pb.len() {
