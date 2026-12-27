@@ -1458,3 +1458,142 @@ export function runCaller() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn python_golden_ops_and_caller_enrichment() {
+    use change_analysis::enrich::enrich_delta_excluding;
+    use code_analysis::index::RepoIndex;
+    use std::collections::HashSet;
+
+    let wrapped_before = r#"def read_config(path):
+    raw = open_text(path)
+    data = parse_text(raw)
+    return normalize_config(data)
+"#;
+    let wrapped_after = r#"def read_config(path):
+    with open_lock(path):
+        raw = open_text(path)
+        data = parse_text(raw)
+        return normalize_config(data)
+"#;
+
+    let rewritten_before = r#"def summarize(items):
+    total = 0
+    for item in items:
+        total += item.price * item.qty
+    return total
+"#;
+    let rewritten_after = r#"def summarize(items):
+    weights = [x.weight or 1 for x in items]
+    base = max(weights, default=0)
+    if base == 0:
+        return -1
+    return len(str(base)) + len(items)
+"#;
+
+    let cosmetic_before = "def add(a, b):\n    return a + b\n";
+    let cosmetic_after = "def add( a , b ):\n    # keep sum\n    return a + b\n";
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "src/config.py".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(wrapped_before.into()),
+                after_content: Some(wrapped_after.into()),
+            },
+            ChangedFile {
+                path: "src/stats.py".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(rewritten_before.into()),
+                after_content: Some(rewritten_after.into()),
+            },
+            ChangedFile {
+                path: "src/math_util.py".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(cosmetic_before.into()),
+                after_content: Some(cosmetic_after.into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(delta.fidelity.get("py"), Some(&Fidelity::Syntax));
+    assert!(delta.files.is_empty(), "expected clean AST parse: {:?}", delta.files);
+
+    let sym = |name: &str| {
+        delta
+            .symbols
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("missing symbol {name}"))
+    };
+    assert!(
+        sym("read_config").ops.contains(&EditOp::Wrapped),
+        "ops: {:?}",
+        sym("read_config").ops
+    );
+    assert!(
+        sym("summarize").ops.contains(&EditOp::BodyRewritten),
+        "ops: {:?}",
+        sym("summarize").ops
+    );
+    assert!(
+        sym("add").ops.contains(&EditOp::CosmeticOnly),
+        "ops: {:?}",
+        sym("add").ops
+    );
+
+    let dir = std::env::temp_dir().join(format!("topo_code_py_enrich_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/pkg")).unwrap();
+
+    let api_before = "def compute(x):\n    return x + 1\n";
+    let api_after = "def compute(x, y=0):\n    return x + y\n";
+    let caller_src = "from .api import compute\n\ndef run_caller():\n    return compute(10)\n";
+    std::fs::write(dir.join("src/pkg/api.py"), api_after).unwrap();
+    std::fs::write(dir.join("src/pkg/caller.py"), caller_src).unwrap();
+
+    let excluded: HashSet<String> = ["src/pkg/api.py".to_string()].into_iter().collect();
+    let index = RepoIndex::build(&dir, &excluded).unwrap();
+    let files = [ChangedFile {
+        path: "src/pkg/api.py".into(),
+        before_path: None,
+        status: FileStatus::Modified,
+        before_content: Some(api_before.into()),
+        after_content: Some(api_after.into()),
+    }];
+    let mut enrich_delta = compute_delta_from_files("main", "wt", &files).unwrap();
+    enrich_delta_excluding(&index, &mut enrich_delta, &excluded);
+
+    assert!(
+        enrich_delta
+            .symbols
+            .iter()
+            .any(|s| s.name == "run_caller" && s.role == SymbolRole::Context),
+        "expected context caller run_caller: {:?}",
+        enrich_delta.symbols
+    );
+    assert!(enrich_delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.change == EdgeChange::UnchangedImpacted
+            && e.from.contains("run_caller")
+            && e.to.contains("compute")
+    }));
+    assert_eq!(
+        enrich_delta
+            .symbols
+            .iter()
+            .filter(|s| s.role == SymbolRole::Changed)
+            .count(),
+        1,
+        "enrichment must not alter changed symbol count"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

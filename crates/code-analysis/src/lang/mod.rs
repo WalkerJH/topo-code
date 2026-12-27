@@ -1,5 +1,6 @@
 pub mod go;
 pub mod javascript;
+pub mod python;
 pub mod rust;
 pub mod typescript;
 
@@ -14,6 +15,7 @@ use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 
 use self::go::GoAdapter;
 use self::javascript::JavaScriptAdapter;
+use self::python::PythonAdapter;
 use self::rust::RustAdapter;
 use self::typescript::TypeScriptAdapter;
 
@@ -23,6 +25,7 @@ pub enum LanguageId {
     Tsx,
     JavaScript,
     Jsx,
+    Python,
     Rust,
     Go,
 }
@@ -34,6 +37,7 @@ impl LanguageId {
             (self, other),
             (Self::Rust, Self::Rust)
                 | (Self::Go, Self::Go)
+                | (Self::Python, Self::Python)
                 | (
                     Self::TypeScript | Self::Tsx | Self::JavaScript | Self::Jsx,
                     Self::TypeScript | Self::Tsx | Self::JavaScript | Self::Jsx
@@ -246,6 +250,7 @@ static TS_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: false };
 static TSX_ADAPTER: TypeScriptAdapter = TypeScriptAdapter { is_tsx: true };
 static JS_ADAPTER: JavaScriptAdapter = JavaScriptAdapter { is_jsx: false };
 static JSX_ADAPTER: JavaScriptAdapter = JavaScriptAdapter { is_jsx: true };
+static PY_ADAPTER: PythonAdapter = PythonAdapter;
 static RUST_ADAPTER: RustAdapter = RustAdapter;
 static GO_ADAPTER: GoAdapter = GoAdapter;
 
@@ -257,6 +262,7 @@ impl LanguageId {
             "tsx" => Some(Self::Tsx),
             "js" | "mjs" | "cjs" => Some(Self::JavaScript),
             "jsx" => Some(Self::Jsx),
+            "py" => Some(Self::Python),
             "rs" => Some(Self::Rust),
             "go" => Some(Self::Go),
             _ => None,
@@ -267,6 +273,7 @@ impl LanguageId {
         match self {
             Self::TypeScript | Self::Tsx => "ts",
             Self::JavaScript | Self::Jsx => "js",
+            Self::Python => "py",
             Self::Rust => "rust",
             Self::Go => "go",
         }
@@ -278,6 +285,7 @@ impl LanguageId {
             Self::Tsx => &TSX_ADAPTER,
             Self::JavaScript => &JS_ADAPTER,
             Self::Jsx => &JSX_ADAPTER,
+            Self::Python => &PY_ADAPTER,
             Self::Rust => &RUST_ADAPTER,
             Self::Go => &GO_ADAPTER,
         }
@@ -291,6 +299,7 @@ impl LanguageId {
         static TS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static TSX_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static JS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static PY_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static RUST_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static GO_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
 
@@ -298,6 +307,7 @@ impl LanguageId {
             Self::TypeScript => &TS_QUERIES,
             Self::Tsx => &TSX_QUERIES,
             Self::JavaScript | Self::Jsx => &JS_QUERIES,
+            Self::Python => &PY_QUERIES,
             Self::Rust => &RUST_QUERIES,
             Self::Go => &GO_QUERIES,
         };
@@ -646,6 +656,11 @@ fn extract_calls(
                     } else if parent.kind() == "selector_expression" {
                         parent
                             .child_by_field_name("operand")
+                            .map(|p| node_text(p, source).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else if parent.kind() == "attribute" {
+                        parent
+                            .child_by_field_name("object")
                             .map(|p| node_text(p, source).trim().to_string())
                             .filter(|s| !s.is_empty())
                     } else {
