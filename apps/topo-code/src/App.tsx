@@ -608,21 +608,29 @@ const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
       <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
     </div>
     <div className={styles.paneTopBarMain}>
-      <TrailBar trail={trail} onBack={onTrailBack} onForward={onTrailForward} />
-      <div className={styles.paneTopBarActions}>
-        <span className={styles.paneTopBarDivider} aria-hidden="true" />
-        <Button
-          size="xs"
-          variant="ghost"
-          className={styles.jumpButton}
-          onClick={onOpenFileJump}
-          title="Jump to file (Ctrl/Cmd+P)"
-        >
-          <Search size={ICON_SIZE.xs} aria-hidden="true" />
-          Jump
-          <kbd className={styles.keyHint}>{fileJumpShortcutHint()}</kbd>
-        </Button>
-      </div>
+      {surface === "code" && (
+        <>
+          <TrailBar
+            trail={trail}
+            onBack={onTrailBack}
+            onForward={onTrailForward}
+          />
+          <div className={styles.paneTopBarActions}>
+            <span className={styles.paneTopBarDivider} aria-hidden="true" />
+            <Button
+              size="xs"
+              variant="ghost"
+              className={styles.jumpButton}
+              onClick={onOpenFileJump}
+              title="Jump to file (Ctrl/Cmd+P)"
+            >
+              <Search size={ICON_SIZE.xs} aria-hidden="true" />
+              Jump
+              <kbd className={styles.keyHint}>{fileJumpShortcutHint()}</kbd>
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   </header>
 );
@@ -1179,6 +1187,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!repo) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (surface !== "code") return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
         return;
       }
@@ -1189,13 +1198,13 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [repo, showSettingsModal, pendingSwitchRepo, packSetupOpen]);
+  }, [repo, surface, showSettingsModal, pendingSwitchRepo, packSetupOpen]);
 
   useEffect(() => {
     // delta and fileJumpSeq are explicit triggers to refresh the list/retry.
     void delta;
     void fileJumpSeq;
-    if (!fileJumpOpen || !repo) return;
+    if (!fileJumpOpen || !repo || surface !== "code") return;
     let cancelled = false;
     const controller = new AbortController();
     setFileJumpLoading(true);
@@ -1218,7 +1227,7 @@ export const App: React.FC = () => {
       cancelled = true;
       controller.abort();
     };
-  }, [fileJumpOpen, repo, delta, fileJumpSeq]);
+  }, [fileJumpOpen, repo, delta, fileJumpSeq, surface]);
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -1236,6 +1245,9 @@ export const App: React.FC = () => {
       }
 
       const nextSurface: WorkspaceSurface = coord.surface ?? "changes";
+      if (nextSurface !== "code") {
+        setFileJumpOpen(false);
+      }
       setSurface(nextSurface);
 
       if (coord.kind === "symbol") {
@@ -1407,6 +1419,7 @@ export const App: React.FC = () => {
   );
 
   const handleTrailBack = useCallback(() => {
+    if (surfaceRef.current !== "code") return;
     const result = stepTrailBack(trailRef.current);
     if (!result.entry) return;
     setTrail(result.state);
@@ -1414,6 +1427,7 @@ export const App: React.FC = () => {
   }, [applyCoordinate]);
 
   const handleTrailForward = useCallback(() => {
+    if (surfaceRef.current !== "code") return;
     const result = stepTrailForward(trailRef.current);
     if (!result.entry) return;
     setTrail(result.state);
@@ -1458,6 +1472,7 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (surfaceRef.current !== "code") return;
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
         return;
       }
@@ -1561,6 +1576,7 @@ export const App: React.FC = () => {
       if (coord) {
         applyCoordinate(coord);
       } else {
+        setFileJumpOpen(false);
         setSurface("changes");
       }
     },
@@ -2116,7 +2132,7 @@ export const App: React.FC = () => {
                 codeCursorRef={lastCodeCursorRef}
                 fallbackAnchor={fallbackAnchor}
               />
-              {fileJumpOpen && repo && (
+              {surface === "code" && fileJumpOpen && repo && (
                 <FileJumpPlate
                   files={fileJumpFiles}
                   openFiles={openFiles}

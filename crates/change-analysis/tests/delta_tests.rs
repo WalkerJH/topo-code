@@ -1597,3 +1597,173 @@ fn python_golden_ops_and_caller_enrichment() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn java_golden_ops_and_caller_enrichment() {
+    use change_analysis::enrich::enrich_delta_excluding;
+    use code_analysis::index::RepoIndex;
+    use std::collections::HashSet;
+
+    let wrapped_before = r#"class ConfigReader {
+    String readConfig(String path) {
+        String raw = openText(path);
+        String data = parseText(raw);
+        return normalizeConfig(data);
+    }
+}
+"#;
+    let wrapped_after = r#"class ConfigReader {
+    String readConfig(String path) {
+        try (var lock = openLock(path)) {
+            String raw = openText(path);
+            String data = parseText(raw);
+            return normalizeConfig(data);
+        }
+    }
+}
+"#;
+
+    let rewritten_before = r#"class Stats {
+    int summarize(int[] items) {
+        int total = 0;
+        for (int item : items) {
+            total += item * 2;
+        }
+        return total;
+    }
+}
+"#;
+    let rewritten_after = r#"class Stats {
+    int summarize(int[] items) {
+        if (items == null || items.length == 0) {
+            return -1;
+        }
+        int base = Math.max(items[0], 1);
+        return String.valueOf(base).length() + items.length;
+    }
+}
+"#;
+
+    let cosmetic_before = "class MathUtil {\n    int add(int a, int b) {\n        return a + b;\n    }\n}\n";
+    let cosmetic_after =
+        "class MathUtil {\n    int add( int a , int b ) {\n        // keep sum\n        return a + b;\n    }\n}\n";
+
+    let delta = compute_delta_from_files(
+        "main",
+        "working-tree",
+        &[
+            ChangedFile {
+                path: "src/main/java/com/acme/ConfigReader.java".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(wrapped_before.into()),
+                after_content: Some(wrapped_after.into()),
+            },
+            ChangedFile {
+                path: "src/main/java/com/acme/Stats.java".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(rewritten_before.into()),
+                after_content: Some(rewritten_after.into()),
+            },
+            ChangedFile {
+                path: "src/main/java/com/acme/MathUtil.java".into(),
+                before_path: None,
+                status: FileStatus::Modified,
+                before_content: Some(cosmetic_before.into()),
+                after_content: Some(cosmetic_after.into()),
+            },
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(delta.fidelity.get("java"), Some(&Fidelity::Syntax));
+    assert!(delta.files.is_empty(), "expected clean AST parse: {:?}", delta.files);
+
+    let sym = |name: &str| {
+        delta
+            .symbols
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("missing symbol {name}"))
+    };
+    assert!(
+        sym("readConfig").ops.contains(&EditOp::Wrapped),
+        "ops: {:?}",
+        sym("readConfig").ops
+    );
+    assert!(
+        sym("summarize").ops.contains(&EditOp::BodyRewritten),
+        "ops: {:?}",
+        sym("summarize").ops
+    );
+    assert!(
+        sym("add").ops.contains(&EditOp::CosmeticOnly),
+        "ops: {:?}",
+        sym("add").ops
+    );
+
+    let dir = std::env::temp_dir().join(format!("topo_code_java_enrich_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/main/java/com/acme/api")).unwrap();
+    std::fs::create_dir_all(dir.join("src/main/java/com/acme/app")).unwrap();
+
+    let api_before = "package com.acme.api;\npublic class Calculator {\n    public static int compute(int x) {\n        return x + 1;\n    }\n}\n";
+    let api_after = "package com.acme.api;\npublic class Calculator {\n    public static int compute(int x, int y) {\n        return x + y;\n    }\n}\n";
+    let caller_src = "package com.acme.app;\nimport com.acme.api.Calculator;\npublic class Runner {\n    public int runCaller() {\n        return Calculator.compute(10);\n    }\n}\n";
+    std::fs::write(
+        dir.join("src/main/java/com/acme/api/Calculator.java"),
+        api_after,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main/java/com/acme/app/Runner.java"),
+        caller_src,
+    )
+    .unwrap();
+
+    let excluded: HashSet<String> = ["src/main/java/com/acme/api/Calculator.java".to_string()]
+        .into_iter()
+        .collect();
+    let index = RepoIndex::build(&dir, &excluded).unwrap();
+    let files = [ChangedFile {
+        path: "src/main/java/com/acme/api/Calculator.java".into(),
+        before_path: None,
+        status: FileStatus::Modified,
+        before_content: Some(api_before.into()),
+        after_content: Some(api_after.into()),
+    }];
+    let mut enrich_delta = compute_delta_from_files("main", "wt", &files).unwrap();
+    let changed_before = enrich_delta
+        .symbols
+        .iter()
+        .filter(|s| s.role == SymbolRole::Changed)
+        .count();
+    enrich_delta_excluding(&index, &mut enrich_delta, &excluded);
+
+    assert!(
+        enrich_delta
+            .symbols
+            .iter()
+            .any(|s| s.name == "runCaller" && s.role == SymbolRole::Context),
+        "expected context caller runCaller: {:?}",
+        enrich_delta.symbols
+    );
+    assert!(enrich_delta.edges.iter().any(|e| {
+        e.kind == EdgeKind::Calls
+            && e.change == EdgeChange::UnchangedImpacted
+            && e.from.contains("runCaller")
+            && e.to.contains("compute")
+    }));
+    assert_eq!(
+        enrich_delta
+            .symbols
+            .iter()
+            .filter(|s| s.role == SymbolRole::Changed)
+            .count(),
+        changed_before,
+        "enrichment must not alter changed symbol count"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2343,6 +2343,7 @@ pub(crate) fn language_id_for_path(rel_path: &str) -> &'static str {
         Some(LanguageId::JavaScript) => "javascript",
         Some(LanguageId::Jsx) => "javascriptreact",
         Some(LanguageId::Python) => "python",
+        Some(LanguageId::Java) => "java",
         Some(LanguageId::Rust) => "rust",
         Some(LanguageId::Go) => "go",
         None => match Path::new(rel_path)
