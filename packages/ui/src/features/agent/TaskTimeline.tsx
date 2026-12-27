@@ -154,7 +154,14 @@ export const TaskTimeline: React.FC<TaskTimelineProps> = ({
               item.kind === "tool",
           );
           const thoughts = segment.items.length - toolItems.length;
-          const tools = toolItems.length;
+          const edits = toolItems.filter(
+            (item) =>
+              (item.name === "edit" || item.name === "write") &&
+              !item.running &&
+              !item.isError &&
+              item.output !== undefined,
+          ).length;
+          const tools = toolItems.length - edits;
           const durationMs = toolItems.reduce(
             (sum, item) => sum + (item.durationMs ?? 0),
             0,
@@ -166,6 +173,7 @@ export const TaskTimeline: React.FC<TaskTimelineProps> = ({
             tools > 0
               ? `${tools} ${tools === 1 ? "tool call" : "tool calls"}`
               : "",
+            edits > 0 ? `${edits} ${edits === 1 ? "Edit" : "Edits"}` : "",
             durationMs > 0 ? `${(durationMs / 1000).toFixed(1)}s` : "",
           ].filter(Boolean);
           const label = parts.join(" · ");
@@ -240,7 +248,7 @@ export const TaskTimeline: React.FC<TaskTimelineProps> = ({
               title="Resolve task"
             >
               <Check size={ICON_SIZE.xs} aria-hidden="true" />
-              Resolve
+              Resolve Task
             </Button>
           </div>
         )}

@@ -275,18 +275,22 @@ pub(crate) fn prepare_inputs(
 
     for info in infos {
         let cf = info.cf;
+        let before_expected = cf.status != FileStatus::Added;
+        let after_expected = cf.status != FileStatus::Deleted;
+        let content_missing = (before_expected && info.before_src.is_none())
+            || (after_expected && info.after_src.is_none());
         let Some(lang) = info.lang else {
             if let Some(old_p) = &cf.before_path {
                 renamed_files.insert(old_p.clone(), cf.path.clone());
             }
-            // Unsupported files are outside the indexed boundary and produce no delta entry.
+            if content_missing {
+                files.push(make_decode_error_diff(cf));
+            } else {
+                files.push(make_file_diff(cf, "unsupported_language"));
+            }
             continue;
         };
-        let before_expected = cf.status != FileStatus::Added;
-        let after_expected = cf.status != FileStatus::Deleted;
-        if (before_expected && info.before_src.is_none())
-            || (after_expected && info.after_src.is_none())
-        {
+        if content_missing {
             if let Some(old_p) = &cf.before_path {
                 renamed_files.insert(old_p.clone(), cf.path.clone());
             }

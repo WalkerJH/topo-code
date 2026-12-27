@@ -502,9 +502,12 @@ fn conserves_unsupported_and_unparseable_files_in_files() {
     )
     .unwrap();
 
-    // Unsupported files are outside the indexed boundary; parse errors still degrade to raw data.
-    assert_eq!(delta.files.len(), 1);
-    assert!(delta.files.iter().all(|u| u.file != "package.json"));
+    // Both unsupported files and parse errors degrade to raw file diffs.
+    assert_eq!(delta.files.len(), 2);
+    assert!(delta
+        .files
+        .iter()
+        .any(|u| u.file == "package.json" && u.reason == "unsupported_language"));
     assert!(delta.files.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
 }
 

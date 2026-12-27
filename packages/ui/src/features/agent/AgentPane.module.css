@@ -265,7 +265,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface-recess);
+  background: var(--bg-code);
 }
 
 .detailHeaderWrap {
@@ -366,7 +366,7 @@
         display: inline-flex;
         align-items: center;
         padding: 2px var(--space-8);
-        background: color-mix(in srgb, var(--surface-recess) 84%, transparent);
+        background: color-mix(in srgb, var(--bg-code) 84%, transparent);
         backdrop-filter: blur(3px);
         border: var(--border-w-thin) solid var(--viridian-border);
         border-radius: var(--radius-xs);
@@ -453,7 +453,7 @@
 }
 
 .freshArea {
-  background: var(--surface-recess);
+  background: var(--bg-code);
   justify-content: center;
   padding-bottom: 12vh;
 }
@@ -496,7 +496,7 @@
   flex-direction: column;
   gap: var(--space-12);
   min-height: 0;
-  background: var(--surface-recess);
+  background: var(--bg-code);
 
   & > * {
     flex-shrink: 0;
@@ -588,7 +588,7 @@
 .reasoningCard {
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface-plate);
+  background: var(--surface-agent-chrome);
   box-shadow: var(--shadow-plate);
   overflow: hidden;
 
@@ -596,8 +596,8 @@
     margin: 0;
     padding: var(--space-8) var(--space-12);
     border-top: var(--border-w-thin) solid var(--border-subtle);
-    background: var(--surface-recess);
-    box-shadow: var(--shadow-recess);
+    background: var(--bg-code);
+    box-shadow: var(--shadow-code);
     font-size: var(--text-sm);
     line-height: var(--leading-snug);
     color: var(--text-soft);
@@ -623,7 +623,7 @@
 .toolCard {
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface-plate);
+  background: var(--surface-agent-chrome);
   box-shadow: var(--shadow-plate);
   overflow: hidden;
 
@@ -637,8 +637,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-6);
-    background: var(--surface-recess);
-    box-shadow: var(--shadow-recess);
+    background: var(--bg-code);
+    box-shadow: var(--shadow-code);
 
     & .toolSectionLabel {
       font-family: var(--font-mono);
@@ -793,7 +793,7 @@
     inset: 0;
     z-index: 0;
     pointer-events: none;
-    background: var(--surface-plate);
+    background: var(--surface-agent-chrome);
     border-top: var(--border-w-thin) solid var(--border);
     opacity: 0;
     transition:
@@ -860,7 +860,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  background: var(--surface-plate);
+  background: var(--surface-agent-chrome);
   border-top: var(--border-w-thin) solid var(--border);
   transition:
     border-color 220ms var(--ease-default),
@@ -890,7 +890,7 @@
     box-sizing: border-box;
     min-height: 40px;
     padding: var(--space-8) var(--space-10, 10px);
-    background: var(--surface-recess);
+    background: var(--bg-code);
     border: var(--border-w-thin) solid var(--border-strong);
     border-radius: var(--radius-sm);
     cursor: text;
@@ -908,7 +908,7 @@
 
     &[data-disabled="true"] {
       cursor: not-allowed;
-      background: var(--surface-plate);
+      background: var(--surface-input-disabled);
       border-color: var(--border);
     }
 
@@ -953,7 +953,7 @@
   }
 
   &.composerDocked {
-    background: var(--surface-plate);
+    background: var(--surface-agent-chrome);
     background-clip: padding-box;
     border: var(--border-w-thin) solid transparent;
     border-radius: var(--radius-md, var(--radius-sm));

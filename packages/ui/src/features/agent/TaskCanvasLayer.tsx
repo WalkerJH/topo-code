@@ -425,7 +425,7 @@ const FloatingTaskPlate: React.FC<FloatingTaskPlateProps> = ({
               title="Resolve task"
             >
               <Check size={ICON_SIZE.xs} aria-hidden="true" />
-              Resolve
+              Resolve Task
             </Button>
           )}
           <button

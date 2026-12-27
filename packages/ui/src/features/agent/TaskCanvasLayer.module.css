@@ -325,6 +325,7 @@
       flex: 1;
       min-width: 0;
       min-height: 52px;
+      background: var(--bg-code);
       resize: none;
     }
 

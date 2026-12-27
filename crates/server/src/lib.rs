@@ -1030,6 +1030,7 @@ fn spawn_repo_watcher(
             let classifier = code_analysis::FileClassifier::new(&repo);
             let mut discovered_files: Vec<PathBuf> = Vec::new();
             let mut relevant: BTreeSet<String> = BTreeSet::new();
+            let mut unindexed_relevant: BTreeSet<String> = BTreeSet::new();
             for path in raw_paths {
                 let rel = path
                     .strip_prefix(&repo)
@@ -1069,6 +1070,8 @@ fn spawn_repo_watcher(
                     || classifier.is_supported_path_ignoring_existence(&rel)
                 {
                     relevant.insert(rel);
+                } else if !path.is_dir() && !classifier.is_indexed_ignored(&rel) {
+                    unindexed_relevant.insert(rel);
                 }
             }
             for path in discovered_files {
@@ -1078,19 +1081,22 @@ fn spawn_repo_watcher(
                 let rel = rel.to_string_lossy().replace('\\', "/");
                 if code_analysis::is_structural_path(&rel) || classifier.is_supported(&rel) {
                     relevant.insert(rel);
+                } else if !path.is_dir() && !classifier.is_indexed_ignored(&rel) {
+                    unindexed_relevant.insert(rel);
                 }
             }
-            if relevant.is_empty() {
+            if relevant.is_empty() && unindexed_relevant.is_empty() {
                 continue;
             }
 
             let state_c = state.clone();
             let repo_c = repo.clone();
-            let paths: Vec<String> = relevant.into_iter().collect();
-            let has_structural = paths
+            let has_structural = relevant
                 .iter()
                 .any(|path| code_analysis::is_structural_path(path));
-            let paths_for_semantic = paths.clone();
+            let has_unindexed = !unindexed_relevant.is_empty();
+            let paths_for_semantic: Vec<String> = relevant.iter().cloned().collect();
+            let paths: Vec<String> = relevant.into_iter().chain(unindexed_relevant).collect();
             let sync_res = tokio::task::spawn_blocking(
                 move || -> Result<code_analysis::IndexRefreshStats> {
                     let mut cache = state_c
@@ -1102,7 +1108,10 @@ fn spawn_repo_watcher(
             )
             .await;
             if let Ok(Ok(stats)) = sync_res
-                && (has_structural || stats.parsed_files > 0 || stats.removed_files > 0)
+                && (has_structural
+                    || has_unindexed
+                    || stats.parsed_files > 0
+                    || stats.removed_files > 0)
             {
                 if !is_current_active(&state, &repo, token) {
                     return;
@@ -1111,7 +1120,9 @@ fn spawn_repo_watcher(
                     cache.key = None;
                     cache.delta = None;
                 }
-                state.lsp.sync_paths(&repo, &paths_for_semantic);
+                if !paths_for_semantic.is_empty() {
+                    state.lsp.sync_paths(&repo, &paths_for_semantic);
+                }
                 let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
             }
         }

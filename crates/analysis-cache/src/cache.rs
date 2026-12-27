@@ -346,6 +346,22 @@ impl RepoIndexCache {
         } else if generation_changed || stats.parsed_files > 0 || stats.removed_files > 0 {
             entry.mark_delta_paths(normalized_paths.iter().cloned());
             entry.prune_parsed_cache_paths(normalized_paths.iter().cloned(), previous_hashes);
+        } else if normalized_paths
+            .iter()
+            .any(|path| code_analysis::lang::LanguageId::from_path(path).is_none())
+        {
+            let classifier = code_analysis::FileClassifier::new(repo);
+            let non_indexed: Vec<String> = normalized_paths
+                .iter()
+                .filter(|path| {
+                    code_analysis::lang::LanguageId::from_path(path).is_none()
+                        && !classifier.is_indexed_ignored(path)
+                })
+                .cloned()
+                .collect();
+            if !non_indexed.is_empty() {
+                entry.mark_delta_paths(non_indexed);
+            }
         }
         Ok(stats)
     }

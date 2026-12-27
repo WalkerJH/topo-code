@@ -844,9 +844,43 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
             .files
             .iter()
             .any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
-        assert!(delta.files.iter().all(|u| {
-            u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
+        assert!(delta.files.iter().any(|u| {
+            u.file == "package.json" && u.reason == "unsupported_language"
         }));
+        assert!(delta.files.iter().all(|u| {
+            u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
+        }));
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn snapshot_delta_tracks_css_only_changes_via_sync_paths() {
+        let repo = init_temp_repo("css_only_delta");
+        std::fs::write(repo.join("src/styles.css"), ".btn { color: red; }\n").unwrap();
+        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
+        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "init"]).status().unwrap().success());
+
+        let mut cache = RepoIndexCache::new();
+        cache.get_or_refresh(&repo).unwrap();
+        let initial = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(initial.symbols.is_empty());
+        assert!(initial.files.is_empty());
+
+        std::fs::write(repo.join("src/styles.css"), ".btn { color: blue; }\n").unwrap();
+        cache.sync_paths(&repo, &["src/styles.css".to_string()]).unwrap();
+        let updated = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(updated.symbols.is_empty());
+        assert_eq!(updated.files.len(), 1);
+        assert_eq!(updated.files[0].file, "src/styles.css");
+        assert_eq!(updated.files[0].reason, "unsupported_language");
+        assert!(updated.files[0].unified_diff.contains("color: blue"));
+
+        // Reverting removes the raw file diff again.
+        std::fs::write(repo.join("src/styles.css"), ".btn { color: red; }\n").unwrap();
+        cache.sync_paths(&repo, &["src/styles.css".to_string()]).unwrap();
+        let reverted = cache.compute_snapshot_delta(&repo, "HEAD", None).unwrap();
+        assert!(reverted.files.is_empty());
 
         let _ = std::fs::remove_dir_all(&repo);
     }
@@ -940,8 +974,11 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
         assert!(delta.symbols.iter().any(|n| n.name == "gone" && n.ops.contains(&change_model::EditOp::Deleted)));
         assert!(delta.symbols.iter().any(|n| n.name == "fresh"));
         assert!(delta.symbols.iter().any(|n| n.name == "moved"));
+        assert!(delta.files.iter().any(|u| {
+            u.file == "package.json" && u.reason == "unsupported_language"
+        }));
         assert!(delta.files.iter().all(|u| {
-            u.file != "package.json" && u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
+            u.file != "src/ignored.ts" && u.file != "src/hidden.ts"
         }));
 
         let _ = std::fs::remove_dir_all(&repo);
