@@ -4,16 +4,13 @@ This document tracks the upcoming work planned for **Topo Code**, aligning the t
 
 ## 1. 11-Language Coverage & Core Accuracy *(Parallel Backend Track)*
 
-Expand `code-analysis` with **8 additional languages** (11 total alongside existing Rust, Go, and TypeScript):
+Expand `code-analysis`:
 
-1. **JavaScript/JSX** (`.js`, `.jsx`, `.mjs`, `.cjs`)
-2. **Python** (`.py`)
-3. **Java** (`.java`)
-4. **Kotlin** (`.kt`, `.kts`)
-5. **C** (`.c`, `.h`)
-6. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
-7. **C#** (`.cs`)
-8. **Ruby** (`.rb`)
+1. **Kotlin** (`.kt`, `.kts`)
+2. **C** (`.c`, `.h`)
+3. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
+4. **C#** (`.cs`)
+5. **Ruby** (`.rb`)
 
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**

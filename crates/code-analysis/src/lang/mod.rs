@@ -1,6 +1,7 @@
 pub mod go;
 pub mod java;
 pub mod javascript;
+pub mod kotlin;
 pub mod python;
 pub mod rust;
 pub mod typescript;
@@ -17,6 +18,7 @@ use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 use self::go::GoAdapter;
 use self::java::JavaAdapter;
 use self::javascript::JavaScriptAdapter;
+use self::kotlin::KotlinAdapter;
 use self::python::PythonAdapter;
 use self::rust::RustAdapter;
 use self::typescript::TypeScriptAdapter;
@@ -29,6 +31,7 @@ pub enum LanguageId {
     Jsx,
     Python,
     Java,
+    Kotlin,
     Rust,
     Go,
 }
@@ -42,6 +45,7 @@ impl LanguageId {
                 | (Self::Go, Self::Go)
                 | (Self::Python, Self::Python)
                 | (Self::Java, Self::Java)
+                | (Self::Kotlin, Self::Kotlin)
                 | (
                     Self::TypeScript | Self::Tsx | Self::JavaScript | Self::Jsx,
                     Self::TypeScript | Self::Tsx | Self::JavaScript | Self::Jsx
@@ -102,6 +106,11 @@ pub trait LanguageAdapter: Sync {
         &["type_identifier"]
     }
 
+    fn extract_type_ref_name(&self, node: Node, source: &str) -> Option<String> {
+        let name = node_text(node, source).trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+
     fn import_matches_file(
         &self,
         importing_file: &str,
@@ -138,6 +147,7 @@ pub trait LanguageAdapter: Sync {
 /// Returns true when a call qualifier names `owner` (e.g. `Owner`, `path::Owner`,
 /// or `path.Owner`).
 pub fn qualifier_matches_owner(qualifier: &str, owner: &str) -> bool {
+    let qualifier = qualifier.strip_suffix("()").unwrap_or(qualifier);
     qualifier == owner
         || qualifier.ends_with(&format!("::{owner}"))
         || qualifier.ends_with(&format!(".{owner}"))
@@ -256,6 +266,7 @@ static JS_ADAPTER: JavaScriptAdapter = JavaScriptAdapter { is_jsx: false };
 static JSX_ADAPTER: JavaScriptAdapter = JavaScriptAdapter { is_jsx: true };
 static PY_ADAPTER: PythonAdapter = PythonAdapter;
 static JAVA_ADAPTER: JavaAdapter = JavaAdapter;
+static KOTLIN_ADAPTER: KotlinAdapter = KotlinAdapter;
 static RUST_ADAPTER: RustAdapter = RustAdapter;
 static GO_ADAPTER: GoAdapter = GoAdapter;
 
@@ -269,6 +280,7 @@ impl LanguageId {
             "jsx" => Some(Self::Jsx),
             "py" => Some(Self::Python),
             "java" => Some(Self::Java),
+            "kt" | "kts" => Some(Self::Kotlin),
             "rs" => Some(Self::Rust),
             "go" => Some(Self::Go),
             _ => None,
@@ -281,6 +293,7 @@ impl LanguageId {
             Self::JavaScript | Self::Jsx => "js",
             Self::Python => "py",
             Self::Java => "java",
+            Self::Kotlin => "kotlin",
             Self::Rust => "rust",
             Self::Go => "go",
         }
@@ -294,6 +307,7 @@ impl LanguageId {
             Self::Jsx => &JSX_ADAPTER,
             Self::Python => &PY_ADAPTER,
             Self::Java => &JAVA_ADAPTER,
+            Self::Kotlin => &KOTLIN_ADAPTER,
             Self::Rust => &RUST_ADAPTER,
             Self::Go => &GO_ADAPTER,
         }
@@ -309,6 +323,7 @@ impl LanguageId {
         static JS_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static PY_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static JAVA_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static KOTLIN_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static RUST_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static GO_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
 
@@ -318,6 +333,7 @@ impl LanguageId {
             Self::JavaScript | Self::Jsx => &JS_QUERIES,
             Self::Python => &PY_QUERIES,
             Self::Java => &JAVA_QUERIES,
+            Self::Kotlin => &KOTLIN_QUERIES,
             Self::Rust => &RUST_QUERIES,
             Self::Go => &GO_QUERIES,
         };
@@ -684,6 +700,14 @@ fn extract_calls(
                             .filter(|p| p.id() != cap.node.id())
                             .map(|p| node_text(p, source).trim().to_string())
                             .filter(|s| !s.is_empty())
+                    } else if parent.kind() == "navigation_expression" {
+                        let mut cursor = parent.walk();
+                        parent
+                            .named_children(&mut cursor)
+                            .filter(|p| p.end_byte() <= cap.node.start_byte())
+                            .last()
+                            .map(|p| node_text(p, source).trim().to_string())
+                            .filter(|s| !s.is_empty())
                     } else {
                         None
                     }
@@ -725,12 +749,11 @@ fn collect_type_refs(
     out: &mut Vec<ExtractedTypeRef>,
 ) {
     if type_ref_kinds.contains(&node.kind()) && !adapter.is_type_declaration_name(node) {
-        let type_name = node_text(node, source).trim();
-        if !type_name.is_empty() {
+        if let Some(type_name) = adapter.extract_type_ref_name(node, source) {
             let byte_offset = node.start_byte();
             let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
             out.push(ExtractedTypeRef {
-                type_name: type_name.to_string(),
+                type_name,
                 byte_offset,
                 enclosing_symbol,
             });
