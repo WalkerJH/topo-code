@@ -568,7 +568,7 @@ fn detect_wrapper(
     }
 
     while let Some((node, wrapper_kind, wrapper_root)) = stack.pop() {
-        if adapter.is_block_kind(node.kind()) && node.start_byte() != after_body.start_byte() {
+        if adapter.is_block_kind(node.kind()) && node.id() != after_body.id() {
             let inner_stmts = named_non_comment_children(adapter.block_contents_node(node));
             if inner_stmts.len() >= before_stmt_hashes.len() {
                 let inner_hashes: Vec<u64> = inner_stmts

@@ -4,9 +4,7 @@ This document tracks the upcoming work planned for **Topo Code**, aligning the t
 
 ## 1. 11-Language Coverage & Core Accuracy *(Parallel Backend Track)*
 
-Expand `code-analysis`:
-
-1. **Ruby** (`.rb`)
+Language coverage in `code-analysis` is complete across all 11 planned languages: Rust, Go, TypeScript/JavaScript, Python, Java, Kotlin, C, C++, C#, and Ruby (`.rb`).
 
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**

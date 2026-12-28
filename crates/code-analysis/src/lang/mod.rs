@@ -6,6 +6,7 @@ pub mod java;
 pub mod javascript;
 pub mod kotlin;
 pub mod python;
+pub mod ruby;
 pub mod rust;
 pub mod typescript;
 
@@ -26,6 +27,7 @@ use self::java::JavaAdapter;
 use self::javascript::JavaScriptAdapter;
 use self::kotlin::KotlinAdapter;
 use self::python::PythonAdapter;
+use self::ruby::RubyAdapter;
 use self::rust::RustAdapter;
 use self::typescript::TypeScriptAdapter;
 
@@ -43,6 +45,7 @@ pub enum LanguageId {
     C,
     Cpp,
     CSharp,
+    Ruby,
 }
 
 impl LanguageId {
@@ -55,6 +58,7 @@ impl LanguageId {
                 | (Self::C, Self::C)
                 | (Self::Cpp, Self::Cpp)
                 | (Self::CSharp, Self::CSharp)
+                | (Self::Ruby, Self::Ruby)
                 | (Self::Python, Self::Python)
                 | (Self::Java, Self::Java)
                 | (Self::Kotlin, Self::Kotlin)
@@ -311,6 +315,7 @@ static GO_ADAPTER: GoAdapter = GoAdapter;
 static C_ADAPTER: CAdapter = CAdapter;
 static CPP_ADAPTER: CppAdapter = CppAdapter;
 static CSHARP_ADAPTER: CSharpAdapter = CSharpAdapter;
+static RUBY_ADAPTER: RubyAdapter = RubyAdapter;
 
 impl LanguageId {
     pub fn from_path(path: &str) -> Option<Self> {
@@ -328,6 +333,7 @@ impl LanguageId {
             "c" | "h" => Some(Self::C),
             "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" => Some(Self::Cpp),
             "cs" => Some(Self::CSharp),
+            "rb" | "rake" | "gemspec" => Some(Self::Ruby),
             _ => None,
         }
     }
@@ -344,6 +350,7 @@ impl LanguageId {
             Self::C => "c",
             Self::Cpp => "cpp",
             Self::CSharp => "csharp",
+            Self::Ruby => "ruby",
         }
     }
 
@@ -361,6 +368,7 @@ impl LanguageId {
             Self::C => &C_ADAPTER,
             Self::Cpp => &CPP_ADAPTER,
             Self::CSharp => &CSHARP_ADAPTER,
+            Self::Ruby => &RUBY_ADAPTER,
         }
     }
 
@@ -380,6 +388,7 @@ impl LanguageId {
         static C_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static CPP_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static CSHARP_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static RUBY_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
 
         let cell = match self {
             Self::TypeScript => &TS_QUERIES,
@@ -393,6 +402,7 @@ impl LanguageId {
             Self::C => &C_QUERIES,
             Self::Cpp => &CPP_QUERIES,
             Self::CSharp => &CSHARP_QUERIES,
+            Self::Ruby => &RUBY_QUERIES,
         };
         cell.get_or_init(|| {
             let adapter = self.adapter();
@@ -791,6 +801,16 @@ fn call_qualifier(node: Node, source: &str) -> Option<String> {
                 .filter(|p| p.end_byte() <= callee.start_byte())
                 .filter(|p| !matches!(node_text(*p, source).trim(), "." | "?." | "!" | "-" | ">"))
                 .last()
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "call"
+            && parent
+                .child_by_field_name("method")
+                .is_some_and(|method| method.id() == callee.id())
+        {
+            return parent
+                .child_by_field_name("receiver")
                 .map(|p| node_text(p, source).trim().to_string())
                 .filter(|s| !s.is_empty());
         }

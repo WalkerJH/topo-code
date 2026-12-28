@@ -2350,6 +2350,7 @@ pub(crate) fn language_id_for_path(rel_path: &str) -> &'static str {
         Some(LanguageId::C) => "c",
         Some(LanguageId::Cpp) => "cpp",
         Some(LanguageId::CSharp) => "csharp",
+        Some(LanguageId::Ruby) => "ruby",
         None => match Path::new(rel_path)
             .extension()
             .and_then(|e| e.to_str())
