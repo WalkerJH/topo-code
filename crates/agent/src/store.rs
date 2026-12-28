@@ -367,6 +367,8 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo_updated
                 ON agent_sessions (repo, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo_resolved
+                ON agent_sessions (repo, resolved_at DESC);
 
             CREATE TABLE IF NOT EXISTS session_messages (
                 session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
@@ -377,36 +379,6 @@ impl Store {
             ",
         )
         .context("failed to initialize store schema")?;
-
-        // Forward-compatible migration for databases created before Task metadata existed.
-        let existing_columns: std::collections::HashSet<String> = {
-            let mut stmt = conn.prepare("PRAGMA table_info(agent_sessions)")?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            let mut cols = std::collections::HashSet::new();
-            for row in rows {
-                cols.insert(row?);
-            }
-            cols
-        };
-        for (column, decl) in [
-            ("surface", "TEXT"),
-            ("file", "TEXT"),
-            ("line_start", "INTEGER"),
-            ("line_end", "INTEGER"),
-            ("symbol", "TEXT"),
-            ("resolved_at", "INTEGER"),
-        ] {
-            if !existing_columns.contains(column) {
-                conn.execute(
-                    &format!("ALTER TABLE agent_sessions ADD COLUMN {column} {decl}"),
-                    [],
-                )?;
-            }
-        }
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo_resolved
-                ON agent_sessions (repo, resolved_at DESC);",
-        )?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

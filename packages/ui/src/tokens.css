@@ -80,12 +80,6 @@
   --task-border: var(--viridian-border);
   --task-border-strong: var(--viridian-border-strong);
 
-  /* Legacy aliases pointing to optical viridian */
-  --purple: var(--viridian);
-  --purple-strong: var(--viridian-strong);
-  --purple-bg-strong: var(--viridian-bg-strong);
-  --purple-border-strong: var(--viridian-border-strong);
-
   /* Signal & status */
   --green: #34b393;
   --green-bg: rgba(52, 179, 147, 0.15);
@@ -286,11 +280,6 @@
   --task-bg-strong: var(--viridian-bg-strong);
   --task-border: var(--viridian-border);
   --task-border-strong: var(--viridian-border-strong);
-
-  --purple: var(--viridian);
-  --purple-strong: var(--viridian-strong);
-  --purple-bg-strong: var(--viridian-bg-strong);
-  --purple-border-strong: var(--viridian-border-strong);
 
   --green: #11725c;
   --green-bg: rgba(20, 122, 99, 0.12);

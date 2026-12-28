@@ -57,7 +57,7 @@
   }
 
   &.archetypeRestructure {
-    color: var(--purple);
+    color: var(--viridian);
   }
 
   &.archetypeWiring {
@@ -122,6 +122,6 @@
   color: var(--accent);
 
   &.relShared {
-    color: var(--purple);
+    color: var(--viridian);
   }
 }

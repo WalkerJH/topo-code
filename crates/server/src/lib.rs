@@ -274,9 +274,6 @@ async fn prepare_server(
         .route("/api/files/save", post(handle_files_save))
         .route("/api/files/search", post(handle_files_search))
         .route("/api/files/replace", post(handle_files_replace))
-        .route("/api/file-tree", get(handle_files_tree))
-        .route("/api/file-read", get(handle_files_read))
-        .route("/api/file-save", post(handle_files_save))
         .route(
             "/api/editor/buffer",
             post(handle_editor_buffer).put(handle_editor_buffer),
@@ -1763,9 +1760,9 @@ struct SaveFileRequest {
     repo: Option<String>,
     file: String,
     content: String,
-    #[serde(default, alias = "hash", alias = "expected_hash")]
+    #[serde(default)]
     base_hash: Option<String>,
-    #[serde(default, alias = "base_mtime", alias = "mtime_ms")]
+    #[serde(default)]
     base_mtime_ms: Option<u64>,
 }
 

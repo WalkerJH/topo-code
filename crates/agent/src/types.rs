@@ -208,7 +208,7 @@ pub enum AgentEvent {
         session_id: String,
         turn: usize,
         finish_reason: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         timings: Option<TurnTimings>,
     },
     TimingsUpdated {
@@ -294,7 +294,6 @@ pub struct SessionSnapshot {
     pub usage: TokenUsage,
     pub turn: usize,
     pub last_error: Option<String>,
-    #[serde(default)]
     pub timings: Vec<PromptTimings>,
     /// Flat anchor metadata (null for unpinned Tasks).
     pub surface: Option<String>,

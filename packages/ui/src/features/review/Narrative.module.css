@@ -261,7 +261,7 @@
 
     & .groupTitle,
     & .groupTitlePrimary {
-      color: var(--purple);
+      color: var(--viridian);
     }
   }
 
@@ -275,7 +275,7 @@
   &.sectionToneShared {
     & .groupHeader:hover .groupTitle,
     & .groupHeader:hover .groupTitlePrimary {
-      color: var(--purple-strong);
+      color: var(--viridian-strong);
     }
   }
 
@@ -339,7 +339,7 @@
   }
 
   &.archetypeRestructure {
-    color: var(--purple);
+    color: var(--viridian);
     background: var(--green-bg);
     border-color: var(--green-border);
   }
@@ -442,12 +442,12 @@
       font-weight: var(--font-weight-semibold);
       letter-spacing: var(--tracking-wide);
       text-transform: uppercase;
-      color: var(--purple);
+      color: var(--viridian);
       transition: color var(--duration-normal) var(--ease-default);
     }
 
     &:hover .sharedSymbolsTitle {
-      color: var(--purple-strong);
+      color: var(--viridian-strong);
     }
 
     &:focus-visible {
@@ -684,7 +684,7 @@
 
   &.symbolCardHub:not(.symbolCardEmbedded) {
     border-top-color: var(--green-border);
-    box-shadow: inset var(--border-w-accent) 0 0 var(--purple-border-strong);
+    box-shadow: inset var(--border-w-accent) 0 0 var(--viridian-border-strong);
   }
 
   &.symbolCardEmbedded {
@@ -721,12 +721,12 @@
   border-radius: var(--radius-sm);
   border: var(--border-w-thin) solid var(--green-border);
   background: var(--green-bg);
-  color: var(--purple);
+  color: var(--viridian);
   font-style: normal;
 
   & strong {
     font-family: var(--font-mono);
-    color: var(--purple-strong);
+    color: var(--viridian-strong);
   }
 
   &:where(.extractedFromClickable) {
@@ -741,9 +741,9 @@
     }
 
     &:hover {
-      background: var(--purple-bg-strong);
-      border-color: var(--purple-border-strong);
-      color: var(--purple-strong);
+      background: var(--viridian-bg-strong);
+      border-color: var(--viridian-border-strong);
+      color: var(--viridian-strong);
 
       & strong {
         color: var(--text);
@@ -800,10 +800,10 @@
     }
 
     &.crossrefShared {
-      color: var(--purple);
+      color: var(--viridian);
 
       & strong {
-        color: var(--purple);
+        color: var(--viridian);
       }
     }
 
@@ -826,7 +826,7 @@
     &.crossrefShared:hover {
       background: var(--green-bg);
       border-color: var(--green-border);
-      color: var(--purple);
+      color: var(--viridian);
     }
 
     &.crossrefAdded:hover {
