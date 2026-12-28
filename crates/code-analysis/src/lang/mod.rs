@@ -1,3 +1,6 @@
+pub mod c;
+pub mod cpp;
+pub mod csharp;
 pub mod go;
 pub mod java;
 pub mod javascript;
@@ -15,6 +18,9 @@ use streaming_iterator::StreamingIterator;
 use code_model::{NodeKind, SourceSpan, Visibility};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 
+use self::c::CAdapter;
+use self::cpp::CppAdapter;
+use self::csharp::CSharpAdapter;
 use self::go::GoAdapter;
 use self::java::JavaAdapter;
 use self::javascript::JavaScriptAdapter;
@@ -34,6 +40,9 @@ pub enum LanguageId {
     Kotlin,
     Rust,
     Go,
+    C,
+    Cpp,
+    CSharp,
 }
 
 impl LanguageId {
@@ -43,6 +52,9 @@ impl LanguageId {
             (self, other),
             (Self::Rust, Self::Rust)
                 | (Self::Go, Self::Go)
+                | (Self::C, Self::C)
+                | (Self::Cpp, Self::Cpp)
+                | (Self::CSharp, Self::CSharp)
                 | (Self::Python, Self::Python)
                 | (Self::Java, Self::Java)
                 | (Self::Kotlin, Self::Kotlin)
@@ -65,6 +77,24 @@ pub trait LanguageAdapter: Sync {
         _sym_capture: &str,
     ) -> Option<(Node<'a>, bool)> {
         Some((node, false))
+    }
+
+    /// Optional per-language filter evaluated before a captured symbol is emitted.
+    /// `name_decl` is the raw node captured as `@name`, before name resolution.
+    fn accepts_symbol(
+        &self,
+        _node: Node,
+        _name_decl: Node,
+        _source: &str,
+        _sym_capture: &str,
+    ) -> bool {
+        true
+    }
+
+    /// Resolves the raw `@name` capture (which may be a declarator node) to the
+    /// actual identifier node whose text and span should be used as the symbol name.
+    fn resolve_symbol_name_node<'a>(&self, node: Node<'a>) -> Node<'a> {
+        node
     }
 
     fn refine_symbol_kind(&self, kind: NodeKind, _owner_name: Option<&str>) -> NodeKind {
@@ -98,12 +128,21 @@ pub trait LanguageAdapter: Sync {
     ) {
     }
 
+    fn callee_name(&self, node: Node, source: &str) -> Option<String> {
+        let name = node_text(node, source).trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+
     fn is_type_declaration_name(&self, _node: Node) -> bool {
         false
     }
 
     fn type_ref_node_kinds(&self) -> &'static [&'static str] {
         &["type_identifier"]
+    }
+
+    fn is_type_ref_node(&self, node: Node) -> bool {
+        self.type_ref_node_kinds().contains(&node.kind())
     }
 
     fn extract_type_ref_name(&self, node: Node, source: &str) -> Option<String> {
@@ -269,6 +308,9 @@ static JAVA_ADAPTER: JavaAdapter = JavaAdapter;
 static KOTLIN_ADAPTER: KotlinAdapter = KotlinAdapter;
 static RUST_ADAPTER: RustAdapter = RustAdapter;
 static GO_ADAPTER: GoAdapter = GoAdapter;
+static C_ADAPTER: CAdapter = CAdapter;
+static CPP_ADAPTER: CppAdapter = CppAdapter;
+static CSHARP_ADAPTER: CSharpAdapter = CSharpAdapter;
 
 impl LanguageId {
     pub fn from_path(path: &str) -> Option<Self> {
@@ -283,6 +325,9 @@ impl LanguageId {
             "kt" | "kts" => Some(Self::Kotlin),
             "rs" => Some(Self::Rust),
             "go" => Some(Self::Go),
+            "c" | "h" => Some(Self::C),
+            "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" => Some(Self::Cpp),
+            "cs" => Some(Self::CSharp),
             _ => None,
         }
     }
@@ -296,6 +341,9 @@ impl LanguageId {
             Self::Kotlin => "kotlin",
             Self::Rust => "rust",
             Self::Go => "go",
+            Self::C => "c",
+            Self::Cpp => "cpp",
+            Self::CSharp => "csharp",
         }
     }
 
@@ -310,6 +358,9 @@ impl LanguageId {
             Self::Kotlin => &KOTLIN_ADAPTER,
             Self::Rust => &RUST_ADAPTER,
             Self::Go => &GO_ADAPTER,
+            Self::C => &C_ADAPTER,
+            Self::Cpp => &CPP_ADAPTER,
+            Self::CSharp => &CSHARP_ADAPTER,
         }
     }
 
@@ -326,6 +377,9 @@ impl LanguageId {
         static KOTLIN_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static RUST_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
         static GO_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static C_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static CPP_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
+        static CSHARP_QUERIES: OnceLock<CompiledQueries> = OnceLock::new();
 
         let cell = match self {
             Self::TypeScript => &TS_QUERIES,
@@ -336,6 +390,9 @@ impl LanguageId {
             Self::Kotlin => &KOTLIN_QUERIES,
             Self::Rust => &RUST_QUERIES,
             Self::Go => &GO_QUERIES,
+            Self::C => &C_QUERIES,
+            Self::Cpp => &CPP_QUERIES,
+            Self::CSharp => &CSHARP_QUERIES,
         };
         cell.get_or_init(|| {
             let adapter = self.adapter();
@@ -530,6 +587,12 @@ fn extract_symbols(
             continue;
         };
 
+        if !adapter.accepts_symbol(node, name_n, source, sym_capture) {
+            continue;
+        }
+
+        let name_n = adapter.resolve_symbol_name_node(name_n);
+
         if !seen_ranges.insert((
             node.start_byte(),
             node.end_byte(),
@@ -647,6 +710,137 @@ fn extract_imports(
     imports
 }
 
+fn call_qualifier(node: Node, source: &str) -> Option<String> {
+    if node.kind() == "qualified_identifier" {
+        return qualified_identifier_scope(node, source);
+    }
+    let mut callee = node;
+    while let Some(parent) = callee.parent() {
+        if matches!(
+            parent.kind(),
+            "generic_name" | "template_function" | "template_method"
+        ) {
+            callee = parent;
+            continue;
+        }
+        if parent.kind() == "scoped_identifier" {
+            return parent
+                .child_by_field_name("path")
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "qualified_identifier" {
+            return qualified_identifier_scope(parent, source);
+        }
+        if parent.kind() == "field_expression" {
+            return parent
+                .child_by_field_name("value")
+                .or_else(|| parent.child_by_field_name("argument"))
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "member_expression" {
+            return parent
+                .child_by_field_name("object")
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "selector_expression" {
+            return parent
+                .child_by_field_name("operand")
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "attribute" {
+            return parent
+                .child_by_field_name("object")
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "method_invocation" {
+            return parent
+                .child_by_field_name("object")
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "method_reference" {
+            return parent
+                .named_child(0)
+                .filter(|p| p.id() != callee.id())
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "navigation_expression" {
+            let mut cursor = parent.walk();
+            return parent
+                .named_children(&mut cursor)
+                .filter(|p| p.end_byte() <= callee.start_byte())
+                .last()
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if parent.kind() == "member_access_expression" {
+            if let Some(expr) = parent.child_by_field_name("expression") {
+                return Some(node_text(expr, source).trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+            let mut cursor = parent.walk();
+            let children: Vec<Node> = parent.children(&mut cursor).collect();
+            return children
+                .into_iter()
+                .filter(|p| p.end_byte() <= callee.start_byte())
+                .filter(|p| !matches!(node_text(*p, source).trim(), "." | "?." | "!" | "-" | ">"))
+                .last()
+                .map(|p| node_text(p, source).trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        return None;
+    }
+    None
+}
+
+fn qualified_identifier_scope(parent: Node, source: &str) -> Option<String> {
+    let collect_scopes = |mut current: Node, out: &mut Vec<String>| {
+        loop {
+            if current.kind() != "qualified_identifier" {
+                break;
+            }
+            if let Some(scope) = current.child_by_field_name("scope")
+                && let Some(cleaned) = clean_cpp_scope(node_text(scope, source))
+            {
+                out.push(cleaned);
+            }
+            match current.child_by_field_name("name") {
+                Some(name) if name.kind() == "qualified_identifier" => current = name,
+                _ => break,
+            }
+        }
+    };
+    let mut parts = Vec::new();
+    collect_scopes(parent, &mut parts);
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("::"))
+    }
+}
+
+fn clean_cpp_scope(text: &str) -> Option<String> {
+    let cleaned: Vec<String> = text
+        .trim()
+        .split("::")
+        .map(|segment| {
+            let segment = segment.trim();
+            match segment.find('<') {
+                Some(idx) => segment[..idx].trim().to_string(),
+                None => segment.to_string(),
+            }
+        })
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    (!cleaned.is_empty()).then(|| cleaned.join("::"))
+}
+
 fn extract_calls(
     adapter: &dyn LanguageAdapter,
     source: &str,
@@ -662,56 +856,10 @@ fn extract_calls(
         for cap in m.captures {
             let cap_name = &query.capture_names()[cap.index as usize];
             if *cap_name == "callee" {
-                let callee = node_text(cap.node, source).to_string();
-                let qualifier = cap.node.parent().and_then(|parent| {
-                    if parent.kind() == "scoped_identifier" {
-                        parent
-                            .child_by_field_name("path")
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "field_expression" {
-                        parent
-                            .child_by_field_name("value")
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "member_expression" {
-                        parent
-                            .child_by_field_name("object")
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "selector_expression" {
-                        parent
-                            .child_by_field_name("operand")
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "attribute" {
-                        parent
-                            .child_by_field_name("object")
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "method_invocation" {
-                        parent
-                            .child_by_field_name("object")
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "method_reference" {
-                        parent
-                            .named_child(0)
-                            .filter(|p| p.id() != cap.node.id())
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else if parent.kind() == "navigation_expression" {
-                        let mut cursor = parent.walk();
-                        parent
-                            .named_children(&mut cursor)
-                            .filter(|p| p.end_byte() <= cap.node.start_byte())
-                            .last()
-                            .map(|p| node_text(p, source).trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else {
-                        None
-                    }
-                });
+                let Some(callee) = adapter.callee_name(cap.node, source) else {
+                    continue;
+                };
+                let qualifier = call_qualifier(cap.node, source);
                 let byte_offset = cap.node.start_byte();
                 let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);
                 calls.push(ExtractedCall {
@@ -748,7 +896,7 @@ fn collect_type_refs(
     symbols: &[ExtractedSymbol],
     out: &mut Vec<ExtractedTypeRef>,
 ) {
-    if type_ref_kinds.contains(&node.kind()) && !adapter.is_type_declaration_name(node) {
+    if adapter.is_type_ref_node(node) && !adapter.is_type_declaration_name(node) {
         if let Some(type_name) = adapter.extract_type_ref_name(node, source) {
             let byte_offset = node.start_byte();
             let enclosing_symbol = find_enclosing_symbol(symbols, byte_offset);

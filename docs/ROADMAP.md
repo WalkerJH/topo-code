@@ -6,11 +6,7 @@ This document tracks the upcoming work planned for **Topo Code**, aligning the t
 
 Expand `code-analysis`:
 
-1. **Kotlin** (`.kt`, `.kts`)
-2. **C** (`.c`, `.h`)
-3. **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
-4. **C#** (`.cs`)
-5. **Ruby** (`.rb`)
+1. **Ruby** (`.rb`)
 
 ### Per-Language Implementation
 - **Declarative query packs (`crates/code-analysis/queries/<lang>/`):**
