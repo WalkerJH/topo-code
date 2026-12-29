@@ -254,6 +254,10 @@
   outline-offset: -1px;
 }
 
+.row:disabled {
+  cursor: default;
+}
+
 .row:hover {
   background: var(--bg-hover);
 }

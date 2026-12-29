@@ -547,23 +547,20 @@ export const AgentPane: React.FC = () => {
     );
   };
 
-  return (
-    <aside className={styles.pane} aria-label="Tasks">
-      <div className={styles.tasksHeader}>
-        <ToggleButton
-          variant="primary"
-          aria-label="Tasks view"
-          options={TASK_VIEW_OPTIONS}
-          value={mode}
-          onChange={setMode}
-        />
-        <div className={styles.tasksHeaderRight}>
-          {mode === "open" && (
-            <span className={styles.headerCount}>{openTasks.length} open</span>
-          )}
-        </div>
-      </div>
+  const renderListHeader = () => (
+    <div className={styles.listHeader}>
+      <ToggleButton
+        variant="secondary"
+        aria-label="Tasks view"
+        options={TASK_VIEW_OPTIONS}
+        value={mode}
+        onChange={setMode}
+      />
+    </div>
+  );
 
+  return (
+    <div className={styles.pane}>
       {sessionsError && (
         <ErrorBanner variant="strip">{sessionsError}</ErrorBanner>
       )}
@@ -571,6 +568,7 @@ export const AgentPane: React.FC = () => {
       {mode === "open" ? (
         <div className={styles.openView}>
           <section className={styles.listSection} aria-label="Open tasks">
+            {renderListHeader()}
             <div className={styles.listScroll}>
               {sessionsLoading ? (
                 <EmptyState compact>Loading tasks…</EmptyState>
@@ -705,6 +703,7 @@ export const AgentPane: React.FC = () => {
       ) : (
         <div className={styles.resolvedView}>
           <section className={styles.listSection} aria-label="Resolved tasks">
+            {renderListHeader()}
             {deleteError && (
               <ErrorBanner variant="strip">{deleteError}</ErrorBanner>
             )}
@@ -798,6 +797,6 @@ export const AgentPane: React.FC = () => {
           </section>
         </div>
       )}
-    </aside>
+    </div>
   );
 };

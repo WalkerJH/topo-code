@@ -1,7 +1,8 @@
 use anyhow::Result;
 use axum::Router;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Json, Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+mod console;
 mod files;
 use analysis_cache::lsp::{LspManager, LspServerState, map_position_result_with_index};
 use change_model::SystemDelta;
@@ -89,6 +91,7 @@ struct AppState {
     progress_tx: broadcast::Sender<IndexProgressPayload>,
     language_packs: Arc<Mutex<analysis_cache::LanguagePackRegistry>>,
     lsp: Arc<LspManager>,
+    console: Arc<console::ConsoleManager>,
     agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
@@ -112,6 +115,7 @@ pub struct ServerHandle {
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     join: tokio::task::JoinHandle<Result<()>>,
     lsp: Arc<LspManager>,
+    console: Arc<console::ConsoleManager>,
 }
 
 impl ServerHandle {
@@ -129,6 +133,7 @@ impl ServerHandle {
                 Ok(())
             }
         };
+        self.console.shutdown_all();
         self.lsp.shutdown_all().await;
         result
     }
@@ -144,6 +149,7 @@ pub async fn spawn_server(
     let (listener, bound_port, app, state) = prepare_server(repo, port, dist_dir).await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let lsp = state.lsp.clone();
+    let console = state.console.clone();
     let join = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {
@@ -158,6 +164,7 @@ pub async fn spawn_server(
             shutdown_tx: Some(shutdown_tx),
             join,
             lsp,
+            console,
         },
     ))
 }
@@ -185,6 +192,7 @@ async fn serve_async(repo: Option<PathBuf>, port: u16, dist_dir: Option<PathBuf>
             Ok(())
         }
     };
+    state.console.shutdown_all();
     state.lsp.shutdown_all().await;
     result
 }
@@ -226,6 +234,7 @@ async fn prepare_server(
     let language_packs_registry = analysis_cache::LanguagePackRegistry::open_default();
     let language_packs = Arc::new(Mutex::new(language_packs_registry));
     let lsp = LspManager::new(language_packs.clone());
+    let console = Arc::new(console::ConsoleManager::new());
     let agent = Arc::new(agent::AgentRuntime::new(index_cache.clone()));
 
     let state = Arc::new(AppState {
@@ -236,6 +245,7 @@ async fn prepare_server(
         progress_tx,
         language_packs,
         lsp,
+        console,
         agent,
         active: Mutex::new(ActiveRepo {
             repo: canonical_repo.clone(),
@@ -366,6 +376,18 @@ async fn prepare_server(
             "/api/agent/search-providers/{id}",
             delete(handle_agent_search_providers_delete),
         )
+        .route(
+            "/api/console/sessions",
+            get(handle_console_sessions_list).post(handle_console_session_create),
+        )
+        .route(
+            "/api/console/sessions/{id}",
+            delete(handle_console_session_delete),
+        )
+        .route(
+            "/api/console/sessions/{id}/ws",
+            get(handle_console_session_ws),
+        )
         .route("/api/agent/models", get(handle_agent_models))
         .with_state(state.clone());
 
@@ -398,6 +420,7 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
     if let Some(previous) = &previous_repo
         && previous != &canonical
     {
+        state.console.close_repo(previous);
         state.lsp.stop_repo(previous);
         if let Ok(mut dirty) = state.agent.dirty_buffers().lock() {
             dirty.clear_repo(previous);
@@ -2876,6 +2899,226 @@ async fn handle_index_repos_delete(
     json_ok(json!({ "deleted": true, "repo_key": repo_key }).to_string())
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct CreateConsoleSessionRequest {
+    repo: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConsoleWsQuery {
+    token: Option<String>,
+}
+
+fn forbidden_origin_response() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({ "error": "origin not allowed for console endpoint" })),
+    )
+        .into_response()
+}
+
+async fn handle_console_sessions_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !console::is_allowed_origin(&headers) {
+        return forbidden_origin_response();
+    }
+    let repo_path = params
+        .get("repo")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| state.active.lock().ok().and_then(|a| a.repo.clone()));
+    let sessions = state.console.list_sessions(repo_path.as_deref());
+    (StatusCode::OK, Json(json!({ "sessions": sessions }))).into_response()
+}
+
+async fn handle_console_session_create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Option<Json<CreateConsoleSessionRequest>>,
+) -> Response {
+    if !console::is_allowed_origin(&headers) {
+        return forbidden_origin_response();
+    }
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let repo = match req
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(requested) => match repo_git::canonical_git_repo(Path::new(requested)) {
+            Ok(canonical) => canonical,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        },
+        None => match state.active.lock().ok().and_then(|a| a.repo.clone()) {
+            Some(active) => active,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "no active repository" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let console = state.console.clone();
+    let created = tokio::task::spawn_blocking(move || console.create_session(&repo, req.cols, req.rows)).await;
+    match created {
+        Ok(Ok(session)) => (StatusCode::CREATED, Json(session)).into_response(),
+        Ok(Err(err)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("console spawn task failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_console_session_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !console::is_allowed_origin(&headers) {
+        return forbidden_origin_response();
+    }
+    if state.console.close_session(&id) {
+        (StatusCode::OK, Json(json!({ "closed": true }))).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "console session not found" })),
+        )
+            .into_response()
+    }
+}
+
+async fn handle_console_session_ws(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ConsoleWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !console::is_allowed_origin(&headers) {
+        return forbidden_origin_response();
+    }
+    let Some(session) = state.console.get_session(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "console session not found" })),
+        )
+            .into_response();
+    };
+    let Some(token) = query.token.as_deref() else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing console session token" })),
+        )
+            .into_response();
+    };
+    if !session.token_matches(token) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "invalid console session token" })),
+        )
+            .into_response();
+    }
+    ws.on_upgrade(move |socket| bridge_console_ws(socket, session))
+}
+
+async fn bridge_console_ws(socket: WebSocket, session: Arc<console::ConsoleSession>) {
+    use futures_util::SinkExt;
+    let (mut ws_tx, mut ws_rx) = futures_util::StreamExt::split(socket);
+    let (backlog, mut output_rx, mut exit_rx) = session.subscribe();
+
+    if !backlog.is_empty()
+        && ws_tx.send(WsMessage::Binary(backlog.into())).await.is_err()
+    {
+        return;
+    }
+
+    if session.is_exited() {
+        let msg = console::ServerMessage::Exit {
+            exit_code: session.current_exit_code(),
+        };
+        if let Ok(text) = serde_json::to_string(&msg) {
+            let _ = ws_tx.send(WsMessage::Text(text.into())).await;
+        }
+        let _ = ws_tx.close().await;
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            chunk = output_rx.recv() => {
+                match chunk {
+                    Ok(bytes) => {
+                        if ws_tx.send(WsMessage::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            exit = exit_rx.recv() => {
+                let exit_code = exit.ok().flatten();
+                let msg = console::ServerMessage::Exit { exit_code };
+                if let Ok(text) = serde_json::to_string(&msg) {
+                    let _ = ws_tx.send(WsMessage::Text(text.into())).await;
+                }
+                let _ = ws_tx.close().await;
+                break;
+            }
+            incoming = ws_rx.next() => {
+                match incoming {
+                    Some(Ok(WsMessage::Binary(data))) => {
+                        let _ = session.write_input(&data);
+                    }
+                    Some(Ok(WsMessage::Text(text))) => {
+                        if let Ok(msg) = serde_json::from_str::<console::ClientMessage>(&text) {
+                            match msg {
+                                console::ClientMessage::Input { data } => {
+                                    let _ = session.write_input(data.as_bytes());
+                                }
+                                console::ClientMessage::Resize { cols, rows } => {
+                                    let _ = session.resize(cols, rows);
+                                }
+                            }
+                        }
+                    }
+                    Some(Ok(WsMessage::Ping(payload))) => {
+                        if ws_tx.send(WsMessage::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => {
+                        break;
+                    }
+                    Some(Ok(WsMessage::Pong(_))) => {}
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2964,6 +3207,7 @@ mod tests {
             progress_tx,
             language_packs,
             lsp,
+            console: Arc::new(console::ConsoleManager::new()),
             agent,
             active: Mutex::new(ActiveRepo {
                 repo,

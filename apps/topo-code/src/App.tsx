@@ -10,6 +10,7 @@ import {
   buildGroupDocument,
   buildGroupStageItems,
   CodeWorkspace,
+  ConsolePane,
   type Coordinate,
   configureLanguagePacks,
   type DiffLspAction,
@@ -61,8 +62,10 @@ import {
   TaskCanvasLayer,
   TasksProvider,
   ToggleButton,
+  type ToggleButtonOption,
   TrailBar,
   type TrailState,
+  useOptionalTasks,
   type WorkspaceSurface,
 } from "@topo-code/ui";
 import {
@@ -710,9 +713,50 @@ const StatusBar: React.FC<StatusBarProps> = ({
   );
 };
 
+type LeftPaneMode = "tasks" | "console";
+
+const LEFT_PANE_OPTIONS: ToggleButtonOption<LeftPaneMode>[] = [
+  { value: "tasks", label: "Tasks", title: "Tasks" },
+  { value: "console", label: "Console", title: "Console" },
+];
+
+const LeftPaneHeader: React.FC<{
+  mode: LeftPaneMode;
+  onModeChange: (mode: LeftPaneMode) => void;
+}> = ({ mode, onModeChange }) => {
+  const tasks = useOptionalTasks();
+  const showOpenCount =
+    mode === "tasks" && tasks !== null && tasks.mode === "open";
+  return (
+    <div className={styles.leftPaneHeader}>
+      <ToggleButton
+        variant="primary"
+        aria-label="Left panel view"
+        options={LEFT_PANE_OPTIONS}
+        value={mode}
+        onChange={onModeChange}
+      />
+      <div className={styles.leftPaneHeaderRight}>
+        {showOpenCount && (
+          <span className={styles.leftPaneHeaderCount}>
+            {tasks.openTasks.length} open
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+function isInsideConsolePane(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element && target.closest("[data-console-pane]") !== null
+  );
+}
+
 export const App: React.FC = () => {
   const [repo, setRepo] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
+  const [leftPaneMode, setLeftPaneMode] = useState<LeftPaneMode>("tasks");
   const [surface, setSurface] = useState<WorkspaceSurface>("changes");
   const [activeCodeFile, setActiveCodeFile] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<OpenFileEntry[]>([]);
@@ -1188,6 +1232,7 @@ export const App: React.FC = () => {
     if (!repo) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (surface !== "code") return;
+      if (isInsideConsolePane(event.target)) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
         return;
       }
@@ -1473,6 +1518,7 @@ export const App: React.FC = () => {
       }
 
       if (surfaceRef.current !== "code") return;
+      if (isInsideConsolePane(event.target)) return;
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
         return;
       }
@@ -1987,7 +2033,7 @@ export const App: React.FC = () => {
           <aside
             className={styles.tasksPane}
             ref={tasksPaneRef}
-            aria-label="Tasks"
+            aria-label={leftPaneMode === "console" ? "Console" : "Tasks"}
             style={
               tasksPaneWidth !== null
                 ? ({
@@ -1997,7 +2043,30 @@ export const App: React.FC = () => {
             }
           >
             <div className={styles.tasksInner}>
-              <AgentPane key={repo} />
+              <LeftPaneHeader
+                mode={leftPaneMode}
+                onModeChange={setLeftPaneMode}
+              />
+              <div className={styles.leftPaneStack}>
+                <div
+                  className={`${styles.leftPaneView} ${leftPaneMode !== "tasks" ? styles.leftPaneViewHidden : ""}`}
+                  aria-hidden={leftPaneMode !== "tasks"}
+                  inert={leftPaneMode !== "tasks"}
+                >
+                  <AgentPane key={repo} />
+                </div>
+                <div
+                  className={`${styles.leftPaneView} ${leftPaneMode !== "console" ? styles.leftPaneViewHidden : ""}`}
+                  aria-hidden={leftPaneMode !== "console"}
+                  inert={leftPaneMode !== "console"}
+                >
+                  <ConsolePane
+                    key={repo}
+                    repo={repo}
+                    active={leftPaneMode === "console"}
+                  />
+                </div>
+              </div>
             </div>
           </aside>
           <hr

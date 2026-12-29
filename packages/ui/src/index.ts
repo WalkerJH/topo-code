@@ -32,6 +32,8 @@ export type {
   OpenFileEntry,
 } from "./features/code/fileJump";
 export { fileJumpShortcutHint, rankFileJump } from "./features/code/fileJump";
+export type { ConsolePaneProps } from "./features/console/ConsolePane";
+export { ConsolePane } from "./features/console/ConsolePane";
 export type { TrailBarProps } from "./features/navigation/TrailBar";
 export { TrailBar } from "./features/navigation/TrailBar";
 export * from "./features/navigation/trail";

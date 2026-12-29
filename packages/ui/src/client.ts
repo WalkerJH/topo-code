@@ -1184,6 +1184,68 @@ export async function fetchSemanticPosition(opts: {
   return res.json();
 }
 
+export interface ConsoleSessionInfo {
+  id: string;
+  title: string;
+  shell: string;
+  repo: string;
+  exited: boolean;
+  exit_code: number | null;
+}
+
+export interface CreatedConsoleSession extends ConsoleSessionInfo {
+  token: string;
+}
+
+export async function listConsoleSessions(
+  repo?: string,
+): Promise<ConsoleSessionInfo[]> {
+  const qs = repo?.trim() ? `?repo=${encodeURIComponent(repo.trim())}` : "";
+  const res = await apiFetch(`/api/console/sessions${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { sessions?: ConsoleSessionInfo[] };
+  return data.sessions ?? [];
+}
+
+export async function createConsoleSession(opts: {
+  repo: string;
+  cols?: number;
+  rows?: number;
+}): Promise<CreatedConsoleSession> {
+  const res = await apiFetch("/api/console/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(opts),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function deleteConsoleSession(id: string): Promise<void> {
+  const res = await apiFetch(
+    `/api/console/sessions/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok && res.status !== 404) {
+    throw new Error(await extractErr(res));
+  }
+}
+
+export async function consoleSessionWsUrl(
+  id: string,
+  token: string,
+): Promise<string> {
+  const base = await getApiBase();
+  const httpOrigin = base || window.location.origin;
+  const url = new URL(
+    `/api/console/sessions/${encodeURIComponent(id)}/ws`,
+    httpOrigin,
+  );
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("token", token);
+  return url.toString();
+}
+
 async function extractErr(res: Response): Promise<string> {
   try {
     const body = await res.json();

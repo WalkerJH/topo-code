@@ -1,0 +1,155 @@
+.pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-code);
+}
+
+.tabsBar {
+  display: flex;
+  align-items: stretch;
+  height: var(--pane-header-h);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  background: var(--bg);
+  border-bottom: var(--border-w-thin) solid var(--border);
+
+  & .tabsScroll {
+    display: flex;
+    align-items: stretch;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    & .tab {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      max-width: 200px;
+      border-right: var(--border-w-thin) solid var(--border-subtle);
+      color: var(--text-soft);
+      background: transparent;
+
+      &.tabActive {
+        background: var(--bg-code);
+        color: var(--text);
+        box-shadow: inset 0 -2px 0 var(--text);
+      }
+
+      & .tabLabel {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-4);
+        min-width: 0;
+        height: 100%;
+        padding: var(--space-6) var(--space-4) var(--space-6) var(--space-10);
+        border: none;
+        background: transparent;
+        color: inherit;
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        cursor: pointer;
+
+        &:focus-visible {
+          outline: 1px solid var(--accent);
+          outline-offset: -1px;
+        }
+
+        & .tabName {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          margin: 0 var(--space-8);
+        }
+
+        & .tabStatusDot {
+          color: var(--muted);
+          font-size: var(--text-sm);
+          line-height: 1;
+        }
+      }
+
+      & .tabClose {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        margin-right: var(--space-4);
+        padding: 0;
+        border: none;
+        border-radius: var(--radius-xs);
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+
+        &:hover {
+          background: var(--bg-hover);
+          color: var(--text);
+        }
+
+        &:focus-visible {
+          outline: 1px solid var(--accent);
+          outline-offset: 1px;
+        }
+      }
+    }
+  }
+
+  & .toolbarActions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: 0 var(--space-6);
+    flex-shrink: 0;
+  }
+}
+
+.terminalStage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-code);
+  overflow: hidden;
+}
+
+.terminalPane {
+  position: absolute;
+  inset: 0;
+  padding: var(--space-8) var(--space-10);
+  box-sizing: border-box;
+  overflow: hidden;
+
+  &.terminalPaneHidden {
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+.terminalHost {
+  width: 100%;
+  height: 100%;
+}
+
+.emptyWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-10);
+  height: 100%;
+  padding: var(--space-16);
+  box-sizing: border-box;
+}

@@ -58,6 +58,10 @@
       background var(--duration-fast) var(--ease-default),
       transform var(--duration-fast) var(--ease-default);
 
+    &:disabled {
+      cursor: default;
+    }
+
     &:focus {
       border-color: var(--border-strong);
       box-shadow:
