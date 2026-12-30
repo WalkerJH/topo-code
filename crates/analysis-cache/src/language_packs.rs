@@ -90,7 +90,10 @@ const PACK_SPECS: &[PackSpec] = &[
         distribution: "managed npm package",
         server: "typescript-language-server",
         prerequisites: &["node", "npm"],
-        npm_packages: &["typescript-language-server", "typescript"],
+        // typescript-language-server v6 requires the JavaScript TypeScript 6 package; TypeScript 7
+        // dropped tsserver.js, so installing the latest `typescript` leaves the server unable to
+        // initialize when it falls back to the pack's bundled compiler.
+        npm_packages: &["typescript-language-server", "typescript@6"],
         go_install: None,
     },
     PackSpec {
