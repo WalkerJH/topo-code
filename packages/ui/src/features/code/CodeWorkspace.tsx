@@ -42,6 +42,11 @@ import {
 } from "../../types";
 import { type Coordinate, formatFileLineLabel } from "../navigation/trail";
 import {
+  moveItem,
+  type TabDropPosition,
+  useTabDragReorder,
+} from "../tabReorder";
+import {
   type ChangedLines,
   CodeMirrorEditor,
   type RevealLineRequest,
@@ -446,6 +451,25 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
     },
     [notifyOpenFilesIfChanged],
   );
+
+  const reorderTabs = useCallback(
+    (draggedPath: string, targetPath: string, position: TabDropPosition) => {
+      applyOrder((prev) => {
+        const next = moveItem(
+          prev,
+          prev.indexOf(draggedPath),
+          prev.indexOf(targetPath),
+          position,
+        );
+        return next.every((path, index) => path === prev[index]) ? prev : next;
+      });
+    },
+    [applyOrder],
+  );
+
+  const { draggingId, dropTarget, getTabDragProps, getContainerDragProps } =
+    useTabDragReorder(reorderTabs);
+  const lastTabId = order.length > 0 ? order[order.length - 1] : null;
 
   const setActivePath = useCallback((path: string | null) => {
     if (activePathRef.current === path) return;
@@ -1357,16 +1381,29 @@ export const CodeWorkspace: React.FC<CodeWorkspaceProps> = ({
             className={styles.tabsScroll}
             role="tablist"
             aria-label="Open files"
+            {...getContainerDragProps(lastTabId)}
           >
             {order.map((path) => {
               const tab = tabs[path];
               if (!tab) return null;
               const isActive = path === activePath;
               const dirty = tab.content !== tab.savedContent;
+              const isDragging = path === draggingId;
+              const dropPosition =
+                dropTarget?.id === path ? dropTarget.position : null;
               return (
                 <div
                   key={path}
-                  className={`${styles.tab} ${isActive ? styles.tabActive : ""}`}
+                  className={`${styles.tab} ${isActive ? styles.tabActive : ""} ${
+                    isDragging ? styles.tabDragging : ""
+                  } ${
+                    dropPosition === "before"
+                      ? styles.tabDropBefore
+                      : dropPosition === "after"
+                        ? styles.tabDropAfter
+                        : ""
+                  }`}
+                  {...getTabDragProps(path)}
                 >
                   <button
                     type="button"

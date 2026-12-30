@@ -1061,90 +1061,19 @@
 }
 
 .stageStepper {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-12);
   padding-top: var(--space-8);
   border-top: var(--border-w-thin) solid var(--border-subtle);
 
-  & .stepperBtn {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-8);
-    min-width: 0;
-    white-space: nowrap;
-    padding: var(--space-8) var(--space-12);
-    border: var(--border-w-thin) solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--surface-plate);
-    box-shadow: var(--shadow-plate);
-    color: var(--text);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition:
-      background var(--duration-fast) var(--ease-default),
-      border-color var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default),
-      transform var(--duration-fast) var(--ease-default);
+  & > :first-child {
+    justify-self: start;
+  }
 
-    &.stepperBtnNext {
-      justify-content: flex-end;
-      text-align: right;
-    }
-
-    &:focus-visible {
-      outline: 1px solid var(--accent);
-      outline-offset: 1px;
-    }
-
-    &:disabled {
-      color: var(--text-disabled);
-      border-color: var(--border-subtle);
-      background: var(--surface-recess);
-      box-shadow: none;
-      cursor: default;
-    }
-
-    &:hover:not(:disabled) {
-      background: var(--surface-elevated);
-      border-color: var(--border-strong);
-      color: var(--text);
-    }
-
-    &:active:not(:disabled) {
-      transform: translateY(1px);
-    }
-
-    & .stepperText {
-      display: flex;
-      flex-direction: row;
-      align-items: baseline;
-      gap: var(--space-8);
-      min-width: 0;
-      overflow: hidden;
-
-      & .stepperDir {
-        flex: none;
-        font-family: var(--font-mono);
-        font-size: var(--text-sm);
-        font-weight: var(--font-weight-semibold);
-        letter-spacing: var(--tracking-wide);
-        text-transform: uppercase;
-        color: inherit;
-        white-space: nowrap;
-      }
-
-      & .stepperLabel {
-        font-family: var(--font-mono);
-        font-size: var(--text-sm);
-        color: inherit;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
+  & > :last-child {
+    justify-self: end;
   }
 }
 
@@ -1154,8 +1083,4 @@
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   white-space: nowrap;
-
-  .stepperBtn:disabled & {
-    color: var(--text-disabled);
-  }
 }

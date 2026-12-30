@@ -13,6 +13,11 @@ import { Button } from "../../primitives/Button";
 import { EmptyState } from "../../primitives/EmptyState";
 import { ErrorBanner } from "../../primitives/ErrorBanner";
 import { ICON_SIZE } from "../../tokens";
+import {
+  moveItem,
+  type TabDropPosition,
+  useTabDragReorder,
+} from "../tabReorder";
 import styles from "./ConsolePane.module.css";
 
 interface ConsoleTab {
@@ -151,7 +156,7 @@ const ConsoleTerminalView: React.FC<ConsoleTerminalViewProps> = ({
 
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 12,
+      fontSize: 14,
       lineHeight: 1.35,
       fontFamily: readTerminalFont(),
       theme: readTerminalTheme(),
@@ -356,6 +361,25 @@ export const ConsolePane: React.FC<ConsolePaneProps> = ({ repo, active }) => {
     );
   }, []);
 
+  const reorderTabs = useCallback(
+    (draggedId: string, targetId: string, position: TabDropPosition) => {
+      setTabs((prev) => {
+        const next = moveItem(
+          prev,
+          prev.findIndex((tab) => tab.id === draggedId),
+          prev.findIndex((tab) => tab.id === targetId),
+          position,
+        );
+        return next.every((tab, index) => tab === prev[index]) ? prev : next;
+      });
+    },
+    [],
+  );
+
+  const { draggingId, dropTarget, getTabDragProps, getContainerDragProps } =
+    useTabDragReorder(reorderTabs);
+  const lastTabId = tabs.length > 0 ? tabs[tabs.length - 1].id : null;
+
   useEffect(() => {
     if (!active || initializedRef.current) return;
     initializedRef.current = true;
@@ -379,13 +403,26 @@ export const ConsolePane: React.FC<ConsolePaneProps> = ({ repo, active }) => {
           className={styles.tabsScroll}
           role="tablist"
           aria-label="Open consoles"
+          {...getContainerDragProps(lastTabId)}
         >
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
+            const isDragging = tab.id === draggingId;
+            const dropPosition =
+              dropTarget?.id === tab.id ? dropTarget.position : null;
             return (
               <div
                 key={tab.id}
-                className={`${styles.tab} ${isActive ? styles.tabActive : ""}`}
+                className={`${styles.tab} ${isActive ? styles.tabActive : ""} ${
+                  isDragging ? styles.tabDragging : ""
+                } ${
+                  dropPosition === "before"
+                    ? styles.tabDropBefore
+                    : dropPosition === "after"
+                      ? styles.tabDropAfter
+                      : ""
+                }`}
+                {...getTabDragProps(tab.id)}
               >
                 <button
                   type="button"
@@ -420,18 +457,18 @@ export const ConsolePane: React.FC<ConsolePaneProps> = ({ repo, active }) => {
               </div>
             );
           })}
-        </div>
-        <div className={styles.toolbarActions}>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void openNewTab()}
-            disabled={creating}
-            aria-label="New console tab"
-            title="New console tab"
-          >
-            <Plus size={ICON_SIZE.xs} aria-hidden="true" />
-          </Button>
+          <div className={styles.toolbarActions}>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void openNewTab()}
+              disabled={creating}
+              aria-label="New console tab"
+              title="New console tab"
+            >
+              <Plus size={ICON_SIZE.xs} aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       </div>
 

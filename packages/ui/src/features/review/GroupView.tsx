@@ -381,35 +381,27 @@ export const StageStepper: React.FC<{
   onNext: (() => void) | null;
 }> = ({ index, total, prevLabel, nextLabel, onPrev, onNext }) => (
   <nav className={styles.stageStepper} aria-label="Change navigation">
-    <button
-      type="button"
-      className={styles.stepperBtn}
+    <Button
+      variant="ghost"
       disabled={!onPrev}
       onClick={onPrev ?? undefined}
       title={prevLabel ? `Previous: ${prevLabel} ([)` : "No previous item"}
     >
       <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
-      <span className={styles.stepperText}>
-        <span className={styles.stepperDir}>Previous</span>
-        {prevLabel && <span className={styles.stepperLabel}>{prevLabel}</span>}
-      </span>
-    </button>
+      Previous
+    </Button>
     <span className={styles.stepperIndex}>
       {index + 1} / {total}
     </span>
-    <button
-      type="button"
-      className={`${styles.stepperBtn} ${styles.stepperBtnNext}`}
+    <Button
+      variant="ghost"
       disabled={!onNext}
       onClick={onNext ?? undefined}
       title={nextLabel ? `Next: ${nextLabel} (])` : "No next item"}
     >
-      <span className={styles.stepperText}>
-        <span className={styles.stepperDir}>Next</span>
-        {nextLabel && <span className={styles.stepperLabel}>{nextLabel}</span>}
-      </span>
+      Next
       <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
-    </button>
+    </Button>
   </nav>
 );
 

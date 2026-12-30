@@ -4,7 +4,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-6);
-  min-height: var(--control-h-md);
+  height: var(--control-h-md);
   padding: var(--space-4) var(--space-8);
   border: var(--border-w-thin) solid var(--border);
   border-radius: var(--radius-md);
@@ -51,7 +51,7 @@
   }
 
   &.xs {
-    min-height: var(--control-h-sm);
+    height: var(--control-h-sm);
     padding: var(--space-2) var(--space-6);
     font-size: var(--text-sm);
   }
@@ -134,7 +134,7 @@
   }
 
   &.link {
-    min-height: 0;
+    height: auto;
     border: none;
     background: transparent;
     box-shadow: none;

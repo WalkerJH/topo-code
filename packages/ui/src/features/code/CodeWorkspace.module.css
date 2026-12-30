@@ -96,13 +96,41 @@
     }
 
     & .tab {
+      position: relative;
       display: inline-flex;
       align-items: center;
       flex-shrink: 0;
       max-width: 200px;
       border-right: var(--border-w-thin) solid var(--border-subtle);
+      padding-left: var(--space-6);
       color: var(--text-soft);
       background: transparent;
+      user-select: none;
+
+      &.tabDragging {
+        opacity: 0.45;
+      }
+
+      &.tabDropBefore::before,
+      &.tabDropAfter::after {
+        content: "";
+        position: absolute;
+        top: 4px;
+        bottom: 4px;
+        width: 2px;
+        border-radius: 1px;
+        background: var(--accent);
+        pointer-events: none;
+        z-index: 1;
+      }
+
+      &.tabDropBefore::before {
+        left: -1px;
+      }
+
+      &.tabDropAfter::after {
+        right: -1px;
+      }
 
       &.tabActive {
         background: var(--bg-code);
