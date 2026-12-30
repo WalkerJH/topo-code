@@ -73,7 +73,7 @@ impl HitSyncOutcome {
 }
 
 /// Persistent in-memory [`RepoIndex`] cache with incremental mtime-based refresh per repository,
-/// optionally backed by a SQLite + postcard disk cache across restarts.
+/// optionally backed by a SQLite + JSON disk cache across restarts.
 #[derive(Debug, Default)]
 pub struct RepoIndexCache {
     repos: HashMap<PathBuf, CachedRepo>,

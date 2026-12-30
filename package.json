@@ -16,7 +16,7 @@
     "fix:ui": "biome check --write"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
-    "concurrently": "^9.0.0"
+    "@biomejs/biome": "^2.6.12",
+    "concurrently": "^10.1.0"
   }
 }

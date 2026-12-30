@@ -476,8 +476,8 @@ export const AgentPane: React.FC = () => {
                 pending={isPendingCreate}
                 placeholder={
                   isHeroMode
-                    ? "Describe the task you want to start…"
-                    : "Ask a follow-up…"
+                    ? "Describe a task or ask a question"
+                    : "Ask a follow-up"
                 }
                 onNewTask={handleNewTask}
               />

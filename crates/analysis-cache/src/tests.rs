@@ -349,7 +349,7 @@ pub fn check(opt: Option<i32>, flag: bool) -> bool {
                 .success()
         );
 
-        // Session 1: cold parse populates SQLite + postcard cache.
+        // Session 1: cold parse populates SQLite + JSON cache.
         {
             let mut cache = RepoIndexCache::open(&db_path).unwrap();
             let (idx, stats) = cache.get_or_refresh_with_stats(&repo).unwrap();

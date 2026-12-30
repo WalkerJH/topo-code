@@ -170,7 +170,7 @@ impl IndexDiskStore {
             };
             match payload {
                 Some(bytes) => {
-                    if let Ok(indexed) = postcard::from_bytes::<IndexedFile>(&bytes) {
+                    if let Ok(indexed) = serde_json::from_slice::<IndexedFile>(&bytes) {
                         stamps.insert(rel_path.clone(), stamp);
                         hashes.insert(rel_path, content_hash);
                         files.push(indexed);
@@ -344,7 +344,7 @@ impl IndexDiskStore {
             for (rel_path, stamp, content_hash, indexed) in upsert_items {
                 let (mtime_secs, mtime_nanos) = encode_system_time(stamp.modified);
                 let payload = match indexed {
-                    Some(file) => Some(postcard::to_allocvec(file)?),
+                    Some(file) => Some(serde_json::to_vec(file)?),
                     None => None,
                 };
                 stmt.execute(params![

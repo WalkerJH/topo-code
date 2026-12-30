@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
-use streaming_iterator::StreamingIterator;
 use code_model::{NodeKind, SourceSpan, Visibility};
-use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 use self::c::CAdapter;
 use self::cpp::CppAdapter;
@@ -577,7 +576,7 @@ fn extract_symbols(
         let mut name_node: Option<Node> = None;
         let mut body_node: Option<Node> = None;
 
-        for cap in m.captures {
+        for cap in m.captures() {
             let cap_name = &query.capture_names()[cap.index as usize];
             if cap_name.starts_with("symbol.") {
                 sym_node = Some(cap.node);
@@ -698,7 +697,7 @@ fn extract_imports(
     while let Some(m) = matches.next() {
         let mut import_node = None;
         let mut src_node = None;
-        for cap in m.captures {
+        for cap in m.captures() {
             let cap_name = &query.capture_names()[cap.index as usize];
             if *cap_name == "import" {
                 import_node = Some(cap.node);
@@ -873,7 +872,7 @@ fn extract_calls(
 
     let mut calls = Vec::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             let cap_name = &query.capture_names()[cap.index as usize];
             if *cap_name == "callee" {
                 let Some(callee) = adapter.callee_name(cap.node, source) else {

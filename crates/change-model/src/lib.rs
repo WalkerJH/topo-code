@@ -26,8 +26,10 @@ pub struct SystemDelta {
 }
 
 impl SystemDelta {
-    pub fn json_schema() -> schemars::schema::RootSchema {
-        schemars::schema_for!(SystemDelta)
+    pub fn json_schema() -> schemars::Schema {
+        schemars::generate::SchemaSettings::draft07()
+            .into_generator()
+            .into_root_schema_for::<SystemDelta>()
     }
 }
 

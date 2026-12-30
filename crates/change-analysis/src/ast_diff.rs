@@ -561,7 +561,7 @@ fn detect_wrapper(
     }
 
     // Search descendant blocks inside `after_body` for a block containing the intact `before_stmts`.
-    let mut stack: Vec<(Node, &'static str, Node)> = Vec::new();
+    let mut stack: Vec<(Node, &str, Node)> = Vec::new();
     let mut cursor = after_body.walk();
     for child in after_body.named_children(&mut cursor) {
         stack.push((child, child.kind(), child));
