@@ -243,7 +243,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
   };
 
   const handleStash = async (action: "stash" | "apply") => {
-    if (!repo || disabled || busy) return;
+    if (!repo || disabled || busy || stageBusy) return;
     setOpen(null);
     setError(null);
     setBusy(action);
@@ -262,7 +262,8 @@ export const GitActions: React.FC<GitActionsProps> = ({
 
   const handleCommit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!repo || disabled || commitBusy || !commitMessage.trim()) return;
+    if (!repo || disabled || commitBusy || stageBusy || !commitMessage.trim())
+      return;
     setCommitBusy(true);
     setCommitError(null);
     try {
@@ -281,7 +282,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
     title: string,
     start: () => Promise<CreatedConsoleSession>,
   ) => {
-    if (!repo || disabled || busy || commandStarting) return;
+    if (!repo || disabled || busy || stageBusy || commandStarting) return;
     const requestId = commandRequestRef.current + 1;
     commandRequestRef.current = requestId;
     setError(null);
@@ -332,7 +333,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
   };
 
   const handleSwitchBranch = async (branch: string) => {
-    if (!repo || disabled || switchBusy) return;
+    if (!repo || disabled || switchBusy || stageBusy) return;
     setSwitchBusy(branch);
     setBranchesError(null);
     try {
@@ -356,7 +357,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
     noRepo ||
     disabled ||
     busy !== null ||
-    stageBusy ||
     commitBusy ||
     commandStarting ||
     terminalOpen ||
