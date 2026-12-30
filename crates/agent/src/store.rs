@@ -1375,11 +1375,7 @@ impl Store {
 
     /// Sets or clears the `resolved_at` latch, returning the new timestamp.
     pub fn set_session_resolved(&self, session_id: &str, resolved: bool) -> Result<Option<i64>> {
-        let resolved_at = if resolved {
-            Some(unix_now_ms())
-        } else {
-            None
-        };
+        let resolved_at = if resolved { Some(unix_now_ms()) } else { None };
         self.set_session_resolved_at(session_id, resolved_at)?;
         Ok(resolved_at)
     }

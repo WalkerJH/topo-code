@@ -191,7 +191,9 @@ pub struct LspSession {
 
 impl LspSession {
     fn touch(&self) {
-        self.inner.last_used_ms.store(now_millis(), Ordering::Relaxed);
+        self.inner
+            .last_used_ms
+            .store(now_millis(), Ordering::Relaxed);
     }
 
     pub fn state(&self) -> LspServerState {
@@ -229,11 +231,10 @@ impl LspSession {
     }
 
     fn live_text(&self, rel_path: &str) -> Option<String> {
-        self.inner
-            .live_docs
-            .lock()
-            .ok()
-            .and_then(|docs| docs.get(&(self.inner.repo.clone(), rel_path.to_string())).cloned())
+        self.inner.live_docs.lock().ok().and_then(|docs| {
+            docs.get(&(self.inner.repo.clone(), rel_path.to_string()))
+                .cloned()
+        })
     }
 
     fn status_event(&self, state: &SessionInternalState) -> LspStatusEvent {
@@ -329,7 +330,12 @@ impl LspSession {
         }
     }
 
-    pub(crate) async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    pub(crate) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         self.touch();
         self.inner.in_flight.fetch_add(1, Ordering::Relaxed);
         let result = async {
@@ -587,7 +593,6 @@ impl LspSession {
         }
         self.inner.connection.fail_all("language server shut down");
     }
-
 }
 
 impl Drop for LspSession {
@@ -669,10 +674,17 @@ impl LspManager {
     }
 
     fn registry_snapshot(&self) -> Option<LanguagePackRegistry> {
-        self.language_packs.lock().ok().map(|registry| registry.clone())
+        self.language_packs
+            .lock()
+            .ok()
+            .map(|registry| registry.clone())
     }
 
-    pub(super) fn spec_for_target(&self, repo: &Path, target: &IndexTarget) -> Option<LspServerSpec> {
+    pub(super) fn spec_for_target(
+        &self,
+        repo: &Path,
+        target: &IndexTarget,
+    ) -> Option<LspServerSpec> {
         let registry = self.registry_snapshot()?;
         registry.server_spec_for_target(repo, target)
     }
@@ -908,7 +920,10 @@ impl LspManager {
                     failed.insert(
                         key,
                         FailedSession {
-                            error: format!("language server for pack '{}' is not available", target.pack_id),
+                            error: format!(
+                                "language server for pack '{}' is not available",
+                                target.pack_id
+                            ),
                             restart_count: 0,
                             next_retry_at: Instant::now() + Duration::from_secs(5),
                         },
@@ -1118,11 +1133,7 @@ impl LspManager {
                 });
             }
         }
-        out.sort_by(|a, b| {
-            a.pack_id
-                .cmp(&b.pack_id)
-                .then_with(|| a.root.cmp(&b.root))
-        });
+        out.sort_by(|a, b| a.pack_id.cmp(&b.pack_id).then_with(|| a.root.cmp(&b.root)));
         out
     }
 
@@ -1209,9 +1220,7 @@ impl LspManager {
             return (LspServerState::Idle, None);
         }
         if states.iter().any(|s| s.state == LspServerState::Indexing) {
-            let msg = states
-                .iter()
-                .find_map(|s| s.message.clone());
+            let msg = states.iter().find_map(|s| s.message.clone());
             return (LspServerState::Indexing, msg);
         }
         if states.iter().any(|s| s.state == LspServerState::Starting) {
@@ -1221,9 +1230,7 @@ impl LspManager {
             return (LspServerState::Error, Some(err));
         }
         if let Ok(failed) = self.failed.lock()
-            && let Some((_, fail)) = failed
-                .iter()
-                .find(|(key, _)| key.repo_root == canonical)
+            && let Some((_, fail)) = failed.iter().find(|(key, _)| key.repo_root == canonical)
         {
             return (LspServerState::Error, Some(fail.error.clone()));
         }
@@ -1465,7 +1472,9 @@ impl LspManager {
             for (key, session) in map.iter() {
                 if session.state() == LspServerState::Error
                     && let Ok(state) = session.inner.state.lock()
-                    && state.next_retry_at.is_some_and(|retry| Instant::now() >= retry)
+                    && state
+                        .next_retry_at
+                        .is_some_and(|retry| Instant::now() >= retry)
                     && let Some(pack_id) = known_pack_id(&key.pack_id)
                 {
                     retry_targets.push((
@@ -1580,11 +1589,12 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
                         continue;
                     }
                     let key = LspManager::key_for(&repo, &target);
-                    let is_starting = manager
-                        .starting
+                    let is_starting = manager.starting.lock().is_ok_and(|set| set.contains(&key));
+                    let old = manager
+                        .sessions
                         .lock()
-                        .is_ok_and(|set| set.contains(&key));
-                    let old = manager.sessions.lock().ok().and_then(|mut map| map.remove(&key));
+                        .ok()
+                        .and_then(|mut map| map.remove(&key));
                     if let Some(old) = old {
                         old.shutdown().await;
                         manager.ensure_target_started(&repo, target, true);
@@ -1661,10 +1671,7 @@ async fn sync_worker(weak: Weak<LspManager>, mut rx: mpsc::UnboundedReceiver<Syn
                 let max_open_batch = max_sync_open_batch();
                 for (target, target_paths) in by_target {
                     let key = LspManager::key_for(&repo, &target);
-                    let is_starting = manager
-                        .starting
-                        .lock()
-                        .is_ok_and(|set| set.contains(&key));
+                    let is_starting = manager.starting.lock().is_ok_and(|set| set.contains(&key));
                     let has_session = manager
                         .sessions
                         .lock()
@@ -1790,11 +1797,21 @@ async fn start_session(
         .spawn()
         .with_context(|| format!("spawning language server {}", spec.program.display()))?;
     let pid = child.id().unwrap_or(0);
-    let stdin = child.stdin.take().ok_or_else(|| anyhow!("language server stdin unavailable"))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow!("language server stdout unavailable"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("language server stdin unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("language server stdout unavailable"))?;
     let stderr = child.stderr.take();
-    let adapter = adapter_for_pack(&spec.pack_id)
-        .ok_or_else(|| anyhow!("no adapter registered for language server '{}'", spec.pack_id))?;
+    let adapter = adapter_for_pack(&spec.pack_id).ok_or_else(|| {
+        anyhow!(
+            "no adapter registered for language server '{}'",
+            spec.pack_id
+        )
+    })?;
     let pending = Arc::new(Mutex::new(HashMap::new()));
     let connection = RpcConnection::new(stdin, Arc::clone(&pending));
     let now = now_millis();
@@ -1886,14 +1903,21 @@ async fn start_session(
                         };
                         let _ = reader_inner.status_tx.send(event);
                     }
-                    let child = reader_inner.child.lock().ok().and_then(|mut guard| guard.take());
+                    let child = reader_inner
+                        .child
+                        .lock()
+                        .ok()
+                        .and_then(|mut guard| guard.take());
                     if let Some(mut child) = child {
-                        let _ = tokio::time::timeout(Duration::from_millis(250), child.wait()).await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_millis(250), child.wait()).await;
                     }
                     return;
                 }
                 Err(err) => {
-                    reader_inner.connection.fail_all(&format!("LSP read error: {err:#}"));
+                    reader_inner
+                        .connection
+                        .fail_all(&format!("LSP read error: {err:#}"));
                     let mut state = match reader_inner.state.lock() {
                         Ok(state) => state,
                         Err(_) => return,
@@ -1903,8 +1927,7 @@ async fn start_session(
                         state.error = Some(format!("LSP read error: {err:#}"));
                         let restart_count = state.restart_count.saturating_add(1);
                         state.restart_count = restart_count;
-                        state.next_retry_at =
-                            Some(Instant::now() + restart_backoff(restart_count));
+                        state.next_retry_at = Some(Instant::now() + restart_backoff(restart_count));
                     }
                     return;
                 }
@@ -1995,8 +2018,12 @@ async fn start_session(
     if initial == LspServerState::Indexing
         && let Ok(mut state) = session.inner.state.lock()
     {
-        state.fallback_ready_after =
-            Some(Instant::now() + adapter.fallback_ready_delay().unwrap_or(Duration::from_secs(2)));
+        state.fallback_ready_after = Some(
+            Instant::now()
+                + adapter
+                    .fallback_ready_delay()
+                    .unwrap_or(Duration::from_secs(2)),
+        );
     }
     session.set_state(initial, None, message, None);
     Ok(Arc::new(session))
@@ -2099,7 +2126,11 @@ async fn handle_incoming(inner: &Arc<SessionInner>, message: Value) {
         return;
     }
     if let Some(id) = id.and_then(|v| v.as_i64()) {
-        let sender = inner.pending.lock().ok().and_then(|mut map| map.remove(&id));
+        let sender = inner
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&id));
         if let Some(sender) = sender {
             if let Some(error) = message.get("error") {
                 let msg = error
@@ -2156,13 +2187,19 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
         match kind {
             "begin" => {
                 let progress = LspProgress {
-                    percentage: value.get("percentage").and_then(|v| v.as_u64()).map(|v| v as u32),
+                    percentage: value
+                        .get("percentage")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as u32),
                     message: value
                         .get("message")
                         .or_else(|| value.get("title"))
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
-                    title: value.get("title").and_then(|v| v.as_str()).map(str::to_string),
+                    title: value
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                 };
                 state.progress_tokens.insert(token, progress.clone());
                 state.progress = Some(progress.clone());
@@ -2174,7 +2211,11 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
                 changed_event = Some(status_event_for_inner(inner, &state));
             }
             "report" => {
-                let existing = state.progress_tokens.entry(token.clone()).or_default().clone();
+                let existing = state
+                    .progress_tokens
+                    .entry(token.clone())
+                    .or_default()
+                    .clone();
                 let progress = LspProgress {
                     percentage: value
                         .get("percentage")
@@ -2208,7 +2249,8 @@ fn handle_progress(inner: &Arc<SessionInner>, params: &Value) {
                         // Wait for a brief quiet period before marking Ready so sequential
                         // startup phases do not flash Ready between progress tokens.
                         state.fallback_ready_after = None;
-                        state.ready_settle_generation = state.ready_settle_generation.wrapping_add(1);
+                        state.ready_settle_generation =
+                            state.ready_settle_generation.wrapping_add(1);
                         settle_generation = Some(state.ready_settle_generation);
                     }
                 } else if let Some(last) = state.progress_tokens.values().last() {
@@ -2261,7 +2303,10 @@ fn schedule_ready_settle(inner: Arc<SessionInner>, generation: u64) {
     });
 }
 
-fn status_event_for_inner(inner: &Arc<SessionInner>, state: &SessionInternalState) -> LspStatusEvent {
+fn status_event_for_inner(
+    inner: &Arc<SessionInner>,
+    state: &SessionInternalState,
+) -> LspStatusEvent {
     LspStatusEvent {
         repo: inner.key.repo_root.to_string_lossy().to_string(),
         pack_id: inner.key.pack_id.clone(),

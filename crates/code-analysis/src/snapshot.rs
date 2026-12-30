@@ -198,10 +198,7 @@ impl SnapshotState {
     }
 
     /// Retains parsed-cache entries for the current snapshot plus `extra_live` across all paths.
-    pub fn prune_parsed_cache_all(
-        &mut self,
-        extra_live: &HashMap<String, HashSet<ContentHash>>,
-    ) {
+    pub fn prune_parsed_cache_all(&mut self, extra_live: &HashMap<String, HashSet<ContentHash>>) {
         let mut live: HashMap<String, HashSet<ContentHash>> = HashMap::new();
         for (path, hash) in &self.analyzed_hashes {
             live.entry(path.clone()).or_default().insert(*hash);
@@ -304,9 +301,7 @@ impl SnapshotState {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
-                    return Err(anyhow::anyhow!(
-                        "failed to stat supported file {rel}: {e}"
-                    ));
+                    return Err(anyhow::anyhow!("failed to stat supported file {rel}: {e}"));
                 }
             };
             if !meta.is_file() || meta.len() > MAX_INDEX_FILE_BYTES {
@@ -314,9 +309,12 @@ impl SnapshotState {
             }
             let stamp = FileStamp::from_metadata(&meta);
             let prev_hash = self.manifest.entries.get(&rel).copied();
-            let stamp_matches = self.stamps.get(&rel).is_some_and(|prev| prev.matches(&stamp));
-            let analyzed_matches_prev = prev_hash.is_some()
-                && self.analyzed_hashes.get(&rel).copied() == prev_hash;
+            let stamp_matches = self
+                .stamps
+                .get(&rel)
+                .is_some_and(|prev| prev.matches(&stamp));
+            let analyzed_matches_prev =
+                prev_hash.is_some() && self.analyzed_hashes.get(&rel).copied() == prev_hash;
 
             if !verify_all && stamp_matches && analyzed_matches_prev {
                 present.insert(rel);
@@ -571,13 +569,8 @@ impl SnapshotState {
         }
 
         let was_complete = self.manifest.complete;
-        let generation = self.manifest.generation
-            + u64::from(manifest_changed || !was_complete);
-        if manifest_changed
-            || !to_upsert.is_empty()
-            || !to_delete.is_empty()
-            || !was_complete
-        {
+        let generation = self.manifest.generation + u64::from(manifest_changed || !was_complete);
+        if manifest_changed || !to_upsert.is_empty() || !to_delete.is_empty() || !was_complete {
             for (path, hash) in &manifest_upserts {
                 self.manifest.entries.insert(path.clone(), *hash);
             }
@@ -647,36 +640,37 @@ impl SnapshotState {
             compute_diff_fingerprints: false,
         };
 
-        let parsed_outcomes: Vec<(String, LanguageId, FileStamp, ContentHash, ParsedOutcome)> = batch
-            .par_iter()
-            .map(|pending| {
-                let full_path = repo.join(&pending.rel_path);
-                let outcome = match std::fs::read(&full_path) {
-                    Ok(bytes) => {
-                        if ContentHash::hash_bytes(&bytes) == pending.content_hash {
-                            parse_outcome_uncached(
-                                &pending.rel_path,
-                                pending.lang,
-                                &bytes,
-                                parse_opts,
-                            )
-                        } else {
-                            // Content changed between manifest scan and parse batch; the
-                            // following refresh pass will observe the new hash.
-                            ParsedOutcome::DecodeError
+        let parsed_outcomes: Vec<(String, LanguageId, FileStamp, ContentHash, ParsedOutcome)> =
+            batch
+                .par_iter()
+                .map(|pending| {
+                    let full_path = repo.join(&pending.rel_path);
+                    let outcome = match std::fs::read(&full_path) {
+                        Ok(bytes) => {
+                            if ContentHash::hash_bytes(&bytes) == pending.content_hash {
+                                parse_outcome_uncached(
+                                    &pending.rel_path,
+                                    pending.lang,
+                                    &bytes,
+                                    parse_opts,
+                                )
+                            } else {
+                                // Content changed between manifest scan and parse batch; the
+                                // following refresh pass will observe the new hash.
+                                ParsedOutcome::DecodeError
+                            }
                         }
-                    }
-                    Err(_) => ParsedOutcome::DecodeError,
-                };
-                (
-                    pending.rel_path.clone(),
-                    pending.lang,
-                    pending.stamp,
-                    pending.content_hash,
-                    outcome,
-                )
-            })
-            .collect();
+                        Err(_) => ParsedOutcome::DecodeError,
+                    };
+                    (
+                        pending.rel_path.clone(),
+                        pending.lang,
+                        pending.stamp,
+                        pending.content_hash,
+                        outcome,
+                    )
+                })
+                .collect();
 
         let parsed_files = parsed_outcomes.len();
         let reparsed_paths: HashSet<&str> = batch.iter().map(|p| p.rel_path.as_str()).collect();
@@ -689,7 +683,8 @@ impl SnapshotState {
             Vec::with_capacity(parsed_outcomes.len());
         for (path, lang, stamp, hash, outcome) in parsed_outcomes {
             if self.parsed_cache.get(&path, hash).is_none() {
-                self.parsed_cache.insert_counted(path.clone(), hash, outcome.clone());
+                self.parsed_cache
+                    .insert_counted(path.clone(), hash, outcome.clone());
             }
             let indexed = indexed_file_from_outcome(&path, lang, &outcome);
             self.stamps.insert(path.clone(), stamp);

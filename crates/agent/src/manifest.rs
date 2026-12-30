@@ -1,7 +1,7 @@
 use change_model::{
-    AggregateSignal, Group, GroupArchetype, GroupCategory, EdgeChange, EdgeKind, EditOp,
-    Fidelity, SymbolDelta, NodeKind, SymbolRole, SymbolSignal, RecommendedView, RelatedKind, Resolution,
-    StructuralHunk, SystemDelta, Visibility,
+    AggregateSignal, EdgeChange, EdgeKind, EditOp, Fidelity, Group, GroupArchetype, GroupCategory,
+    NodeKind, RecommendedView, RelatedKind, Resolution, StructuralHunk, SymbolDelta, SymbolRole,
+    SymbolSignal, SystemDelta, Visibility,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -38,10 +38,7 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
         .iter()
         .any(|edge| edge.change == EdgeChange::Removed)
     {
-        let _ = writeln!(
-            out,
-            "note: Removed edges are approximate tree-sitter edges"
-        );
+        let _ = writeln!(out, "note: Removed edges are approximate tree-sitter edges");
     }
 
     let symbol_by_id: HashMap<&str, &SymbolDelta> =
@@ -189,7 +186,11 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                     let _ = writeln!(out, "> {summary}");
                 }
                 if !group.signals.is_empty() {
-                    let _ = writeln!(out, "> signals: {}", format_aggregate_signals(&group.signals));
+                    let _ = writeln!(
+                        out,
+                        "> signals: {}",
+                        format_aggregate_signals(&group.signals)
+                    );
                 }
 
                 for nid in &group.symbol_ids {
@@ -210,7 +211,10 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                         }
                         meta.push(format!("view: {}", view_label(symbol.recommended_view)));
                         if !symbol.signals.is_empty() {
-                            meta.push(format!("signals: {}", format_symbol_signals(&symbol.signals)));
+                            meta.push(format!(
+                                "signals: {}",
+                                format_symbol_signals(&symbol.signals)
+                            ));
                         }
                         let _ = writeln!(out, "  {}", meta.join(" | "));
 
@@ -218,7 +222,9 @@ pub fn render_manifest(delta: &SystemDelta) -> String {
                             let rels: Vec<String> = symbol
                                 .related_symbols
                                 .iter()
-                                .map(|rel| format!("{}: {}", related_kind_label(rel.kind), rel.name))
+                                .map(|rel| {
+                                    format!("{}: {}", related_kind_label(rel.kind), rel.name)
+                                })
                                 .collect();
                             let _ = writeln!(out, "  related: {}", rels.join(", "));
                         }
@@ -356,11 +362,17 @@ fn format_structural_hunk(hunk: &StructuralHunk) -> String {
         StructuralHunk::Inserted {
             after_lines,
             snippet,
-        } => format!("[INSERTED lines {}..{}]\n{snippet}", after_lines.0, after_lines.1),
+        } => format!(
+            "[INSERTED lines {}..{}]\n{snippet}",
+            after_lines.0, after_lines.1
+        ),
         StructuralHunk::Deleted {
             before_lines,
             snippet,
-        } => format!("[DELETED lines {}..{}]\n{snippet}", before_lines.0, before_lines.1),
+        } => format!(
+            "[DELETED lines {}..{}]\n{snippet}",
+            before_lines.0, before_lines.1
+        ),
         StructuralHunk::LiteralDiff {
             node_kind,
             after_lines,
@@ -413,11 +425,14 @@ fn format_symbol_signals(signals: &[SymbolSignal]) -> String {
                 before_lines,
                 after_lines,
                 net_growth,
-            } => format!(
-                "function grew from {before_lines} to {after_lines} lines (+{net_growth})"
-            ),
+            } => {
+                format!("function grew from {before_lines} to {after_lines} lines (+{net_growth})")
+            }
             SymbolSignal::UnchangedCallerImpact { count } => {
-                format!("{count} unchanged caller{}", if *count == 1 { "" } else { "s" })
+                format!(
+                    "{count} unchanged caller{}",
+                    if *count == 1 { "" } else { "s" }
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -429,19 +444,31 @@ fn format_aggregate_signals(signals: &[AggregateSignal]) -> String {
         .iter()
         .map(|signal| match signal {
             AggregateSignal::AddedImports { count } => {
-                format!("+{count} added import{}", if *count == 1 { "" } else { "s" })
+                format!(
+                    "+{count} added import{}",
+                    if *count == 1 { "" } else { "s" }
+                )
             }
             AggregateSignal::VisibilityWidened { count } => {
                 format!("{count} visibility widened")
             }
             AggregateSignal::PublicSignatureChanged { count } => {
-                format!("{count} public signature{}", if *count == 1 { "" } else { "s" })
+                format!(
+                    "{count} public signature{}",
+                    if *count == 1 { "" } else { "s" }
+                )
             }
             AggregateSignal::FunctionGrowth { count } => {
-                format!("{count} large function{}", if *count == 1 { "" } else { "s" })
+                format!(
+                    "{count} large function{}",
+                    if *count == 1 { "" } else { "s" }
+                )
             }
             AggregateSignal::UnchangedCallerImpact { count } => {
-                format!("{count} unchanged caller{}", if *count == 1 { "" } else { "s" })
+                format!(
+                    "{count} unchanged caller{}",
+                    if *count == 1 { "" } else { "s" }
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -535,7 +562,7 @@ fn resolution_label(r: Resolution) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use change_model::{Group, GroupArchetype, GroupStats, EdgeDelta, RelatedSymbol};
+    use change_model::{EdgeDelta, Group, GroupArchetype, GroupStats, RelatedSymbol};
     use std::collections::BTreeMap;
 
     fn make_symbol(
@@ -551,7 +578,11 @@ mod tests {
             id: id.to_string(),
             kind: NodeKind::Function,
             subkind: None,
-            name: qualified_name.rsplit('.').next().unwrap_or(qualified_name).to_string(),
+            name: qualified_name
+                .rsplit('.')
+                .next()
+                .unwrap_or(qualified_name)
+                .to_string(),
             qualified_name: qualified_name.to_string(),
             visibility,
             role,
@@ -569,7 +600,11 @@ mod tests {
         }
     }
 
-    fn make_delta(symbols: Vec<SymbolDelta>, edges: Vec<EdgeDelta>, groups: Vec<Group>) -> SystemDelta {
+    fn make_delta(
+        symbols: Vec<SymbolDelta>,
+        edges: Vec<EdgeDelta>,
+        groups: Vec<Group>,
+    ) -> SystemDelta {
         SystemDelta {
             base_ref: "main".to_string(),
             head_ref: "working-tree".to_string(),
@@ -657,7 +692,9 @@ mod tests {
             SymbolRole::Changed,
             vec![EditOp::SignatureChanged],
         );
-        boundary.signals.push(SymbolSignal::UnchangedCallerImpact { count: 2 });
+        boundary
+            .signals
+            .push(SymbolSignal::UnchangedCallerImpact { count: 2 });
         let changed_caller = make_symbol(
             "n2",
             "sym:src/api.ts:helperCaller",
@@ -742,13 +779,17 @@ mod tests {
         );
         let manifest = render_manifest(&delta);
 
-        assert!(manifest.contains("\n## Warnings\n"), "manifest:\n{manifest}");
+        assert!(
+            manifest.contains("\n## Warnings\n"),
+            "manifest:\n{manifest}"
+        );
         assert!(
             manifest.contains("- public function: api.syncOrders [id: n1] has 2 unchanged callers"),
             "manifest:\n{manifest}"
         );
         assert!(
-            manifest.contains("- public function: api.OrderConfig [id: n3] has 1 unchanged caller\n"),
+            manifest
+                .contains("- public function: api.OrderConfig [id: n3] has 1 unchanged caller\n"),
             "manifest:\n{manifest}"
         );
     }

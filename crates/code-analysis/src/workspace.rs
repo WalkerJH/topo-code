@@ -95,7 +95,10 @@ pub fn discover_index_targets(repo: &Path) -> Vec<IndexTarget> {
             _ => {
                 if !has_ts_files
                     && let Some(ext) = path.extension().and_then(|e| e.to_str())
-                    && matches!(ext, "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+                    && matches!(
+                        ext,
+                        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+                    )
                 {
                     has_ts_files = true;
                 }
@@ -174,7 +177,10 @@ pub fn discover_index_targets(repo: &Path) -> Vec<IndexTarget> {
 ///
 /// Paths are normalized to forward slashes before prefix matching; a target with an empty
 /// `root` (the repo root) matches every non-empty changed path.
-pub fn filter_targets_for_paths(targets: &[IndexTarget], changed_paths: &[String]) -> Vec<IndexTarget> {
+pub fn filter_targets_for_paths(
+    targets: &[IndexTarget],
+    changed_paths: &[String],
+) -> Vec<IndexTarget> {
     if changed_paths.is_empty() {
         return Vec::new();
     }
@@ -182,7 +188,9 @@ pub fn filter_targets_for_paths(targets: &[IndexTarget], changed_paths: &[String
         .iter()
         .map(|p| {
             let s = p.replace('\\', "/");
-            s.trim_start_matches("./").trim_start_matches('/').to_string()
+            s.trim_start_matches("./")
+                .trim_start_matches('/')
+                .to_string()
         })
         .filter(|p| !p.is_empty())
         .collect();
@@ -266,15 +274,7 @@ pub(crate) fn is_package_marker_path(path: &str) -> bool {
 /// Well-known monorepo container directory names used as a structural fallback
 /// when no manifest file is present on disk.
 const CONTAINER_DIRS: &[&str] = &[
-    "crates",
-    "packages",
-    "apps",
-    "services",
-    "libs",
-    "modules",
-    "cmd",
-    "internal",
-    "pkg",
+    "crates", "packages", "apps", "services", "libs", "modules", "cmd", "internal", "pkg",
 ];
 
 /// Discovers non-root package directories (relative to `repo`, e.g. `"crates/code-analysis"`,
@@ -319,7 +319,10 @@ pub fn match_package_root<'a>(
     package_roots: &[String],
 ) -> Option<(&'a str, &'a str, &'a str)> {
     for root in package_roots {
-        if let Some(rest) = file.strip_prefix(root.as_str()).and_then(|r| r.strip_prefix('/')) {
+        if let Some(rest) = file
+            .strip_prefix(root.as_str())
+            .and_then(|r| r.strip_prefix('/'))
+        {
             let matched_root = &file[..root.len()];
             let pkg_name = matched_root.rsplit('/').next().unwrap_or(matched_root);
             return Some((matched_root, pkg_name, rest));
@@ -412,7 +415,11 @@ mod tests {
         fs::create_dir_all(dir.join("services/billing/handlers")).unwrap();
         fs::write(dir.join("services/billing/go.mod"), "module billing\n").unwrap();
         fs::create_dir_all(dir.join("backend/auth")).unwrap();
-        fs::write(dir.join("backend/auth/pyproject.toml"), "[project]\nname = \"auth\"\n").unwrap();
+        fs::write(
+            dir.join("backend/auth/pyproject.toml"),
+            "[project]\nname = \"auth\"\n",
+        )
+        .unwrap();
 
         let files = [
             "services/billing/handlers/invoice.go",
@@ -531,8 +538,7 @@ mod tests {
 
     #[test]
     fn ts_workspace_root_covers_nested_tsconfigs_when_root_has_tsconfig() {
-        let dir =
-            std::env::temp_dir().join(format!("topo_code_ts_ws_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("topo_code_ts_ws_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
 
         fs::create_dir_all(dir.join("packages/ui/src")).unwrap();
@@ -543,7 +549,11 @@ mod tests {
         .unwrap();
         fs::write(dir.join("tsconfig.json"), "{}\n").unwrap();
         fs::write(dir.join("packages/ui/tsconfig.json"), "{}\n").unwrap();
-        fs::write(dir.join("packages/ui/src/index.ts"), "export const a = 1;\n").unwrap();
+        fs::write(
+            dir.join("packages/ui/src/index.ts"),
+            "export const a = 1;\n",
+        )
+        .unwrap();
 
         let targets = discover_index_targets(&dir);
         assert_eq!(

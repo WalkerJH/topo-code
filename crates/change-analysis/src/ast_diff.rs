@@ -1,9 +1,11 @@
-use code_analysis::lang::{LanguageAdapter, hash_normalized_ast, is_comment_kind, node_text, token_hash};
+use change_model::{EditOp, RecommendedView, SourceSpan, StructuralHunk};
+use code_analysis::lang::{
+    LanguageAdapter, hash_normalized_ast, is_comment_kind, node_text, token_hash,
+};
 use similar::TextDiff;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use change_model::{EditOp, RecommendedView, SourceSpan, StructuralHunk};
 use tree_sitter::{Node, Tree};
 
 /// Minimum number of named AST nodes required for a subtree to count as a
@@ -81,8 +83,16 @@ pub(crate) fn compute_deleted_caller_data(
                 if overlaps_sorted(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
                     continue;
                 }
-                insert_sorted_range(&mut matched_before_ranges, b_entry.start_byte, b_entry.end_byte);
-                insert_sorted_range(&mut matched_after_ranges, a_entry.start_byte, a_entry.end_byte);
+                insert_sorted_range(
+                    &mut matched_before_ranges,
+                    b_entry.start_byte,
+                    b_entry.end_byte,
+                );
+                insert_sorted_range(
+                    &mut matched_after_ranges,
+                    a_entry.start_byte,
+                    a_entry.end_byte,
+                );
                 matched_before_entries.push((b_entry.start_byte, b_entry.end_byte, b_entry.mass));
                 break;
             }
@@ -160,8 +170,7 @@ pub(crate) fn score_extracted_body(
     helper_tokens: &[u64],
 ) -> Option<f32> {
     let h_span = helper_body_span.unwrap_or(helper_span);
-    let h_node =
-        adapter.block_contents_node(find_node_for_span(helper_tree.root_node(), h_span)?);
+    let h_node = adapter.block_contents_node(find_node_for_span(helper_tree.root_node(), h_span)?);
 
     let mut helper_entries = Vec::new();
     let (helper_mass, _) =
@@ -192,8 +201,16 @@ pub(crate) fn score_extracted_body(
                     if overlaps_sorted(&used_deleted_ranges, d_entry.start_byte, d_entry.end_byte) {
                         continue;
                     }
-                    insert_sorted_range(&mut matched_helper_ranges, h_entry.start_byte, h_entry.end_byte);
-                    insert_sorted_range(&mut used_deleted_ranges, d_entry.start_byte, d_entry.end_byte);
+                    insert_sorted_range(
+                        &mut matched_helper_ranges,
+                        h_entry.start_byte,
+                        h_entry.end_byte,
+                    );
+                    insert_sorted_range(
+                        &mut used_deleted_ranges,
+                        d_entry.start_byte,
+                        d_entry.end_byte,
+                    );
                     matched_mass += h_entry.mass;
                     break;
                 }
@@ -372,7 +389,10 @@ pub fn diff_symbol_nodes(
         && after_body_span.is_some()
         && match (before_body_hash, after_body_hash) {
             (Some(bh), Some(ah)) => bh == ah,
-            _ => hash_normalized_ast(b_node, before_source) == hash_normalized_ast(a_node, after_source),
+            _ => {
+                hash_normalized_ast(b_node, before_source)
+                    == hash_normalized_ast(a_node, after_source)
+            }
         }
     {
         return NodeDiffResult {
@@ -496,8 +516,16 @@ pub fn diff_symbol_nodes(
                 if overlaps_sorted(&matched_after_ranges, a_entry.start_byte, a_entry.end_byte) {
                     continue;
                 }
-                insert_sorted_range(&mut matched_before_ranges, b_entry.start_byte, b_entry.end_byte);
-                insert_sorted_range(&mut matched_after_ranges, a_entry.start_byte, a_entry.end_byte);
+                insert_sorted_range(
+                    &mut matched_before_ranges,
+                    b_entry.start_byte,
+                    b_entry.end_byte,
+                );
+                insert_sorted_range(
+                    &mut matched_after_ranges,
+                    a_entry.start_byte,
+                    a_entry.end_byte,
+                );
                 matched_mass += b_entry.mass;
                 matched_pairs.push((b_entry, a_entry));
                 break;
@@ -514,8 +542,12 @@ pub fn diff_symbol_nodes(
     let merged_blocks = merge_contiguous_matches(after_source, &matched_pairs);
 
     // Estimate fragmentation: count distinct substantive gaps around merged unchanged blocks.
-    let fragmentation =
-        compute_fragmentation(after_source, a_node.start_byte(), a_node.end_byte(), &merged_blocks);
+    let fragmentation = compute_fragmentation(
+        after_source,
+        a_node.start_byte(),
+        a_node.end_byte(),
+        &merged_blocks,
+    );
 
     let (body_op, recommended_view) = if preservation_ratio < PRESERVATION_REWRITE_MAX {
         (EditOp::BodyRewritten, RecommendedView::Replacement)
@@ -582,8 +614,8 @@ fn detect_wrapper(
                     let last_b = before_stmts.last()?;
                     let first_a = inner_stmts[pos];
                     let last_a = inner_stmts[pos + before_stmt_hashes.len() - 1];
-                    let preserved_lines =
-                        (last_a.end_position().row + 1).saturating_sub(first_a.start_position().row);
+                    let preserved_lines = (last_a.end_position().row + 1)
+                        .saturating_sub(first_a.start_position().row);
 
                     let total_after_mass = subtree_mass(after_body).max(1);
                     let p_ratio = ((2.0 * before_mass as f32)
@@ -684,8 +716,12 @@ fn compare_literals_only(
 
     let mut b_cursor = b.walk();
     let mut a_cursor = a.walk();
-    let mut b_iter = b.children(&mut b_cursor).filter(|c| !is_comment_kind(c.kind()));
-    let mut a_iter = a.children(&mut a_cursor).filter(|c| !is_comment_kind(c.kind()));
+    let mut b_iter = b
+        .children(&mut b_cursor)
+        .filter(|c| !is_comment_kind(c.kind()));
+    let mut a_iter = a
+        .children(&mut a_cursor)
+        .filter(|c| !is_comment_kind(c.kind()));
     let mut any_children = false;
 
     loop {
@@ -1039,7 +1075,10 @@ mod tests {
     #[test]
     fn inline_text_diff_has_no_spurious_newlines() {
         let diff = inline_text_diff("\"both\"", "\"callers\"");
-        assert!(!diff.contains('\n'), "unexpected newline in inline diff: {diff:?}");
+        assert!(
+            !diff.contains('\n'),
+            "unexpected newline in inline diff: {diff:?}"
+        );
         assert_eq!(diff, "[-\"both\"][+\"callers\"]");
     }
 }

@@ -34,6 +34,8 @@ export type {
 export { fileJumpShortcutHint, rankFileJump } from "./features/code/fileJump";
 export type { ConsolePaneProps } from "./features/console/ConsolePane";
 export { ConsolePane } from "./features/console/ConsolePane";
+export type { GitActionsProps } from "./features/git/GitActions";
+export { GitActions } from "./features/git/GitActions";
 export type { TrailBarProps } from "./features/navigation/TrailBar";
 export { TrailBar } from "./features/navigation/TrailBar";
 export * from "./features/navigation/trail";
@@ -75,6 +77,8 @@ export type { ScrollTarget } from "./features/review/scrollTarget";
 export { SettingsModal } from "./features/settings/SettingsModal";
 export type { MarkdownProps } from "./Markdown";
 export { Markdown } from "./Markdown";
+export type { AnchoredPopoverProps } from "./primitives/AnchoredPopover";
+export { AnchoredPopover } from "./primitives/AnchoredPopover";
 export type {
   ButtonProps,
   ButtonSize,

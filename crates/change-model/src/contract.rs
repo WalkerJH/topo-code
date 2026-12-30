@@ -189,12 +189,7 @@ impl Printer {
         Ok(())
     }
 
-    fn render_declaration(
-        &self,
-        name: &str,
-        schema: &Value,
-        path: &str,
-    ) -> GenResult<String> {
+    fn render_declaration(&self, name: &str, schema: &Value, path: &str) -> GenResult<String> {
         let schema_wrapper = value_as_schema(schema, path)?;
         let map = expect_object(&schema_wrapper, path)?;
         self.validate_known_keywords(map, path)?;
@@ -229,11 +224,7 @@ impl Printer {
         Ok(format!("export type {name} = {ty};\n"))
     }
 
-    fn is_plain_struct_schema(
-        &self,
-        map: &Map<String, Value>,
-        path: &str,
-    ) -> GenResult<bool> {
+    fn is_plain_struct_schema(&self, map: &Map<String, Value>, path: &str) -> GenResult<bool> {
         if map.contains_key("$ref")
             || map.contains_key("enum")
             || map.contains_key("const")
@@ -443,11 +434,7 @@ impl Printer {
         }
     }
 
-    fn validate_known_keywords(
-        &self,
-        map: &Map<String, Value>,
-        path: &str,
-    ) -> GenResult<()> {
+    fn validate_known_keywords(&self, map: &Map<String, Value>, path: &str) -> GenResult<()> {
         for key in map.keys() {
             if !KNOWN_KEYWORDS.contains(&key.as_str()) {
                 return fail(path, format!("unsupported schema extension '{key}'"));
@@ -539,9 +526,7 @@ impl Printer {
         }
         match map.get("type") {
             Some(Value::String(ty)) => Ok(ty == "null"),
-            Some(Value::Array(types)) => {
-                Ok(types.len() == 1 && types[0].as_str() == Some("null"))
-            }
+            Some(Value::Array(types)) => Ok(types.len() == 1 && types[0].as_str() == Some("null")),
             _ => Ok(false),
         }
     }
@@ -552,9 +537,15 @@ impl Printer {
         path: &str,
         indent: usize,
     ) -> GenResult<String> {
-        if ["properties", "additionalProperties", "minimum", "maximum", "minLength"]
-            .iter()
-            .any(|key| map.contains_key(*key))
+        if [
+            "properties",
+            "additionalProperties",
+            "minimum",
+            "maximum",
+            "minLength",
+        ]
+        .iter()
+        .any(|key| map.contains_key(*key))
         {
             return fail(path, "unexpected validation keywords on array schema");
         }
@@ -645,11 +636,7 @@ impl Printer {
         )
     }
 
-    fn validate_struct_object(
-        &self,
-        map: &Map<String, Value>,
-        path: &str,
-    ) -> GenResult<()> {
+    fn validate_struct_object(&self, map: &Map<String, Value>, path: &str) -> GenResult<()> {
         if ["items", "minimum", "maximum", "minLength"]
             .iter()
             .any(|key| map.contains_key(*key))
@@ -667,14 +654,15 @@ impl Printer {
         self.validate_required_matches_properties(map, path)
     }
 
-    fn validate_object_keywords(
-        &self,
-        map: &Map<String, Value>,
-        path: &str,
-    ) -> GenResult<()> {
-        if ["patternProperties", "propertyNames", "minProperties", "maxProperties"]
-            .iter()
-            .any(|key| map.contains_key(*key))
+    fn validate_object_keywords(&self, map: &Map<String, Value>, path: &str) -> GenResult<()> {
+        if [
+            "patternProperties",
+            "propertyNames",
+            "minProperties",
+            "maxProperties",
+        ]
+        .iter()
+        .any(|key| map.contains_key(*key))
         {
             return fail(path, "unsupported object validation keywords");
         }
@@ -705,9 +693,7 @@ impl Printer {
         indent: usize,
     ) -> GenResult<Vec<(String, bool, String)>> {
         self.validate_required_matches_properties(map, path)?;
-        let properties = object_map(map, "properties")
-            .cloned()
-            .unwrap_or_default();
+        let properties = object_map(map, "properties").cloned().unwrap_or_default();
         let required: BTreeSet<&str> = required_properties(map, path)?.into_iter().collect();
         let mut properties: BTreeMap<String, Value> = properties.into_iter().collect();
         let mut out = Vec::with_capacity(properties.len());
@@ -813,10 +799,7 @@ impl Printer {
             for (field, field_schema) in properties {
                 if let Some(literal) = self.string_literal_value(field_schema) {
                     variant_candidates.insert(field.clone());
-                    tag_values
-                        .entry(field.clone())
-                        .or_default()
-                        .insert(literal);
+                    tag_values.entry(field.clone()).or_default().insert(literal);
                 }
             }
             common_tag_candidates = match common_tag_candidates {
@@ -845,7 +828,10 @@ impl Printer {
             );
         }
         for (variant_path, map) in &variant_objects {
-            if !required_properties(map, variant_path)?.iter().any(|name| *name == tag.as_str()) {
+            if !required_properties(map, variant_path)?
+                .iter()
+                .any(|name| *name == tag.as_str())
+            {
                 return fail(
                     variant_path,
                     format!("tagged oneOf discriminator '{tag}' must be required"),
@@ -921,19 +907,17 @@ fn expect_object_value<'a>(value: &'a Value, path: &str) -> GenResult<&'a Map<St
 
 fn value_as_schema(value: &Value, path: &str) -> GenResult<Schema> {
     match value {
-        Value::Object(_) | Value::Bool(_) => Schema::try_from(value.clone())
-            .map_err(|err| GenerationError {
+        Value::Object(_) | Value::Bool(_) => {
+            Schema::try_from(value.clone()).map_err(|err| GenerationError {
                 path: path.to_string(),
                 message: format!("invalid schema: {err}"),
-            }),
+            })
+        }
         _ => fail(path, "schema must be an object or boolean"),
     }
 }
 
-fn definitions<'a>(
-    map: &'a Map<String, Value>,
-    path: &str,
-) -> GenResult<&'a Map<String, Value>> {
+fn definitions<'a>(map: &'a Map<String, Value>, path: &str) -> GenResult<&'a Map<String, Value>> {
     match map.get("definitions").or_else(|| map.get("$defs")) {
         Some(Value::Object(defs)) => Ok(defs),
         Some(_) => fail(path, "definitions must be an object"),
@@ -944,17 +928,11 @@ fn definitions<'a>(
     }
 }
 
-fn object_map<'a>(
-    map: &'a Map<String, Value>,
-    key: &str,
-) -> Option<&'a Map<String, Value>> {
+fn object_map<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
     map.get(key).and_then(Value::as_object)
 }
 
-fn required_properties<'a>(
-    map: &'a Map<String, Value>,
-    path: &str,
-) -> GenResult<Vec<&'a str>> {
+fn required_properties<'a>(map: &'a Map<String, Value>, path: &str) -> GenResult<Vec<&'a str>> {
     match map.get("required") {
         None => Ok(Vec::new()),
         Some(Value::Array(values)) => {
@@ -974,10 +952,7 @@ fn required_properties<'a>(
     }
 }
 
-fn parse_instance_type(
-    map: &Map<String, Value>,
-    path: &str,
-) -> GenResult<(SchemaType, bool)> {
+fn parse_instance_type(map: &Map<String, Value>, path: &str) -> GenResult<(SchemaType, bool)> {
     match map.get("type") {
         None => fail(path, "missing schema type"),
         Some(Value::String(ty)) => Ok((SchemaType::parse(ty, path)?, false)),
@@ -985,14 +960,14 @@ fn parse_instance_type(
             let mut parsed = Vec::with_capacity(types.len());
             for (idx, ty) in types.iter().enumerate() {
                 let Some(ty) = ty.as_str() else {
-                    return fail(&format!("{path}.type[{idx}]"), "schema type must be a string");
+                    return fail(
+                        &format!("{path}.type[{idx}]"),
+                        "schema type must be a string",
+                    );
                 };
                 parsed.push(SchemaType::parse(ty, path)?);
             }
-            let null_count = parsed
-                .iter()
-                .filter(|ty| **ty == SchemaType::Null)
-                .count();
+            let null_count = parsed.iter().filter(|ty| **ty == SchemaType::Null).count();
             if null_count > 1 {
                 return fail(path, "duplicate null type in schema union");
             }

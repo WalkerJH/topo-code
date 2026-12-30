@@ -3,8 +3,10 @@ use crate::lang::{
     ExtractedCall, ExtractedImport, ExtractedSymbol, ExtractedTypeRef, LanguageId, ParseOptions,
 };
 use crate::parsed::{ParsedOutcome, parse_source_outcome_uncached};
+pub use crate::snapshot::{
+    FileStamp, IndexBatchStatus, IndexRefreshStats, PersistFn, SnapshotState,
+};
 use crate::workspace::discover_package_roots;
-pub use crate::snapshot::{FileStamp, IndexBatchStatus, IndexRefreshStats, PersistFn, SnapshotState};
 use anyhow::Result;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -35,13 +37,19 @@ impl InvertedLookup {
     pub(crate) fn add_file(&mut self, idx: usize, file: &IndexedFile) {
         self.by_path.insert(file.path.clone(), idx);
         for call in &file.calls {
-            let list = self.callers_by_callee.entry(call.callee.clone()).or_default();
+            let list = self
+                .callers_by_callee
+                .entry(call.callee.clone())
+                .or_default();
             if !list.contains(&idx) {
                 list.push(idx);
             }
         }
         for tref in &file.type_refs {
-            let list = self.type_refs_by_name.entry(tref.type_name.clone()).or_default();
+            let list = self
+                .type_refs_by_name
+                .entry(tref.type_name.clone())
+                .or_default();
             if !list.contains(&idx) {
                 list.push(idx);
             }
@@ -147,8 +155,7 @@ impl RepoIndex {
             })
             .collect();
 
-        let package_roots =
-            discover_package_roots(repo, files.iter().map(|f| f.path.as_str()));
+        let package_roots = discover_package_roots(repo, files.iter().map(|f| f.path.as_str()));
 
         Ok(Self {
             files,
@@ -223,7 +230,6 @@ impl RepoIndex {
             .collect()
     }
 }
-
 
 pub(crate) fn indexed_file_from_outcome(
     rel_path: &str,

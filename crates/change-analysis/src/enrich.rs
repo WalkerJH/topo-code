@@ -1,9 +1,9 @@
+use crate::semantic::{SemanticEnricher, SemanticResolution, apply_semantic_resolution};
 use change_model::{
-    EdgeChange, EdgeDelta, EdgeKind, EditOp, SymbolDelta, NodeKind, SymbolRole, RecommendedView,
-    Resolution, SystemDelta,
+    EdgeChange, EdgeDelta, EdgeKind, EditOp, NodeKind, RecommendedView, Resolution, SymbolDelta,
+    SymbolRole, SystemDelta,
 };
 use code_analysis::index::RepoIndex;
-use crate::semantic::{SemanticEnricher, SemanticResolution, apply_semantic_resolution};
 use code_analysis::lang::{
     ExtractedSymbol, call_matches_symbol, canonical_owner_name, type_ref_matches_symbol,
 };
@@ -86,8 +86,10 @@ impl EnrichmentCache {
             .collect();
         let semantic_resolution = semantic;
 
-        let spec_by_id: HashMap<&str, &TargetSpec> =
-            specs.iter().map(|spec| (spec.target_id.as_str(), spec)).collect();
+        let spec_by_id: HashMap<&str, &TargetSpec> = specs
+            .iter()
+            .map(|spec| (spec.target_id.as_str(), spec))
+            .collect();
         let removed_ids: Vec<String> = self
             .targets
             .keys()
@@ -233,7 +235,8 @@ impl EnrichmentCache {
                         );
                     }
                 }
-                if changed_ids.contains(&edge.to) && edge.from != edge.to
+                if changed_ids.contains(&edge.to)
+                    && edge.from != edge.to
                     && existing_symbol_ids.contains(&edge.from)
                 {
                     callers_per_changed
@@ -244,8 +247,7 @@ impl EnrichmentCache {
             }
         }
 
-        let mut context_nodes: Vec<SymbolDelta> =
-            context_nodes_by_id.into_values().collect();
+        let mut context_nodes: Vec<SymbolDelta> = context_nodes_by_id.into_values().collect();
         for (idx, node) in context_nodes.iter_mut().enumerate() {
             node.handle = format!("ctx{}", idx + 1);
         }
@@ -317,7 +319,6 @@ fn target_specs(delta: &SystemDelta) -> Vec<TargetSpec> {
     specs
 }
 
-
 fn context_symbol_from_symbol(caller_id: &str, symbol: &ExtractedSymbol) -> SymbolDelta {
     SymbolDelta {
         handle: String::new(),
@@ -351,11 +352,8 @@ fn compute_target_contributions(
     let call_candidates = index.candidate_files_for_names([spec.name.as_str()], []);
     for file in call_candidates {
         let import_strings: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
-        let sym_by_id: HashMap<String, &ExtractedSymbol> = file
-            .symbols
-            .iter()
-            .map(|s| (s.canonical_id(), s))
-            .collect();
+        let sym_by_id: HashMap<String, &ExtractedSymbol> =
+            file.symbols.iter().map(|s| (s.canonical_id(), s)).collect();
         for call in &file.calls {
             if call.callee != spec.name {
                 continue;
@@ -399,11 +397,8 @@ fn compute_target_contributions(
         for file in type_candidates {
             let import_strings: Vec<&str> =
                 file.imports.iter().map(|i| i.source.as_str()).collect();
-            let sym_by_id: HashMap<String, &ExtractedSymbol> = file
-                .symbols
-                .iter()
-                .map(|s| (s.canonical_id(), s))
-                .collect();
+            let sym_by_id: HashMap<String, &ExtractedSymbol> =
+                file.symbols.iter().map(|s| (s.canonical_id(), s)).collect();
             for tref in &file.type_refs {
                 if tref.type_name != spec.name {
                     continue;
@@ -574,7 +569,11 @@ export function callerB() { return alpha(3) + beta(2); }\n",
 
         // Two unique callers and two targets, regardless of repeated call sites.
         assert_eq!(
-            delta.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
+            delta
+                .symbols
+                .iter()
+                .filter(|n| n.role == SymbolRole::Context)
+                .count(),
             2
         );
         let unchanged_edges: Vec<_> = delta
@@ -638,7 +637,11 @@ export function callerB() { return alpha(3) + beta(2); }\n",
 
         let total_callers = MAX_UNCHANGED_CALLERS_PER_TARGET + 40;
         assert_eq!(
-            delta.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
+            delta
+                .symbols
+                .iter()
+                .filter(|n| n.role == SymbolRole::Context)
+                .count(),
             MAX_UNCHANGED_CALLERS_PER_TARGET
         );
         assert_eq!(
@@ -650,11 +653,15 @@ export function callerB() { return alpha(3) + beta(2); }\n",
             MAX_UNCHANGED_CALLERS_PER_TARGET
         );
         assert_eq!(changed_symbol_signal(&delta, "helper"), Some(total_callers));
-        assert_eq!(delta.groups[0].stats.impacted_unchanged_callers, total_callers);
+        assert_eq!(
+            delta.groups[0].stats.impacted_unchanged_callers,
+            total_callers
+        );
         assert!(delta.file_summaries.iter().any(|f| {
-            f.signals.contains(&change_model::AggregateSignal::UnchangedCallerImpact {
-                count: total_callers,
-            })
+            f.signals
+                .contains(&change_model::AggregateSignal::UnchangedCallerImpact {
+                    count: total_callers,
+                })
         }));
 
         let _ = fs::remove_dir_all(&repo);
@@ -699,7 +706,11 @@ export function e(x: number) { return x + 15; }\n";
             MAX_UNCHANGED_CALLER_EDGES
         );
         for name in ["a", "b", "c", "d", "e"] {
-            assert_eq!(changed_symbol_signal(&delta, name), Some(callers_count), "{name}");
+            assert_eq!(
+                changed_symbol_signal(&delta, name),
+                Some(callers_count),
+                "{name}"
+            );
         }
         assert_eq!(
             delta.groups[0].stats.impacted_unchanged_callers,

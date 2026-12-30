@@ -1,8 +1,8 @@
+use change_model::NodeKind;
 use code_analysis::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use change_model::NodeKind;
 
 #[derive(Debug, Clone)]
 pub enum MatchedEntity {
@@ -52,7 +52,10 @@ fn match_entities_inner(
     before: &mut [ExtractedSymbol],
     after: &mut [ExtractedSymbol],
     renamed_files: &HashMap<String, String>,
-    parsed: Option<(&HashMap<String, Arc<ParsedFile>>, &HashMap<String, Arc<ParsedFile>>)>,
+    parsed: Option<(
+        &HashMap<String, Arc<ParsedFile>>,
+        &HashMap<String, Arc<ParsedFile>>,
+    )>,
 ) -> Vec<MatchedEntity> {
     let mut matched_before = HashSet::new();
     let mut matched_after = HashSet::new();

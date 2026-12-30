@@ -271,9 +271,7 @@ pub fn build_chat_request_body(
     let mut outgoing = Vec::with_capacity(messages.len());
     for (idx, msg) in messages.iter().enumerate() {
         let mark_cached = system_idx == Some(idx) || last_user_or_tool_idx == Some(idx);
-        if mark_cached
-            && let Some(cached) = cached_message_if_text(msg)
-        {
+        if mark_cached && let Some(cached) = cached_message_if_text(msg) {
             outgoing.push(OutgoingMessage::Cached(cached));
         } else {
             outgoing.push(OutgoingMessage::Plain(msg));
@@ -285,9 +283,7 @@ pub fn build_chat_request_body(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
 
     let tools_owned;
-    let tools_ref = if explicit_cache
-        && !model.to_ascii_lowercase().starts_with("qwen/")
-    {
+    let tools_ref = if explicit_cache && !model.to_ascii_lowercase().starts_with("qwen/") {
         let mut t = tools.clone();
         if let Some(arr) = t.as_array_mut()
             && let Some(last_tool) = arr.last_mut()

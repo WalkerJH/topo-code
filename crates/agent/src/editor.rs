@@ -16,7 +16,9 @@ fn normalize_file(file: &str) -> String {
     while let Some(stripped) = rel.strip_prefix("./") {
         rel = stripped.to_string();
     }
-    rel.trim_start_matches('/').trim_end_matches('/').to_string()
+    rel.trim_start_matches('/')
+        .trim_end_matches('/')
+        .to_string()
 }
 
 /// Tracks dirty editor buffers per canonical repository root.

@@ -156,13 +156,7 @@ class Invoice:
     let imports: Vec<&str> = parsed.imports.iter().map(|i| i.source.as_str()).collect();
     assert_eq!(
         imports,
-        vec![
-            "os",
-            "collections.abc",
-            "billing.tax",
-            ".",
-            "..shared.log",
-        ]
+        vec!["os", "collections.abc", "billing.tax", ".", "..shared.log",]
     );
 
     let calls: Vec<(&str, Option<&str>)> = parsed
@@ -217,13 +211,7 @@ fn matches_python_imports_conservatively() {
         &["pkg"],
         &[],
     ));
-    assert!(adapter.import_matches_file(
-        "app/main.py",
-        "src/pkg/sub.py",
-        "sub",
-        &["pkg"],
-        &[],
-    ));
+    assert!(adapter.import_matches_file("app/main.py", "src/pkg/sub.py", "sub", &["pkg"], &[],));
     assert!(!adapter.import_matches_file(
         "src/billing/invoice.py",
         "src/billing/other_tax.py",

@@ -1,0 +1,333 @@
+.gitActions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  & .iconButton {
+    padding: var(--space-4);
+
+    &:disabled {
+      /* Let the fieldset's tooltip receive hover when actions are disabled. */
+      pointer-events: none;
+    }
+  }
+
+  & .spin {
+    animation: gitActionsSpin 0.9s linear infinite;
+  }
+
+  & .commitPopover {
+    width: 360px;
+    max-width: min(360px, 80vw);
+    padding: var(--space-8);
+  }
+
+  & .pushPopover {
+    width: 560px;
+    max-width: min(560px, 80vw);
+  }
+
+  & .branchButton {
+    max-width: 190px;
+    min-width: 0;
+    gap: var(--space-4);
+    padding-inline: var(--space-6);
+  }
+
+  & .branchName {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  & .branchPopover,
+  & .pullPopover {
+    width: 320px;
+    max-width: min(320px, 80vw);
+  }
+
+  & .branchList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-height: 0;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: var(--space-6);
+  }
+
+  & .branchRow,
+  & .actionRow {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    width: 100%;
+    min-width: 0;
+    padding: var(--space-6) var(--space-8);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: var(--text-med);
+    text-align: left;
+    cursor: pointer;
+
+    &:disabled {
+      color: var(--muted);
+      cursor: default;
+    }
+
+    &:focus-visible {
+      outline: 1px solid var(--border-strong);
+      outline-offset: 1px;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--surface-raised);
+    }
+  }
+
+  & .branchRowName {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  & .branchCurrentTag {
+    flex-shrink: 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  & .pullContent {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-6);
+  }
+
+  & .actionText {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  & .actionTitle {
+    color: var(--text);
+    font-size: var(--text-med);
+  }
+
+  & .actionSubtitle {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  & .pullSectionLabel {
+    padding: var(--space-6) var(--space-4) var(--space-2);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-medium);
+  }
+
+  & .popoverHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    padding: var(--space-8) var(--space-10);
+    border-bottom: var(--border-w-thin) solid var(--border-subtle);
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--leading-tight);
+  }
+
+  & .stagePopover {
+    width: 300px;
+    max-height: 360px;
+  }
+
+  & .stageBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+    min-height: 0;
+    padding: var(--space-8);
+  }
+
+  & .popoverClose {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-2);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--surface-raised);
+      color: var(--text);
+    }
+  }
+
+  & .checkboxRow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    min-width: 0;
+    padding: var(--space-4) var(--space-6);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: var(--text-med);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--surface-raised);
+    }
+
+    & input[type="checkbox"] {
+      flex-shrink: 0;
+      width: 14px;
+      height: 14px;
+      margin: 0;
+      border: var(--border-w-thin) solid var(--border-strong);
+      border-radius: 3px;
+      background: var(--bg-control);
+      cursor: pointer;
+      appearance: none;
+
+      &:checked {
+        background:
+          var(--primary)
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5L6.5 11.5L12.5 4.5' fill='none' stroke='%23f4f5f7' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+          center / 12px 12px no-repeat;
+        border-color: var(--primary-border);
+      }
+
+      &:indeterminate {
+        background:
+          var(--primary)
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8H12' fill='none' stroke='%23f4f5f7' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E")
+          center / 12px 12px no-repeat;
+        border-color: var(--primary-border);
+      }
+
+      &:disabled {
+        cursor: default;
+      }
+
+      &:focus-visible {
+        outline: 1px solid var(--border-strong);
+        outline-offset: 1px;
+      }
+    }
+  }
+
+  & .fileList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-height: 0;
+    max-height: 230px;
+    overflow-y: auto;
+  }
+
+  & .filePath {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  & .popoverStatus {
+    padding: var(--space-8) var(--space-6);
+    color: var(--muted);
+    font-size: var(--text-med);
+  }
+
+  & .inlineError {
+    font-size: var(--text-sm);
+  }
+
+  & .commitForm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+  }
+
+  & .commitSummary {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  & .commitActions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  & .pushStatus {
+    padding: var(--space-12);
+    color: var(--muted);
+    font-size: var(--text-med);
+  }
+
+  & .pushError {
+    margin: var(--space-8);
+  }
+
+  & .pushTerminal {
+    width: 100%;
+    height: 240px;
+    background: var(--bg-code);
+  }
+
+  & .errorToast {
+    position: absolute;
+    top: calc(100% + var(--space-6));
+    right: 0;
+    z-index: var(--z-popover);
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-8);
+    width: max-content;
+    max-width: 380px;
+    padding: var(--space-8) var(--space-12);
+    border: var(--border-w-thin) solid var(--red-border-strong);
+    border-radius: var(--radius-md);
+    background: var(--red-bg);
+    box-shadow: var(--shadow-popover);
+    color: var(--red);
+    font-size: var(--text-sm);
+    line-height: var(--leading-snug);
+    word-break: break-word;
+  }
+}
+
+@keyframes gitActionsSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

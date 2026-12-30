@@ -91,8 +91,8 @@ pub(super) fn path_miss_message(
                     );
                 }
                 PathMissCaller::Grep { pattern } => {
-                    let pattern_json = serde_json::to_string(pattern)
-                        .unwrap_or_else(|_| format!("\"{pattern}\""));
+                    let pattern_json =
+                        serde_json::to_string(pattern).unwrap_or_else(|_| format!("\"{pattern}\""));
                     let _ = writeln!(
                         out,
                         "  - call `grep` with `{{\"pattern\":{pattern_json},\"path\":{path_json}}}`{suffix}"

@@ -28,11 +28,7 @@ pub fn filter_changed_files(repo: &Path, files: Vec<ChangedFile>) -> Vec<Changed
         .collect()
 }
 
-fn changed_file_is_included(
-    repo: &Path,
-    classifier: &FileClassifier,
-    cf: &ChangedFile,
-) -> bool {
+fn changed_file_is_included(repo: &Path, classifier: &FileClassifier, cf: &ChangedFile) -> bool {
     if cf.status == FileStatus::Deleted {
         let path = cf.before_path.as_deref().unwrap_or(&cf.path);
         if classifier.is_indexed_ignored(path) {
@@ -56,9 +52,7 @@ fn changed_file_is_included(
         match cf.after_content.as_deref() {
             Some(text) => !is_supported || text.len() as u64 <= MAX_INDEX_FILE_BYTES,
             None => std::fs::metadata(repo.join(path))
-                .map(|meta| {
-                    meta.is_file() && (!is_supported || meta.len() <= MAX_INDEX_FILE_BYTES)
-                })
+                .map(|meta| meta.is_file() && (!is_supported || meta.len() <= MAX_INDEX_FILE_BYTES))
                 .unwrap_or(true),
         }
     }
@@ -71,7 +65,8 @@ mod tests {
 
     #[test]
     fn read_changed_files_keeps_unsupported_and_filters_ignored_files() {
-        let dir = std::env::temp_dir().join(format!("topo_code_changed_filter_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("topo_code_changed_filter_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         for args in [
@@ -79,7 +74,14 @@ mod tests {
             &["config", "user.email", "test@topo-code.dev"][..],
             &["config", "user.name", "Topo Code Test"][..],
         ] {
-            assert!(Command::new("git").current_dir(&dir).args(args).status().unwrap().success());
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
         std::fs::write(dir.join("src/keep.ts"), "export const keep = 1;\n").unwrap();
         std::fs::write(dir.join("package.json"), "{\"version\":\"1.0.0\"}\n").unwrap();
@@ -87,10 +89,28 @@ mod tests {
         std::fs::write(dir.join("src/ignored.ts"), "export const ignored = 1;\n").unwrap();
         std::fs::write(dir.join("src/hidden.ts"), "export const hidden = 1;\n").unwrap();
         std::fs::write(dir.join("src/ignored.css"), ".b { color: red; }\n").unwrap();
-        std::fs::write(dir.join(".topoindexignore"), "src/ignored.ts\nsrc/ignored.css\n").unwrap();
+        std::fs::write(
+            dir.join(".topoindexignore"),
+            "src/ignored.ts\nsrc/ignored.css\n",
+        )
+        .unwrap();
         std::fs::write(dir.join(".topoagentignore"), "src/hidden.ts\n").unwrap();
-        assert!(Command::new("git").current_dir(&dir).args(["add", "-A"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&dir).args(["commit", "-m", "init"]).status().unwrap().success());
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&dir)
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
 
         std::fs::write(dir.join("src/keep.ts"), "export const keep = 2;\n").unwrap();
         std::fs::write(dir.join("package.json"), "{\"version\":\"1.0.1\"}\n").unwrap();

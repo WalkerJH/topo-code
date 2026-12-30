@@ -2,10 +2,10 @@ use crate::index::{IndexedFile, RepoIndex};
 use crate::lang::{ExtractedSymbol, LanguageId, call_matches_symbol, type_ref_matches_symbol};
 use crate::workspace::match_package_root;
 use anyhow::{Result, bail};
+use code_model::{NodeKind, Visibility};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
-use code_model::{NodeKind, Visibility};
 
 pub(crate) fn kind_label(kind: NodeKind, subkind: Option<&str>) -> &str {
     if let Some(sk) = subkind {
@@ -930,12 +930,8 @@ mod tests {
             .unwrap();
         assert!(hood.contains("[calls] fn run"));
         assert!(
-            idx.symbol_neighborhood_with_file(
-                "sym:crates/app/src/util.rs:helper",
-                "both",
-                None
-            )
-            .is_ok()
+            idx.symbol_neighborhood_with_file("sym:crates/app/src/util.rs:helper", "both", None)
+                .is_ok()
         );
 
         // Ranked/budgeted outline & package filter
@@ -1156,5 +1152,4 @@ pub fn parse() {
             "external qualified call must not resolve to an unrelated unique method name:\n{from_str}"
         );
     }
-
 }

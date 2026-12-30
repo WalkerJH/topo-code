@@ -2,9 +2,7 @@ use change_analysis::{
     IncrementalDelta, SemanticResolution, apply_semantic_resolution,
     apply_semantic_resolution_to_edges,
 };
-use change_model::{
-    EdgeChange, EdgeDelta, EdgeKind, Fidelity, Resolution, SystemDelta,
-};
+use change_model::{EdgeChange, EdgeDelta, EdgeKind, Fidelity, Resolution, SystemDelta};
 use code_analysis::index::RepoIndex;
 use code_analysis::parsed::ParsedStateCache;
 use repo_git::{ChangedFile, FileStatus};
@@ -171,9 +169,9 @@ fn removed_edges_stay_tree_sitter_approximate() {
         .expect("tree-sitter Removed edge must be preserved");
     assert_eq!(removed.resolution, Resolution::Approximate);
     assert!(
-        !edges.iter().any(|edge| {
-            edge.from == resolved_from && edge.to == resolved_to
-        }),
+        !edges
+            .iter()
+            .any(|edge| { edge.from == resolved_from && edge.to == resolved_to }),
         "semantic Removed edges must not be synthesized: {:?}",
         edges
     );

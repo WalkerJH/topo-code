@@ -28,7 +28,10 @@ fn detects_ruby_extension_and_ecosystem() {
     assert_eq!(lang.unwrap().key(), "ruby");
     assert!(lang.unwrap().is_compatible_with(LanguageId::Ruby));
     assert!(!lang.unwrap().is_compatible_with(LanguageId::Python));
-    assert_eq!(LanguageId::from_path("Rakefile.rake"), Some(LanguageId::Ruby));
+    assert_eq!(
+        LanguageId::from_path("Rakefile.rake"),
+        Some(LanguageId::Ruby)
+    );
 }
 
 #[test]

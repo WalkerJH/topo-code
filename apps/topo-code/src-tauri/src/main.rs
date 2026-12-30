@@ -45,9 +45,7 @@ fn is_git_repo(path: &Path) -> bool {
         .current_dir(path)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
-        .map(|out| {
-            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true"
-        })
+        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
         .unwrap_or(false)
 }
 

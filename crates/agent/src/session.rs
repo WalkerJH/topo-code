@@ -421,7 +421,8 @@ fn compact_messages_with_budget(
     }
 
     let drop_end = groups[keep_from_group].start;
-    let summary = summarize_dropped_messages(prev_summary.as_deref(), &messages[body_start..drop_end]);
+    let summary =
+        summarize_dropped_messages(prev_summary.as_deref(), &messages[body_start..drop_end]);
     let mut rebuilt = Vec::with_capacity(system_end + 1 + (messages.len() - drop_end));
     rebuilt.extend(messages[..system_end].iter().cloned());
     rebuilt.push(ChatMessage::user(summary));
@@ -782,7 +783,9 @@ impl AgentRuntime {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("sessions mutex poisoned"))?;
             // Avoid racing against a concurrent load of the same session_id.
-            let entry = map.entry(session_id.to_string()).or_insert_with(|| arc.clone());
+            let entry = map
+                .entry(session_id.to_string())
+                .or_insert_with(|| arc.clone());
             entry.clone()
         };
         self.prune_idle_sessions(Some(session_id));
@@ -953,7 +956,11 @@ impl AgentRuntime {
         let session_arc: Arc<Mutex<AgentSession>>;
         let snapshot: SessionSnapshot;
 
-        match session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             None => {
                 let new_id = Uuid::new_v4().to_string();
                 let mut sess = AgentSession::with_session_id(new_id.clone(), config.clone());
@@ -1317,10 +1324,20 @@ async fn execute_tool_phase(
 /// sent to the model, without altering the persisted transcript.
 fn apply_anchor_context(messages: &mut Vec<ChatMessage>, anchor: &TaskAnchor) {
     let mut lines = vec!["[Task anchor]".to_string()];
-    if let Some(surface) = anchor.surface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(surface) = anchor
+        .surface
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("surface: {surface}"));
     }
-    if let Some(file) = anchor.file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(file) = anchor
+        .file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("file: {file}"));
     }
     if let Some(start) = anchor.line_start {
@@ -1331,7 +1348,12 @@ fn apply_anchor_context(messages: &mut Vec<ChatMessage>, anchor: &TaskAnchor) {
             lines.push(format!("line: {start}"));
         }
     }
-    if let Some(symbol) = anchor.symbol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(symbol) = anchor
+        .symbol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("symbol: {symbol}"));
     }
     if lines.len() <= 1 {
@@ -1898,11 +1920,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn cached_session(
-        id: &str,
-        status: AgentStatus,
-        updated_at: i64,
-    ) -> Arc<Mutex<AgentSession>> {
+    fn cached_session(id: &str, status: AgentStatus, updated_at: i64) -> Arc<Mutex<AgentSession>> {
         let config = AgentConfig {
             repo: std::env::temp_dir(),
             model: "test/model".to_string(),
@@ -2058,7 +2076,12 @@ mod tests {
                 format!("result {i} {}", "y".repeat(400)),
             ));
         }
-        assert!(compact_messages_with_budget(&mut messages, 50_000, 1_000, 400));
+        assert!(compact_messages_with_budget(
+            &mut messages,
+            50_000,
+            1_000,
+            400
+        ));
         assert_eq!(messages[0].role, "system");
         assert!(
             messages[1]
@@ -2073,7 +2096,12 @@ mod tests {
         // Second compaction merges into the single summary message rather than stacking.
         messages.push(ChatMessage::user("follow-up task"));
         messages.push(ChatMessage::assistant(Some("done".to_string()), None));
-        assert!(compact_messages_with_budget(&mut messages, 50_000, 1_000, 300));
+        assert!(compact_messages_with_budget(
+            &mut messages,
+            50_000,
+            1_000,
+            300
+        ));
         let summary_count = messages
             .iter()
             .filter(|m| {
@@ -2164,7 +2192,8 @@ mod tests {
         sess.messages.push(ChatMessage::system("sys"));
         for i in 0..10 {
             let tc = tool_call_with(&format!("c_{i}"), "read", "{}");
-            sess.messages.push(ChatMessage::assistant(None, Some(vec![tc])));
+            sess.messages
+                .push(ChatMessage::assistant(None, Some(vec![tc])));
             sess.messages
                 .push(ChatMessage::tool_result(format!("c_{i}"), "z".repeat(1000)));
         }

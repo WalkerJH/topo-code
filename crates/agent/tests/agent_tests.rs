@@ -341,15 +341,13 @@ async fn read_truncated_outline_and_grep_annotations_work() {
         grep_add.output
     );
     assert!(
-        grep_add.output.contains("src/app.ts:1: import { add } from './math';  │ import"),
+        grep_add
+            .output
+            .contains("src/app.ts:1: import { add } from './math';  │ import"),
         "{}",
         grep_add.output
     );
-    assert!(
-        grep_add.output.contains("│ def"),
-        "{}",
-        grep_add.output
-    );
+    assert!(grep_add.output.contains("│ def"), "{}", grep_add.output);
     assert!(
         grep_add
             .output
@@ -654,7 +652,8 @@ fn task_metadata_resolution_and_scope_receipt_persist_roundtrip() {
             kind: "function".to_string(),
             function: ToolCallFunction {
                 name: "edit".to_string(),
-                arguments: r#"{"path":"src/lib.rs","old_string":"missing","new_string":"x"}"#.to_string(),
+                arguments: r#"{"path":"src/lib.rs","old_string":"missing","new_string":"x"}"#
+                    .to_string(),
             },
         }]),
     );
@@ -1872,7 +1871,11 @@ async fn review_changes_returns_manifest_and_symbol_detail() {
     assert!(res.output.contains("unchanged caller"), "{}", res.output);
 
     let symbol_res = execute_tool(&dir, &cache, "review_changes", r#"{"symbol":"n1"}"#).await;
-    assert!(!symbol_res.is_error, "unexpected error: {}", symbol_res.output);
+    assert!(
+        !symbol_res.is_error,
+        "unexpected error: {}",
+        symbol_res.output
+    );
     assert!(symbol_res.output.contains("Symbol:"));
     assert!(symbol_res.output.contains("--- "));
 
@@ -2020,11 +2023,7 @@ async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
     )
     .await;
     assert!(!grep_capped.is_error, "{}", grep_capped.output);
-    assert!(
-        grep_capped
-            .output
-            .contains("[truncated: limit reached;")
-    );
+    assert!(grep_capped.output.contains("[truncated: limit reached;"));
 
     // Glob with limit=3 out of 6 matched files SHOULD emit truncation footer
     let glob_capped = execute_tool(
@@ -2146,11 +2145,7 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
         "{}",
         res.output
     );
-    assert!(
-        res.output.contains("│ def"),
-        "{}",
-        res.output
-    );
+    assert!(res.output.contains("│ def"), "{}", res.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2191,11 +2186,7 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
         "{}",
         res.output
     );
-    assert!(
-        res.output.contains("│ def"),
-        "{}",
-        res.output
-    );
+    assert!(res.output.contains("│ def"), "{}", res.output);
     assert!(
         res.output
             .contains("src/caller.ts:3: return greet('world');  │ call · in fn run"),
@@ -2226,7 +2217,9 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
         res_all.output
     );
     assert!(
-        res_all.output.contains("src/api.ts:1: export function greet(name: string): string {  │ def"),
+        res_all
+            .output
+            .contains("src/api.ts:1: export function greet(name: string): string {  │ def"),
         "{}",
         res_all.output
     );
@@ -2339,7 +2332,11 @@ async fn grep_and_glob_handle_path_relative_globs_literal_separator_and_comma_li
     )
     .await;
     assert!(!comma_grep.is_error, "{}", comma_grep.output);
-    assert!(comma_grep.output.contains("README.md"), "{}", comma_grep.output);
+    assert!(
+        comma_grep.output.contains("README.md"),
+        "{}",
+        comma_grep.output
+    );
     assert!(
         comma_grep.output.contains("crates/pkg/src/lib.rs"),
         "{}",
@@ -2748,8 +2745,7 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
     );
 
     // Escaped `\\n` matches literal `\n` characters on a single line.
-    let escaped_slash_n =
-        execute_tool(&repo, &cache, "grep", r#"{"pattern":"\\\\n"}"#).await;
+    let escaped_slash_n = execute_tool(&repo, &cache, "grep", r#"{"pattern":"\\\\n"}"#).await;
     assert!(!escaped_slash_n.is_error, "{}", escaped_slash_n.output);
     assert!(
         escaped_slash_n.output.contains("a_multiline.rs:3:"),
@@ -2784,13 +2780,7 @@ async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
     commit_all(&repo, "init");
 
     // Sorted traversal puts `a_file.txt` before `b_file.txt`, and `limit=200` suggests `400`.
-    let res_200 = execute_tool(
-        &repo,
-        &cache,
-        "grep",
-        r#"{"pattern":"needle","limit":200}"#,
-    )
-    .await;
+    let res_200 = execute_tool(&repo, &cache, "grep", r#"{"pattern":"needle","limit":200}"#).await;
     assert!(!res_200.is_error, "{}", res_200.output);
     let first_hit = res_200
         .output
@@ -2811,18 +2801,10 @@ async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
         big.push_str(&format!("many_{i:04}\n"));
     }
     std::fs::write(repo.join("many.txt"), big).unwrap();
-    let res_2000 = execute_tool(
-        &repo,
-        &cache,
-        "grep",
-        r#"{"pattern":"many_","limit":2000}"#,
-    )
-    .await;
+    let res_2000 = execute_tool(&repo, &cache, "grep", r#"{"pattern":"many_","limit":2000}"#).await;
     assert!(!res_2000.is_error, "{}", res_2000.output);
     assert!(
-        res_2000
-            .output
-            .contains("[truncated: limit reached;"),
+        res_2000.output.contains("[truncated: limit reached;"),
         "{}",
         res_2000.output
     );
@@ -2846,13 +2828,8 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
     commit_all(&repo, "init");
 
     // `.git` path is rejected unless `include_ignored` is true.
-    let git_denied = execute_tool(
-        &repo,
-        &cache,
-        "grep",
-        r#"{"pattern":"HEAD","path":".git"}"#,
-    )
-    .await;
+    let git_denied =
+        execute_tool(&repo, &cache, "grep", r#"{"pattern":"HEAD","path":".git"}"#).await;
     assert!(git_denied.is_error, "{}", git_denied.output);
     assert!(
         git_denied.output.contains("include_ignored"),
@@ -2902,7 +2879,11 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
         r#"{"pattern":""}"#,
     ] {
         let bad = execute_tool(&repo, &cache, "grep", bad_args).await;
-        assert!(bad.is_error, "expected error for {bad_args}: {}", bad.output);
+        assert!(
+            bad.is_error,
+            "expected error for {bad_args}: {}",
+            bad.output
+        );
     }
 
     // `limit: 1` reports exact total count in truncation header and footer.
@@ -2915,8 +2896,7 @@ async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git(
         one.output
     );
     assert!(
-        one.output
-            .contains("[truncated: limit reached;"),
+        one.output.contains("[truncated: limit reached;"),
         "{}",
         one.output
     );

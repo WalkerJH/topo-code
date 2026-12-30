@@ -1246,6 +1246,159 @@ export async function consoleSessionWsUrl(
   return url.toString();
 }
 
+export interface GitStatusFile {
+  path: string;
+  staged: boolean;
+}
+
+export interface GitBranchInfo {
+  branch: string | null;
+  detached: boolean;
+  head_oid: string | null;
+  upstream: string | null;
+}
+
+export interface GitRemoteBranch {
+  remote: string;
+  branch: string;
+}
+
+export interface GitBranches {
+  current: string | null;
+  detached: boolean;
+  local: string[];
+  remotes: GitRemoteBranch[];
+}
+
+export async function fetchGitStatus(repo?: string): Promise<GitStatusFile[]> {
+  const qs = repo?.trim() ? `?repo=${encodeURIComponent(repo.trim())}` : "";
+  const res = await apiFetch(`/api/git/status${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { files?: GitStatusFile[] };
+  return data.files ?? [];
+}
+
+export async function fetchGitInfo(repo?: string): Promise<GitBranchInfo> {
+  const qs = repo?.trim() ? `?repo=${encodeURIComponent(repo.trim())}` : "";
+  const res = await apiFetch(`/api/git/info${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function fetchGitBranches(repo?: string): Promise<GitBranches> {
+  const qs = repo?.trim() ? `?repo=${encodeURIComponent(repo.trim())}` : "";
+  const res = await apiFetch(`/api/git/branches${qs}`);
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function switchGitBranch(
+  repo: string,
+  branch: string,
+): Promise<void> {
+  const res = await apiFetch("/api/git/switch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo, branch }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function stageGitFiles(
+  repo: string,
+  files: string[],
+  staged: boolean,
+): Promise<GitStatusFile[]> {
+  const res = await apiFetch("/api/git/stage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo, files, staged }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  const data = (await res.json()) as { files?: GitStatusFile[] };
+  return data.files ?? [];
+}
+
+export async function stashGitChanges(repo: string): Promise<void> {
+  const res = await apiFetch("/api/git/stash", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function applyGitStash(repo: string): Promise<void> {
+  const res = await apiFetch("/api/git/stash/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function commitGitChanges(
+  repo: string,
+  message: string,
+): Promise<void> {
+  const res = await apiFetch("/api/git/commit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo, message }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+}
+
+export async function startGitPush(
+  repo: string,
+): Promise<CreatedConsoleSession> {
+  const res = await apiFetch("/api/git/push", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function startGitFetch(
+  repo: string,
+): Promise<CreatedConsoleSession> {
+  const res = await apiFetch("/api/git/fetch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function startGitPull(
+  repo: string,
+): Promise<CreatedConsoleSession> {
+  const res = await apiFetch("/api/git/pull", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
+export async function startGitPullBranch(
+  repo: string,
+  remote: string,
+  branch: string,
+): Promise<CreatedConsoleSession> {
+  const res = await apiFetch("/api/git/pull-branch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo, remote, branch }),
+  });
+  if (!res.ok) throw new Error(await extractErr(res));
+  return res.json();
+}
+
 async function extractErr(res: Response): Promise<string> {
   try {
     const body = await res.json();

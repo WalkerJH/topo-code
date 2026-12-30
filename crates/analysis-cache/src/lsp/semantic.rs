@@ -98,7 +98,11 @@ fn map_locations(
     let unique_files: HashSet<&str> = locations.iter().map(|loc| loc.file.as_str()).collect();
     let sources: HashMap<&str, String> = unique_files
         .into_iter()
-        .filter_map(|file| std::fs::read_to_string(repo.join(file)).ok().map(|text| (file, text)))
+        .filter_map(|file| {
+            std::fs::read_to_string(repo.join(file))
+                .ok()
+                .map(|text| (file, text))
+        })
         .collect();
 
     locations

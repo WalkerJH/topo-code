@@ -1,8 +1,8 @@
+use anyhow::{Context, Result};
 use code_analysis::boundary::{ContentHash, WorkingManifest};
 use code_analysis::index::IndexedFile;
 use code_analysis::snapshot::{FileStamp, ManifestPatch};
 use repo_git::HeadIdentity;
-use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -59,8 +59,9 @@ impl fmt::Debug for IndexDiskStore {
 impl IndexDiskStore {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create index cache dir {}", parent.display()))?;
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create index cache dir {}", parent.display())
+            })?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -287,11 +288,7 @@ impl IndexDiskStore {
              ON CONFLICT(repo_key) DO UPDATE SET
                 complete = excluded.complete,
                 last_accessed_at = excluded.last_accessed_at",
-            params![
-                repo_key,
-                i64::from(patch.complete),
-                now_unix_secs()
-            ],
+            params![repo_key, i64::from(patch.complete), now_unix_secs()],
         )?;
         tx.execute(
             "INSERT INTO working_manifest_meta
@@ -308,9 +305,8 @@ impl IndexDiskStore {
         )?;
 
         if !patch.deletes.is_empty() {
-            let mut indexed_stmt = tx.prepare(
-                "DELETE FROM indexed_files WHERE repo_key = ?1 AND rel_path = ?2",
-            )?;
+            let mut indexed_stmt =
+                tx.prepare("DELETE FROM indexed_files WHERE repo_key = ?1 AND rel_path = ?2")?;
             let mut manifest_stmt = tx.prepare(
                 "DELETE FROM working_manifest_entries WHERE repo_key = ?1 AND rel_path = ?2",
             )?;
@@ -327,11 +323,7 @@ impl IndexDiskStore {
                  VALUES (?1, ?2, ?3)",
             )?;
             for (rel_path, content_hash) in patch.upserts {
-                stmt.execute(params![
-                    repo_key,
-                    rel_path,
-                    content_hash.0.as_slice(),
-                ])?;
+                stmt.execute(params![repo_key, rel_path, content_hash.0.as_slice(),])?;
             }
         }
 
@@ -425,7 +417,6 @@ impl IndexDiskStore {
         tx.commit()?;
         Ok(())
     }
-
 }
 
 fn decode_content_hash(bytes: &[u8]) -> Option<ContentHash> {

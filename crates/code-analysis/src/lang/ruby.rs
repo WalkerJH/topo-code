@@ -32,8 +32,7 @@ impl LanguageAdapter for RubyAdapter {
             "symbol.class" => node.kind() == "class" && is_declaration_scope(node),
             "symbol.module" => node.kind() == "module" && is_declaration_scope(node),
             "symbol.function" => {
-                matches!(node.kind(), "method" | "singleton_method")
-                    && is_declaration_scope(node)
+                matches!(node.kind(), "method" | "singleton_method") && is_declaration_scope(node)
             }
             "symbol.const" => node.kind() == "assignment" && is_declaration_scope(node),
             _ => true,
@@ -187,13 +186,7 @@ impl LanguageAdapter for RubyAdapter {
     fn is_block_kind(&self, kind: &str) -> bool {
         matches!(
             kind,
-            "body_statement"
-                | "block_body"
-                | "begin"
-                | "then"
-                | "else"
-                | "ensure"
-                | "do"
+            "body_statement" | "block_body" | "begin" | "then" | "else" | "ensure" | "do"
         )
     }
 
@@ -293,9 +286,7 @@ fn parse_require_call(raw: &str) -> Option<(&str, String)> {
         if quote != '"' && quote != '\'' {
             return None;
         }
-        let inner = rest
-            .strip_prefix(quote)?
-            .strip_suffix(quote)?;
+        let inner = rest.strip_prefix(quote)?.strip_suffix(quote)?;
         return Some((method, inner.to_string()));
     }
 

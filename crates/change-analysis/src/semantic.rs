@@ -3,9 +3,7 @@
 //! Resolved semantic edges (from persistent LSP sessions) upgrade tree-sitter `Approximate`
 //! edges to `Exact` without emitting duplicate or conflicting pairs.
 
-use change_model::{
-    EdgeChange, EdgeDelta, EdgeKind, Fidelity, Resolution, SystemDelta,
-};
+use change_model::{EdgeChange, EdgeDelta, EdgeKind, Fidelity, Resolution, SystemDelta};
 use code_analysis::lang::LanguageId;
 use std::collections::{BTreeSet, HashSet};
 
@@ -74,9 +72,7 @@ pub fn apply_semantic_resolution_to_edges(
         // EdgeKind and EdgeChange survive an exact upgrade.
         let matched_idx = semantic_edges
             .iter()
-            .position(|s| {
-                s.from == edge.from && s.to == edge.to && s.kind == edge.kind
-            })
+            .position(|s| s.from == edge.from && s.to == edge.to && s.kind == edge.kind)
             .or_else(|| {
                 semantic_edges
                     .iter()
@@ -85,9 +81,7 @@ pub fn apply_semantic_resolution_to_edges(
         if let Some(idx) = matched_idx {
             semantic_edges.remove(idx);
             edge.resolution = Resolution::Exact;
-        } else if edge.resolution != Resolution::Exact
-            && resolution.exact_keys.contains(&triple)
-        {
+        } else if edge.resolution != Resolution::Exact && resolution.exact_keys.contains(&triple) {
             edge.resolution = Resolution::Exact;
         }
         if !seen.insert((edge.from.clone(), edge.to.clone(), edge.kind, edge.change)) {

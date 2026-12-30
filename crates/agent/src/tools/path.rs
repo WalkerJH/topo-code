@@ -1,6 +1,6 @@
 use anyhow::Result;
-use std::path::{Component, Path, PathBuf};
 use code_analysis::FileClassifier;
+use std::path::{Component, Path, PathBuf};
 
 /// Resolve a path string against the repository root. Relative paths
 /// are anchored to the repo; absolute paths are used as-is. No boundary

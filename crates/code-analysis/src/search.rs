@@ -391,11 +391,7 @@ fn extract_preceding_qualifier(hit: &SearchHit, byte_offset: usize) -> Option<&s
         }
     }
     let qual = prefix[start..].trim_matches(':');
-    if qual.is_empty() {
-        None
-    } else {
-        Some(qual)
-    }
+    if qual.is_empty() { None } else { Some(qual) }
 }
 
 /// Returns the file byte span `(start, end)` of `qualifier` immediately before a `::` or `.`
@@ -815,7 +811,9 @@ fn matches_any_range(hit: &SearchHit, span: (usize, usize)) -> bool {
     if hit.match_ranges.is_empty() {
         return true;
     }
-    hit.match_ranges.iter().any(|&range| spans_overlap(range, span))
+    hit.match_ranges
+        .iter()
+        .any(|&range| spans_overlap(range, span))
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -923,8 +921,7 @@ fn preview(hit: &SearchHit) -> String {
 
     if let Some((m_start, m_end)) = match_char_range
         && m_start > 0
-        && (m_end > MAX_PREVIEW_CHARS - ELLIPSIS.len()
-            || m_start >= MAX_PREVIEW_CHARS - 20)
+        && (m_end > MAX_PREVIEW_CHARS - ELLIPSIS.len() || m_start >= MAX_PREVIEW_CHARS - 20)
     {
         let mut start = m_start.saturating_sub(60);
         if start <= ELLIPSIS.len() {
@@ -999,11 +996,7 @@ mod tests {
         }
     }
 
-    fn lines_matching(
-        path: &str,
-        source: &str,
-        needle: &str,
-    ) -> Vec<SearchHit> {
+    fn lines_matching(path: &str, source: &str, needle: &str) -> Vec<SearchHit> {
         let mut hits = Vec::new();
         let mut offset = 0usize;
         for (idx, chunk) in source.split_inclusive('\n').enumerate() {
@@ -1073,12 +1066,11 @@ mod tests {
             "grep \"compute\" - 5 matches in 3 files\n  def: fn compute (src/api.ts:1-3)\n\n"
         ));
         assert!(
-            rendered.contains("src/api.ts:1: export function compute(limit: number): number {  │ def")
+            rendered
+                .contains("src/api.ts:1: export function compute(limit: number): number {  │ def")
         );
         assert!(rendered.contains("src/caller.ts:1: import { compute } from './api';  │ import\n"));
-        assert!(
-            rendered.contains("src/caller.ts:3: // compute needs sorted input  │ in fn run\n")
-        );
+        assert!(rendered.contains("src/caller.ts:3: // compute needs sorted input  │ in fn run\n"));
         assert!(rendered.contains("src/caller.ts:4: return compute(1);  │ call · in fn run\n"));
         assert!(rendered.contains("docs/design.md:2: compute is a no-op when idle"));
     }
@@ -1087,7 +1079,8 @@ mod tests {
     fn import_scoping_links_only_imported_same_named_symbol() {
         let a = "export function helper() { return 1; }\n";
         let b = "export function helper() { return 2; }\n";
-        let imported = "import { helper } from './a';\nexport function run() {\n  return helper();\n}\n";
+        let imported =
+            "import { helper } from './a';\nexport function run() {\n  return helper();\n}\n";
         let unrelated = "export function other() {\n  return helper();\n}\n";
         let index = make_index(&[
             ("src/a.ts", LanguageId::TypeScript, a),
@@ -1133,7 +1126,8 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("src/caller.rs:4: let _a = AgentSession::new();  │ call #1 · in fn make"),
+            rendered
+                .contains("src/caller.rs:4: let _a = AgentSession::new();  │ call #1 · in fn make"),
             "{rendered}"
         );
         assert!(
@@ -1144,7 +1138,8 @@ mod tests {
 
     #[test]
     fn byte_spans_handle_crlf_and_multibyte_lines() {
-        let api = "export function greet(name: string): string {\r\n  return `héllo ${name}`;\r\n}\r\n";
+        let api =
+            "export function greet(name: string): string {\r\n  return `héllo ${name}`;\r\n}\r\n";
         let caller = "import { greet } from './api';\r\nexport function run() {\r\n  // café 日本語\r\n  return greet('x');\r\n}\r\n";
         let index = make_index(&[
             ("src/api.ts", LanguageId::TypeScript, api),
@@ -1163,9 +1158,7 @@ mod tests {
         let target = target_of(&report.hits[0].enrichment);
         assert_eq!(target.file, "src/api.ts");
         let enclosing = match &report.hits[0].enrichment {
-            Some(SearchEnrichment::Ref { enclosing, .. }) => {
-                enclosing.as_ref().expect("enclosing")
-            }
+            Some(SearchEnrichment::Ref { enclosing, .. }) => enclosing.as_ref().expect("enclosing"),
             _ => unreachable!(),
         };
         assert_eq!(enclosing.qualified_name, "run");
@@ -1211,7 +1204,10 @@ mod tests {
         // Matching `inner` on `wrap(inner(), false)` must annotate `inner`, not `wrap`.
         let hits = lines_matching("src/caller.ts", caller, "inner()");
         let report = index.annotate_search_hits(&hits);
-        assert_eq!(target_of(&report.hits[0].enrichment).qualified_name, "inner");
+        assert_eq!(
+            target_of(&report.hits[0].enrichment).qualified_name,
+            "inner"
+        );
 
         // Matching `false` on `wrap(inner(), false)` must not be a Ref, only InScope `run`.
         let hits = lines_matching("src/caller.ts", caller, "false");
@@ -1224,7 +1220,10 @@ mod tests {
         // Matching return type `OutType` on `export function run(): OutType` must resolve Ref -> OutType, not Def run.
         let hits = lines_matching("src/caller.ts", caller, "OutType {");
         let report = index.annotate_search_hits(&hits);
-        assert_eq!(target_of(&report.hits[0].enrichment).qualified_name, "OutType");
+        assert_eq!(
+            target_of(&report.hits[0].enrichment).qualified_name,
+            "OutType"
+        );
 
         // Matching `export function run` still resolves Def run.
         let hits = lines_matching("src/caller.ts", caller, "export function run");
@@ -1273,7 +1272,9 @@ mod tests {
         ));
 
         let rendered = report.render_with_truncation("needle", true);
-        assert!(rendered.starts_with("grep \"needle\" - first 4 matches in 1 file (truncated)\n\n"));
+        assert!(
+            rendered.starts_with("grep \"needle\" - first 4 matches in 1 file (truncated)\n\n")
+        );
         // `│ in fn test_one` appears consistently on both line 5 and line 6.
         assert_eq!(rendered.matches("│ in fn test_one").count(), 2);
     }
@@ -1291,7 +1292,11 @@ mod tests {
             match_ranges: vec![(start, start + "NEEDLE_HERE".len())],
         };
         let rendered = preview(&hit);
-        assert!(rendered.chars().count() <= 200, "len={}", rendered.chars().count());
+        assert!(
+            rendered.chars().count() <= 200,
+            "len={}",
+            rendered.chars().count()
+        );
         assert!(rendered.starts_with("..."), "{rendered}");
         assert!(rendered.ends_with("..."), "{rendered}");
         assert!(rendered.contains("NEEDLE_HERE"), "{rendered}");
@@ -1315,7 +1320,8 @@ mod tests {
     #[test]
     fn hoists_defs_legend_when_local_def_differs_from_ref_target() {
         let openrouter = "pub fn stream() -> i32 {\n  1\n}\n";
-        let provider = "use crate::openrouter;\npub fn stream() -> i32 {\n  openrouter::stream()\n}\n";
+        let provider =
+            "use crate::openrouter;\npub fn stream() -> i32 {\n  openrouter::stream()\n}\n";
         let index = make_index(&[
             ("src/openrouter.rs", LanguageId::Rust, openrouter),
             ("src/provider.rs", LanguageId::Rust, provider),
@@ -1331,16 +1337,14 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("│ def #1"), "{rendered}");
-        assert!(
-            rendered.contains("│ call #2 · in fn stream"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("│ call #2 · in fn stream"), "{rendered}");
     }
 
     #[test]
     fn hoists_def_and_shows_enclosing_scope_for_unresolved_calls() {
         let provider = "pub struct Kind;\nimpl Kind {\n    pub fn from_str(s: &str) -> Self { let _ = s; Self }\n}\n";
-        let caller = "use crate::provider::Kind;\nfn parse() {\n    let _a = Kind::from_str(\"x\");\n}\n";
+        let caller =
+            "use crate::provider::Kind;\nfn parse() {\n    let _a = Kind::from_str(\"x\");\n}\n";
         let other = "fn parse_other() {\n    let _b = external::from_str(\"y\");\n}\n";
         let index = make_index(&[
             ("src/provider.rs", LanguageId::Rust, provider),
@@ -1355,12 +1359,11 @@ mod tests {
             rendered.contains("\n  def: method Kind.from_str (src/provider.rs:3)"),
             "{rendered}"
         );
+        assert!(rendered.contains("│ call · in fn parse"), "{rendered}");
         assert!(
-            rendered.contains("│ call · in fn parse"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("src/other.rs:2: let _b = external::from_str(\"y\");  │ in fn parse_other"),
+            rendered.contains(
+                "src/other.rs:2: let _b = external::from_str(\"y\");  │ in fn parse_other"
+            ),
             "{rendered}"
         );
     }
@@ -1377,14 +1380,17 @@ mod tests {
         let hits = lines_matching("src/caller.rs", caller, "Item");
         let report = index.annotate_search_hits(&hits);
         let full = report.render_with_truncation("Item", false);
-        assert!(full.contains("\n  def: struct Item (src/api.rs:1)"), "{full}");
+        assert!(
+            full.contains("\n  def: struct Item (src/api.rs:1)"),
+            "{full}"
+        );
 
         let truncated = report.render_with_truncation("Item", true);
-        assert!(truncated.contains("\n  def (from shown hits): struct Item (src/api.rs:1)"), "{truncated}");
         assert!(
-            truncated.contains("│ type · in fn use_it"),
+            truncated.contains("\n  def (from shown hits): struct Item (src/api.rs:1)"),
             "{truncated}"
         );
+        assert!(truncated.contains("│ type · in fn use_it"), "{truncated}");
     }
 
     #[test]
@@ -1466,8 +1472,10 @@ mod tests {
 
     #[test]
     fn resolves_qualified_static_call_receiver_and_omits_redundant_def_range_when_hoisted() {
-        let model = "pub struct Report {}\nimpl Report {\n    pub fn empty() -> Self { Self {} }\n}\n";
-        let caller = "use crate::model::Report;\npub fn make() -> Report {\n    Report::empty()\n}\n";
+        let model =
+            "pub struct Report {}\nimpl Report {\n    pub fn empty() -> Self { Self {} }\n}\n";
+        let caller =
+            "use crate::model::Report;\npub fn make() -> Report {\n    Report::empty()\n}\n";
         let index = make_index(&[
             ("src/model.rs", LanguageId::Rust, model),
             ("src/caller.rs", LanguageId::Rust, caller),
@@ -1499,7 +1507,11 @@ mod tests {
             ("services/billing/caller.go", LanguageId::Go, caller),
         ]);
         let mut hits = lines_matching("services/billing/api.go", api, "NewInvoice");
-        hits.extend(lines_matching("services/billing/caller.go", caller, "NewInvoice"));
+        hits.extend(lines_matching(
+            "services/billing/caller.go",
+            caller,
+            "NewInvoice",
+        ));
         let mut method_hits = lines_matching("services/billing/api.go", api, "TotalCents");
         method_hits.extend(lines_matching(
             "services/billing/caller.go",
@@ -1527,7 +1539,11 @@ mod tests {
         let handlers = "package handlers\n\ntype Handler struct{}\n\nfunc NewHandler() *Handler {\n\treturn &Handler{}\n}\n";
         let main = "package billing\n\nimport \"example.com/acme/billing/handlers\"\n\nfunc run() {\n\th := handlers.NewHandler()\n\tvar _ handlers.Handler\n\t_ = h\n}\n";
         let mut index = make_index(&[
-            ("services/billing/handlers/handlers.go", LanguageId::Go, handlers),
+            (
+                "services/billing/handlers/handlers.go",
+                LanguageId::Go,
+                handlers,
+            ),
             ("services/billing/main.go", LanguageId::Go, main),
         ]);
         index.package_roots = vec!["services/billing".to_string()];

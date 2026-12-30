@@ -73,22 +73,14 @@ pub async fn execute_tool_with_context(
 
     match name {
         "list" => wrap(tool_list(ctx.repo, ctx.index_cache, &args).await, false),
-        "read" => {
-            wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false)
-        }
+        "read" => wrap_with_files(tool_read(ctx.repo, ctx.index_cache, &args).await, false),
         "edit" => {
-            let res = wrap_with_files(
-                tool_edit(ctx.repo, ctx.dirty_buffers, &args).await,
-                true,
-            );
+            let res = wrap_with_files(tool_edit(ctx.repo, ctx.dirty_buffers, &args).await, true);
             record_touched_files(ctx, &res);
             res
         }
         "write" => {
-            let res = wrap_with_files(
-                tool_write(ctx.repo, ctx.dirty_buffers, &args).await,
-                true,
-            );
+            let res = wrap_with_files(tool_write(ctx.repo, ctx.dirty_buffers, &args).await, true);
             record_touched_files(ctx, &res);
             res
         }

@@ -43,18 +43,16 @@ pub(super) async fn tool_shell(repo: &Path, args: &Value) -> Result<String> {
         .take()
         .ok_or_else(|| anyhow::anyhow!("failed to capture stderr"))?;
 
-    let (stdout_text, stderr_text, status) = tokio::time::timeout(
-        Duration::from_millis(timeout_ms),
-        async {
+    let (stdout_text, stderr_text, status) =
+        tokio::time::timeout(Duration::from_millis(timeout_ms), async {
             tokio::try_join!(
                 read_stream_capped(stdout, STDOUT_MAX_CHARS),
                 read_stream_capped(stderr, STDERR_MAX_CHARS),
                 child.wait(),
             )
-        },
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("command timed out after {timeout_ms}ms"))??;
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("command timed out after {timeout_ms}ms"))??;
 
     let code = status.code().unwrap_or(-1);
 
@@ -202,7 +200,11 @@ mod tests {
             "command": "python3 -c 'import sys; sys.stdout.write(\"a\" * 20000); sys.stderr.write(\"b\" * 10000)'"
         });
         let out = tool_shell(&repo, &args).await.unwrap();
-        assert!(out.starts_with("exit_code: 0\n"), "got prefix: {}", &out[..out.len().min(60)]);
+        assert!(
+            out.starts_with("exit_code: 0\n"),
+            "got prefix: {}",
+            &out[..out.len().min(60)]
+        );
         assert!(out.contains("[truncated: showing first 12000 of 20000 chars]"));
         assert!(out.contains("[stderr]\n"));
         assert!(out.contains("[truncated: showing first 6000 of 10000 chars]"));

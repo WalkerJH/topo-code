@@ -54,7 +54,10 @@ pub struct RpcConnection {
 }
 
 impl RpcConnection {
-    pub fn new(stdin: ChildStdin, pending: Arc<Mutex<HashMap<i64, oneshot::Sender<RpcResult>>>>) -> Self {
+    pub fn new(
+        stdin: ChildStdin,
+        pending: Arc<Mutex<HashMap<i64, oneshot::Sender<RpcResult>>>>,
+    ) -> Self {
         Self {
             stdin: tokio::sync::Mutex::new(stdin),
             pending,
@@ -66,7 +69,11 @@ impl RpcConnection {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub async fn send_request(&self, method: &str, params: Value) -> Result<oneshot::Receiver<RpcResult>> {
+    pub async fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<oneshot::Receiver<RpcResult>> {
         let id = self.next_id();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
@@ -134,10 +141,7 @@ async fn write_message(stdin: &tokio::sync::Mutex<ChildStdin>, msg: &Value) -> R
         .write_all(header.as_bytes())
         .await
         .context("writing LSP header")?;
-    guard
-        .write_all(&body)
-        .await
-        .context("writing LSP body")?;
+    guard.write_all(&body).await.context("writing LSP body")?;
     guard.flush().await.context("flushing LSP message")?;
     Ok(())
 }

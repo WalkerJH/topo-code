@@ -3,22 +3,20 @@ use crate::ast_diff::{
 };
 use crate::engine::{
     PreparedInputs, assemble_delta, build_created_node, build_deleted_node_with_target_id,
-    build_matched_node, collect_scoped_call_edges_for_file,
-    collect_scoped_type_ref_edges_for_file, compute_import_edges, compute_member_of_edges,
-    edge_deltas_from_sets, find_uncovered_hunk, make_related_symbol, prepare_inputs,
+    build_matched_node, collect_scoped_call_edges_for_file, collect_scoped_type_ref_edges_for_file,
+    compute_import_edges, compute_member_of_edges, edge_deltas_from_sets, find_uncovered_hunk,
+    make_related_symbol, prepare_inputs,
 };
 use crate::enrich::EnrichmentCache;
 use crate::matcher::{match_cross_file_symbols, match_local_symbols};
 use crate::semantic::{SemanticResolution, apply_semantic_resolution_to_edges};
 use change_model::{
-    EdgeKind, EditOp, Fidelity, SymbolDelta, NodeKind, SymbolRole, FileDiff, RelatedKind,
+    EdgeKind, EditOp, Fidelity, FileDiff, NodeKind, RelatedKind, SymbolDelta, SymbolRole,
     SystemDelta,
 };
 use code_analysis::boundary::ContentHash;
 use code_analysis::index::RepoIndex;
-use code_analysis::lang::{
-    ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints,
-};
+use code_analysis::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
 use code_analysis::parsed::ParsedStateCache;
 use repo_git::ChangedFile;
 use std::collections::hash_map::DefaultHasher;
@@ -239,11 +237,7 @@ impl IncrementalDelta {
         }
     }
 
-    pub fn upsert_file(
-        &mut self,
-        changed_file: ChangedFile,
-        parse_cache: &mut ParsedStateCache,
-    ) {
+    pub fn upsert_file(&mut self, changed_file: ChangedFile, parse_cache: &mut ParsedStateCache) {
         let path = changed_file.path.clone();
         self.files.remove(&path);
         let state = analyze_file_state(changed_file, parse_cache);
@@ -419,11 +413,7 @@ impl IncrementalDelta {
             .collect();
         let renamed_files = renamed_files_map(&self.files);
         let changed_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
-        let mut edges = compute_import_edges(
-            &before_parsed_all,
-            &after_parsed_all,
-            &renamed_files,
-        );
+        let mut edges = compute_import_edges(&before_parsed_all, &after_parsed_all, &renamed_files);
         edges.extend(edge_deltas_from_sets(
             &self.edge_state.cache.before_call_edges.set,
             &self.edge_state.cache.after_call_edges.set,
@@ -470,8 +460,7 @@ impl IncrementalDelta {
         files_sorted.sort_by(|a, b| a.0.cmp(b.0));
         for (path, state) in files_sorted {
             let b_path = state.before_path();
-            let has_parsed =
-                state.before_parsed.is_some() || state.after_parsed.is_some();
+            let has_parsed = state.before_parsed.is_some() || state.after_parsed.is_some();
             if !has_parsed {
                 continue;
             }
@@ -517,8 +506,7 @@ impl IncrementalDelta {
         // resolution is pre-computed by the caller outside this (locked) computation.
         let mut fidelity = fidelity_map(&self.files);
         if let Some(resolution) = semantic {
-            let changed_id_refs: HashSet<&str> =
-                nodes.iter().map(|n| n.id.as_str()).collect();
+            let changed_id_refs: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
             apply_semantic_resolution_to_edges(resolution, &mut edges, &changed_id_refs);
             for key in &resolution.language_keys {
                 if fidelity.contains_key(key) {
@@ -571,10 +559,7 @@ impl IncrementalDelta {
     }
 }
 
-fn analyze_file_state(
-    cf: ChangedFile,
-    parse_cache: &mut ParsedStateCache,
-) -> FileState {
+fn analyze_file_state(cf: ChangedFile, parse_cache: &mut ParsedStateCache) -> FileState {
     let prepared = prepare_inputs(std::slice::from_ref(&cf), parse_cache);
     let PreparedInputs {
         before_parsed,
@@ -594,10 +579,7 @@ fn analyze_file_state(
     let after_hash = after_pf
         .as_ref()
         .map(|pf| ContentHash::hash_bytes(pf.source.as_bytes()).to_hex());
-    let renamed = cf
-        .before_path
-        .as_deref()
-        .is_some_and(|old| old != cf.path);
+    let renamed = cf.before_path.as_deref().is_some_and(|old| old != cf.path);
 
     let mut before_symbols: Vec<ExtractedSymbol> = before_pf
         .as_ref()
@@ -631,10 +613,8 @@ fn analyze_file_state(
         .map(|(idx, _)| idx)
         .collect();
 
-    let matched_before: HashSet<usize> =
-        local_matches.iter().map(|m| m.before_idx).collect();
-    let matched_after: HashSet<usize> =
-        local_matches.iter().map(|m| m.after_idx).collect();
+    let matched_before: HashSet<usize> = local_matches.iter().map(|m| m.before_idx).collect();
+    let matched_after: HashSet<usize> = local_matches.iter().map(|m| m.after_idx).collect();
     let unmatched_before: Vec<usize> = (0..before_symbols.len())
         .filter(|idx| !matched_before.contains(idx))
         .collect();
@@ -850,9 +830,10 @@ impl FileStatusHash for repo_git::FileStatus {
 fn build_cross_output(files: &BTreeMap<String, FileState>, plan: &CrossPlan) -> Vec<SymbolDelta> {
     let mut nodes = Vec::new();
     for matched in &plan.matched {
-        let (Some(before_state), Some(after_state)) =
-            (files.get(&matched.before.path), files.get(&matched.after.path))
-        else {
+        let (Some(before_state), Some(after_state)) = (
+            files.get(&matched.before.path),
+            files.get(&matched.after.path),
+        ) else {
             continue;
         };
         let (Some(b_pf), Some(a_pf)) = (
@@ -978,10 +959,8 @@ fn compute_extracted_from(
     let mut callers: Vec<CallerRef<'_>> = Vec::new();
     let mut modified_callers: HashMap<String, usize> = HashMap::new();
     for state in files.values() {
-        let (Some(b_pf), Some(a_pf)) = (
-            state.before_parsed.as_ref(),
-            state.after_parsed.as_ref(),
-        ) else {
+        let (Some(b_pf), Some(a_pf)) = (state.before_parsed.as_ref(), state.after_parsed.as_ref())
+        else {
             continue;
         };
         for &(b_idx, a_idx) in &state.local.modified_local_pairs {
@@ -1111,7 +1090,13 @@ fn compute_extracted_from(
                 }
             };
             if is_better {
-                best = Some((score, same_file, same_owner, caller_cid, caller.after_symbol.canonical_id()));
+                best = Some((
+                    score,
+                    same_file,
+                    same_owner,
+                    caller_cid,
+                    caller.after_symbol.canonical_id(),
+                ));
             }
         }
         if let Some((_, _, _, _, caller_id)) = best {
@@ -1149,8 +1134,11 @@ fn build_edge_meta(state: &FileState) -> EdgeFileMeta {
     if let Some(pf) = &state.after_parsed {
         for symbol in &pf.symbols {
             let id = symbol.canonical_id();
-            meta.after_symbol_names
-                .push((symbol.name.clone(), state.changed.path.clone(), id.clone()));
+            meta.after_symbol_names.push((
+                symbol.name.clone(),
+                state.changed.path.clone(),
+                id.clone(),
+            ));
             if matches!(symbol.kind, NodeKind::Type | NodeKind::Class) {
                 meta.after_type_names
                     .push((symbol.name.clone(), state.changed.path.clone(), id));
@@ -1194,11 +1182,7 @@ fn remove_name_entries(
     }
 }
 
-fn add_reverse(
-    map: &mut HashMap<String, BTreeSet<String>>,
-    names: &BTreeSet<String>,
-    path: &str,
-) {
+fn add_reverse(map: &mut HashMap<String, BTreeSet<String>>, names: &BTreeSet<String>, path: &str) {
     for name in names {
         map.entry(name.clone())
             .or_default()
@@ -1222,14 +1206,36 @@ fn remove_reverse(
 }
 
 fn meta_remove(cache: &mut EdgeCache, path: &str, entry: &EdgeFileEntry) {
-    remove_name_entries(&mut cache.before_sym_by_name, &entry.meta.before_symbol_names);
+    remove_name_entries(
+        &mut cache.before_sym_by_name,
+        &entry.meta.before_symbol_names,
+    );
     remove_name_entries(&mut cache.after_sym_by_name, &entry.meta.after_symbol_names);
-    remove_name_entries(&mut cache.before_types_by_name, &entry.meta.before_type_names);
+    remove_name_entries(
+        &mut cache.before_types_by_name,
+        &entry.meta.before_type_names,
+    );
     remove_name_entries(&mut cache.after_types_by_name, &entry.meta.after_type_names);
-    remove_reverse(&mut cache.before_callees_rev, &entry.meta.before_callees, path);
-    remove_reverse(&mut cache.after_callees_rev, &entry.meta.after_callees, path);
-    remove_reverse(&mut cache.before_type_refs_rev, &entry.meta.before_type_refs, path);
-    remove_reverse(&mut cache.after_type_refs_rev, &entry.meta.after_type_refs, path);
+    remove_reverse(
+        &mut cache.before_callees_rev,
+        &entry.meta.before_callees,
+        path,
+    );
+    remove_reverse(
+        &mut cache.after_callees_rev,
+        &entry.meta.after_callees,
+        path,
+    );
+    remove_reverse(
+        &mut cache.before_type_refs_rev,
+        &entry.meta.before_type_refs,
+        path,
+    );
+    remove_reverse(
+        &mut cache.after_type_refs_rev,
+        &entry.meta.after_type_refs,
+        path,
+    );
     cache.before_call_edges.remove(&entry.before_call_edges);
     cache.after_call_edges.remove(&entry.after_call_edges);
     cache.before_type_edges.remove(&entry.before_type_edges);
@@ -1243,7 +1249,11 @@ fn meta_add(cache: &mut EdgeCache, path: &str, meta: EdgeFileMeta) {
     add_name_entries(&mut cache.after_types_by_name, &meta.after_type_names);
     add_reverse(&mut cache.before_callees_rev, &meta.before_callees, path);
     add_reverse(&mut cache.after_callees_rev, &meta.after_callees, path);
-    add_reverse(&mut cache.before_type_refs_rev, &meta.before_type_refs, path);
+    add_reverse(
+        &mut cache.before_type_refs_rev,
+        &meta.before_type_refs,
+        path,
+    );
     add_reverse(&mut cache.after_type_refs_rev, &meta.after_type_refs, path);
 }
 
@@ -1384,8 +1394,7 @@ fn sync_edge_cache(
     old_paths.extend(pending_current.iter().cloned());
 
     // Candidate symbol names whose global target lists may change.
-    let mut candidate_names: [BTreeSet<String>; 4] =
-        Default::default();
+    let mut candidate_names: [BTreeSet<String>; 4] = Default::default();
     for path in &old_paths {
         if let Some(entry) = edge_state.cache.files.get(path) {
             for (name, _, _) in &entry.meta.before_symbol_names {
@@ -1510,10 +1519,22 @@ fn sync_edge_cache(
         }
         // Remove old edge sets for this source while keeping its metadata/index entries.
         if let Some(entry) = edge_state.cache.files.get_mut(&path) {
-            edge_state.cache.before_call_edges.remove(&entry.before_call_edges);
-            edge_state.cache.after_call_edges.remove(&entry.after_call_edges);
-            edge_state.cache.before_type_edges.remove(&entry.before_type_edges);
-            edge_state.cache.after_type_edges.remove(&entry.after_type_edges);
+            edge_state
+                .cache
+                .before_call_edges
+                .remove(&entry.before_call_edges);
+            edge_state
+                .cache
+                .after_call_edges
+                .remove(&entry.after_call_edges);
+            edge_state
+                .cache
+                .before_type_edges
+                .remove(&entry.before_type_edges);
+            edge_state
+                .cache
+                .after_type_edges
+                .remove(&entry.after_type_edges);
         }
         let Some(new_entry) = recompute_file_edges(
             files,
@@ -1524,10 +1545,22 @@ fn sync_edge_cache(
         ) else {
             continue;
         };
-        edge_state.cache.before_call_edges.add(&new_entry.before_call_edges);
-        edge_state.cache.after_call_edges.add(&new_entry.after_call_edges);
-        edge_state.cache.before_type_edges.add(&new_entry.before_type_edges);
-        edge_state.cache.after_type_edges.add(&new_entry.after_type_edges);
+        edge_state
+            .cache
+            .before_call_edges
+            .add(&new_entry.before_call_edges);
+        edge_state
+            .cache
+            .after_call_edges
+            .add(&new_entry.after_call_edges);
+        edge_state
+            .cache
+            .before_type_edges
+            .add(&new_entry.before_type_edges);
+        edge_state
+            .cache
+            .after_type_edges
+            .add(&new_entry.after_type_edges);
         if let Some(entry) = edge_state.cache.files.get_mut(&path) {
             entry.before_call_edges = new_entry.before_call_edges;
             entry.after_call_edges = new_entry.after_call_edges;
@@ -1621,14 +1654,13 @@ fn enrichment_exclude_paths(delta: &SystemDelta) -> HashSet<String> {
     exclude
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enrich::enrich_cached_delta;
     use crate::engine::compute_delta_from_files;
-    use crate::projection::materialize_delta_projections_with_cache;
+    use crate::enrich::enrich_cached_delta;
     use crate::projection::ProjectionCache;
+    use crate::projection::materialize_delta_projections_with_cache;
     use code_analysis::index::RepoIndex;
     use repo_git::FileStatus;
     use std::path::PathBuf;
@@ -1655,13 +1687,8 @@ mod tests {
     ) -> SystemDelta {
         let (mut delta, keys) = session.compute_delta();
         let mut projections = ProjectionCache::default();
-        materialize_delta_projections_with_cache(
-            &mut delta,
-            &keys,
-            parse_cache,
-            &mut projections,
-        )
-        .unwrap();
+        materialize_delta_projections_with_cache(&mut delta, &keys, parse_cache, &mut projections)
+            .unwrap();
         delta
     }
 
@@ -1672,13 +1699,8 @@ mod tests {
     ) -> SystemDelta {
         let (mut delta, keys) = session.compute_delta_with_index(index);
         let mut projections = ProjectionCache::default();
-        materialize_delta_projections_with_cache(
-            &mut delta,
-            &keys,
-            parse_cache,
-            &mut projections,
-        )
-        .unwrap();
+        materialize_delta_projections_with_cache(&mut delta, &keys, parse_cache, &mut projections)
+            .unwrap();
         delta
     }
 
@@ -1703,12 +1725,36 @@ mod tests {
         let b_after = "export function beta(x: number) { return x * 3; }\n";
 
         let files_v1 = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_v1), Some(a_v2)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(b_before), Some(b_after)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_v1),
+                Some(a_v2),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(b_before),
+                Some(b_after),
+            ),
         ]);
         let files_v2 = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_v1), Some(a_v3)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(b_before), Some(b_after)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_v1),
+                Some(a_v3),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(b_before),
+                Some(b_after),
+            ),
         ]);
 
         let mut parse_cache = ParsedStateCache::default();
@@ -1739,12 +1785,36 @@ mod tests {
         let b_after = "export function other(x: number) { return x - 2; }\n";
 
         let files_mid = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_mid)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(b_before), Some(b_after)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_mid),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(b_before),
+                Some(b_after),
+            ),
         ]);
         let files_final = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_final)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(b_before), Some(b_after)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_final),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(b_before),
+                Some(b_after),
+            ),
         ]);
 
         let mut parse_cache = ParsedStateCache::default();
@@ -1760,22 +1830,16 @@ mod tests {
         assert_delta_eq(&final_delta, &full_final, "cross-file final");
 
         // Move `other` from b.ts into a newly added cross-file location.
-        let b_deleted = mk(
-            "src/b.ts",
-            None,
-            FileStatus::Deleted,
-            Some(b_after),
-            None,
-        );
-        let c_added = mk(
-            "src/c.ts",
-            None,
-            FileStatus::Added,
-            None,
-            Some(b_after),
-        );
+        let b_deleted = mk("src/b.ts", None, FileStatus::Deleted, Some(b_after), None);
+        let c_added = mk("src/c.ts", None, FileStatus::Added, None, Some(b_after));
         let files_moved = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_final)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_final),
+            ),
             b_deleted,
             c_added,
         ]);
@@ -1791,18 +1855,44 @@ mod tests {
     #[test]
     fn incremental_edge_invalidation_updates_affected_callers() {
         let a_before = "export function caller() { return 1; }\n";
-        let a_after = "import { target } from './b';\nexport function caller() { return target(); }\n";
+        let a_after =
+            "import { target } from './b';\nexport function caller() { return target(); }\n";
         let b_before = "export function existing() { return 1; }\n";
         let b_after_v1 = "export function existing() { return 2; }\n";
-        let b_after_v2 = "export function existing() { return 2; }\nexport function target() { return 3; }\n";
+        let b_after_v2 =
+            "export function existing() { return 2; }\nexport function target() { return 3; }\n";
 
         let files_v1 = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_after)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(b_before), Some(b_after_v1)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_after),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(b_before),
+                Some(b_after_v1),
+            ),
         ]);
         let files_v2 = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_after)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(b_before), Some(b_after_v2)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_after),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(b_before),
+                Some(b_after_v2),
+            ),
         ]);
 
         let mut parse_cache = ParsedStateCache::default();
@@ -1818,7 +1908,11 @@ mod tests {
         let v2 = incremental_delta(&mut session, &mut parse_cache);
         let full_v2 = compute_delta_from_files("HEAD", "working-tree", &files_v2).unwrap();
         assert_delta_eq(&v2, &full_v2, "edge v2");
-        assert!(v2.edges.iter().any(|e| e.from.contains("a.ts:caller") && e.to.contains("b.ts:target")));
+        assert!(
+            v2.edges
+                .iter()
+                .any(|e| e.from.contains("a.ts:caller") && e.to.contains("b.ts:target"))
+        );
         assert!(session.stats().edge_files_recomputed >= 2);
     }
 
@@ -1845,47 +1939,137 @@ mod tests {
         let versions: Vec<Vec<ChangedFile>> = vec![
             // Initial dirty set: two modified files.
             sorted_files(&[
-                mk("src/a.ts", None, FileStatus::Modified, Some(a_base), Some("export function alpha(x: number) { return x + 2; }\n")),
-                mk("src/b.ts", None, FileStatus::Modified, Some(b_base), Some("export function beta(x: number) { return x * 3; }\n")),
+                mk(
+                    "src/a.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(a_base),
+                    Some("export function alpha(x: number) { return x + 2; }\n"),
+                ),
+                mk(
+                    "src/b.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(b_base),
+                    Some("export function beta(x: number) { return x * 3; }\n"),
+                ),
             ]),
             // Add a function in a.ts and a cross-file import/call.
             sorted_files(&[
-                mk("src/a.ts", None, FileStatus::Modified, Some(a_base), Some(
-                    "import { beta } from './b';\nexport function alpha(x: number) { return beta(x) + 2; }\n",
-                )),
-                mk("src/b.ts", None, FileStatus::Modified, Some(b_base), Some("export function beta(x: number) { return x * 3; }\n")),
+                mk(
+                    "src/a.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(a_base),
+                    Some(
+                        "import { beta } from './b';\nexport function alpha(x: number) { return beta(x) + 2; }\n",
+                    ),
+                ),
+                mk(
+                    "src/b.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(b_base),
+                    Some("export function beta(x: number) { return x * 3; }\n"),
+                ),
             ]),
             // Rename beta in b.ts; a.ts still calls the old name.
             sorted_files(&[
-                mk("src/a.ts", None, FileStatus::Modified, Some(a_base), Some(
-                    "import { beta } from './b';\nexport function alpha(x: number) { return beta(x) + 2; }\n",
-                )),
-                mk("src/b.ts", None, FileStatus::Modified, Some(b_base), Some("export function beta2(x: number) { return x * 3; }\n")),
+                mk(
+                    "src/a.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(a_base),
+                    Some(
+                        "import { beta } from './b';\nexport function alpha(x: number) { return beta(x) + 2; }\n",
+                    ),
+                ),
+                mk(
+                    "src/b.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(b_base),
+                    Some("export function beta2(x: number) { return x * 3; }\n"),
+                ),
             ]),
             // Update a.ts to call the renamed symbol and add a new dirty file.
             sorted_files(&[
-                mk("src/a.ts", None, FileStatus::Modified, Some(a_base), Some(
-                    "import { beta2 } from './b';\nexport function alpha(x: number) { return beta2(x) + 2; }\n",
-                )),
-                mk("src/b.ts", None, FileStatus::Modified, Some(b_base), Some("export function beta2(x: number) { return x * 3; }\n")),
-                mk("src/c.ts", None, FileStatus::Modified, Some(c_base), Some("export function gamma(x: number) { return x - 2; }\n")),
+                mk(
+                    "src/a.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(a_base),
+                    Some(
+                        "import { beta2 } from './b';\nexport function alpha(x: number) { return beta2(x) + 2; }\n",
+                    ),
+                ),
+                mk(
+                    "src/b.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(b_base),
+                    Some("export function beta2(x: number) { return x * 3; }\n"),
+                ),
+                mk(
+                    "src/c.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(c_base),
+                    Some("export function gamma(x: number) { return x - 2; }\n"),
+                ),
             ]),
             // Delete c.ts and add an unparseable file.
             sorted_files(&[
-                mk("src/a.ts", None, FileStatus::Modified, Some(a_base), Some(
-                    "import { beta2 } from './b';\nexport function alpha(x: number) { return beta2(x) + 2; }\n",
-                )),
-                mk("src/b.ts", None, FileStatus::Modified, Some(b_base), Some("export function beta2(x: number) { return x * 3; }\n")),
+                mk(
+                    "src/a.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(a_base),
+                    Some(
+                        "import { beta2 } from './b';\nexport function alpha(x: number) { return beta2(x) + 2; }\n",
+                    ),
+                ),
+                mk(
+                    "src/b.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(b_base),
+                    Some("export function beta2(x: number) { return x * 3; }\n"),
+                ),
                 mk("src/c.ts", None, FileStatus::Deleted, Some(c_base), None),
-                mk("src/broken.ts", None, FileStatus::Added, None, Some("export function broken( {\n")),
+                mk(
+                    "src/broken.ts",
+                    None,
+                    FileStatus::Added,
+                    None,
+                    Some("export function broken( {\n"),
+                ),
             ]),
             // Repair and then remove the broken file; leave b.ts clean.
             sorted_files(&[
-                mk("src/a.ts", None, FileStatus::Modified, Some(a_base), Some(
-                    "import { beta2 } from './b';\nexport function alpha(x: number) { return beta2(x) + 2; }\n",
-                )),
-                mk("src/b.ts", None, FileStatus::Modified, Some(b_base), Some("export function beta2(x: number) { return x * 3; }\n")),
-                mk("src/broken.ts", None, FileStatus::Added, None, Some("export function fixed() { return 1; }\n")),
+                mk(
+                    "src/a.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(a_base),
+                    Some(
+                        "import { beta2 } from './b';\nexport function alpha(x: number) { return beta2(x) + 2; }\n",
+                    ),
+                ),
+                mk(
+                    "src/b.ts",
+                    None,
+                    FileStatus::Modified,
+                    Some(b_base),
+                    Some("export function beta2(x: number) { return x * 3; }\n"),
+                ),
+                mk(
+                    "src/broken.ts",
+                    None,
+                    FileStatus::Added,
+                    None,
+                    Some("export function fixed() { return 1; }\n"),
+                ),
             ]),
             // Everything reverted to clean.
             Vec::new(),
@@ -1918,8 +2102,20 @@ export function duplicate(x: number) { return x + 1; }\n";
         let broken_before = "export function ok() { return 1; }\n";
         let broken_after = "export function broken( {\n";
         let files_v1 = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_after)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(broken_before), Some(broken_after)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_after),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(broken_before),
+                Some(broken_after),
+            ),
         ]);
 
         let mut parse_cache = ParsedStateCache::default();
@@ -1931,8 +2127,20 @@ export function duplicate(x: number) { return x + 1; }\n";
 
         // Repair the parse-error file and rename a file with before_path set.
         let files_v2 = sorted_files(&[
-            mk("src/a.ts", None, FileStatus::Modified, Some(a_before), Some(a_after)),
-            mk("src/b.ts", None, FileStatus::Modified, Some(broken_before), Some(broken_before)),
+            mk(
+                "src/a.ts",
+                None,
+                FileStatus::Modified,
+                Some(a_before),
+                Some(a_after),
+            ),
+            mk(
+                "src/b.ts",
+                None,
+                FileStatus::Modified,
+                Some(broken_before),
+                Some(broken_before),
+            ),
             mk(
                 "src/c.ts",
                 Some("src/d.ts"),
@@ -1978,8 +2186,10 @@ export function duplicate(x: number) { return x + 1; }\n";
 
         let api_before = "export function compute(x: number) { return x + 1; }\n";
         let api_after = "export function compute(x: number) { return x + 2; }\n";
-        let caller_before = "import { compute } from './api';\nexport function run() { return compute(1); }\n";
-        let caller_after = "import { compute } from './api';\nexport function run() { return compute(3) + 1; }\n";
+        let caller_before =
+            "import { compute } from './api';\nexport function run() { return compute(1); }\n";
+        let caller_after =
+            "import { compute } from './api';\nexport function run() { return compute(3) + 1; }\n";
 
         let api_only = vec![mk(
             "src/api.ts",
@@ -2013,18 +2223,25 @@ export function duplicate(x: number) { return x + 1; }\n";
         enrich_cached_delta(&index, &mut full_v1);
         assert_delta_eq(&v1, &full_v1, "enrich before caller dirty");
         assert_eq!(
-            v1.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
+            v1.symbols
+                .iter()
+                .filter(|n| n.role == SymbolRole::Context)
+                .count(),
             2
         );
 
         // Caller becomes dirty: it is excluded from unchanged-caller context.
         session.replace_files(&api_and_caller, &[], &mut parse_cache);
         let v2 = incremental_delta_enriched(&mut session, &mut parse_cache, &index);
-        let mut full_v2 = compute_delta_from_files("HEAD", "working-tree", &api_and_caller).unwrap();
+        let mut full_v2 =
+            compute_delta_from_files("HEAD", "working-tree", &api_and_caller).unwrap();
         enrich_cached_delta(&index, &mut full_v2);
         assert_delta_eq(&v2, &full_v2, "enrich after caller dirty");
         assert_eq!(
-            v2.symbols.iter().filter(|n| n.role == SymbolRole::Context).count(),
+            v2.symbols
+                .iter()
+                .filter(|n| n.role == SymbolRole::Context)
+                .count(),
             1
         );
 
@@ -2036,7 +2253,11 @@ export function duplicate(x: number) { return x + 1; }\n";
             Some(api_before),
             Some("export function compute2(x: number) { return x + 2; }\n"),
         )];
-        session.replace_files(&api_renamed, &["src/caller.ts".to_string()], &mut parse_cache);
+        session.replace_files(
+            &api_renamed,
+            &["src/caller.ts".to_string()],
+            &mut parse_cache,
+        );
         let v3 = incremental_delta_enriched(&mut session, &mut parse_cache, &index);
         let mut full_v3 = compute_delta_from_files("HEAD", "working-tree", &api_renamed).unwrap();
         enrich_cached_delta(&index, &mut full_v3);
@@ -2100,7 +2321,12 @@ export function duplicate(x: number) { return x + 1; }\n";
         enrich_cached_delta(&index, &mut full_v1);
         assert_delta_eq(&inc_v1, &full_v1, "enriched v1");
         assert_eq!(session.stats().enrichment_targets_recomputed, 1);
-        assert!(inc_v1.symbols.iter().any(|n| n.name == "run" && n.role == SymbolRole::Context));
+        assert!(
+            inc_v1
+                .symbols
+                .iter()
+                .any(|n| n.name == "run" && n.role == SymbolRole::Context)
+        );
 
         // Body-only edit of the same changed target: enrichment contribution is reused.
         session.upsert_file(files_v2[0].clone(), &mut parse_cache);

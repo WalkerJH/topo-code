@@ -243,8 +243,11 @@ impl LanguagePackRegistry {
             })
             .collect();
         let installed = self.is_installed(spec.id);
-        let server_path = self.resolve_server(spec).map(|p| p.to_string_lossy().to_string());
-        let diagnostics = self.read_log(spec.id)
+        let server_path = self
+            .resolve_server(spec)
+            .map(|p| p.to_string_lossy().to_string());
+        let diagnostics = self
+            .read_log(spec.id)
             .map(|log| {
                 log.lines()
                     .rev()
@@ -527,7 +530,11 @@ impl LanguagePackRegistry {
         let _ = repo;
         Some(LspServerSpec {
             pack_id: spec.id,
-            language_keys: spec.languages.iter().map(|key| normalize_language_key(key)).collect(),
+            language_keys: spec
+                .languages
+                .iter()
+                .map(|key| normalize_language_key(key))
+                .collect(),
             program,
             args,
             env,

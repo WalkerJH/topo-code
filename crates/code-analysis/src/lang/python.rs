@@ -46,7 +46,11 @@ impl LanguageAdapter for PythonAdapter {
             "module" => Some((node, false)),
             // Allow methods and nested classes directly inside a class body; skip nested
             // functions/classes inside functions so they don't fragment the enclosing symbol.
-            "block" if parent.parent().is_some_and(|gp| gp.kind() == "class_definition") => {
+            "block"
+                if parent
+                    .parent()
+                    .is_some_and(|gp| gp.kind() == "class_definition") =>
+            {
                 Some((node, false))
             }
             _ => None,

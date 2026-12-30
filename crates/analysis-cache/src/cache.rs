@@ -186,10 +186,7 @@ impl RepoIndexCache {
     }
 
     /// Returns content hashes for the cached working snapshot, if loaded.
-    pub fn get_cached_hashes(
-        &self,
-        repo: &Path,
-    ) -> Option<HashMap<String, ContentHash>> {
+    pub fn get_cached_hashes(&self, repo: &Path) -> Option<HashMap<String, ContentHash>> {
         let key = cache_key(repo);
         let entry = self.repos.get(&key)?;
         Some(entry.snapshot.hashes().clone())
@@ -203,15 +200,18 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.entry(key).or_default();
-        let mut persist = |patch: &ManifestPatch<'_>,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
-            match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, patch, upserts),
-                None => Ok(()),
-            }
-        };
+        let mut persist =
+            |patch: &ManifestPatch<'_>,
+             upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
+                match disk.as_mut() {
+                    Some(store) => store.apply_state(&key_str, patch, upserts),
+                    None => Ok(()),
+                }
+            };
         let result = entry.snapshot.verify_manifest(repo, &mut persist);
-        if result.as_ref().is_ok_and(|status| status.stats.parsed_files > 0 || status.stats.removed_files > 0 || status.has_more) {
+        if result.as_ref().is_ok_and(|status| {
+            status.stats.parsed_files > 0 || status.stats.removed_files > 0 || status.has_more
+        }) {
             entry.invalidate_delta_full();
         }
         if result.is_ok() {
@@ -248,7 +248,12 @@ impl RepoIndexCache {
             let disk = &mut self.disk;
             let entry = self.repos.entry(key.clone()).or_default();
             let mut persist = |patch: &ManifestPatch<'_>,
-                               upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
+                               upserts: &[(
+                String,
+                FileStamp,
+                ContentHash,
+                Option<IndexedFile>,
+            )]| {
                 match disk.as_mut() {
                     Some(store) => store.apply_state(&key_str, patch, upserts),
                     None => Ok(()),
@@ -281,11 +286,7 @@ impl RepoIndexCache {
     /// When the repository is already warm this avoids a full `git ls-files`/metadata scan,
     /// re-sorts, package-root rediscovery, and inverted-lookup rebuild. If `repo` is not yet
     /// warm, falls back to a normal full refresh.
-    pub fn sync_paths(
-        &mut self,
-        repo: &Path,
-        paths: &[String],
-    ) -> Result<IndexRefreshStats> {
+    pub fn sync_paths(&mut self, repo: &Path, paths: &[String]) -> Result<IndexRefreshStats> {
         if paths.is_empty() {
             return Ok(IndexRefreshStats::default());
         }
@@ -329,13 +330,14 @@ impl RepoIndexCache {
                 .collect()
         };
         let generation_before = entry.snapshot.manifest().generation;
-        let mut persist = |patch: &ManifestPatch<'_>,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
-            match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, patch, upserts),
-                None => Ok(()),
-            }
-        };
+        let mut persist =
+            |patch: &ManifestPatch<'_>,
+             upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
+                match disk.as_mut() {
+                    Some(store) => store.apply_state(&key_str, patch, upserts),
+                    None => Ok(()),
+                }
+            };
         let stats = entry
             .snapshot
             .sync_paths(repo, &normalized_paths, &mut persist)?;
@@ -528,13 +530,14 @@ impl RepoIndexCache {
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.get_mut(&key).expect("checked repo exists");
-        let mut persist = |patch: &ManifestPatch<'_>,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
-            match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, patch, upserts),
-                None => Ok(()),
-            }
-        };
+        let mut persist =
+            |patch: &ManifestPatch<'_>,
+             upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
+                match disk.as_mut() {
+                    Some(store) => store.apply_state(&key_str, patch, upserts),
+                    None => Ok(()),
+                }
+            };
         let previous_hashes: Vec<(String, ContentHash)> = entry
             .snapshot
             .hashes()
@@ -577,23 +580,20 @@ impl RepoIndexCache {
     }
 
     /// Incrementally parses up to `batch_size` uncached/modified files for `repo`.
-    pub fn refresh_batch(
-        &mut self,
-        repo: &Path,
-        batch_size: usize,
-    ) -> Result<IndexBatchStatus> {
+    pub fn refresh_batch(&mut self, repo: &Path, batch_size: usize) -> Result<IndexBatchStatus> {
         self.hydrate_from_disk(repo);
         let key = cache_key(repo);
         let key_str = key.to_string_lossy().to_string();
         let disk = &mut self.disk;
         let entry = self.repos.entry(key).or_default();
-        let mut persist = |patch: &ManifestPatch<'_>,
-                           upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
-            match disk.as_mut() {
-                Some(store) => store.apply_state(&key_str, patch, upserts),
-                None => Ok(()),
-            }
-        };
+        let mut persist =
+            |patch: &ManifestPatch<'_>,
+             upserts: &[(String, FileStamp, ContentHash, Option<IndexedFile>)]| {
+                match disk.as_mut() {
+                    Some(store) => store.apply_state(&key_str, patch, upserts),
+                    None => Ok(()),
+                }
+            };
         let status = entry.snapshot.refresh_batch(repo, batch_size, &mut persist);
         if status.as_ref().is_ok_and(|batch| batch.done_files > 0) {
             entry.invalidate_delta_full();

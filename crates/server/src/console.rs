@@ -92,6 +92,8 @@ pub struct ConsoleSession {
     backlog: Mutex<Backlog>,
     exited: AtomicBool,
     exit_code: Mutex<Option<i32>>,
+    hidden: bool,
+    on_exit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl ConsoleSession {
@@ -119,7 +121,13 @@ impl ConsoleSession {
         }
     }
 
-    pub fn subscribe(&self) -> (Vec<u8>, broadcast::Receiver<Vec<u8>>, broadcast::Receiver<Option<i32>>) {
+    pub fn subscribe(
+        &self,
+    ) -> (
+        Vec<u8>,
+        broadcast::Receiver<Vec<u8>>,
+        broadcast::Receiver<Option<i32>>,
+    ) {
         // Subscribe before snapshotting backlog to avoid losing bytes sent in between.
         let output_rx = self.output_tx.subscribe();
         let exit_rx = self.exit_tx.subscribe();
@@ -203,10 +211,64 @@ impl ConsoleManager {
         cols: Option<u16>,
         rows: Option<u16>,
     ) -> Result<CreatedConsoleSession> {
-        let cols = cols.unwrap_or(DEFAULT_COLS).max(2);
-        let rows = rows.unwrap_or(DEFAULT_ROWS).max(1);
         let shell = resolve_default_shell();
         let title = shell_display_name(&shell);
+        let cmd = build_shell_command(&shell, repo);
+        self.spawn_session(repo, cols, rows, title, shell, cmd, false, None)
+    }
+
+    /// Creates a hidden PTY session running a single command (used for interactive git
+    /// operations such as `git push`). Hidden sessions do not appear in the console tab list.
+    /// `on_exit` runs once when the command exits (or its session is killed).
+    pub fn create_command_session(
+        &self,
+        repo: &Path,
+        program: &str,
+        args: &[&str],
+        title: &str,
+        on_exit: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Result<CreatedConsoleSession> {
+        let mut cmd = CommandBuilder::new(program);
+        cmd.cwd(repo);
+        for arg in args {
+            cmd.arg(arg);
+        }
+        self.spawn_session(
+            repo,
+            None,
+            None,
+            title.to_string(),
+            program.to_string(),
+            cmd,
+            true,
+            on_exit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_session(
+        &self,
+        repo: &Path,
+        cols: Option<u16>,
+        rows: Option<u16>,
+        title: String,
+        shell: String,
+        mut cmd: CommandBuilder,
+        hidden: bool,
+        on_exit: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Result<CreatedConsoleSession> {
+        let cols = cols.unwrap_or(DEFAULT_COLS).max(2);
+        let rows = rows.unwrap_or(DEFAULT_ROWS).max(1);
+
+        #[cfg(unix)]
+        {
+            cmd.env("TERM", "xterm-256color");
+            cmd.env("COLORTERM", "truecolor");
+        }
+        #[cfg(not(unix))]
+        {
+            cmd.env("TERM", "xterm-256color");
+        }
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -218,21 +280,10 @@ impl ConsoleManager {
             })
             .context("failed to open pty")?;
 
-        let mut cmd = build_shell_command(&shell, repo);
-        #[cfg(unix)]
-        {
-            cmd.env("TERM", "xterm-256color");
-            cmd.env("COLORTERM", "truecolor");
-        }
-        #[cfg(not(unix))]
-        {
-            cmd.env("TERM", "xterm-256color");
-        }
-
         let child: Box<dyn Child + Send + Sync> = pair
             .slave
             .spawn_command(cmd)
-            .with_context(|| format!("failed to spawn shell '{shell}'"))?;
+            .with_context(|| format!("failed to spawn '{shell}'"))?;
         // Drop slave in parent so EOF is signaled promptly when the child exits.
         drop(pair.slave);
 
@@ -266,6 +317,8 @@ impl ConsoleManager {
             backlog: Mutex::new(Backlog::new(OUTPUT_BUFFER_BYTES)),
             exited: AtomicBool::new(false),
             exit_code: Mutex::new(None),
+            hidden,
+            on_exit: Mutex::new(on_exit),
         });
 
         let session_for_thread = Arc::clone(&session);
@@ -301,6 +354,14 @@ impl ConsoleManager {
                 }
                 session_for_thread.exited.store(true, Ordering::Release);
                 let _ = session_for_thread.exit_tx.send(code);
+                let on_exit = session_for_thread
+                    .on_exit
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                if let Some(on_exit) = on_exit {
+                    on_exit();
+                }
             })
             .context("failed to spawn pty reader thread")?;
 
@@ -317,6 +378,7 @@ impl ConsoleManager {
             return Vec::new();
         };
         map.values()
+            .filter(|session| !session.hidden)
             .filter(|session| match repo {
                 Some(r) => session.repo == r,
                 None => true,
@@ -382,7 +444,13 @@ pub fn resolve_default_shell() -> String {
                 return trimmed.to_string();
             }
         }
-        for candidate in ["/bin/zsh", "/bin/bash", "/usr/bin/zsh", "/usr/bin/bash", "/bin/sh"] {
+        for candidate in [
+            "/bin/zsh",
+            "/bin/bash",
+            "/usr/bin/zsh",
+            "/usr/bin/bash",
+            "/bin/sh",
+        ] {
             if Path::new(candidate).exists() {
                 return candidate.to_string();
             }

@@ -5,7 +5,16 @@ use crate::ast_diff::{
 use crate::changed_files::read_changed_files;
 use crate::enrich::{enrich_delta, enrich_delta_excluding};
 use crate::matcher::{MatchedEntity, match_entities_lazy};
-use crate::projection::{ProjectionCache, ProjectionKeys, materialize_delta_projections_with_cache};
+use crate::projection::{
+    ProjectionCache, ProjectionKeys, materialize_delta_projections_with_cache,
+};
+use anyhow::Result;
+use change_model::{
+    AggregateSignal, CrossRef, EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity, FileDiff,
+    FileSummary, Group, GroupArchetype, GroupCategory, GroupStats, NodeKind, RecommendedView,
+    RelatedKind, RelatedSymbol, Resolution, SourceSpan, SymbolDelta, SymbolRole, SymbolSignal,
+    SystemDelta, Visibility,
+};
 use code_analysis::boundary::ContentHash;
 use code_analysis::index::RepoIndex;
 use code_analysis::lang::{
@@ -14,31 +23,17 @@ use code_analysis::lang::{
 };
 use code_analysis::parsed::{ParsedOutcome, ParsedStateCache};
 use code_analysis::workspace::{compact_file_label, discover_package_roots, scope_bucket};
-use repo_git::{ChangedFile, FileStatus};
-use anyhow::Result;
 use rayon::prelude::*;
+use repo_git::{ChangedFile, FileStatus};
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
-use change_model::{
-    AggregateSignal, Group, GroupArchetype, GroupCategory, GroupStats, CrossRef,
-    EdgeChange, EdgeDelta, EdgeKind, EditOp, Fidelity, FileSummary, SymbolDelta, NodeKind,
-    SymbolRole, SymbolSignal, FileDiff, RecommendedView, RelatedKind, RelatedSymbol, Resolution,
-    SourceSpan, SystemDelta, Visibility,
-};
 
-pub fn compute_delta(
-    repo: &Path,
-    base_ref: &str,
-    head_ref: Option<&str>,
-) -> Result<SystemDelta> {
+pub fn compute_delta(repo: &Path, base_ref: &str, head_ref: Option<&str>) -> Result<SystemDelta> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
-    let package_roots = discover_package_roots(
-        repo,
-        changed_files.iter().map(|f| f.path.as_str()),
-    );
+    let package_roots = discover_package_roots(repo, changed_files.iter().map(|f| f.path.as_str()));
     let mut delta =
         compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)?;
 
@@ -80,10 +75,7 @@ pub fn compute_delta_unified_with_cache_with_keys(
 ) -> Result<(SystemDelta, ProjectionKeys)> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
-    let package_roots = discover_package_roots(
-        repo,
-        changed_files.iter().map(|f| f.path.as_str()),
-    );
+    let package_roots = discover_package_roots(repo, changed_files.iter().map(|f| f.path.as_str()));
     compute_delta_from_files_with_roots_cached(
         base_ref,
         head_label,
@@ -104,10 +96,7 @@ pub fn compute_delta_with_index(
 ) -> Result<SystemDelta> {
     let changed_files = read_changed_files(repo, base_ref, head_ref)?;
     let head_label = head_ref.unwrap_or("working-tree");
-    let package_roots = discover_package_roots(
-        repo,
-        changed_files.iter().map(|f| f.path.as_str()),
-    );
+    let package_roots = discover_package_roots(repo, changed_files.iter().map(|f| f.path.as_str()));
     let mut delta =
         compute_delta_from_files_with_roots(base_ref, head_label, &changed_files, &package_roots)?;
 
@@ -409,10 +398,7 @@ pub(crate) fn build_matched_node(
 
     let mut related_symbols = Vec::new();
     if moved || renamed {
-        related_symbols.push(make_related_symbol(
-            RelatedKind::BeforeId,
-            b.canonical_id(),
-        ));
+        related_symbols.push(make_related_symbol(RelatedKind::BeforeId, b.canonical_id()));
     }
 
     let recommended_view = if ops
@@ -755,8 +741,8 @@ pub(crate) fn compute_uncovered_hunks(
     let mut uncovered = Vec::new();
     for cf in changed_files {
         let b_path = cf.before_path.as_deref().unwrap_or(&cf.path);
-        let has_parsed = inputs.before_parsed.contains_key(b_path)
-            || inputs.after_parsed.contains_key(&cf.path);
+        let has_parsed =
+            inputs.before_parsed.contains_key(b_path) || inputs.after_parsed.contains_key(&cf.path);
         if !has_parsed {
             continue;
         }
@@ -953,9 +939,7 @@ fn aggregate_signals(
         });
     }
     if bloat_count > 0 {
-        signals.push(AggregateSignal::FunctionGrowth {
-            count: bloat_count,
-        });
+        signals.push(AggregateSignal::FunctionGrowth { count: bloat_count });
     }
     if unchanged_callers > 0 {
         signals.push(AggregateSignal::UnchangedCallerImpact {
@@ -1111,8 +1095,7 @@ pub(crate) fn finalize_delta_facts_with_caller_overrides(
         .collect();
     let mut refs_by_source: HashMap<String, Vec<CrossRef>> = HashMap::new();
     for edge in &delta.edges {
-        if !matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType)
-            || edge.from == edge.to
+        if !matches!(edge.kind, EdgeKind::Calls | EdgeKind::ReferencesType) || edge.from == edge.to
         {
             continue;
         }
@@ -1405,7 +1388,10 @@ pub(crate) fn compute_import_edges(
     let mut edges = Vec::new();
     let mut before_imports_by_file: HashMap<String, BTreeSet<String>> = HashMap::new();
     for (path, pf) in before_parsed {
-        let mapped = renamed_files.get(path).cloned().unwrap_or_else(|| path.clone());
+        let mapped = renamed_files
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.clone());
         let set = before_imports_by_file.entry(mapped).or_default();
         for imp in &pf.imports {
             set.insert(imp.source.clone());
@@ -1612,8 +1598,10 @@ pub(crate) fn index_type_symbols_by_name(
     let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (file, pf) in parsed {
         for sym in &pf.symbols {
-            if matches!(sym.kind, change_model::NodeKind::Type | change_model::NodeKind::Class)
-            {
+            if matches!(
+                sym.kind,
+                change_model::NodeKind::Type | change_model::NodeKind::Class
+            ) {
                 map.entry(sym.name.clone())
                     .or_default()
                     .push((file.clone(), sym.canonical_id()));
@@ -1781,12 +1769,14 @@ fn build_groups(
 
     let mut cosmetic_ids = Vec::new();
     let mut substantive_ids = Vec::new();
-    let symbol_map: HashMap<&str, &SymbolDelta> = changed.iter().map(|n| (n.id.as_str(), *n)).collect();
+    let symbol_map: HashMap<&str, &SymbolDelta> =
+        changed.iter().map(|n| (n.id.as_str(), *n)).collect();
 
     for n in &changed {
-        let is_cosmetic = n.ops.iter().all(|op| {
-            matches!(op, EditOp::Moved | EditOp::Renamed | EditOp::CosmeticOnly)
-        });
+        let is_cosmetic = n
+            .ops
+            .iter()
+            .all(|op| matches!(op, EditOp::Moved | EditOp::Renamed | EditOp::CosmeticOnly));
         if is_cosmetic {
             cosmetic_ids.push(n.id.clone());
         } else {
@@ -1823,8 +1813,12 @@ fn build_groups(
             {
                 continue;
             }
-            adj.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
-            adj.entry(edge.to.as_str()).or_default().push(edge.from.as_str());
+            adj.entry(edge.from.as_str())
+                .or_default()
+                .push(edge.to.as_str());
+            adj.entry(edge.to.as_str())
+                .or_default()
+                .push(edge.from.as_str());
         }
     }
     for n in &changed {
@@ -2108,10 +2102,7 @@ fn classify_group_with_roots(
 
     let all_tests = nodes.iter().all(|n| is_test_symbol(n, &test_mod_spans));
 
-    let files: BTreeSet<&str> = nodes
-        .iter()
-        .filter_map(|n| symbol_file_path(n))
-        .collect();
+    let files: BTreeSet<&str> = nodes.iter().filter_map(|n| symbol_file_path(n)).collect();
     let buckets: BTreeSet<String> = files
         .iter()
         .map(|f| scope_bucket(f, package_roots))
@@ -2190,8 +2181,7 @@ fn derive_group_archetype(
         n.visibility == Visibility::Public
             && (n.ops.contains(&EditOp::SignatureChanged)
                 || n.ops.contains(&EditOp::VisibilityChanged)
-                || (matches!(n.kind, NodeKind::Type | NodeKind::Class)
-                    && is_modified_existing(n)))
+                || (matches!(n.kind, NodeKind::Type | NodeKind::Class) && is_modified_existing(n)))
     });
     if has_public_contract_edit || category == GroupCategory::Boundary {
         return GroupArchetype::ApiChange;
@@ -2243,14 +2233,11 @@ fn is_test_symbol(n: &SymbolDelta, test_mod_spans: &[(&str, usize, usize)]) -> b
     if name_lower.starts_with("test_") || name_lower.starts_with("it_") {
         return true;
     }
-    n.after_span
-        .iter()
-        .chain(n.before_span.iter())
-        .any(|sp| {
-            test_mod_spans.iter().any(|&(file, start, end)| {
-                sp.file == file && sp.start_byte >= start && sp.end_byte <= end
-            })
+    n.after_span.iter().chain(n.before_span.iter()).any(|sp| {
+        test_mod_spans.iter().any(|&(file, start, end)| {
+            sp.file == file && sp.start_byte >= start && sp.end_byte <= end
         })
+    })
 }
 
 fn derive_group_scope(
@@ -2340,7 +2327,9 @@ fn derive_group_scope(
             let b_a = &buckets[0];
             let b_b = &buckets[1];
             let directed = dominant_direction(b_a, b_b, comp_set, edges, |nid| {
-                file_by_node.get(nid).map(|f| scope_bucket(f, package_roots))
+                file_by_node
+                    .get(nid)
+                    .map(|f| scope_bucket(f, package_roots))
             });
             match directed {
                 Some((first, second)) => format!("{first}, {second}"),
@@ -2564,7 +2553,8 @@ pub(crate) fn find_uncovered_hunk(
         match change.tag() {
             ChangeTag::Insert => {
                 let line = change.new_index().unwrap_or(0) + 1;
-                if !in_any_range(covered_after, line) && !is_ignorable_top_level_line(change.value())
+                if !in_any_range(covered_after, line)
+                    && !is_ignorable_top_level_line(change.value())
                 {
                     uncovered_added += 1;
                     has_uncovered = true;
@@ -2670,12 +2660,11 @@ mod tests {
         );
 
         let hash = |s: &str| ContentHash::hash_bytes(s.as_bytes());
-        let extract_arc = |cache: &ParsedStateCache, path: &str, src: &str| match cache
-            .get(path, hash(src))
-        {
-            Some(ParsedOutcome::Parsed(pf)) => Arc::clone(pf),
-            _ => panic!("expected cached parsed tree for {path}"),
-        };
+        let extract_arc =
+            |cache: &ParsedStateCache, path: &str, src: &str| match cache.get(path, hash(src)) {
+                Some(ParsedOutcome::Parsed(pf)) => Arc::clone(pf),
+                _ => panic!("expected cached parsed tree for {path}"),
+            };
         let b_arc = extract_arc(&cache, "src/b.ts", b_after);
         let a_arc = extract_arc(&cache, "src/a.ts", a_after_v1);
         let files_v2 = vec![
@@ -2811,8 +2800,10 @@ mod tests {
         assert!(staged.symbols.iter().any(|n| n.name == "fresh"));
         assert!(staged.files.iter().any(|h| h.file == "src/broken.ts"));
         assert!(
-            staged.edges.iter().any(|e| e.from.contains("caller.ts:run")
-                && e.to.contains("api.ts:alpha"))
+            staged
+                .edges
+                .iter()
+                .any(|e| e.from.contains("caller.ts:run") && e.to.contains("api.ts:alpha"))
         );
         assert_eq!(
             serde_json::to_value(&staged).unwrap(),
@@ -3005,8 +2996,7 @@ mod tests {
         );
         let mut tmap = HashMap::new();
         tmap.insert("t1", &t1);
-        let (arch, scope) =
-            classify_group(&["t1".into()], &tmap, &[], GroupCategory::Logic, 0);
+        let (arch, scope) = classify_group(&["t1".into()], &tmap, &[], GroupCategory::Logic, 0);
         assert_eq!(arch, GroupArchetype::Tests);
         assert_eq!(scope, "tests/auth_tests.rs");
 
@@ -3039,8 +3029,7 @@ mod tests {
         );
         let mut smap = HashMap::new();
         smap.insert("s1", &sig);
-        let (arch, scope) =
-            classify_group(&["s1".into()], &smap, &[], GroupCategory::Boundary, 0);
+        let (arch, scope) = classify_group(&["s1".into()], &smap, &[], GroupCategory::Boundary, 0);
         assert_eq!(arch, GroupArchetype::ApiChange);
         assert_eq!(scope, "src/auth.ts");
 
@@ -3090,13 +3079,7 @@ mod tests {
         );
         let mut map = HashMap::new();
         map.insert("m1", &fmt);
-        let (arch, scope) = classify_group(
-            &["m1".into()],
-            &map,
-            &[],
-            GroupCategory::Cosmetic,
-            0,
-        );
+        let (arch, scope) = classify_group(&["m1".into()], &map, &[], GroupCategory::Cosmetic, 0);
         assert_eq!(arch, GroupArchetype::Cosmetic);
         assert_eq!(scope, "src/session_store.ts");
 
@@ -3121,11 +3104,9 @@ mod tests {
                 )
             })
             .collect();
-        let fmap: HashMap<&str, &SymbolDelta> =
-            owned.iter().map(|n| (n.id.as_str(), n)).collect();
+        let fmap: HashMap<&str, &SymbolDelta> = owned.iter().map(|n| (n.id.as_str(), n)).collect();
         let ids: Vec<String> = owned.iter().map(|n| n.id.clone()).collect();
-        let (_, scope) =
-            classify_group(&ids, &fmap, &[], GroupCategory::Logic, 0);
+        let (_, scope) = classify_group(&ids, &fmap, &[], GroupCategory::Logic, 0);
         assert_eq!(scope, "code-analysis (4 files)");
     }
 
@@ -3208,11 +3189,9 @@ mod tests {
         map.insert("tm", &test_mod);
         map.insert("it1", &inner_test);
 
-        let (arch, _) =
-            classify_group(&["tm".into()], &map, &[], GroupCategory::Logic, 0);
+        let (arch, _) = classify_group(&["tm".into()], &map, &[], GroupCategory::Logic, 0);
         assert_eq!(arch, GroupArchetype::Tests);
-        let (arch, _) =
-            classify_group(&["it1".into()], &map, &[], GroupCategory::Logic, 0);
+        let (arch, _) = classify_group(&["it1".into()], &map, &[], GroupCategory::Logic, 0);
         assert_eq!(arch, GroupArchetype::Tests);
 
         // Modified root with 2 created helpers -> LogicUpdate (not NewFeature)

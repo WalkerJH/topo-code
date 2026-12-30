@@ -67,14 +67,8 @@ pub fn compute_scope_receipt(messages: &[ChatMessage]) -> Option<ScopeReceipt> {
         }
 
         if name == "edit" {
-            let old_string = args
-                .get("old_string")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let new_string = args
-                .get("new_string")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let old_string = args.get("old_string").and_then(Value::as_str).unwrap_or("");
+            let new_string = args.get("new_string").and_then(Value::as_str).unwrap_or("");
             let replace_all = args
                 .get("replace_all")
                 .and_then(Value::as_bool)

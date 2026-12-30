@@ -52,7 +52,9 @@ impl ParsedStateCache {
     }
 
     pub fn get(&self, path: &str, hash: ContentHash) -> Option<&ParsedOutcome> {
-        self.entries.get(path).and_then(|versions| versions.get(&hash))
+        self.entries
+            .get(path)
+            .and_then(|versions| versions.get(&hash))
     }
 
     pub fn insert(&mut self, path: String, hash: ContentHash, outcome: ParsedOutcome) {
@@ -105,7 +107,6 @@ impl ParsedStateCache {
         self.insert(path.to_string(), hash, outcome.clone());
         outcome
     }
-
 }
 
 pub fn parse_outcome_uncached(

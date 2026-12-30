@@ -82,11 +82,9 @@ end
     let read = sym("read_config");
     assert!(read.ops.contains(&EditOp::Wrapped), "ops: {:?}", read.ops);
     assert!(
-        read.structural_hunks
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .any(|h| matches!(h, StructuralHunk::Wrapper { wrapper_kind, .. } if wrapper_kind == "begin")),
+        read.structural_hunks.as_deref().unwrap_or(&[]).iter().any(
+            |h| matches!(h, StructuralHunk::Wrapper { wrapper_kind, .. } if wrapper_kind == "begin")
+        ),
         "hunks: {:?}",
         read.structural_hunks
     );

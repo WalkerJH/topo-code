@@ -111,8 +111,9 @@ impl FileClassifier {
         if let Some(global) = gitconfig_excludes_path() {
             let _ = excludes_builder.add(global);
         }
-        let git_excludes =
-            excludes_builder.build().unwrap_or_else(|_| Gitignore::empty());
+        let git_excludes = excludes_builder
+            .build()
+            .unwrap_or_else(|_| Gitignore::empty());
 
         Self {
             repo,
@@ -131,9 +132,12 @@ impl FileClassifier {
         }
         let path = Path::new(rel);
         if path.is_absolute()
-            || path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || path.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return None;
         }
@@ -172,7 +176,8 @@ impl FileClassifier {
 
     fn gitignored_full(&self, full_path: &Path, is_dir: bool) -> bool {
         let mut ignored = matches!(
-            self.git_excludes.matched_path_or_any_parents(full_path, is_dir),
+            self.git_excludes
+                .matched_path_or_any_parents(full_path, is_dir),
             ignore::Match::Ignore(_)
         );
 
@@ -255,8 +260,7 @@ impl FileClassifier {
         let rel = Self::normalize_rel(rel_path)?;
         let full = self.repo.join(&rel);
         let is_gitignored = self.gitignored_full(&full, false);
-        let is_agent_hidden =
-            Self::match_topo_root(self.topoagent.as_ref(), &full, false);
+        let is_agent_hidden = Self::match_topo_root(self.topoagent.as_ref(), &full, false);
         let is_indexed_ignored = is_gitignored
             || Self::match_topo_root(self.topoindex.as_ref(), &full, false)
             || is_agent_hidden;
@@ -282,8 +286,7 @@ impl FileClassifier {
     }
 
     pub fn is_supported(&self, rel_path: &str) -> bool {
-        self.classify_path(rel_path)
-            .is_some_and(|c| c.supported)
+        self.classify_path(rel_path).is_some_and(|c| c.supported)
     }
 
     /// True when the path is language-eligible and not ignored, without requiring it to exist
@@ -410,10 +413,7 @@ pub fn is_structural_path(rel_path: &str) -> bool {
         return true;
     }
     let path = Path::new(rel);
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     file_name == ".gitignore" || is_package_marker_path(rel)
 }
 
@@ -465,7 +465,11 @@ mod tests {
         fs::write(repo.join("src/secret.rs"), "pub fn secret() {}\n").unwrap();
         fs::write(repo.join("src/main.rs"), "pub fn main() {}\n").unwrap();
         fs::write(repo.join("README.md"), "# docs\n").unwrap();
-        fs::write(repo.join("src/big.rs"), "x".repeat(MAX_INDEX_FILE_BYTES as usize + 1)).unwrap();
+        fs::write(
+            repo.join("src/big.rs"),
+            "x".repeat(MAX_INDEX_FILE_BYTES as usize + 1),
+        )
+        .unwrap();
 
         let c = FileClassifier::new(&repo);
         assert!(c.is_gitignored("ignored/drop.rs"));

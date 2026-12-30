@@ -190,12 +190,7 @@ impl LanguageAdapter for RustAdapter {
                 let mut combined: Vec<String> = importing_mod;
                 combined.extend(segs.iter().map(|s| (*s).to_string()));
                 let combined_refs: Vec<&str> = combined.iter().map(String::as_str).collect();
-                return rust_path_matches_module(
-                    &combined_refs,
-                    &target_mod,
-                    symbol_name,
-                    false,
-                );
+                return rust_path_matches_module(&combined_refs, &target_mod, symbol_name, false);
             }
             false
         })

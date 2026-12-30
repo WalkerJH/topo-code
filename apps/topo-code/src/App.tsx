@@ -28,6 +28,7 @@ import {
   fetchSemanticStatus,
   fileJumpShortcutHint,
   formatFileLineLabel,
+  GitActions,
   GroupView,
   type HealthStatus,
   ICON_SIZE,
@@ -592,6 +593,8 @@ const TopBar: React.FC<TopBarProps> = ({
 interface WorkspaceTopBarProps {
   surface: WorkspaceSurface;
   onSurfaceChange: (surface: WorkspaceSurface) => void;
+  repo: string | null;
+  hasUnsavedFiles: boolean;
   trail: TrailState;
   onTrailBack: () => void;
   onTrailForward: () => void;
@@ -601,6 +604,8 @@ interface WorkspaceTopBarProps {
 const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
   surface,
   onSurfaceChange,
+  repo,
+  hasUnsavedFiles,
   trail,
   onTrailBack,
   onTrailForward,
@@ -611,29 +616,37 @@ const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
       <SurfaceSwitch surface={surface} onChange={onSurfaceChange} />
     </div>
     <div className={styles.paneTopBarMain}>
-      {surface === "code" && (
-        <>
-          <TrailBar
-            trail={trail}
-            onBack={onTrailBack}
-            onForward={onTrailForward}
-          />
-          <div className={styles.paneTopBarActions}>
-            <span className={styles.paneTopBarDivider} aria-hidden="true" />
-            <Button
-              size="xs"
-              variant="ghost"
-              className={styles.jumpButton}
-              onClick={onOpenFileJump}
-              title="Jump to file (Ctrl/Cmd+P)"
-            >
-              <Search size={ICON_SIZE.xs} aria-hidden="true" />
-              Jump
-              <kbd className={styles.keyHint}>{fileJumpShortcutHint()}</kbd>
-            </Button>
-          </div>
-        </>
-      )}
+      <div className={styles.paneTopBarLeft}>
+        {surface === "code" && (
+          <>
+            <TrailBar
+              trail={trail}
+              onBack={onTrailBack}
+              onForward={onTrailForward}
+            />
+            <div className={styles.paneTopBarActions}>
+              <Button
+                size="xs"
+                variant="ghost"
+                className={styles.jumpButton}
+                onClick={onOpenFileJump}
+                title="Jump to file (Ctrl/Cmd+P)"
+              >
+                <Search size={ICON_SIZE.xs} aria-hidden="true" />
+                Jump
+                <kbd className={styles.keyHint}>{fileJumpShortcutHint()}</kbd>
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+      <div className={styles.paneTopBarRight}>
+        <GitActions
+          key={`${repo ?? ""}:${hasUnsavedFiles ? "unsaved" : "saved"}`}
+          repo={repo}
+          disabled={hasUnsavedFiles}
+        />
+      </div>
     </div>
   </header>
 );
@@ -2100,6 +2113,8 @@ export const App: React.FC = () => {
             <WorkspaceTopBar
               surface={surface}
               onSurfaceChange={handleSurfaceChange}
+              repo={repo}
+              hasUnsavedFiles={openFiles.some((file) => file.dirty)}
               trail={trail}
               onTrailBack={handleTrailBack}
               onTrailForward={handleTrailForward}

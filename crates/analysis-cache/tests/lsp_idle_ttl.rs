@@ -92,7 +92,11 @@ async fn idle_sessions_shut_down_after_ttl() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(stopped, "session did not shut down after idle TTL: {:?}", manager.status(Some(&repo)));
+    assert!(
+        stopped,
+        "session did not shut down after idle TTL: {:?}",
+        manager.status(Some(&repo))
+    );
     if let Some(pid) = pid {
         let alive = std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])

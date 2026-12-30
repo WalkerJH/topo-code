@@ -1,9 +1,9 @@
 use anyhow::{Result, bail};
+use change_model::{EdgeChange, EdgeKind, Resolution, SourceSpan, SymbolDelta, SystemDelta};
+pub use code_analysis::read_span_snippet;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use change_model::{EdgeChange, EdgeKind, Resolution, SourceSpan, SymbolDelta, SystemDelta};
-pub use code_analysis::read_span_snippet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NeighborEntry {
@@ -56,7 +56,10 @@ pub fn get_neighborhood(
     for edge in &delta.edges {
         if include_callers && edge.to == symbol.id {
             if let Some(other) = by_id.get(edge.from.as_str()) {
-                let span = other.after_span.clone().or_else(|| other.before_span.clone());
+                let span = other
+                    .after_span
+                    .clone()
+                    .or_else(|| other.before_span.clone());
                 let snippet = span.as_ref().and_then(|s| read_span_snippet(repo, s));
                 neighbors.push(NeighborEntry {
                     direction: "caller".to_string(),
@@ -74,7 +77,10 @@ pub fn get_neighborhood(
         }
         if include_callees && edge.from == symbol.id {
             if let Some(other) = by_id.get(edge.to.as_str()) {
-                let span = other.after_span.clone().or_else(|| other.before_span.clone());
+                let span = other
+                    .after_span
+                    .clone()
+                    .or_else(|| other.before_span.clone());
                 let snippet = span.as_ref().and_then(|s| read_span_snippet(repo, s));
                 neighbors.push(NeighborEntry {
                     direction: "callee".to_string(),

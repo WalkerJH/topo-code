@@ -1,4 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { Plus, X } from "lucide-react";
@@ -34,7 +35,7 @@ export interface ConsolePaneProps {
   active: boolean;
 }
 
-function readTerminalTheme(): ITheme {
+export function readTerminalTheme(): ITheme {
   const cs = getComputedStyle(document.documentElement);
   const v = (name: string, fallback: string) =>
     cs.getPropertyValue(name).trim() || fallback;
@@ -96,7 +97,7 @@ function readTerminalTheme(): ITheme {
   };
 }
 
-function readTerminalFont(): string {
+export function readTerminalFont(): string {
   const cs = getComputedStyle(document.documentElement);
   return (
     cs.getPropertyValue("--font-mono").trim() ||
@@ -157,7 +158,10 @@ const ConsoleTerminalView: React.FC<ConsoleTerminalViewProps> = ({
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 14,
-      lineHeight: 1.35,
+      lineHeight: 1,
+      letterSpacing: 0,
+      customGlyphs: true,
+      rescaleOverlappingGlyphs: true,
       fontFamily: readTerminalFont(),
       theme: readTerminalTheme(),
       scrollback: 5000,
@@ -165,6 +169,16 @@ const ConsoleTerminalView: React.FC<ConsoleTerminalViewProps> = ({
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(host);
+
+    try {
+      const webglAddon = new WebglAddon();
+      webglAddon.onContextLoss(() => {
+        webglAddon.dispose();
+      });
+      term.loadAddon(webglAddon);
+    } catch {
+      // Keep xterm's DOM renderer when WebGL2 is unavailable.
+    }
 
     terminalRef.current = term;
     fitAddonRef.current = fitAddon;

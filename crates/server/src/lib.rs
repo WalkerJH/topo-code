@@ -95,6 +95,7 @@ struct AppState {
     agent: Arc<agent::AgentRuntime>,
     active: Mutex<ActiveRepo>,
     model_cache: Arc<Mutex<HashMap<(String, String), ModelCacheEntry>>>,
+    git_lock: tokio::sync::Mutex<()>,
 }
 
 /// Runs an async HTTP + SSE server for the Topo Code workspace UI (with CORS enabled).
@@ -265,6 +266,7 @@ async fn prepare_server(
             progress: None,
         }),
         model_cache: Arc::new(Mutex::new(HashMap::new())),
+        git_lock: tokio::sync::Mutex::new(()),
     });
 
     if let Some(repo) = &canonical_repo {
@@ -312,10 +314,7 @@ async fn prepare_server(
         .route("/api/agent/prompt", post(handle_agent_prompt))
         .route("/api/agent/stop", post(handle_agent_stop))
         .route("/api/agent/reset", post(handle_agent_reset))
-        .route(
-            "/api/agent/sessions",
-            get(handle_agent_sessions_list),
-        )
+        .route("/api/agent/sessions", get(handle_agent_sessions_list))
         .route(
             "/api/agent/sessions/{id}",
             delete(handle_agent_session_delete).patch(handle_agent_session_update),
@@ -388,6 +387,18 @@ async fn prepare_server(
             "/api/console/sessions/{id}/ws",
             get(handle_console_session_ws),
         )
+        .route("/api/git/status", get(handle_git_status))
+        .route("/api/git/info", get(handle_git_info))
+        .route("/api/git/branches", get(handle_git_branches))
+        .route("/api/git/stage", post(handle_git_stage))
+        .route("/api/git/stash", post(handle_git_stash))
+        .route("/api/git/stash/apply", post(handle_git_stash_apply))
+        .route("/api/git/commit", post(handle_git_commit))
+        .route("/api/git/switch", post(handle_git_switch))
+        .route("/api/git/fetch", post(handle_git_fetch))
+        .route("/api/git/pull", post(handle_git_pull))
+        .route("/api/git/pull-branch", post(handle_git_pull_branch))
+        .route("/api/git/push", post(handle_git_push))
         .route("/api/agent/models", get(handle_agent_models))
         .with_state(state.clone());
 
@@ -441,9 +452,7 @@ async fn activate_repo(state: Arc<AppState>, requested: &Path) -> Result<PathBuf
         active.error = None;
         active.progress = None;
         active.head_oid = persisted_head.as_ref().and_then(|h| h.head_oid.clone());
-        active.head_symbolic_ref = persisted_head
-            .as_ref()
-            .and_then(|h| h.symbolic_ref.clone());
+        active.head_symbolic_ref = persisted_head.as_ref().and_then(|h| h.symbolic_ref.clone());
         active.head_fingerprint = persisted_head.as_ref().map(|h| h.fingerprint.clone());
         active.warmup_token
     };
@@ -546,14 +555,15 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
 
         let state_c = state.clone();
         let repo_c = repo.clone();
-        let verify = tokio::task::spawn_blocking(move || -> Result<code_analysis::IndexBatchStatus> {
-            let mut cache = state_c
-                .index_cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
-            cache.verify_manifest(&repo_c)
-        })
-        .await;
+        let verify =
+            tokio::task::spawn_blocking(move || -> Result<code_analysis::IndexBatchStatus> {
+                let mut cache = state_c
+                    .index_cache
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
+                cache.verify_manifest(&repo_c)
+            })
+            .await;
         let status = match verify {
             Ok(Ok(status)) => status,
             Ok(Err(e)) => {
@@ -669,21 +679,29 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
         );
         // Resolve current HEAD identity (unborn HEAD is an explicit empty base state).
         let repo_c = repo.clone();
-        let head_resolved = tokio::task::spawn_blocking(move || {
-            repo_git::read_head_identity(&repo_c)
-        })
-        .await;
+        let head_resolved =
+            tokio::task::spawn_blocking(move || repo_git::read_head_identity(&repo_c)).await;
         if !is_current_active(&state, &repo, token) {
             return;
         }
         let identity = match head_resolved {
             Ok(Ok(identity)) => identity,
             Ok(Err(e)) => {
-                fail_warmup(&state, &repo, token, format!("HEAD resolution failed: {e:#}"));
+                fail_warmup(
+                    &state,
+                    &repo,
+                    token,
+                    format!("HEAD resolution failed: {e:#}"),
+                );
                 return;
             }
             Err(e) => {
-                fail_warmup(&state, &repo, token, format!("HEAD resolution join error: {e}"));
+                fail_warmup(
+                    &state,
+                    &repo,
+                    token,
+                    format!("HEAD resolution join error: {e}"),
+                );
                 return;
             }
         };
@@ -720,7 +738,6 @@ fn spawn_warmup(state: Arc<AppState>, repo: PathBuf, token: u64) {
         let _ = repo_label;
     });
 }
-
 
 #[derive(Debug, Deserialize)]
 struct RepoLoadRequest {
@@ -816,22 +833,23 @@ fn spawn_git_metadata_watcher(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let git_dir_cb = git_dir.clone();
     let common_dir_cb = common_dir.clone();
-    let mut watcher = recommended_watcher(
-        move |res: notify::Result<NotifyEvent>| {
-            let Ok(ev) = res else { return };
-            if is_mutating_event(&ev)
-                && ev
-                    .paths
-                    .iter()
-                    .any(|p| is_ref_metadata_path(p, &git_dir_cb, &common_dir_cb, reftable))
-            {
-                let _ = tx.send(());
-            }
-        },
-    )
+    let mut watcher = recommended_watcher(move |res: notify::Result<NotifyEvent>| {
+        let Ok(ev) = res else { return };
+        if is_mutating_event(&ev)
+            && ev
+                .paths
+                .iter()
+                .any(|p| is_ref_metadata_path(p, &git_dir_cb, &common_dir_cb, reftable))
+        {
+            let _ = tx.send(());
+        }
+    })
     .ok()?;
 
-    if watcher.watch(&git_dir, RecursiveMode::NonRecursive).is_err() {
+    if watcher
+        .watch(&git_dir, RecursiveMode::NonRecursive)
+        .is_err()
+    {
         return None;
     }
     if common_dir != git_dir {
@@ -945,17 +963,15 @@ fn spawn_repo_watcher(
 ) -> Option<Arc<Mutex<RecommendedWatcher>>> {
     let repo = repo_git::canonical_git_repo(repo).ok()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RepoWatcherMsg>();
-    let mut watcher = recommended_watcher(
-        move |res: notify::Result<NotifyEvent>| {
-            let Ok(ev) = res else { return };
-            if ev.need_rescan() {
-                let _ = tx.send(RepoWatcherMsg::Rescan);
-            }
-            if is_mutating_event(&ev) && !ev.paths.is_empty() {
-                let _ = tx.send(RepoWatcherMsg::Paths(ev.paths));
-            }
-        },
-    )
+    let mut watcher = recommended_watcher(move |res: notify::Result<NotifyEvent>| {
+        let Ok(ev) = res else { return };
+        if ev.need_rescan() {
+            let _ = tx.send(RepoWatcherMsg::Rescan);
+        }
+        if is_mutating_event(&ev) && !ev.paths.is_empty() {
+            let _ = tx.send(RepoWatcherMsg::Paths(ev.paths));
+        }
+    })
     .ok()?;
 
     if watch_relevant_dirs(&mut watcher, &repo).is_err() {
@@ -1042,7 +1058,9 @@ fn spawn_repo_watcher(
                         cache.key = None;
                         cache.delta = None;
                     }
-                    let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
+                    let _ = state.events_tx.send(DeltaUpdatedPayload {
+                        repo: repo_label.clone(),
+                    });
                 }
                 continue;
             }
@@ -1117,16 +1135,15 @@ fn spawn_repo_watcher(
             let has_unindexed = !unindexed_relevant.is_empty();
             let paths_for_semantic: Vec<String> = relevant.iter().cloned().collect();
             let paths: Vec<String> = relevant.into_iter().chain(unindexed_relevant).collect();
-            let sync_res = tokio::task::spawn_blocking(
-                move || -> Result<code_analysis::IndexRefreshStats> {
+            let sync_res =
+                tokio::task::spawn_blocking(move || -> Result<code_analysis::IndexRefreshStats> {
                     let mut cache = state_c
                         .index_cache
                         .lock()
                         .map_err(|_| anyhow::anyhow!("index cache poisoned"))?;
                     cache.sync_paths(&repo_c, &paths)
-                },
-            )
-            .await;
+                })
+                .await;
             if let Ok(Ok(stats)) = sync_res
                 && (has_structural
                     || has_unindexed
@@ -1143,7 +1160,9 @@ fn spawn_repo_watcher(
                 if !paths_for_semantic.is_empty() {
                     state.lsp.sync_paths(&repo, &paths_for_semantic);
                 }
-                let _ = state.events_tx.send(DeltaUpdatedPayload { repo: repo_label.clone() });
+                let _ = state.events_tx.send(DeltaUpdatedPayload {
+                    repo: repo_label.clone(),
+                });
             }
         }
     });
@@ -1151,10 +1170,7 @@ fn spawn_repo_watcher(
     Some(watcher)
 }
 
-fn watch_relevant_dirs(
-    watcher: &mut dyn Watcher,
-    root: &Path,
-) -> notify::Result<()> {
+fn watch_relevant_dirs(watcher: &mut dyn Watcher, root: &Path) -> notify::Result<()> {
     let classifier = code_analysis::FileClassifier::new(root);
     watch_relevant_dirs_from(watcher, root, root, &classifier, None)
 }
@@ -1301,10 +1317,12 @@ fn requested_repo_from_params(
 
 fn require_active_repo(state: &AppState, requested: &Path) -> Result<PathBuf, Response> {
     let canonical = std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
-    let active = state
-        .active
-        .lock()
-        .map_err(|_| json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "active repo mutex poisoned"))?;
+    let active = state.active.lock().map_err(|_| {
+        json_error_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "active repo mutex poisoned",
+        )
+    })?;
     let Some(active_repo) = active.repo.as_ref() else {
         return Err(no_active_repo_response());
     };
@@ -1318,10 +1336,12 @@ fn require_active_repo(state: &AppState, requested: &Path) -> Result<PathBuf, Re
 }
 
 fn require_ready_active(state: &AppState) -> Result<PathBuf, Response> {
-    let active = state
-        .active
-        .lock()
-        .map_err(|_| json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "active repo mutex poisoned"))?;
+    let active = state.active.lock().map_err(|_| {
+        json_error_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "active repo mutex poisoned",
+        )
+    })?;
     let Some(repo) = active.repo.clone() else {
         return Err(no_active_repo_response());
     };
@@ -1337,10 +1357,12 @@ fn require_ready_active(state: &AppState) -> Result<PathBuf, Response> {
 
 fn require_ready_repo(state: &AppState, requested: &Path) -> Result<PathBuf, Response> {
     let canonical = require_active_repo(state, requested)?;
-    let active = state
-        .active
-        .lock()
-        .map_err(|_| json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "active repo mutex poisoned"))?;
+    let active = state.active.lock().map_err(|_| {
+        json_error_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "active repo mutex poisoned",
+        )
+    })?;
     if !active.ready {
         return Err(snapshot_not_ready_response(
             &canonical,
@@ -1912,7 +1934,12 @@ async fn handle_editor_buffer(
                 dirty.mark_clean(&repo, &rel);
             }
         }
-        Err(_) => return json_error_status(StatusCode::INTERNAL_SERVER_ERROR, "dirty buffer registry poisoned"),
+        Err(_) => {
+            return json_error_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dirty buffer registry poisoned",
+            );
+        }
     }
 
     if req.dirty {
@@ -2091,11 +2118,7 @@ async fn handle_agent_prompt(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let model = req
-        .model
-        .as_deref()
-        .unwrap_or("")
-        .to_string();
+    let model = req.model.as_deref().unwrap_or("").to_string();
     let anchor = req.task_anchor();
 
     let config = agent::AgentConfig {
@@ -2299,7 +2322,9 @@ async fn handle_agent_session_update(
         return resp;
     }
     let Some(resolved) = req.resolved else {
-        return json_err(anyhow::anyhow!("no supported session update field provided"));
+        return json_err(anyhow::anyhow!(
+            "no supported session update field provided"
+        ));
     };
     match state.agent.set_session_resolved(&id, resolved) {
         Ok(resolved_at) => json_ok(
@@ -2318,10 +2343,7 @@ async fn handle_agent_settings_get(State(state): State<Arc<AppState>>) -> Respon
     let summary_model = state
         .agent
         .store()
-        .and_then(|s| {
-            s.get_setting(agent::store::SETTING_SUMMARY_MODEL)
-                .ok()
-        })
+        .and_then(|s| s.get_setting(agent::store::SETTING_SUMMARY_MODEL).ok())
         .flatten();
     json_ok(json!({ "summary_model": summary_model }).to_string())
 }
@@ -2690,14 +2712,15 @@ async fn handle_language_packs_configure(
         .filter_map(|value| normalize_pack_id(value).map(str::to_string))
         .collect();
     let state_c = state.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePacksResponse> {
-        let mut registry = state_c
-            .language_packs
-            .lock()
-            .map_err(|_| anyhow::anyhow!("language server registry poisoned"))?;
-        registry.configure(&selected)
-    })
-    .await;
+    let res =
+        tokio::task::spawn_blocking(move || -> Result<analysis_cache::LanguagePacksResponse> {
+            let mut registry = state_c
+                .language_packs
+                .lock()
+                .map_err(|_| anyhow::anyhow!("language server registry poisoned"))?;
+            registry.configure(&selected)
+        })
+        .await;
     match res {
         Ok(Ok(response)) => {
             if let Ok(mut cache) = state.latest_worktree_delta.lock() {
@@ -2853,6 +2876,384 @@ async fn handle_semantic_position(
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct GitRepoRequest {
+    repo: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitStageRequest {
+    repo: Option<String>,
+    files: Vec<String>,
+    staged: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitCommitRequest {
+    repo: Option<String>,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitSwitchRequest {
+    repo: Option<String>,
+    branch: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitPullBranchRequest {
+    repo: Option<String>,
+    remote: String,
+    branch: String,
+}
+
+fn git_repo_from_request(state: &AppState, requested: Option<&str>) -> Result<PathBuf, Response> {
+    let requested = requested
+        .map(str::trim)
+        .filter(|repo| !repo.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| active_repo_path(state));
+    let Some(requested) = requested else {
+        return Err(no_active_repo_response());
+    };
+    require_active_repo(state, &requested)
+}
+
+fn git_origin_allowed(headers: &HeaderMap) -> bool {
+    console::is_allowed_origin(headers)
+}
+
+fn forbidden_git_origin_response() -> Response {
+    json_error_status(StatusCode::FORBIDDEN, "origin not allowed for git endpoint")
+}
+
+fn invalidate_after_git_mutation(state: &AppState, repo: &Path) {
+    if let Ok(mut cache) = state.latest_worktree_delta.lock() {
+        cache.key = None;
+        cache.delta = None;
+    }
+    if let Ok(mut cache) = state.file_list_cache.lock() {
+        cache.key = None;
+        cache.payload = None;
+        cache.fetched_at = None;
+    }
+    let changed = refresh_head_identity(state, repo).unwrap_or(false);
+    if changed {
+        return;
+    }
+    let is_active_ready = state
+        .active
+        .lock()
+        .map(|active| active.repo.as_deref() == Some(repo) && active.ready)
+        .unwrap_or(false);
+    if is_active_ready {
+        let _ = state.events_tx.send(DeltaUpdatedPayload {
+            repo: repo.to_string_lossy().to_string(),
+        });
+    }
+}
+
+async fn handle_git_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let requested = params.get("repo").map(String::as_str);
+    let repo = match git_repo_from_request(&state, requested) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    match tokio::task::spawn_blocking(move || repo_git::git_status_files(&repo)).await {
+        Ok(Ok(files)) => serialize_json(&json!({ "files": files })),
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git status task failed: {err}")),
+    }
+}
+
+async fn handle_git_info(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let requested = params.get("repo").map(String::as_str);
+    let repo = match git_repo_from_request(&state, requested) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    match tokio::task::spawn_blocking(move || repo_git::branch_info(&repo)).await {
+        Ok(Ok(info)) => serialize_json(&info),
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git info task failed: {err}")),
+    }
+}
+
+async fn handle_git_branches(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let requested = params.get("repo").map(String::as_str);
+    let repo = match git_repo_from_request(&state, requested) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    match tokio::task::spawn_blocking(move || repo_git::list_branches(&repo)).await {
+        Ok(Ok(branches)) => serialize_json(&branches),
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git branches task failed: {err}")),
+    }
+}
+
+async fn handle_git_stage(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitStageRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    let _guard = state.git_lock.lock().await;
+    let files = req.files;
+    let staged = req.staged;
+    let result =
+        tokio::task::spawn_blocking(move || repo_git::stage_paths(&repo, &files, staged)).await;
+    match result {
+        Ok(Ok(files)) => serialize_json(&json!({ "files": files })),
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git stage task failed: {err}")),
+    }
+}
+
+async fn run_git_single_operation(
+    state: Arc<AppState>,
+    repo: PathBuf,
+    operation: impl FnOnce(&Path) -> Result<String> + Send + 'static,
+) -> Response {
+    let _guard = state.git_lock.lock().await;
+    let repo_for_task = repo.clone();
+    let result = tokio::task::spawn_blocking(move || operation(&repo_for_task)).await;
+    match result {
+        Ok(Ok(output)) => {
+            invalidate_after_git_mutation(&state, &repo);
+            json_ok(json!({ "ok": true, "output": output }).to_string())
+        }
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git operation task failed: {err}")),
+    }
+}
+
+async fn handle_git_stash(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitRepoRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    run_git_single_operation(state, repo, repo_git::stash_push).await
+}
+
+async fn handle_git_stash_apply(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitRepoRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    run_git_single_operation(state, repo, repo_git::stash_apply).await
+}
+
+async fn handle_git_commit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitCommitRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    let message = req.message;
+    run_git_single_operation(state, repo, move |repo| repo_git::commit(repo, &message)).await
+}
+
+async fn handle_git_switch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitSwitchRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    let branch = req.branch;
+    run_git_single_operation(state, repo, move |repo| {
+        repo_git::switch_branch(repo, &branch)
+    })
+    .await
+}
+
+async fn start_git_command_session(
+    state: Arc<AppState>,
+    repo: PathBuf,
+    args: Vec<String>,
+    title: String,
+) -> Response {
+    let console = Arc::clone(&state.console);
+    let state_for_exit = Arc::clone(&state);
+    let repo_for_exit = repo.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let on_exit: Option<Box<dyn FnOnce() + Send>> = Some(Box::new(move || {
+            invalidate_after_git_mutation(&state_for_exit, &repo_for_exit);
+        }));
+        console.create_command_session(&repo, "git", &arg_refs, &title, on_exit)
+    })
+    .await;
+    match result {
+        Ok(Ok(created)) => (StatusCode::CREATED, Json(created)).into_response(),
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git command task failed: {err}")),
+    }
+}
+
+async fn handle_git_fetch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitRepoRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    start_git_command_session(
+        state,
+        repo,
+        vec!["fetch".to_string(), "--prune".to_string()],
+        "git fetch".to_string(),
+    )
+    .await
+}
+
+async fn handle_git_pull(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitRepoRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    let repo_for_preflight = repo.clone();
+    let preflight =
+        tokio::task::spawn_blocking(move || repo_git::pull_preflight(&repo_for_preflight)).await;
+    match preflight {
+        Ok(Ok(_upstream)) => {
+            start_git_command_session(
+                state,
+                repo,
+                vec!["pull".to_string()],
+                "git pull".to_string(),
+            )
+            .await
+        }
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!("git pull preflight task failed: {err}")),
+    }
+}
+
+async fn handle_git_pull_branch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitPullBranchRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    let remote = req.remote;
+    let branch = req.branch;
+    let repo_for_preflight = repo.clone();
+    let remote_for_preflight = remote.clone();
+    let branch_for_preflight = branch.clone();
+    let preflight = tokio::task::spawn_blocking(move || {
+        repo_git::pull_branch_preflight(
+            &repo_for_preflight,
+            &remote_for_preflight,
+            &branch_for_preflight,
+        )
+    })
+    .await;
+    match preflight {
+        Ok(Ok((remote, branch))) => {
+            let title = format!("git pull {remote} {branch}");
+            start_git_command_session(state, repo, vec!["pull".to_string(), remote, branch], title)
+                .await
+        }
+        Ok(Err(err)) => json_err(err),
+        Err(err) => json_err(anyhow::anyhow!(
+            "git pull branch preflight task failed: {err}"
+        )),
+    }
+}
+
+async fn handle_git_push(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GitRepoRequest>,
+) -> Response {
+    if !git_origin_allowed(&headers) {
+        return forbidden_git_origin_response();
+    }
+    let repo = match git_repo_from_request(&state, req.repo.as_deref()) {
+        Ok(repo) => repo,
+        Err(response) => return response,
+    };
+    start_git_command_session(
+        state,
+        repo,
+        vec!["push".to_string()],
+        "git push".to_string(),
+    )
+    .await
+}
+
 #[derive(Debug, Deserialize)]
 struct DeleteMappedRepoQuery {
     repo_key: String,
@@ -2946,12 +3347,7 @@ async fn handle_console_session_create(
         return forbidden_origin_response();
     }
     let req = body.map(|Json(b)| b).unwrap_or_default();
-    let repo = match req
-        .repo
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let repo = match req.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(requested) => match repo_git::canonical_git_repo(Path::new(requested)) {
             Ok(canonical) => canonical,
             Err(err) => {
@@ -2974,7 +3370,9 @@ async fn handle_console_session_create(
         },
     };
     let console = state.console.clone();
-    let created = tokio::task::spawn_blocking(move || console.create_session(&repo, req.cols, req.rows)).await;
+    let created =
+        tokio::task::spawn_blocking(move || console.create_session(&repo, req.cols, req.rows))
+            .await;
     match created {
         Ok(Ok(session)) => (StatusCode::CREATED, Json(session)).into_response(),
         Ok(Err(err)) => (
@@ -3048,9 +3446,7 @@ async fn bridge_console_ws(socket: WebSocket, session: Arc<console::ConsoleSessi
     let (mut ws_tx, mut ws_rx) = futures_util::StreamExt::split(socket);
     let (backlog, mut output_rx, mut exit_rx) = session.subscribe();
 
-    if !backlog.is_empty()
-        && ws_tx.send(WsMessage::Binary(backlog.into())).await.is_err()
-    {
+    if !backlog.is_empty() && ws_tx.send(WsMessage::Binary(backlog.into())).await.is_err() {
         return;
     }
 
@@ -3124,7 +3520,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use std::process::Command;
-    
+
     fn init_temp_repo(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "server_{label}_{}_{}",
@@ -3174,28 +3570,25 @@ mod tests {
         test_state_with_repo(Some(repo), ready, phase)
     }
 
-    fn test_state_with_repo(
-        repo: Option<PathBuf>,
-        ready: bool,
-        phase: &str,
-    ) -> Arc<AppState> {
+    fn test_state_with_repo(repo: Option<PathBuf>, ready: bool, phase: &str) -> Arc<AppState> {
         let index_cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
         let (events_tx, _) = broadcast::channel(16);
         let (progress_tx, _) = broadcast::channel(16);
         let language_packs = Arc::new(Mutex::new(
-            analysis_cache::LanguagePackRegistry::open(
-                std::env::temp_dir().join(format!(
+            analysis_cache::LanguagePackRegistry::open(std::env::temp_dir().join(format!(
                     "topo-code-test-packs-{}-{}",
                     std::process::id(),
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_nanos())
                         .unwrap_or(0)
-                )),
-            )
-            .unwrap_or_else(|_| analysis_cache::LanguagePackRegistry::open(
-                std::env::temp_dir().join("topo-code-test-packs-fallback")
-            ).unwrap_or_else(|_| panic!("open test pack registry"))),
+                )))
+            .unwrap_or_else(|_| {
+                analysis_cache::LanguagePackRegistry::open(
+                    std::env::temp_dir().join("topo-code-test-packs-fallback"),
+                )
+                .unwrap_or_else(|_| panic!("open test pack registry"))
+            }),
         ));
         let lsp = LspManager::new(language_packs.clone());
         let agent = Arc::new(agent::AgentRuntime::with_store(index_cache.clone(), None));
@@ -3223,6 +3616,7 @@ mod tests {
                 progress: None,
             }),
             model_cache: Arc::new(Mutex::new(HashMap::new())),
+            git_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -3263,9 +3657,11 @@ mod tests {
         let resp = handle_delta(State(state.clone()), Query(HashMap::new())).await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         let body = response_json(resp).await;
-        assert!(body["error"]
-            .as_str()
-            .is_some_and(|m| m.contains("no repository loaded/active")));
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("no repository loaded/active"))
+        );
     }
 
     #[tokio::test]
@@ -3312,13 +3708,19 @@ mod tests {
         file_params.insert("end".to_string(), "2".to_string());
         let resp = handle_file_lines(State(state.clone()), Query(file_params)).await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
+        assert_eq!(
+            response_json(resp).await["error_code"],
+            "snapshot_not_ready"
+        );
 
         let mut hood_params = params.clone();
         hood_params.insert("symbol_id".to_string(), "n1".to_string());
         let resp = handle_neighborhood(State(state.clone()), Query(hood_params)).await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
+        assert_eq!(
+            response_json(resp).await["error_code"],
+            "snapshot_not_ready"
+        );
 
         let resp = handle_agent_prompt(
             State(state.clone()),
@@ -3343,7 +3745,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
+        assert_eq!(
+            response_json(resp).await["error_code"],
+            "snapshot_not_ready"
+        );
 
         for resp in [
             handle_agent_stop(State(state.clone()), axum::body::Bytes::new()).await,
@@ -3352,7 +3757,10 @@ mod tests {
             handle_agent_session_delete(State(state.clone()), AxumPath("s".to_string())).await,
         ] {
             assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(response_json(resp).await["error_code"], "snapshot_not_ready");
+            assert_eq!(
+                response_json(resp).await["error_code"],
+                "snapshot_not_ready"
+            );
         }
 
         // Allowed endpoints still work while readiness is false.
@@ -3400,7 +3808,10 @@ mod tests {
             let active = state.active.lock().unwrap();
             assert!(active.ready, "expected warmup to finish");
             assert!(active.watcher.is_some(), "expected active watcher");
-            assert!(active.git_watcher.is_some(), "expected active git metadata watcher");
+            assert!(
+                active.git_watcher.is_some(),
+                "expected active git metadata watcher"
+            );
             assert!(active.head_oid.is_some(), "expected resolved HEAD identity");
             assert_eq!(active.repo, Some(repo2.clone()));
             assert!(active.warmup_token >= 1);
@@ -3421,9 +3832,11 @@ mod tests {
         let resp = handle_delta(State(state.clone()), Query(old_params)).await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         let body = response_json(resp).await;
-        assert!(body["error"]
-            .as_str()
-            .is_some_and(|m| m.contains("repo not loaded/active")));
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("repo not loaded/active"))
+        );
 
         // Active repo delta endpoint is available after readiness.
         let mut new_params = HashMap::new();
@@ -3455,9 +3868,15 @@ mod tests {
                 break;
             }
         }
-        assert!(phases.contains(&"manifest_verification".to_string()), "{phases:?}");
+        assert!(
+            phases.contains(&"manifest_verification".to_string()),
+            "{phases:?}"
+        );
         assert!(phases.contains(&"context_build".to_string()), "{phases:?}");
-        assert!(phases.contains(&"head_resolution".to_string()), "{phases:?}");
+        assert!(
+            phases.contains(&"head_resolution".to_string()),
+            "{phases:?}"
+        );
         assert!(phases.contains(&"ready".to_string()), "{phases:?}");
         assert!(state.active.lock().unwrap().ready);
         let _ = std::fs::remove_dir_all(&repo);
@@ -3473,15 +3892,17 @@ mod tests {
     #[tokio::test]
     async fn semantic_status_reports_per_target_lsp_state() {
         let repo = init_temp_repo("semantic_status");
-        std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
         let repo_str = repo.to_string_lossy().to_string();
         let state = warm_ready_state(&repo);
         let mut params = HashMap::new();
         params.insert("repo".to_string(), repo_str.clone());
-        let body = response_json(
-            handle_semantic_status(State(state.clone()), Query(params)).await,
-        )
-        .await;
+        let body =
+            response_json(handle_semantic_status(State(state.clone()), Query(params)).await).await;
         assert!(body["targets"].is_array(), "{body}");
         assert!(
             body["targets"]
@@ -3503,28 +3924,42 @@ mod tests {
         params.insert("repo".to_string(), repo_str.clone());
 
         // Working-tree modification against v1 HEAD.
-        std::fs::write(
-            repo.join("src/lib.rs"),
-            "pub fn hello_v2() {}\n",
-        )
-        .unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn hello_v2() {}\n").unwrap();
         {
             let mut cache = state.index_cache.lock().unwrap();
-            cache.sync_paths(&repo, &["src/lib.rs".to_string()]).unwrap();
+            cache
+                .sync_paths(&repo, &["src/lib.rs".to_string()])
+                .unwrap();
         }
         let resp = handle_delta(State(state.clone()), Query(params.clone())).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let first = response_json(resp).await;
-        assert!(first["symbols"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["name"] == "hello_v2"));
+        assert!(
+            first["symbols"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["name"] == "hello_v2")
+        );
 
         let mut events = state.events_tx.subscribe();
         // Commit the already-indexed working content: HEAD moves without a working-tree change.
-        assert!(Command::new("git").current_dir(&repo).args(["add", "-A"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&repo).args(["commit", "-m", "v2"]).status().unwrap().success());
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["add", "-A"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "-m", "v2"])
+                .status()
+                .unwrap()
+                .success()
+        );
 
         // No watcher is installed in this unit-test state; request-boundary fingerprint check
         // acts as the missed-event safety net, invalidates the delta cache, and emits refresh.
@@ -3532,14 +3967,27 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let second = response_json(resp).await;
         assert!(second["symbols"].as_array().unwrap().is_empty(), "{second}");
-        assert!(events.try_recv().is_ok(), "expected delta_updated refresh event");
+        assert!(
+            events.try_recv().is_ok(),
+            "expected delta_updated refresh event"
+        );
 
         // Branch switch to another ref at the same commit is also detected/refreshed.
         let old_symbolic = state.active.lock().unwrap().head_symbolic_ref.clone();
-        assert!(Command::new("git").current_dir(&repo).args(["checkout", "-b", "feature"]).status().unwrap().success());
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["checkout", "-b", "feature"])
+                .status()
+                .unwrap()
+                .success()
+        );
         let resp = handle_delta(State(state.clone()), Query(params)).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(events.try_recv().is_ok(), "expected refresh event on branch switch");
+        assert!(
+            events.try_recv().is_ok(),
+            "expected refresh event on branch switch"
+        );
         let new_symbolic = state.active.lock().unwrap().head_symbolic_ref.clone();
         assert_ne!(old_symbolic, new_symbolic);
         assert_eq!(new_symbolic.as_deref(), Some("refs/heads/feature"));
@@ -3552,7 +4000,12 @@ mod tests {
         let git_dir = Path::new("/repo/.git");
         let common_dir = Path::new("/common/git");
         let reftable = false;
-        assert!(is_ref_metadata_path(&git_dir.join("HEAD"), git_dir, common_dir, reftable));
+        assert!(is_ref_metadata_path(
+            &git_dir.join("HEAD"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
         assert!(is_ref_metadata_path(
             &common_dir.join("packed-refs"),
             git_dir,
@@ -3565,7 +4018,12 @@ mod tests {
             common_dir,
             reftable
         ));
-        assert!(!is_ref_metadata_path(&git_dir.join("index"), git_dir, common_dir, reftable));
+        assert!(!is_ref_metadata_path(
+            &git_dir.join("index"),
+            git_dir,
+            common_dir,
+            reftable
+        ));
         assert!(!is_ref_metadata_path(
             &common_dir.join("refs/heads/main.lock"),
             git_dir,
@@ -3617,18 +4075,22 @@ mod tests {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        assert!(Command::new("git")
-            .current_dir(&repo)
-            .args(["config", "user.email", "test@topo-code.dev"])
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("git")
-            .current_dir(&repo)
-            .args(["config", "user.name", "Topo Code Test"])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["config", "user.email", "test@topo-code.dev"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["config", "user.name", "Topo Code Test"])
+                .status()
+                .unwrap()
+                .success()
+        );
         if !supported {
             // Older git cannot create reftable repos in this environment; detection still works
             // when the reftable metadata directory exists.
@@ -3660,12 +4122,14 @@ mod tests {
         }
         let mut events = state.events_tx.subscribe();
         let old_oid = state.active.lock().unwrap().head_oid.clone();
-        assert!(Command::new("git")
-            .current_dir(&repo)
-            .args(["checkout", "-b", "feature"])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["checkout", "-b", "feature"])
+                .status()
+                .unwrap()
+                .success()
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut saw_event = false;
         while Instant::now() < deadline {
@@ -3683,12 +4147,14 @@ mod tests {
         }
         assert!(saw_event, "reftable branch switch should emit refresh");
         let old_oid = state.active.lock().unwrap().head_oid.clone();
-        assert!(Command::new("git")
-            .current_dir(&repo)
-            .args(["commit", "--allow-empty", "-m", "reftable-commit"])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["commit", "--allow-empty", "-m", "reftable-commit"])
+                .status()
+                .unwrap()
+                .success()
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut saw_event = false;
         while Instant::now() < deadline {
@@ -3712,12 +4178,20 @@ mod tests {
     async fn linked_worktree_git_metadata_watcher_tracks_empty_commit() {
         let main = init_temp_repo("linked_main");
         let wt = main.join("wt");
-        assert!(Command::new("git")
-            .current_dir(&main)
-            .args(["worktree", "add", wt.to_string_lossy().as_ref(), "-b", "wtbranch"])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("git")
+                .current_dir(&main)
+                .args([
+                    "worktree",
+                    "add",
+                    wt.to_string_lossy().as_ref(),
+                    "-b",
+                    "wtbranch"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
         let wt = std::fs::canonicalize(&wt).unwrap();
         let state = test_state(wt.clone(), false, "manifest_verification");
         let _ = activate_repo(state.clone(), &wt).await.unwrap();
@@ -3731,16 +4205,21 @@ mod tests {
             let active = state.active.lock().unwrap();
             assert!(active.ready);
             assert!(active.git_watcher.is_some());
-            assert_eq!(active.head_symbolic_ref.as_deref(), Some("refs/heads/wtbranch"));
+            assert_eq!(
+                active.head_symbolic_ref.as_deref(),
+                Some("refs/heads/wtbranch")
+            );
         }
         let old_oid = state.active.lock().unwrap().head_oid.clone();
         let mut events = state.events_tx.subscribe();
-        assert!(Command::new("git")
-            .current_dir(&wt)
-            .args(["commit", "--allow-empty", "-m", "empty"])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("git")
+                .current_dir(&wt)
+                .args(["commit", "--allow-empty", "-m", "empty"])
+                .status()
+                .unwrap()
+                .success()
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut saw_event = false;
         while Instant::now() < deadline {
@@ -3761,7 +4240,12 @@ mod tests {
         assert!(saw_event, "linked worktree HEAD update should emit refresh");
         let _ = Command::new("git")
             .current_dir(&main)
-            .args(["worktree", "remove", "--force", wt.to_string_lossy().as_ref()])
+            .args([
+                "worktree",
+                "remove",
+                "--force",
+                wt.to_string_lossy().as_ref(),
+            ])
             .status();
         let _ = std::fs::remove_dir_all(&main);
     }
@@ -3787,16 +4271,8 @@ mod tests {
         let mut events = state.events_tx.subscribe();
 
         // Two-file burst: watcher batches both mutations into one snapshot update.
-        std::fs::write(
-            repo.join("src/lib.rs"),
-            "pub fn hello_v2() {}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            repo.join("src/second.rs"),
-            "pub fn second_fn() {}\n",
-        )
-        .unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn hello_v2() {}\n").unwrap();
+        std::fs::write(repo.join("src/second.rs"), "pub fn second_fn() {}\n").unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut saw_event = false;
@@ -3807,21 +4283,27 @@ mod tests {
                 break;
             }
         }
-        assert!(saw_event, "expected delta_updated refresh from working-tree watcher");
+        assert!(
+            saw_event,
+            "expected delta_updated refresh from working-tree watcher"
+        );
         {
             let cache = state.index_cache.lock().unwrap();
             let manifest = cache.working_manifest(&repo).unwrap();
             assert!(manifest.entries.contains_key("src/second.rs"));
             assert!(manifest.generation > gen_before);
             let index = cache.get_cached_index(&repo).unwrap();
-            assert!(index
-                .files
-                .iter()
-                .any(|f| f.path == "src/second.rs" && f.symbols.iter().any(|s| s.name == "second_fn")));
-            assert!(index
-                .files
-                .iter()
-                .any(|f| f.path == "src/lib.rs" && f.symbols.iter().any(|s| s.name == "hello_v2")));
+            assert!(
+                index.files.iter().any(|f| f.path == "src/second.rs"
+                    && f.symbols.iter().any(|s| s.name == "second_fn"))
+            );
+            assert!(
+                index
+                    .files
+                    .iter()
+                    .any(|f| f.path == "src/lib.rs"
+                        && f.symbols.iter().any(|s| s.name == "hello_v2"))
+            );
         }
 
         let mut params = HashMap::new();
@@ -3829,20 +4311,24 @@ mod tests {
         let resp = handle_delta(State(state.clone()), Query(params)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let delta = response_json(resp).await;
-        assert!(delta["symbols"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["name"] == "second_fn"));
+        assert!(
+            delta["symbols"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["name"] == "second_fn")
+        );
         let nodes = delta["symbols"].as_array().unwrap();
         assert!(nodes.iter().any(|n| n["name"] == "hello_v2"));
         let hello = nodes
             .iter()
             .find(|n| n["name"] == "hello_v2")
             .expect("hello_v2 node");
-        assert!(hello["text_diff"]
-            .as_str()
-            .is_some_and(|d| d.contains("hello_v2")));
+        assert!(
+            hello["text_diff"]
+                .as_str()
+                .is_some_and(|d| d.contains("hello_v2"))
+        );
 
         // Drill-down endpoint materializes the specific node projection.
         let handle = hello["handle"].as_str().unwrap().to_string();
@@ -3852,16 +4338,20 @@ mod tests {
         let detail = handle_symbol_detail(State(state.clone()), Query(detail_params.clone())).await;
         assert_eq!(detail.status(), StatusCode::OK);
         let detail_body = response_json(detail).await;
-        assert!(detail_body["text_diff"]
-            .as_str()
-            .is_some_and(|d| d.contains("hello_v2")));
+        assert!(
+            detail_body["text_diff"]
+                .as_str()
+                .is_some_and(|d| d.contains("hello_v2"))
+        );
 
         let hood = handle_neighborhood(State(state.clone()), Query(detail_params)).await;
         assert_eq!(hood.status(), StatusCode::OK);
         let hood_body = response_json(hood).await;
-        assert!(hood_body["target"]["text_diff"]
-            .as_str()
-            .is_some_and(|d| d.contains("hello_v2")));
+        assert!(
+            hood_body["target"]["text_diff"]
+                .as_str()
+                .is_some_and(|d| d.contains("hello_v2"))
+        );
 
         let _ = std::fs::remove_dir_all(&repo);
     }
@@ -3894,17 +4384,20 @@ mod tests {
             {
                 let cache = state.index_cache.lock().unwrap();
                 if let Some(index) = cache.get_cached_index(&repo)
-                    && index
-                        .files
-                        .iter()
-                        .any(|f| f.path == "src/nested/deep/mod.rs" && f.symbols.iter().any(|s| s.name == "nested_fn"))
+                    && index.files.iter().any(|f| {
+                        f.path == "src/nested/deep/mod.rs"
+                            && f.symbols.iter().any(|s| s.name == "nested_fn")
+                    })
                 {
                     saw_event = true;
                     break;
                 }
             }
         }
-        assert!(saw_event, "expected newly created subdirectory file to be watched and indexed");
+        assert!(
+            saw_event,
+            "expected newly created subdirectory file to be watched and indexed"
+        );
         let _ = std::fs::remove_dir_all(&repo);
     }
 
@@ -3930,23 +4423,31 @@ mod tests {
         assert_eq!(tree.status(), StatusCode::OK);
         let tree_body = response_json(tree).await;
         let root_entries = tree_body["entries"].as_array().unwrap();
-        assert!(root_entries.iter().any(|e| e["path"] == "src" && e["kind"] == "dir"));
+        assert!(
+            root_entries
+                .iter()
+                .any(|e| e["path"] == "src" && e["kind"] == "dir")
+        );
         assert!(!root_entries.iter().any(|e| e["path"] == ".git"));
         assert!(!root_entries.iter().any(|e| e["path"] == "ignored"));
 
         tree_params.insert("path".to_string(), "src".to_string());
         let src_tree = handle_files_tree(State(state.clone()), Query(tree_params)).await;
         let src_body = response_json(src_tree).await;
-        assert!(src_body["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["path"] == "src/nested" && e["kind"] == "dir"));
-        assert!(src_body["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|e| e["path"] != "src/nested/mod.rs"));
+        assert!(
+            src_body["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == "src/nested" && e["kind"] == "dir")
+        );
+        assert!(
+            src_body["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["path"] != "src/nested/mod.rs")
+        );
 
         let mut read_params = HashMap::new();
         read_params.insert("repo".to_string(), repo.to_string_lossy().to_string());
@@ -4027,12 +4528,14 @@ mod tests {
         )
         .await;
         assert_eq!(dirty.status(), StatusCode::OK);
-        assert!(state
-            .agent
-            .dirty_buffers()
-            .lock()
-            .unwrap()
-            .is_dirty(&repo, "src/lib.rs"));
+        assert!(
+            state
+                .agent
+                .dirty_buffers()
+                .lock()
+                .unwrap()
+                .is_dirty(&repo, "src/lib.rs")
+        );
 
         let clean = handle_editor_buffer(
             State(state.clone()),
@@ -4045,12 +4548,14 @@ mod tests {
         )
         .await;
         assert_eq!(clean.status(), StatusCode::OK);
-        assert!(!state
-            .agent
-            .dirty_buffers()
-            .lock()
-            .unwrap()
-            .is_dirty(&repo, "src/lib.rs"));
+        assert!(
+            !state
+                .agent
+                .dirty_buffers()
+                .lock()
+                .unwrap()
+                .is_dirty(&repo, "src/lib.rs")
+        );
 
         let _ = std::fs::remove_dir_all(&repo);
     }
@@ -4075,10 +4580,7 @@ mod tests {
         let body = response_json(resp).await;
         assert_eq!(body["truncated"], false);
         let files = body["files"].as_array().unwrap();
-        let paths: Vec<&str> = files
-            .iter()
-            .map(|f| f["path"].as_str().unwrap())
-            .collect();
+        let paths: Vec<&str> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
         assert!(paths.contains(&"src/lib.rs"));
         assert!(paths.contains(&"src/nested/mod.rs"));
         assert!(paths.contains(&"README.md"));
@@ -4087,12 +4589,323 @@ mod tests {
         assert!(!paths.contains(&"secret.txt"));
         assert!(!paths.iter().any(|p| p.starts_with(".git/")));
         assert!(paths.windows(2).all(|w| w[0] <= w[1]));
-        let lib = files
-            .iter()
-            .find(|f| f["path"] == "src/lib.rs")
-            .unwrap();
+        let lib = files.iter().find(|f| f["path"] == "src/lib.rs").unwrap();
         assert_eq!(lib["language"], "rust");
 
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn git_actions_status_stage_commit_stash_apply_and_origin_guard() {
+        let repo = init_temp_repo("git_actions");
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn hello() { /* changed */ }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("notes.txt"), "new\n").unwrap();
+        let state = warm_ready_state(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo_str.clone());
+
+        let resp = handle_git_status(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = response_json(resp).await;
+        let files = body["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|file| file["staged"] == false));
+
+        let resp = handle_git_stage(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitStageRequest {
+                repo: Some(repo_str.clone()),
+                files: vec!["src/lib.rs".to_string(), "notes.txt".to_string()],
+                staged: true,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = response_json(resp).await;
+        assert!(
+            body["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|file| file["staged"] == true)
+        );
+
+        let resp = handle_git_commit(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitCommitRequest {
+                repo: Some(repo_str.clone()),
+                message: "commit from test".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = handle_git_status(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert!(
+            response_json(resp).await["files"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn hello() { /* stashed */ }\n",
+        )
+        .unwrap();
+        let resp = handle_git_stash(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitRepoRequest {
+                repo: Some(repo_str.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = handle_git_status(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert!(
+            response_json(resp).await["files"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let resp = handle_git_stash_apply(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitRepoRequest {
+                repo: Some(repo_str.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = handle_git_status(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == "src/lib.rs")
+        );
+
+        let resp = handle_git_push(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitRepoRequest {
+                repo: Some(repo_str.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let body = response_json(resp).await;
+        assert!(body["id"].is_string());
+        assert!(body["token"].is_string());
+        assert!(state.console.list_sessions(Some(&repo)).is_empty());
+        state.console.shutdown_all();
+
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "https://evil.example".parse().unwrap());
+        let resp = handle_git_status(State(state), headers, Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn git_branch_info_switch_fetch_and_pull_endpoints() {
+        let repo = init_temp_repo("git_branches");
+        let state = warm_ready_state(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let mut params = HashMap::new();
+        params.insert("repo".to_string(), repo_str.clone());
+
+        let resp = handle_git_info(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = response_json(resp).await;
+        let current = body["branch"].as_str().unwrap().to_string();
+        assert_eq!(body["detached"], false);
+        assert!(body["head_oid"].is_string());
+        assert!(body["upstream"].is_null());
+
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["branch", "feature"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let resp = handle_git_branches(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = response_json(resp).await;
+        assert_eq!(body["current"], current);
+        assert!(
+            body["local"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|branch| branch == "feature")
+        );
+
+        let resp = handle_git_switch(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitSwitchRequest {
+                repo: Some(repo_str.clone()),
+                branch: "feature".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = handle_git_info(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(response_json(resp).await["branch"], "feature");
+        assert_eq!(
+            state.active.lock().unwrap().head_symbolic_ref.as_deref(),
+            Some("refs/heads/feature")
+        );
+
+        let resp = handle_git_switch(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitSwitchRequest {
+                repo: Some(repo_str.clone()),
+                branch: "does-not-exist".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["remote", "add", "origin", "."])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["update-ref", "refs/remotes/origin/main", "HEAD"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["branch", "--set-upstream-to=origin/main"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let resp = handle_git_info(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(response_json(resp).await["upstream"], "origin/main");
+
+        let resp = handle_git_fetch(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitRepoRequest {
+                repo: Some(repo_str.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert!(response_json(resp).await["id"].is_string());
+        assert!(state.console.list_sessions(Some(&repo)).is_empty());
+        state.console.shutdown_all();
+
+        let resp = handle_git_pull(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitRepoRequest {
+                repo: Some(repo_str.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert!(response_json(resp).await["id"].is_string());
+        state.console.shutdown_all();
+
+        let resp = handle_git_pull_branch(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitPullBranchRequest {
+                repo: Some(repo_str.clone()),
+                remote: "origin".to_string(),
+                branch: "main".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert!(response_json(resp).await["id"].is_string());
+        state.console.shutdown_all();
+
+        let resp = handle_git_pull_branch(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(GitPullBranchRequest {
+                repo: Some(repo_str.clone()),
+                remote: "origin".to_string(),
+                branch: "missing".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "https://evil.example".parse().unwrap());
+        let resp = handle_git_info(State(state), headers, Query(params)).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         let _ = std::fs::remove_dir_all(&repo);
     }
 }

@@ -72,10 +72,7 @@ impl LspPackAdapter for TypeScriptPackAdapter {
         matches!(
             LanguageId::from_path(path),
             Some(
-                LanguageId::TypeScript
-                    | LanguageId::Tsx
-                    | LanguageId::JavaScript
-                    | LanguageId::Jsx
+                LanguageId::TypeScript | LanguageId::Tsx | LanguageId::JavaScript | LanguageId::Jsx
             )
         )
     }
@@ -115,11 +112,8 @@ impl LspPackAdapter for GoPackAdapter {
     }
 }
 
-static ADAPTERS: [&'static dyn LspPackAdapter; 3] = [
-    &TypeScriptPackAdapter,
-    &RustPackAdapter,
-    &GoPackAdapter,
-];
+static ADAPTERS: [&'static dyn LspPackAdapter; 3] =
+    [&TypeScriptPackAdapter, &RustPackAdapter, &GoPackAdapter];
 
 pub(crate) fn adapter_for_pack(pack_id: &str) -> Option<&'static dyn LspPackAdapter> {
     ADAPTERS

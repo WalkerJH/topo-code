@@ -170,8 +170,8 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
         </div>
       )}
 
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: forwards clicks on empty row padding to the CodeMirror contenteditable */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard focus lands directly on the CodeMirror editor */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: forwards clicks on empty row padding to the prompt textarea */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard focus lands directly on the prompt textarea */}
       <div
         ref={inputRowRef}
         className={styles.composerInputRow}
@@ -179,10 +179,8 @@ export const TaskComposer: React.FC<TaskComposerProps> = ({
         onClick={(event) => {
           if (editorDisabled) return;
           const target = event.target as HTMLElement | null;
-          if (target?.closest(".cm-content")) return;
-          inputRowRef.current
-            ?.querySelector<HTMLElement>(".cm-content")
-            ?.focus();
+          if (target?.closest("textarea")) return;
+          inputRowRef.current?.querySelector<HTMLElement>("textarea")?.focus();
         }}
       >
         <PromptEditor

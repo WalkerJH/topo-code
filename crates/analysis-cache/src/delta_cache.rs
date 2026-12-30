@@ -276,10 +276,8 @@ fn rebuild_delta_session(
     snapshot: &mut SnapshotState,
 ) -> Result<IncrementalDelta> {
     let changed_files = read_changed_files(repo, base_ref, None)?;
-    let package_roots = discover_package_roots(
-        repo,
-        changed_files.iter().map(|file| file.path.as_str()),
-    );
+    let package_roots =
+        discover_package_roots(repo, changed_files.iter().map(|file| file.path.as_str()));
     let mut session = IncrementalDelta::new(base_ref, "working-tree", package_roots);
     let parsed_cache = snapshot.parsed_cache_mut();
     for changed in changed_files {

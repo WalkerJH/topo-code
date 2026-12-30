@@ -1,8 +1,8 @@
+use change_model::contract::generate_typescript;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use change_model::contract::generate_typescript;
 
 fn default_output_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

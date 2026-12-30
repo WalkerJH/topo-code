@@ -379,9 +379,12 @@ func Helper() {}
             && e.change == EdgeChange::Added
             && e.to.contains("example.com/acme/billing/tax")
     }));
-    assert!(delta.edges.iter().any(|e| {
-        e.kind == EdgeKind::MemberOf && e.from == is_free.id && e.to == order.id
-    }));
+    assert!(
+        delta
+            .edges
+            .iter()
+            .any(|e| { e.kind == EdgeKind::MemberOf && e.from == is_free.id && e.to == order.id })
+    );
 }
 
 #[test]
@@ -504,11 +507,18 @@ fn conserves_unsupported_and_unparseable_files_in_files() {
 
     // Both unsupported files and parse errors degrade to raw file diffs.
     assert_eq!(delta.files.len(), 2);
-    assert!(delta
-        .files
-        .iter()
-        .any(|u| u.file == "package.json" && u.reason == "unsupported_language"));
-    assert!(delta.files.iter().any(|u| u.file == "src/broken.ts" && u.reason == "parse_error"));
+    assert!(
+        delta
+            .files
+            .iter()
+            .any(|u| u.file == "package.json" && u.reason == "unsupported_language")
+    );
+    assert!(
+        delta
+            .files
+            .iter()
+            .any(|u| u.file == "src/broken.ts" && u.reason == "parse_error")
+    );
 }
 
 #[test]
@@ -540,9 +550,30 @@ fn enriches_delta_with_unchanged_repo_callers() {
     std::fs::create_dir_all(tmp.join("src")).unwrap();
 
     // Init temp git repo
-    assert!(Command::new("git").current_dir(&tmp).args(["init"]).status().unwrap().success());
-    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.email", "test@topo-code.dev"]).status().unwrap().success());
-    assert!(Command::new("git").current_dir(&tmp).args(["config", "user.name", "Topo Code Test"]).status().unwrap().success());
+    assert!(
+        Command::new("git")
+            .current_dir(&tmp)
+            .args(["init"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(&tmp)
+            .args(["config", "user.email", "test@topo-code.dev"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(&tmp)
+            .args(["config", "user.name", "Topo Code Test"])
+            .status()
+            .unwrap()
+            .success()
+    );
 
     std::fs::write(
         tmp.join("src/retry.ts"),
@@ -561,8 +592,22 @@ fn enriches_delta_with_unchanged_repo_callers() {
     )
     .unwrap();
 
-    assert!(Command::new("git").current_dir(&tmp).args(["add", "-A"]).status().unwrap().success());
-    assert!(Command::new("git").current_dir(&tmp).args(["commit", "-m", "init"]).status().unwrap().success());
+    assert!(
+        Command::new("git")
+            .current_dir(&tmp)
+            .args(["add", "-A"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(&tmp)
+            .args(["commit", "-m", "init"])
+            .status()
+            .unwrap()
+            .success()
+    );
 
     // Modify src/retry.ts in working tree (leaving src/checkout.ts unchanged!)
     std::fs::write(
@@ -575,7 +620,10 @@ fn enriches_delta_with_unchanged_repo_callers() {
 
     // Should find unchanged caller `runCheckout` as a Context node, and NOT `other`
     let ctx_caller = delta.symbols.iter().find(|n| n.name == "runCheckout");
-    assert!(ctx_caller.is_some(), "expected unchanged caller runCheckout in delta.symbols");
+    assert!(
+        ctx_caller.is_some(),
+        "expected unchanged caller runCheckout in delta.symbols"
+    );
     assert_eq!(ctx_caller.unwrap().role, change_model::SymbolRole::Context);
     assert!(delta.symbols.iter().all(|n| n.name != "other"));
 
@@ -599,7 +647,11 @@ fn enriches_delta_with_unchanged_repo_callers() {
         "signals: {:?}",
         target.signals
     );
-    assert!(delta.groups[0].signals.contains(&AggregateSignal::UnchangedCallerImpact { count: 1 }));
+    assert!(
+        delta.groups[0]
+            .signals
+            .contains(&AggregateSignal::UnchangedCallerImpact { count: 1 })
+    );
     assert!(delta.file_summaries.iter().any(|f| {
         f.file == "src/retry.ts"
             && f.signals
@@ -642,7 +694,11 @@ function loadUser(id: string) {
     )
     .unwrap();
 
-    assert_eq!(delta.groups.len(), 1, "expected both functions in one group");
+    assert_eq!(
+        delta.groups.len(),
+        1,
+        "expected both functions in one group"
+    );
     assert_eq!(delta.groups[0].symbol_ids.len(), 2);
     assert!(delta.edges.iter().any(|e| {
         e.kind == EdgeKind::Calls
@@ -702,9 +758,7 @@ const Child = ({ label }: { label: string }) => {
 
     assert_eq!(delta.groups.len(), 1, "expected App and Child in one group");
     assert!(delta.edges.iter().any(|e| {
-        e.kind == EdgeKind::Calls
-            && e.from.contains("App")
-            && e.to.contains("Child")
+        e.kind == EdgeKind::Calls && e.from.contains("App") && e.to.contains("Child")
     }));
 }
 
@@ -812,10 +866,20 @@ export function formatAmount(amount: number, currency = "USD"): string {
         .expect("processOrders node");
     assert!(process.ops.contains(&EditOp::BodyEdited));
     assert_eq!(process.recommended_view, RecommendedView::TextDiff);
-    assert!(process.structural_hunks.as_deref().unwrap_or(&[]).is_empty());
+    assert!(
+        process
+            .structural_hunks
+            .as_deref()
+            .unwrap_or(&[])
+            .is_empty()
+    );
     let process_diff = process.text_diff.as_deref().unwrap_or("");
-    assert!(process_diff.contains("-  const summary = buildSummary(grouped, { includeTax: false });"));
-    assert!(process_diff.contains("+  const summary = buildSummary(grouped, { includeTax: true, currency: \"USD\" });"));
+    assert!(
+        process_diff.contains("-  const summary = buildSummary(grouped, { includeTax: false });")
+    );
+    assert!(process_diff.contains(
+        "+  const summary = buildSummary(grouped, { includeTax: true, currency: \"USD\" });"
+    ));
 
     let format = delta
         .symbols
@@ -827,7 +891,11 @@ export function formatAmount(amount: number, currency = "USD"): string {
     assert!(format.structural_hunks.as_deref().unwrap_or(&[]).is_empty());
     let format_diff = format.text_diff.as_deref().unwrap_or("");
     assert!(format_diff.contains("-export function formatAmount(amount: number) {"));
-    assert!(format_diff.contains("+export function formatAmount(amount: number, currency = \"USD\"): string {"));
+    assert!(
+        format_diff.contains(
+            "+export function formatAmount(amount: number, currency = \"USD\"): string {"
+        )
+    );
 }
 
 #[test]
@@ -907,7 +975,11 @@ fn still_flags_full_interface_member_replacement_as_rewrite() {
 
     assert_eq!(delta.symbols.len(), 1);
     let node = &delta.symbols[0];
-    assert!(node.ops.contains(&EditOp::BodyRewritten), "ops: {:?}", node.ops);
+    assert!(
+        node.ops.contains(&EditOp::BodyRewritten),
+        "ops: {:?}",
+        node.ops
+    );
     assert_eq!(node.recommended_view, RecommendedView::Replacement);
     assert!(node.preservation_ratio.unwrap() < 0.45);
 }
@@ -950,9 +1022,13 @@ fn treats_rust_struct_field_addition_as_body_edit() {
 #[test]
 fn keeps_rust_declarations_that_have_no_body() {
     let source = "pub struct Unit;\npub mod external;\n";
-    let parsed =
-        parse_file_with_options("src/lib.rs", LanguageId::Rust, source, ParseOptions::default())
-            .unwrap();
+    let parsed = parse_file_with_options(
+        "src/lib.rs",
+        LanguageId::Rust,
+        source,
+        ParseOptions::default(),
+    )
+    .unwrap();
 
     let unit = parsed
         .symbols
@@ -1011,7 +1087,11 @@ export function processOrders(orders: Order[]) {
         .iter()
         .find(|n| n.name == "computeSubtotal")
         .expect("computeSubtotal node");
-    assert!(helper.ops.contains(&EditOp::Created), "ops: {:?}", helper.ops);
+    assert!(
+        helper.ops.contains(&EditOp::Created),
+        "ops: {:?}",
+        helper.ops
+    );
     assert!(
         helper.ops.contains(&EditOp::ExtractedFrom),
         "expected ExtractedFrom in ops: {:?}",
@@ -1038,7 +1118,6 @@ export function processOrders(orders: Order[]) {
             && e.from == "sym:src/orders.ts:processOrders"
             && e.to == "sym:src/orders.ts:computeSubtotal"
     }));
-
 }
 
 #[test]
@@ -1300,8 +1379,7 @@ fn javascript_jsx_golden_ops_composition_and_caller_enrichment() {
 "#;
 
     let cosmetic_before = "export function add(a, b) {\n  return a + b;\n}\n";
-    let cosmetic_after =
-        "export function add( a , b ) {\n  // keep sum\n  return a + b;\n}\n";
+    let cosmetic_after = "export function add( a , b ) {\n  // keep sum\n  return a + b;\n}\n";
 
     let app_before = r#"import { Panel } from "./Panel.jsx";
 
@@ -1368,7 +1446,11 @@ export const App = () => {
     .unwrap();
 
     assert_eq!(delta.fidelity.get("js"), Some(&Fidelity::Syntax));
-    assert!(delta.files.is_empty(), "expected clean AST parse: {:?}", delta.files);
+    assert!(
+        delta.files.is_empty(),
+        "expected clean AST parse: {:?}",
+        delta.files
+    );
 
     let sym = |name: &str| {
         delta
@@ -1403,10 +1485,7 @@ fn javascript_fallback_caller_enrichment_conserves_diff() {
     use code_analysis::index::RepoIndex;
     use std::collections::HashSet;
 
-    let dir = std::env::temp_dir().join(format!(
-        "topo_code_js_enrich_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("topo_code_js_enrich_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
 
@@ -1527,7 +1606,11 @@ fn python_golden_ops_and_caller_enrichment() {
     .unwrap();
 
     assert_eq!(delta.fidelity.get("py"), Some(&Fidelity::Syntax));
-    assert!(delta.files.is_empty(), "expected clean AST parse: {:?}", delta.files);
+    assert!(
+        delta.files.is_empty(),
+        "expected clean AST parse: {:?}",
+        delta.files
+    );
 
     let sym = |name: &str| {
         delta
@@ -1647,9 +1730,9 @@ fn java_golden_ops_and_caller_enrichment() {
 }
 "#;
 
-    let cosmetic_before = "class MathUtil {\n    int add(int a, int b) {\n        return a + b;\n    }\n}\n";
-    let cosmetic_after =
-        "class MathUtil {\n    int add( int a , int b ) {\n        // keep sum\n        return a + b;\n    }\n}\n";
+    let cosmetic_before =
+        "class MathUtil {\n    int add(int a, int b) {\n        return a + b;\n    }\n}\n";
+    let cosmetic_after = "class MathUtil {\n    int add( int a , int b ) {\n        // keep sum\n        return a + b;\n    }\n}\n";
 
     let delta = compute_delta_from_files(
         "main",
@@ -1681,7 +1764,11 @@ fn java_golden_ops_and_caller_enrichment() {
     .unwrap();
 
     assert_eq!(delta.fidelity.get("java"), Some(&Fidelity::Syntax));
-    assert!(delta.files.is_empty(), "expected clean AST parse: {:?}", delta.files);
+    assert!(
+        delta.files.is_empty(),
+        "expected clean AST parse: {:?}",
+        delta.files
+    );
 
     let sym = |name: &str| {
         delta

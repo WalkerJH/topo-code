@@ -11,11 +11,11 @@ pub mod rust;
 pub mod typescript;
 
 use anyhow::{Result, anyhow};
+use code_model::{NodeKind, SourceSpan, Visibility};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
-use code_model::{NodeKind, SourceSpan, Visibility};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 use self::c::CAdapter;
@@ -330,7 +330,9 @@ impl LanguageId {
             "rs" => Some(Self::Rust),
             "go" => Some(Self::Go),
             "c" | "h" => Some(Self::C),
-            "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" => Some(Self::Cpp),
+            "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" => {
+                Some(Self::Cpp)
+            }
             "cs" => Some(Self::CSharp),
             "rb" | "rake" | "gemspec" => Some(Self::Ruby),
             _ => None,
@@ -790,8 +792,7 @@ fn call_qualifier(node: Node, source: &str) -> Option<String> {
         }
         if parent.kind() == "member_access_expression" {
             if let Some(expr) = parent.child_by_field_name("expression") {
-                return Some(node_text(expr, source).trim().to_string())
-                    .filter(|s| !s.is_empty());
+                return Some(node_text(expr, source).trim().to_string()).filter(|s| !s.is_empty());
             }
             let mut cursor = parent.walk();
             let children: Vec<Node> = parent.children(&mut cursor).collect();

@@ -1,13 +1,13 @@
 use crate::ast_diff::{diff_symbol_nodes, slice_span, unified_diff};
-use code_analysis::boundary::ContentHash;
-use code_analysis::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
-use code_analysis::parsed::{ParsedOutcome, ParsedStateCache};
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use change_model::{
     EditOp, RelatedKind, SourceSpan, StructuralHunk, SymbolDelta, SymbolRole, SystemDelta,
 };
+use code_analysis::boundary::ContentHash;
+use code_analysis::lang::{ExtractedSymbol, ParsedFile, ensure_symbol_fingerprints};
+use code_analysis::parsed::{ParsedOutcome, ParsedStateCache};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub type ProjectionKey = (Option<String>, Option<String>, String);
 
@@ -125,9 +125,11 @@ fn find_symbol(
             return Some(s.clone());
         }
     }
-    if let Some(s) = pf.symbols.iter().find(|s| {
-        s.span.start_byte == span.start_byte && s.span.end_byte == span.end_byte
-    }) {
+    if let Some(s) = pf
+        .symbols
+        .iter()
+        .find(|s| s.span.start_byte == span.start_byte && s.span.end_byte == span.end_byte)
+    {
         return Some(s.clone());
     }
     pf.symbols
@@ -158,8 +160,7 @@ pub fn materialize_symbol_projection(
         let Some(span) = after_span else {
             return Ok(SymbolProjection::default());
         };
-        let Some(a_pf) = parsed_for(cache, &span.file, after_hash)
-        else {
+        let Some(a_pf) = parsed_for(cache, &span.file, after_hash) else {
             return Ok(SymbolProjection::default());
         };
         let a_text = slice_span(&a_pf.source, span);
@@ -173,8 +174,7 @@ pub fn materialize_symbol_projection(
         let Some(span) = before_span else {
             return Ok(SymbolProjection::default());
         };
-        let Some(b_pf) = parsed_for(cache, &span.file, before_hash)
-        else {
+        let Some(b_pf) = parsed_for(cache, &span.file, before_hash) else {
             return Ok(SymbolProjection::default());
         };
         let b_text = slice_span(&b_pf.source, span);
@@ -288,12 +288,9 @@ pub fn materialize_delta_projections_with_cache(
         if symbol.structural_hunks.is_some() || symbol.text_diff.is_some() {
             continue;
         }
-        let key: ProjectionKey = projection_keys
-            .get(&symbol.id)
-            .cloned()
-            .ok_or_else(|| {
-                anyhow::anyhow!("missing projection key for changed symbol {}", symbol.id)
-            })?;
+        let key: ProjectionKey = projection_keys.get(&symbol.id).cloned().ok_or_else(|| {
+            anyhow::anyhow!("missing projection key for changed symbol {}", symbol.id)
+        })?;
         if let Some(proj) = projection_cache.get(&key).cloned() {
             symbol.structural_hunks = Some(proj.structural_hunks);
             symbol.text_diff = proj.text_diff;
@@ -320,12 +317,9 @@ pub fn materialize_symbol_in_place(
     if symbol.structural_hunks.is_some() || symbol.text_diff.is_some() {
         return Ok(());
     }
-    let key: ProjectionKey = projection_keys
-        .get(&symbol.id)
-        .cloned()
-        .ok_or_else(|| {
-            anyhow::anyhow!("missing projection key for changed symbol {}", symbol.id)
-        })?;
+    let key: ProjectionKey = projection_keys.get(&symbol.id).cloned().ok_or_else(|| {
+        anyhow::anyhow!("missing projection key for changed symbol {}", symbol.id)
+    })?;
     if let Some(proj) = projection_cache.get(&key).cloned() {
         symbol.structural_hunks = Some(proj.structural_hunks);
         symbol.text_diff = proj.text_diff;

@@ -99,7 +99,8 @@ pub fn normalize_rel(raw: &str) -> Result<String> {
 }
 
 fn canonical_repo(repo: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(repo).with_context(|| format!("repo path does not exist: {}", repo.display()))
+    std::fs::canonicalize(repo)
+        .with_context(|| format!("repo path does not exist: {}", repo.display()))
 }
 
 fn ensure_contained(repo_canon: &Path, path: &Path, raw: &str) -> Result<()> {
@@ -147,11 +148,18 @@ pub fn list_tree(repo: &Path, raw_path: Option<&str>) -> Result<TreePayload> {
         ensure_contained(&repo_canon, &joined, &rel)?;
         joined
     };
-    let canon_dir = std::fs::canonicalize(&dir)
-        .with_context(|| format!("directory not found: {}", if rel.is_empty() { "." } else { &rel }))?;
+    let canon_dir = std::fs::canonicalize(&dir).with_context(|| {
+        format!(
+            "directory not found: {}",
+            if rel.is_empty() { "." } else { &rel }
+        )
+    })?;
     ensure_contained(&repo_canon, &canon_dir, &rel)?;
     if !canon_dir.is_dir() {
-        anyhow::bail!("not a directory: {}", if rel.is_empty() { "." } else { &rel });
+        anyhow::bail!(
+            "not a directory: {}",
+            if rel.is_empty() { "." } else { &rel }
+        );
     }
 
     let classifier = FileClassifier::new(repo);
@@ -177,7 +185,9 @@ pub fn list_tree(repo: &Path, raw_path: Option<&str>) -> Result<TreePayload> {
             if !canon.starts_with(&repo_canon) {
                 continue;
             }
-            let is_dir = std::fs::metadata(&canon).map(|m| m.is_dir()).unwrap_or(false);
+            let is_dir = std::fs::metadata(&canon)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
             raw_entries.push((name, path, is_dir));
             continue;
         }
@@ -337,8 +347,7 @@ pub fn read_file(repo: &Path, raw_file: &str) -> Result<ReadFilePayload> {
     reject_agent_hidden(repo, &rel)?;
     let joined = repo_canon.join(&rel);
     ensure_contained(&repo_canon, &joined, &rel)?;
-    let canon = std::fs::canonicalize(&joined)
-        .with_context(|| format!("file not found: {rel}"))?;
+    let canon = std::fs::canonicalize(&joined).with_context(|| format!("file not found: {rel}"))?;
     ensure_contained(&repo_canon, &canon, &rel)?;
     let meta = std::fs::metadata(&canon).with_context(|| format!("failed to stat {rel}"))?;
     if !meta.is_file() {
@@ -377,8 +386,8 @@ pub fn read_file(repo: &Path, raw_file: &str) -> Result<ReadFilePayload> {
             reason: Some("Binary or non-UTF-8 file cannot be edited in the Code view".to_string()),
         });
     }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| anyhow::anyhow!("binary or non-UTF-8 file: {rel}"))?;
+    let content =
+        String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("binary or non-UTF-8 file: {rel}"))?;
     Ok(ReadFilePayload {
         file: rel,
         content: Some(content),
@@ -426,8 +435,8 @@ pub fn save_file(input: SaveInput<'_>) -> Result<Result<SaveFilePayload, SaveCon
 
     let exists = joined.exists();
     let target = if exists {
-        let canon = std::fs::canonicalize(&joined)
-            .with_context(|| format!("file not found: {rel}"))?;
+        let canon =
+            std::fs::canonicalize(&joined).with_context(|| format!("file not found: {rel}"))?;
         ensure_contained(&repo_canon, &canon, &rel)?;
         let meta = std::fs::metadata(&canon)?;
         if !meta.is_file() {
@@ -464,9 +473,9 @@ pub fn save_file(input: SaveInput<'_>) -> Result<Result<SaveFilePayload, SaveCon
             .base_hash
             .filter(|h| !h.trim().is_empty())
             .is_some_and(|base| current_hash.as_deref() != Some(base));
-        let mtime_mismatch = input.base_mtime_ms.is_some_and(|base| {
-            base != current_mtime.unwrap_or(0) || (!exists && base > 0)
-        });
+        let mtime_mismatch = input
+            .base_mtime_ms
+            .is_some_and(|base| base != current_mtime.unwrap_or(0) || (!exists && base > 0));
         if hash_mismatch || (input.base_hash.is_none() && mtime_mismatch) {
             let current_content = current.as_ref().and_then(|(bytes, _)| {
                 if bytes.len() as u64 <= MAX_EDITOR_FILE_BYTES && !is_binary_bytes(bytes) {
@@ -670,9 +679,7 @@ pub fn search_files(repo: &Path, input: SearchInput) -> Result<SearchPayload> {
         .git_global(true)
         .git_exclude(true)
         .sort_by_file_path(|a, b| a.cmp(b))
-        .filter_entry(|entry| {
-            entry.file_name().to_str().is_none_or(|name| name != ".git")
-        });
+        .filter_entry(|entry| entry.file_name().to_str().is_none_or(|name| name != ".git"));
 
     let mut files = Vec::new();
     let mut total_matches = 0usize;
@@ -940,9 +947,8 @@ pub fn replace_files(repo: &Path, input: ReplaceInput) -> Result<ReplacePayload>
             continue;
         };
 
-        let line_filter: Option<std::collections::HashSet<usize>> = target_req
-            .lines
-            .map(|ls| ls.into_iter().collect());
+        let line_filter: Option<std::collections::HashSet<usize>> =
+            target_req.lines.map(|ls| ls.into_iter().collect());
 
         let mut count = 0usize;
         let mut out = String::with_capacity(text.len());

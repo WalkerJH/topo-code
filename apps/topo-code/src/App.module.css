@@ -102,6 +102,20 @@
     flex: 1;
     min-width: 0;
 
+    & .paneTopBarLeft {
+      display: flex;
+      align-items: center;
+      gap: var(--space-8);
+      flex: 1;
+      min-width: 0;
+    }
+
+    & .paneTopBarRight {
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
     & .paneTopBarActions {
       display: flex;
       align-items: center;
