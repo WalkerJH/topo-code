@@ -18,10 +18,6 @@
     }
   }
 
-  & .spin {
-    animation: gitActionsSpin 0.9s linear infinite;
-  }
-
   & .commitPopover {
     width: 360px;
     max-width: min(360px, 80vw);
@@ -288,12 +284,6 @@
     justify-content: flex-end;
   }
 
-  & .pushStatus {
-    padding: var(--space-12);
-    color: var(--muted);
-    font-size: var(--text-med);
-  }
-
   & .pushError {
     margin: var(--space-8);
   }
@@ -323,11 +313,5 @@
     font-size: var(--text-sm);
     line-height: var(--leading-snug);
     word-break: break-word;
-  }
-}
-
-@keyframes gitActionsSpin {
-  to {
-    transform: rotate(360deg);
   }
 }

@@ -5,7 +5,6 @@ import {
   GitBranch,
   GitCommit,
   ListChecks,
-  Loader2,
   RefreshCw,
   Upload,
   X,
@@ -407,7 +406,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
   const pullCurrentReason = branchError
     ? branchError
     : !branchInfo
-      ? "Loading branch information…"
+      ? "Branch unavailable"
       : branchInfo.detached
         ? "Detached HEAD"
         : branchInfo.upstream
@@ -446,9 +445,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
         }
       >
         <div className={styles.branchList}>
-          {branchesLoading && (
-            <div className={styles.popoverStatus}>Loading branches…</div>
-          )}
           {!branchesLoading &&
             !branchesError &&
             branches &&
@@ -458,7 +454,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
           {!branchesLoading &&
             branches?.local.map((branch) => {
               const isCurrent = branch === branches.current;
-              const isSwitching = switchBusy === branch;
               return (
                 <button
                   key={branch}
@@ -472,13 +467,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
                   <span className={styles.branchRowName}>{branch}</span>
                   {isCurrent && (
                     <span className={styles.branchCurrentTag}>current</span>
-                  )}
-                  {isSwitching && (
-                    <Loader2
-                      size={ICON_SIZE.xs}
-                      className={styles.spin}
-                      aria-hidden="true"
-                    />
                   )}
                 </button>
               );
@@ -504,15 +492,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
         title={title("Stash changes (git stash)")}
         aria-label="Stash changes"
       >
-        {busy === "stash" ? (
-          <Loader2
-            size={ICON_SIZE.sm}
-            className={styles.spin}
-            aria-hidden="true"
-          />
-        ) : (
-          <ArrowUp size={ICON_SIZE.sm} aria-hidden="true" />
-        )}
+        <ArrowUp size={ICON_SIZE.sm} aria-hidden="true" />
       </Button>
       <Button
         size="xs"
@@ -523,15 +503,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
         title={title("Apply latest stash (git stash apply)")}
         aria-label="Apply latest stash"
       >
-        {busy === "apply" ? (
-          <Loader2
-            size={ICON_SIZE.sm}
-            className={styles.spin}
-            aria-hidden="true"
-          />
-        ) : (
-          <ArrowDown size={ICON_SIZE.sm} aria-hidden="true" />
-        )}
+        <ArrowDown size={ICON_SIZE.sm} aria-hidden="true" />
       </Button>
       <AnchoredPopover
         open={open === "staging"}
@@ -573,9 +545,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
             <span>Select all</span>
           </label>
           <div className={styles.fileList}>
-            {statusLoading && (
-              <div className={styles.popoverStatus}>Loading changes…</div>
-            )}
             {!statusLoading && !statusError && files.length === 0 && (
               <div className={styles.popoverStatus}>No modified files</div>
             )}
@@ -585,7 +554,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
                   <input
                     type="checkbox"
                     checked={file.staged}
-                    disabled={stageBusy}
+                    disabled={stageBusy || statusLoading}
                     onChange={() => {
                       void updateStaged([file.path], !file.staged);
                     }}
@@ -618,15 +587,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
             aria-haspopup="dialog"
             aria-expanded={open === "commit"}
           >
-            {commitBusy ? (
-              <Loader2
-                size={ICON_SIZE.sm}
-                className={styles.spin}
-                aria-hidden="true"
-              />
-            ) : (
-              <GitCommit size={ICON_SIZE.sm} aria-hidden="true" />
-            )}
+            <GitCommit size={ICON_SIZE.sm} aria-hidden="true" />
             Commit
           </Button>
         }
@@ -671,15 +632,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
         aria-haspopup="dialog"
         aria-expanded={terminalAction === "fetch"}
       >
-        {commandStarting && terminalAction === "fetch" ? (
-          <Loader2
-            size={ICON_SIZE.sm}
-            className={styles.spin}
-            aria-hidden="true"
-          />
-        ) : (
-          <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
-        )}
+        <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
         Fetch
       </Button>
       <Button
@@ -692,15 +645,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
         aria-haspopup="dialog"
         aria-expanded={open === "pull" || terminalAction === "pull"}
       >
-        {commandStarting && terminalAction === "pull" ? (
-          <Loader2
-            size={ICON_SIZE.sm}
-            className={styles.spin}
-            aria-hidden="true"
-          />
-        ) : (
-          <Download size={ICON_SIZE.sm} aria-hidden="true" />
-        )}
+        <Download size={ICON_SIZE.sm} aria-hidden="true" />
         Pull
       </Button>
       <Button
@@ -713,15 +658,7 @@ export const GitActions: React.FC<GitActionsProps> = ({
         aria-haspopup="dialog"
         aria-expanded={terminalAction === "push"}
       >
-        {commandStarting && terminalAction === "push" ? (
-          <Loader2
-            size={ICON_SIZE.sm}
-            className={styles.spin}
-            aria-hidden="true"
-          />
-        ) : (
-          <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-        )}
+        <Upload size={ICON_SIZE.sm} aria-hidden="true" />
         Push
       </Button>
 
@@ -763,9 +700,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
             <div className={styles.pullSectionLabel}>
               Pull another branch into current
             </div>
-            {branchesLoading && (
-              <div className={styles.popoverStatus}>Loading branches…</div>
-            )}
             {!branchesLoading && branchesError && (
               <ErrorBanner variant="text" className={styles.inlineError}>
                 {branchesError}
@@ -827,9 +761,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
               <X size={ICON_SIZE.sm} aria-hidden="true" />
             </button>
           </div>
-          {commandStarting && (
-            <div className={styles.pushStatus}>Starting {terminalTitle}…</div>
-          )}
           {!commandStarting && commandError && (
             <ErrorBanner variant="text" className={styles.pushError}>
               {commandError}
