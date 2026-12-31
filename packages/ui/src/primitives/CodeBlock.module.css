@@ -31,6 +31,8 @@
 
     & .copyBtn {
       appearance: none;
+      position: relative;
+      isolation: isolate;
       border: var(--border-w-thin) solid var(--border);
       background: var(--bg-control);
       color: var(--text-soft);
@@ -45,14 +47,31 @@
       transition:
         color var(--duration-fast) var(--ease-default),
         border-color var(--duration-fast) var(--ease-default),
-        background var(--duration-fast) var(--ease-default),
+        background-color var(--duration-fast) var(--ease-default),
         box-shadow var(--duration-fast) var(--ease-default),
         transform var(--duration-fast) var(--ease-default);
+
+      /* Gradients cannot be interpolated by CSS transitions, so fade a solid
+         layer over the resting gradient for a smooth hover. */
+      &::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        border-radius: inherit;
+        background: var(--surface-raised);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity var(--duration-fast) var(--ease-default);
+      }
+
+      &:hover::before {
+        opacity: 1;
+      }
 
       &:hover {
         color: var(--text);
         border-color: var(--border-strong);
-        background: var(--surface-raised);
       }
 
       &:active {

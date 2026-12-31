@@ -14,7 +14,7 @@ export interface ButtonProps
 }
 
 const variantClass: Record<ButtonVariant, string | undefined> = {
-  default: undefined,
+  default: styles.default,
   primary: styles.primary,
   active: styles.active,
   ghost: styles.ghost,

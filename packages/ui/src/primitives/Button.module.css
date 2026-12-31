@@ -1,5 +1,7 @@
 .btn {
   appearance: none;
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -20,11 +22,32 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background var(--duration-fast) var(--ease-default),
+    background-color var(--duration-fast) var(--ease-default),
     border-color var(--duration-fast) var(--ease-default),
     color var(--duration-fast) var(--ease-default),
     box-shadow var(--duration-fast) var(--ease-default),
     transform var(--duration-fast) var(--ease-default);
+
+  /* Gradients cannot be interpolated by CSS transitions, so fading a solid
+     background over the resting gradient keeps the hover change smooth. */
+  &.default,
+  &.active {
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      background: var(--surface-raised);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--duration-fast) var(--ease-default);
+    }
+
+    &:hover:not(:disabled)::before {
+      opacity: 1;
+    }
+  }
 
   &:focus-visible {
     outline: 1px solid var(--border-strong);
@@ -40,7 +63,6 @@
   }
 
   &:hover:not(:disabled) {
-    background: var(--surface-raised);
     border-color: var(--border-strong);
     color: var(--text);
   }
