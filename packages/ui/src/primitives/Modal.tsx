@@ -2,7 +2,7 @@ import type React from "react";
 import { useEffect } from "react";
 import styles from "./Modal.module.css";
 
-export type ModalSize = "sm" | "lg";
+export type ModalSize = "sm" | "lg" | "full";
 
 export interface ModalProps
   extends Omit<React.ComponentPropsWithoutRef<"div">, "children"> {
@@ -33,7 +33,10 @@ export const Modal: React.FC<ModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const panelClasses = [styles.panel, size === "lg" ? styles.lg : undefined]
+  const panelClasses = [
+    styles.panel,
+    size === "lg" ? styles.lg : size === "full" ? styles.full : undefined,
+  ]
     .filter(Boolean)
     .join(" ");
   const bodyClasses = [styles.body, bodyClassName].filter(Boolean).join(" ");

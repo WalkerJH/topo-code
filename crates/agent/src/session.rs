@@ -1,7 +1,5 @@
-use crate::provider::{
-    ProviderKind, build_chat_request_body, complete_short_text, stream_chat_completion_with_body,
-};
-use crate::store::{PersistedSessionMeta, ResolvedSearchProvider, SETTING_SUMMARY_MODEL, Store};
+use crate::provider::{ProviderKind, build_chat_request_body, stream_chat_completion_with_body};
+use crate::store::{PersistedSessionMeta, ResolvedSearchProvider, Store};
 use crate::tools::{
     ToolContext, ToolExecResult, execute_tool_with_context, tool_definitions_with_options,
     tool_is_mutating,
@@ -1044,61 +1042,6 @@ impl AgentRuntime {
                 session_id: active_session_id.clone(),
                 model: snapshot.model.clone(),
             });
-            if let Some(summary) = snapshot.summary.clone() {
-                let _ = self.events_tx.send(AgentEvent::SessionSummaryUpdated {
-                    session_id: active_session_id.clone(),
-                    summary,
-                });
-            }
-
-            // Spawn background summary generation if summary_model is configured.
-            if let Some(store) = self.store.clone()
-                && let Ok(Some(summary_model)) = store.get_setting(SETTING_SUMMARY_MODEL)
-            {
-                let summary_model = summary_model.trim().to_string();
-                if !summary_model.is_empty() {
-                    let http_client = self.http_client.clone();
-                    let base_url = base_url.clone();
-                    let api_key = api_key.clone();
-                    let session_id = active_session_id.clone();
-                    let prompt_for_summary = prompt.clone();
-                    let session_arc_summary = session_arc.clone();
-                    let events_tx = self.events_tx.clone();
-                    tokio::spawn(async move {
-                        let sys = "Summarize the user's coding task in 4-7 words as a concise session title. Return only the title, without quotes or trailing punctuation.";
-                        if let Ok(raw) = complete_short_text(
-                            provider_kind,
-                            &http_client,
-                            &base_url,
-                            &api_key,
-                            &summary_model,
-                            sys,
-                            &prompt_for_summary,
-                        )
-                        .await
-                        {
-                            let cleaned = raw
-                                .trim()
-                                .trim_matches('"')
-                                .trim_matches('\'')
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            if !cleaned.is_empty() {
-                                let final_summary: String = cleaned.chars().take(80).collect();
-                                if let Ok(mut sess) = session_arc_summary.lock() {
-                                    sess.summary = Some(final_summary.clone());
-                                }
-                                let _ = store.update_session_summary(&session_id, &final_summary);
-                                let _ = events_tx.send(AgentEvent::SessionSummaryUpdated {
-                                    session_id,
-                                    summary: final_summary,
-                                });
-                            }
-                        }
-                    });
-                }
-            }
         }
         let _ = self.events_tx.send(AgentEvent::StatusChanged {
             session_id: active_session_id.clone(),

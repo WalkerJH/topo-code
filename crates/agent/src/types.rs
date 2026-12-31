@@ -169,10 +169,6 @@ pub enum AgentEvent {
         session_id: String,
         model: String,
     },
-    SessionSummaryUpdated {
-        session_id: String,
-        summary: String,
-    },
     TurnStarted {
         session_id: String,
         turn: usize,
@@ -226,7 +222,6 @@ impl AgentEvent {
     pub fn session_id(&self) -> &str {
         match self {
             AgentEvent::SessionStarted { session_id, .. }
-            | AgentEvent::SessionSummaryUpdated { session_id, .. }
             | AgentEvent::TurnStarted { session_id, .. }
             | AgentEvent::AssistantReasoningDelta { session_id, .. }
             | AgentEvent::AssistantDelta { session_id, .. }

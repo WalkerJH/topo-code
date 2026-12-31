@@ -495,7 +495,7 @@ async fn shell_truncates_large_output_inline() {
 #[test]
 fn session_persistence_and_deletion_work() {
     use agent::session::AgentRuntime;
-    use agent::store::{PersistedSessionMeta, SETTING_SUMMARY_MODEL, Store};
+    use agent::store::{PersistedSessionMeta, Store};
     use agent::types::{AgentStatus, ChatMessage, TokenUsage};
     use std::sync::Arc;
 
@@ -515,17 +515,7 @@ fn session_persistence_and_deletion_work() {
     let db_path = repo.join("test_topo-code.db");
     let store = Arc::new(Store::open(&db_path).unwrap());
 
-    // 1. Settings persistence (summary_model)
-    assert_eq!(store.get_setting(SETTING_SUMMARY_MODEL).unwrap(), None);
-    store
-        .set_setting(SETTING_SUMMARY_MODEL, Some("openai/gpt-4o-mini"))
-        .unwrap();
-    assert_eq!(
-        store.get_setting(SETTING_SUMMARY_MODEL).unwrap().as_deref(),
-        Some("openai/gpt-4o-mini")
-    );
-
-    // 2. Persist two sessions on the same repo
+    // 1. Persist two sessions on the same repo
     let repo_str = repo.to_string_lossy().to_string();
     let empty_usage = TokenUsage::default();
 
@@ -2922,23 +2912,16 @@ fn recent_models_persist_per_scenario_most_recent_first() {
     {
         let store = Store::open(&db_path).unwrap();
         assert!(store.get_recent_models("chat").unwrap().is_empty());
-        assert!(store.get_recent_models("summary").unwrap().is_empty());
 
         store.record_recent_model("chat", "model-a").unwrap();
         store.record_recent_model("chat", "model-b").unwrap();
         store.record_recent_model("chat", "model-a").unwrap(); // moves to front
         store.record_recent_model("chat", "   ").unwrap(); // ignored
-        store.record_recent_model("summary", "model-c").unwrap();
 
         assert_eq!(
             store.get_recent_models("chat").unwrap(),
             vec!["model-a".to_string(), "model-b".to_string()]
         );
-        assert_eq!(
-            store.get_recent_models("summary").unwrap(),
-            vec!["model-c".to_string()]
-        );
-
         // Cap enforcement
         for i in 0..(agent::store::MAX_RECENT_MODELS + 5) {
             store
@@ -2959,10 +2942,5 @@ fn recent_models_persist_per_scenario_most_recent_first() {
         store.get_recent_models("chat").unwrap(),
         vec!["model-a".to_string(), "model-b".to_string()]
     );
-    assert_eq!(
-        store.get_recent_models("summary").unwrap(),
-        vec!["model-c".to_string()]
-    );
-
     let _ = std::fs::remove_dir_all(&dir);
 }

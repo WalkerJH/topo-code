@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const SETTING_SUMMARY_MODEL: &str = "summary_model";
 pub const SETTING_RECENT_MODELS_PREFIX: &str = "recent_models:";
 pub const MAX_RECENT_MODELS: usize = 20;
 
@@ -1258,18 +1257,6 @@ impl Store {
     ) -> Result<usize> {
         let start = persisted_message_count.min(messages.len());
         self.save_session_append(meta, &messages[start..], start)
-    }
-
-    pub fn update_session_summary(&self, session_id: &str, summary: &str) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
-        conn.execute(
-            "UPDATE agent_sessions SET summary = ?1 WHERE session_id = ?2",
-            params![summary, session_id],
-        )?;
-        Ok(())
     }
 
     pub fn list_sessions_for_repo(

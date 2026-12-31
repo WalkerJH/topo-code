@@ -336,10 +336,6 @@ async fn prepare_server(
             post(handle_agent_session_unanchor),
         )
         .route(
-            "/api/agent/settings",
-            get(handle_agent_settings_get).put(handle_agent_settings_put),
-        )
-        .route(
             "/api/agent/recent-models",
             get(handle_agent_recent_models_get).post(handle_agent_recent_models_post),
         )
@@ -2339,40 +2335,6 @@ async fn handle_agent_session_update(
     }
 }
 
-async fn handle_agent_settings_get(State(state): State<Arc<AppState>>) -> Response {
-    let summary_model = state
-        .agent
-        .store()
-        .and_then(|s| s.get_setting(agent::store::SETTING_SUMMARY_MODEL).ok())
-        .flatten();
-    json_ok(json!({ "summary_model": summary_model }).to_string())
-}
-
-#[derive(Debug, Deserialize)]
-struct UpdateAgentSettingsRequest {
-    summary_model: Option<String>,
-}
-
-async fn handle_agent_settings_put(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<UpdateAgentSettingsRequest>,
-) -> Response {
-    let Some(store) = state.agent.store() else {
-        return json_err(anyhow::anyhow!("agent store is not available"));
-    };
-    if let Err(e) = store.set_setting(
-        agent::store::SETTING_SUMMARY_MODEL,
-        req.summary_model.as_deref(),
-    ) {
-        return json_err(e);
-    }
-    let summary_model = store
-        .get_setting(agent::store::SETTING_SUMMARY_MODEL)
-        .ok()
-        .flatten();
-    json_ok(json!({ "summary_model": summary_model }).to_string())
-}
-
 fn validate_recent_models_scenario(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -3771,8 +3733,6 @@ mod tests {
         assert_eq!(health_body["phase"], "manifest_verification");
         assert_eq!(health_body["repo"], repo_str);
 
-        let settings = handle_agent_settings_get(State(state.clone())).await;
-        assert_eq!(settings.status(), StatusCode::OK);
         let repos = handle_index_repos_list(State(state.clone())).await;
         assert_eq!(repos.status(), StatusCode::OK);
 

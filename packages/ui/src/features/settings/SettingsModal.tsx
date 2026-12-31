@@ -1,6 +1,6 @@
-import { Trash2 } from "lucide-react";
+import { Check, Trash2, X } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   activateModelProvider,
   activateSearchProvider,
@@ -10,7 +10,6 @@ import {
   deleteModelProvider,
   deleteSearchProvider,
   fetchAgentModels,
-  fetchAgentSettings,
   fetchLanguagePacks,
   fetchMappedRepos,
   fetchModelProviders,
@@ -22,7 +21,6 @@ import {
   type ModelProvider,
   removeLanguagePack,
   type SearchProvider,
-  updateAgentSettings,
   upsertModelProvider,
   upsertSearchProvider,
 } from "../../client";
@@ -34,12 +32,12 @@ import { Field } from "../../primitives/Field";
 import { Input } from "../../primitives/Input";
 import { Modal } from "../../primitives/Modal";
 import { ModelSelect } from "../../primitives/ModelSelect";
-import { Popover } from "../../primitives/Popover";
+import { Pill, type PillTone } from "../../primitives/Pill";
 import { Select } from "../../primitives/Select";
 import { ICON_SIZE } from "../../tokens";
 import styles from "./SettingsModal.module.css";
 
-interface MappedReposMenuProps {
+interface MappedReposListProps {
   currentRepo: string;
   onSelectRepo: (repoPath: string) => void;
 }
@@ -50,49 +48,39 @@ function repoBasename(repoKey: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) || repoKey : repoKey;
 }
 
-const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
+const MappedReposList: React.FC<MappedReposListProps> = ({
   currentRepo,
   onSelectRepo,
 }) => {
-  const [open, setOpen] = useState(false);
   const [items, setItems] = useState<MappedRepoInfo[]>([]);
-  const [listLoading, setListLoading] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  const loadRepos = async () => {
-    setListLoading(true);
-    setListError(null);
-    try {
-      const repos = await fetchMappedRepos();
-      setItems(repos);
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setListLoading(false);
-    }
-  };
 
   useEffect(() => {
-    if (!open) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
+    let cancelled = false;
+    (async () => {
+      setListLoading(true);
+      setListError(null);
+      try {
+        const repos = await fetchMappedRepos();
+        if (!cancelled) {
+          setItems(repos);
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setListError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!cancelled) {
+          setListLoading(false);
+        }
       }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
+    })();
     return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
+      cancelled = true;
     };
-  }, [open]);
+  }, []);
 
   const handleDelete = async (e: React.MouseEvent, repoKey: string) => {
     e.stopPropagation();
@@ -110,90 +98,67 @@ const MappedReposMenu: React.FC<MappedReposMenuProps> = ({
   };
 
   return (
-    <div className={styles.dropdownWrap} ref={wrapRef}>
-      <Button
-        onClick={() => {
-          const next = !open;
-          setOpen(next);
-          if (next) {
-            void loadRepos();
-          }
-        }}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="View or delete repo indexes saved to disk"
-      >
-        Mapped Repos <Chevron />
-      </Button>
-
-      {open && (
-        <Popover
-          placement="top-start"
-          className={styles.dropdownMenu}
-          role="menu"
-          aria-label="Mapped Repos"
-        >
-          {listError && <ErrorBanner>{listError}</ErrorBanner>}
-          {listLoading && items.length === 0 ? (
-            <EmptyState compact>Loading…</EmptyState>
-          ) : items.length === 0 ? (
-            <EmptyState compact>No mapped repos saved to disk</EmptyState>
-          ) : (
-            <div className={styles.dropdownList}>
-              {items.map((item) => {
-                const isCurrent = item.repo_key === currentRepo;
-                const isDeleting = deletingKey === item.repo_key;
-                return (
-                  <div
-                    key={item.repo_key}
-                    role="menuitem"
-                    tabIndex={0}
-                    className={`${styles.dropdownItem} ${isCurrent ? styles.dropdownItemActive : ""}`}
-                    onClick={() => {
-                      onSelectRepo(item.repo_key);
-                      setOpen(false);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelectRepo(item.repo_key);
-                        setOpen(false);
-                      }
-                    }}
-                    title={item.repo_key}
-                  >
-                    <div className={styles.dropdownItemInfo}>
-                      <div className={styles.dropdownItemHeader}>
-                        <span className={styles.dropdownItemName}>
-                          {repoBasename(item.repo_key)}
-                        </span>
-                        <span className={styles.dropdownItemMeta}>
-                          <span>{item.file_count.toLocaleString()} files</span>
-                          {!item.complete && <span>partial</span>}
-                        </span>
-                      </div>
-                      <div className={styles.dropdownItemPath}>
-                        {item.repo_key}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.dropdownDeleteBtn}
-                      disabled={isDeleting}
-                      onClick={(e) => void handleDelete(e, item.repo_key)}
-                      aria-label={`Delete ${item.repo_key}`}
-                      title="Delete saved repo index"
-                    >
-                      <Trash2 size={ICON_SIZE.md} aria-hidden="true" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Popover>
-      )}
-    </div>
+    <section className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <h3 className={styles.sectionTitle}>Mapped Repos</h3>
+        {!listLoading && items.length > 0 && (
+          <span className={styles.sectionMeta}>{items.length} saved</span>
+        )}
+      </div>
+      {listError && <ErrorBanner>{listError}</ErrorBanner>}
+      <div className={styles.registry}>
+        {listLoading && items.length === 0 ? (
+          <EmptyState compact>Loading…</EmptyState>
+        ) : items.length === 0 ? (
+          <EmptyState compact>No mapped repos saved to disk</EmptyState>
+        ) : (
+          items.map((item) => {
+            const isCurrent = item.repo_key === currentRepo;
+            const isDeleting = deletingKey === item.repo_key;
+            return (
+              <div
+                key={item.repo_key}
+                className={`${styles.repoRow} ${isCurrent ? styles.repoRowActive : ""}`}
+              >
+                <button
+                  type="button"
+                  className={styles.repoRowSelect}
+                  onClick={() => onSelectRepo(item.repo_key)}
+                  title={item.repo_key}
+                  aria-current={isCurrent ? "true" : undefined}
+                >
+                  <span className={styles.repoRowTitle}>
+                    <span className={styles.repoRowName}>
+                      {repoBasename(item.repo_key)}
+                    </span>
+                    {isCurrent && <Pill bordered>Current</Pill>}
+                    {!item.complete && (
+                      <Pill tone="amber" bordered>
+                        Partial
+                      </Pill>
+                    )}
+                  </span>
+                  <span className={styles.repoRowPath}>{item.repo_key}</span>
+                </button>
+                <span className={styles.repoRowCount}>
+                  {item.file_count.toLocaleString()} files
+                </span>
+                <button
+                  type="button"
+                  className={styles.repoDeleteBtn}
+                  disabled={isDeleting}
+                  onClick={(e) => void handleDelete(e, item.repo_key)}
+                  aria-label={`Delete ${item.repo_key}`}
+                  title="Delete saved repo index"
+                >
+                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </section>
   );
 };
 
@@ -238,12 +203,6 @@ export function SettingsModal({
   const [searchModelsError, setSearchModelsError] = useState<string | null>(
     null,
   );
-
-  // General Settings
-  const [summaryModel, setSummaryModel] = useState("");
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
 
   // Language Servers
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
@@ -330,17 +289,23 @@ export function SettingsModal({
     }
   };
 
-  const packStatusColor = (pack: LanguagePackInfo) => {
+  const packStatusTone = (pack: LanguagePackInfo): PillTone => {
     switch (pack.status) {
       case "ready":
-        return "var(--green)";
+        return "green";
       case "missing_prerequisite":
+        return "amber";
       case "error":
-        return "var(--amber)";
+        return "red";
       default:
-        return "var(--muted)";
+        return "neutral";
     }
   };
+
+  const readyPackCount = useMemo(
+    () => languagePacks.filter((p) => p.status === "ready").length,
+    [languagePacks],
+  );
 
   const activeModelProvider = useMemo(
     () => modelProviders.find((p) => p.is_active) ?? null,
@@ -351,38 +316,18 @@ export function SettingsModal({
     [searchProviders],
   );
 
-  const loadModels = useCallback(
-    async (profileId?: string, refresh = false) => {
-      setModelsLoading(true);
-      setModelsError(null);
-      try {
-        const res = await fetchAgentModels({ profileId, refresh });
-        setModels(res.models);
-      } catch (err) {
-        setModelsError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setModelsLoading(false);
-      }
-    },
-    [],
-  );
-
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [profRes, searchRes, settingsRes] = await Promise.all([
+        const [profRes, searchRes] = await Promise.all([
           fetchModelProviders(),
           fetchSearchProviders(),
-          fetchAgentSettings(),
         ]);
         if (cancelled) return;
         setModelProviders(profRes.model_providers);
         setEnvFallbackAvailable(profRes.env_fallback_available);
         setSearchProviders(searchRes.search_providers);
-        setSummaryModel(settingsRes.summary_model ?? "");
-        const active = profRes.model_providers.find((p) => p.is_active);
-        void loadModels(active?.id);
       } catch (err) {
         if (!cancelled) {
           setModelError(err instanceof Error ? err.message : String(err));
@@ -392,7 +337,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [loadModels]);
+  }, []);
 
   // Model Provider handlers
   const openNewModelForm = () => {
@@ -422,7 +367,7 @@ export function SettingsModal({
     setModelSaving(true);
     setModelError(null);
     try {
-      const saved = await upsertModelProvider({
+      await upsertModelProvider({
         id: editingModelId ?? undefined,
         name: modelName.trim(),
         provider: "openrouter",
@@ -434,7 +379,6 @@ export function SettingsModal({
       setModelProviders(listRes.model_providers);
       setEnvFallbackAvailable(listRes.env_fallback_available);
       setShowModelForm(false);
-      await loadModels(saved.id, true);
       onSettingsChanged();
     } catch (err) {
       setModelError(err instanceof Error ? err.message : String(err));
@@ -456,7 +400,6 @@ export function SettingsModal({
         setModelProviders((prev) =>
           prev.map((p) => ({ ...p, is_active: p.id === activated.id })),
         );
-        await loadModels(activated.id);
       }
       onSettingsChanged();
     } catch (err) {
@@ -473,8 +416,6 @@ export function SettingsModal({
       if (editingModelId === id) {
         setShowModelForm(false);
       }
-      const nextActive = listRes.model_providers.find((p) => p.is_active);
-      await loadModels(nextActive?.id);
       onSettingsChanged();
     } catch (err) {
       setModelError(err instanceof Error ? err.message : String(err));
@@ -602,19 +543,9 @@ export function SettingsModal({
     }
   };
 
-  const handleSummaryModelChange = async (next: string) => {
-    setSummaryModel(next);
-    try {
-      await updateAgentSettings({ summary_model: next || null });
-      onSettingsChanged();
-    } catch {
-      // keep local state
-    }
-  };
-
   return (
     <Modal
-      size="lg"
+      size="full"
       aria-label="Settings"
       onClose={onClose}
       header={
@@ -891,147 +822,172 @@ export function SettingsModal({
           )}
         </section>
 
-        {/* 3. General Settings */}
+        {/* 3. Language Servers */}
         <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>General</h3>
-
-          <Field label="Summary model">
-            <ModelSelect
-              scenario="summary"
-              value={summaryModel}
-              onChange={(next) => {
-                void handleSummaryModelChange(next);
-              }}
-              models={models}
-              modelsLoading={modelsLoading}
-              modelsError={modelsError}
-              onRefresh={() => {
-                void loadModels(activeModelProvider?.id, true);
-              }}
-              allowEmpty
-              emptyLabel="None"
-              defaultToolsOnly={false}
-              fullWidth
-            />
-          </Field>
-        </section>
-
-        {/* 4. Language Servers */}
-        <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>Language Servers</h3>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>Language Servers</h3>
+            {languagePacks.length > 0 && (
+              <span className={styles.sectionMeta}>
+                {readyPackCount}/{languagePacks.length} ready
+              </span>
+            )}
+          </div>
           <div className={styles.hint}>
             Add deeper code analysis for specific languages.
           </div>
           {languagePacksError && (
             <ErrorBanner variant="text">{languagePacksError}</ErrorBanner>
           )}
-          <div className={styles.packList}>
-            {languagePacks.map((pack) => {
-              const missingPrereqs = pack.prerequisites.filter(
-                (prereq) => !prereq.found,
-              );
-              return (
-                <div key={pack.id} className={styles.packCard}>
-                  <div className={styles.packCardHeader}>
-                    <div className={styles.packCardTitle}>
-                      <strong>{pack.name}</strong>
-                      <span
-                        className={styles.packStatus}
-                        style={{ color: packStatusColor(pack) }}
-                      >
-                        {packStatusLabel(pack)}
-                      </span>
-                    </div>
-                    {pack.installed ? (
-                      <Button
-                        onClick={() => void handleRemovePack(pack.id)}
-                        disabled={languagePackBusy === pack.id}
-                      >
-                        {languagePackBusy === pack.id ? "Removing…" : "Remove"}
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="primary"
-                        onClick={() => void handleInstallPack(pack.id)}
-                        disabled={
-                          languagePackBusy === pack.id || !pack.can_install
+          {(languagePacks.length > 0 || languagePacksDir) && (
+            <div className={styles.registry}>
+              {languagePacks.map((pack) => {
+                const isOpen = openPackDetails[pack.id] ?? false;
+                const isBusy = languagePackBusy === pack.id;
+                const missingPrereqs = pack.prerequisites.filter(
+                  (prereq) => !prereq.found,
+                );
+                const detailsId = `language-pack-details-${pack.id}`;
+                return (
+                  <div key={pack.id} className={styles.packRow}>
+                    <div className={styles.packRowMain}>
+                      <button
+                        type="button"
+                        className={styles.packRowToggle}
+                        aria-expanded={isOpen}
+                        aria-controls={detailsId}
+                        onClick={() =>
+                          setOpenPackDetails((prev) => ({
+                            ...prev,
+                            [pack.id]: !prev[pack.id],
+                          }))
                         }
                       >
-                        {languagePackBusy === pack.id
-                          ? "Installing…"
-                          : "Install"}
-                      </Button>
-                    )}
-                  </div>
-                  {missingPrereqs.length > 0 && (
-                    <div className={styles.packPrereqWarning}>
-                      Requires: {missingPrereqs.map((p) => p.name).join(", ")}
-                    </div>
-                  )}
-                  <details
-                    open={openPackDetails[pack.id] ?? false}
-                    onToggle={(event) => {
-                      const isOpen = event.currentTarget.open;
-                      setOpenPackDetails((prev) =>
-                        prev[pack.id] === isOpen
-                          ? prev
-                          : { ...prev, [pack.id]: isOpen },
-                      );
-                    }}
-                    className={styles.packDetails}
-                  >
-                    <summary className={styles.packDetailsSummary}>
-                      Details
-                    </summary>
-                    <div className={styles.packDetailsBody}>
-                      <div className={styles.packServerLine}>
-                        <span>
-                          Language server: {pack.server}
-                          {pack.server_path ? ` (${pack.server_path})` : ""}
-                        </span>
-                        <span>{pack.distribution}</span>
-                      </div>
-                      <div className={styles.packPrereqList}>
-                        {pack.prerequisites.map((prereq) => (
-                          <span
-                            key={prereq.name}
-                            title={prereq.path ?? "Not found on PATH"}
-                            className={`${styles.packPrereqChip} ${
-                              prereq.found
-                                ? styles.packPrereqFound
-                                : styles.packPrereqMissing
-                            }`}
-                          >
-                            {prereq.found ? "✓" : "✗"} {prereq.name}
+                        <Chevron open={isOpen} />
+                        <span className={styles.packRowIdentity}>
+                          <span className={styles.packRowName}>
+                            {pack.name}
                           </span>
-                        ))}
-                      </div>
-                      {pack.diagnostics.length > 0 && (
-                        <pre className={styles.packDiagnostics}>
-                          {pack.diagnostics.join("\n")}
-                        </pre>
+                          <span className={styles.packRowSub}>
+                            <span>{pack.server}</span>
+                            <span
+                              className={styles.packRowSep}
+                              aria-hidden="true"
+                            >
+                              ·
+                            </span>
+                            <span>{pack.distribution}</span>
+                            {missingPrereqs.length > 0 && (
+                              <>
+                                <span
+                                  className={styles.packRowSep}
+                                  aria-hidden="true"
+                                >
+                                  ·
+                                </span>
+                                <span className={styles.packPrereqWarning}>
+                                  Requires{" "}
+                                  {missingPrereqs.map((p) => p.name).join(", ")}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </span>
+                      </button>
+                      <Pill
+                        tone={packStatusTone(pack)}
+                        bordered
+                        className={styles.packStatusPill}
+                      >
+                        {packStatusLabel(pack)}
+                      </Pill>
+                      {pack.installed ? (
+                        <Button
+                          size="xs"
+                          className={styles.packActionBtn}
+                          onClick={() => void handleRemovePack(pack.id)}
+                          disabled={isBusy}
+                        >
+                          {isBusy ? "Removing…" : "Remove"}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="xs"
+                          className={styles.packActionBtn}
+                          onClick={() => void handleInstallPack(pack.id)}
+                          disabled={isBusy || !pack.can_install}
+                        >
+                          {isBusy ? "Installing…" : "Install"}
+                        </Button>
                       )}
                     </div>
-                  </details>
+                    {isOpen && (
+                      <div id={detailsId} className={styles.packDetailsWell}>
+                        <dl className={styles.packMetaGrid}>
+                          <dt>Binary</dt>
+                          <dd className={styles.packMetaCode}>
+                            {pack.server_path ?? pack.server}
+                          </dd>
+                          <dt>Source</dt>
+                          <dd>{pack.distribution}</dd>
+                          <dt>Tools</dt>
+                          <dd>
+                            <div className={styles.packPrereqList}>
+                              {pack.prerequisites.map((prereq) => (
+                                <span
+                                  key={prereq.name}
+                                  title={prereq.path ?? "Not found on PATH"}
+                                  className={`${styles.packPrereqChip} ${
+                                    prereq.found
+                                      ? styles.packPrereqFound
+                                      : styles.packPrereqMissing
+                                  }`}
+                                >
+                                  {prereq.found ? (
+                                    <Check
+                                      size={ICON_SIZE.xs}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <X size={ICON_SIZE.xs} aria-hidden="true" />
+                                  )}
+                                  <span>{prereq.name}</span>
+                                </span>
+                              ))}
+                            </div>
+                          </dd>
+                          {pack.diagnostics.length > 0 && (
+                            <>
+                              <dt>Log</dt>
+                              <dd>
+                                <pre className={styles.packDiagnostics}>
+                                  {pack.diagnostics.join("\n")}
+                                </pre>
+                              </dd>
+                            </>
+                          )}
+                        </dl>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {languagePacksDir && (
+                <div className={styles.registryFooter} title={languagePacksDir}>
+                  <span className={styles.registryFooterLabel}>Data dir</span>
+                  <span className={styles.registryFooterValue}>
+                    {languagePacksDir}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-          {languagePacksDir && (
-            <div className={`${styles.hint} ${styles.packStorageHint}`}>
-              Stored in {languagePacksDir}
+              )}
             </div>
           )}
         </section>
 
-        {/* 5. Data */}
-        <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>Data</h3>
-          <MappedReposMenu
-            currentRepo={currentRepo}
-            onSelectRepo={onSelectRepo}
-          />
-        </section>
+        {/* 4. Mapped Repos */}
+        <MappedReposList
+          currentRepo={currentRepo}
+          onSelectRepo={onSelectRepo}
+        />
       </div>
     </Modal>
   );

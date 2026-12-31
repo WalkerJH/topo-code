@@ -268,20 +268,11 @@ export interface SessionListItem {
   resolved_at?: number | null;
 }
 
-export interface AgentSettings {
-  summary_model: string | null;
-}
-
 export type AgentEvent =
   | {
       type: "session_started";
       session_id: string;
       model: string;
-    }
-  | {
-      type: "session_summary_updated";
-      session_id: string;
-      summary: string;
     }
   | { type: "turn_started"; session_id: string; turn: number }
   | { type: "assistant_reasoning_delta"; session_id: string; text: string }
@@ -497,24 +488,6 @@ export async function unanchorAgentSession(
   if (!res.ok) throw new Error(await extractErr(res));
   const data = (await res.json()) as { unanchored?: boolean };
   return Boolean(data.unanchored);
-}
-
-export async function fetchAgentSettings(): Promise<AgentSettings> {
-  const res = await apiFetch("/api/agent/settings");
-  if (!res.ok) throw new Error(await extractErr(res));
-  return (await res.json()) as AgentSettings;
-}
-
-export async function updateAgentSettings(
-  settings: Partial<AgentSettings>,
-): Promise<AgentSettings> {
-  const res = await apiFetch("/api/agent/settings", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(settings),
-  });
-  if (!res.ok) throw new Error(await extractErr(res));
-  return (await res.json()) as AgentSettings;
 }
 
 export async function fetchRecentModels(scenario: string): Promise<string[]> {

@@ -26,6 +26,11 @@
       width: min(620px, 100%);
     }
 
+    &.full {
+      width: var(--modal-w-full);
+      height: var(--modal-h-full);
+    }
+
     & .header {
       display: flex;
       align-items: center;

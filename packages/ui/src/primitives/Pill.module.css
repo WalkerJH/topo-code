@@ -33,6 +33,12 @@
     --pill-border: var(--green-border);
   }
 
+  &.amber {
+    --pill-fg: var(--amber);
+    --pill-bg: var(--amber-bg);
+    --pill-border: var(--amber-border);
+  }
+
   &.red {
     --pill-fg: var(--red);
     --pill-bg: var(--red-bg);

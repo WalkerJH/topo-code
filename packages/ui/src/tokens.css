@@ -192,6 +192,8 @@
   --agent-pane-w: var(--tasks-pane-w);
   --popover-w-md: 340px;
   --popover-max-h: 300px;
+  --modal-w-full: min(1120px, calc(100vw - 48px));
+  --modal-h-full: min(920px, calc(100vh - 48px));
   --code-scroll-max-h: 220px;
 
   /* Controls & trees */

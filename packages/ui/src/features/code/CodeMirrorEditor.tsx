@@ -433,7 +433,11 @@ function createHiddenSearchPanel() {
   const dom = document.createElement("div");
   dom.className = "cm-tc-search-shim";
   dom.setAttribute("aria-hidden", "true");
-  return { dom };
+  // Keep the hidden shim in the top panel group. A bottom panel reports a
+  // covered bottom margin based on its DOM rect, and because the shim is
+  // display:none that rect is all zeros — which makes CodeMirror treat the
+  // viewport as having zero height and breaks scrollIntoView positioning.
+  return { dom, top: true };
 }
 
 function buildSearchQuery(s: PersistedSearchState): SearchQuery {
@@ -577,7 +581,16 @@ function buildEditorState(
       crosshairCursor(),
       highlightActiveLine(),
       highlightSelectionMatches(),
-      search({ top: true, createPanel: createHiddenSearchPanel }),
+      search({
+        top: true,
+        createPanel: createHiddenSearchPanel,
+        // CodeMirror's default "nearest" strategy parks matches against the
+        // viewport edge, where they are easily hidden behind the find plate or
+        // cut off entirely. Center them so the active match is always clearly
+        // on screen.
+        scrollToMatch: (range) =>
+          EditorView.scrollIntoView(range, { y: "center", x: "nearest" }),
+      }),
       changedLinesField.init(() => changedLines),
       changedLineNumberMarkersField,
       syntaxHighlighting(codeHighlightStyle),

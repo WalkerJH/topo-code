@@ -545,9 +545,6 @@ export const TasksProvider: React.FC<TasksProviderProps> = ({
             item.model = ev.model || item.model;
             item.status = "running";
             break;
-          case "session_summary_updated":
-            item.summary = ev.summary;
-            break;
           case "turn_started":
             item.turn = ev.turn;
             item.status = "running";

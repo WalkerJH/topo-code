@@ -276,11 +276,6 @@ export function applyEventToSession(
         status: "running",
         lastError: null,
       };
-    case "session_summary_updated":
-      return {
-        ...prev,
-        summary: ev.summary,
-      };
     case "turn_started":
       return {
         ...prev,
