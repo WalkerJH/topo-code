@@ -2274,7 +2274,6 @@ export const App: React.FC = () => {
           onClose={() => setShowSettingsModal(false)}
           onSettingsChanged={() => setSettingsVersion((v) => v + 1)}
           currentRepo={repo}
-          onSelectRepo={handleApplyRepo}
         />
       )}
 

@@ -1,6 +1,6 @@
-import { Check, Trash2, X } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   activateModelProvider,
   activateSearchProvider,
@@ -35,11 +35,22 @@ import { ModelSelect } from "../../primitives/ModelSelect";
 import { Pill, type PillTone } from "../../primitives/Pill";
 import { Select } from "../../primitives/Select";
 import { ICON_SIZE } from "../../tokens";
+import { formatRelativeTime } from "../agent/taskFormat";
 import styles from "./SettingsModal.module.css";
+
+function middleTruncatePath(path: string, maxLen = 58): string {
+  if (path.length <= maxLen) return path;
+  const keepTail = Math.max(18, Math.floor(maxLen * 0.6));
+  const keepHead = Math.max(10, maxLen - keepTail - 1);
+  return `${path.slice(0, keepHead)}…${path.slice(-keepTail)}`;
+}
+
+function formatFileCount(count: number): string {
+  return `${count.toLocaleString()} ${count === 1 ? "file" : "files"}`;
+}
 
 interface MappedReposListProps {
   currentRepo: string;
-  onSelectRepo: (repoPath: string) => void;
 }
 
 function repoBasename(repoKey: string): string {
@@ -48,14 +59,12 @@ function repoBasename(repoKey: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) || repoKey : repoKey;
 }
 
-const MappedReposList: React.FC<MappedReposListProps> = ({
-  currentRepo,
-  onSelectRepo,
-}) => {
+const MappedReposList: React.FC<MappedReposListProps> = ({ currentRepo }) => {
   const [items, setItems] = useState<MappedRepoInfo[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,6 +99,7 @@ const MappedReposList: React.FC<MappedReposListProps> = ({
     try {
       await deleteMappedRepo(repoKey);
       setItems((prev) => prev.filter((item) => item.repo_key !== repoKey));
+      setConfirmDeleteKey((prev) => (prev === repoKey ? null : prev));
     } catch (err) {
       setListError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -105,54 +115,105 @@ const MappedReposList: React.FC<MappedReposListProps> = ({
           <span className={styles.sectionMeta}>{items.length} saved</span>
         )}
       </div>
-      {listError && <ErrorBanner>{listError}</ErrorBanner>}
+      <div className={styles.hint}>
+        Removing an entry deletes only its cached index on disk.
+      </div>
+      {listError && <ErrorBanner variant="text">{listError}</ErrorBanner>}
       <div className={styles.registry}>
         {listLoading && items.length === 0 ? (
-          <EmptyState compact>Loading…</EmptyState>
+          <div className={styles.registrySpan}>
+            <EmptyState compact>Loading…</EmptyState>
+          </div>
         ) : items.length === 0 ? (
-          <EmptyState compact>No mapped repos saved to disk</EmptyState>
+          <div className={styles.registrySpan}>
+            <EmptyState compact>No mapped repos saved to disk</EmptyState>
+          </div>
         ) : (
           items.map((item) => {
             const isCurrent = item.repo_key === currentRepo;
             const isDeleting = deletingKey === item.repo_key;
+            const isConfirming = confirmDeleteKey === item.repo_key;
+            const accessedMs = item.last_accessed_at * 1000;
             return (
-              <div
-                key={item.repo_key}
-                className={`${styles.repoRow} ${isCurrent ? styles.repoRowActive : ""}`}
-              >
-                <button
-                  type="button"
-                  className={styles.repoRowSelect}
-                  onClick={() => onSelectRepo(item.repo_key)}
-                  title={item.repo_key}
+              <div key={item.repo_key} className={styles.repoRow}>
+                <div
+                  className={styles.repoRowIdentity}
                   aria-current={isCurrent ? "true" : undefined}
+                  title={item.repo_key}
                 >
-                  <span className={styles.repoRowTitle}>
-                    <span className={styles.repoRowName}>
-                      {repoBasename(item.repo_key)}
-                    </span>
+                  <span className={styles.repoRowName}>
+                    {repoBasename(item.repo_key)}
+                  </span>
+                  <span className={styles.repoRowPath} title={item.repo_key}>
+                    {middleTruncatePath(item.repo_key)}
+                  </span>
+                </div>
+                <div className={styles.repoRowTelemetry}>
+                  <span className={styles.repoRowFlags}>
                     {isCurrent && <Pill bordered>Current</Pill>}
                     {!item.complete && (
-                      <Pill tone="amber" bordered>
+                      <Pill
+                        bordered
+                        title="Index is incomplete and will finish the next time this repo is opened."
+                      >
                         Partial
                       </Pill>
                     )}
                   </span>
-                  <span className={styles.repoRowPath}>{item.repo_key}</span>
-                </button>
-                <span className={styles.repoRowCount}>
-                  {item.file_count.toLocaleString()} files
-                </span>
-                <button
-                  type="button"
-                  className={styles.repoDeleteBtn}
-                  disabled={isDeleting}
-                  onClick={(e) => void handleDelete(e, item.repo_key)}
-                  aria-label={`Delete ${item.repo_key}`}
-                  title="Delete saved repo index"
-                >
-                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-                </button>
+                  <span className={styles.repoRowMeta}>
+                    <span>{formatFileCount(item.file_count)}</span>
+                    <span className={styles.rowSep} aria-hidden="true">
+                      ·
+                    </span>
+                    <span title={new Date(accessedMs).toLocaleString()}>
+                      {formatRelativeTime(accessedMs)}
+                    </span>
+                  </span>
+                </div>
+                <div className={styles.rowActions}>
+                  {isConfirming ? (
+                    <>
+                      <Button
+                        variant="danger"
+                        size="xs"
+                        disabled={isDeleting}
+                        onClick={(e) => void handleDelete(e, item.repo_key)}
+                        aria-label={`Confirm remove cached index for ${item.repo_key}`}
+                      >
+                        {isDeleting ? "Removing…" : "Confirm"}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        disabled={isDeleting}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteKey(null);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="xs"
+                      className={`${styles.rowActionBtn} ${styles.rowRemoveBtn}`}
+                      disabled={Boolean(deletingKey)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteKey(item.repo_key);
+                      }}
+                      aria-label={`Remove cached index for ${item.repo_key}`}
+                      title={
+                        isCurrent
+                          ? "Remove cached index for the current repo"
+                          : "Remove cached index from disk"
+                      }
+                    >
+                      Remove
+                    </Button>
+                  )}
+                </div>
               </div>
             );
           })
@@ -166,14 +227,12 @@ interface SettingsModalProps {
   onClose: () => void;
   onSettingsChanged: () => void;
   currentRepo: string;
-  onSelectRepo: (repoPath: string) => void;
 }
 
 export function SettingsModal({
   onClose,
   onSettingsChanged,
   currentRepo,
-  onSelectRepo,
 }: SettingsModalProps) {
   // Model Providers
   const [modelProviders, setModelProviders] = useState<ModelProvider[]>([]);
@@ -207,6 +266,8 @@ export function SettingsModal({
   // Language Servers
   const [languagePacks, setLanguagePacks] = useState<LanguagePackInfo[]>([]);
   const [languagePacksDir, setLanguagePacksDir] = useState("");
+  const [dataDirCopied, setDataDirCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [languagePacksError, setLanguagePacksError] = useState<string | null>(
     null,
   );
@@ -214,6 +275,33 @@ export function SettingsModal({
   const [openPackDetails, setOpenPackDetails] = useState<
     Record<string, boolean>
   >({});
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyDataDir = useCallback(async () => {
+    if (!languagePacksDir) return;
+    try {
+      await navigator.clipboard.writeText(languagePacksDir);
+      setDataDirCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setDataDirCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
+    } catch (err) {
+      setLanguagePacksError(
+        err instanceof Error ? err.message : "Failed to copy data directory",
+      );
+    }
+  }, [languagePacksDir]);
 
   const loadLanguagePacks = useCallback(async () => {
     try {
@@ -276,6 +364,17 @@ export function SettingsModal({
     }
   };
 
+  const handleRecheckPack = async (id: string) => {
+    setLanguagePackBusy(`recheck:${id}`);
+    setLanguagePacksError(null);
+    try {
+      await loadLanguagePacks();
+      onSettingsChanged();
+    } finally {
+      setLanguagePackBusy(null);
+    }
+  };
+
   const packStatusLabel = (pack: LanguagePackInfo) => {
     switch (pack.status) {
       case "ready":
@@ -283,7 +382,7 @@ export function SettingsModal({
       case "missing_prerequisite":
         return "Missing tools";
       case "error":
-        return "Needs attention";
+        return "Error";
       default:
         return "Not installed";
     }
@@ -294,7 +393,6 @@ export function SettingsModal({
       case "ready":
         return "green";
       case "missing_prerequisite":
-        return "amber";
       case "error":
         return "red";
       default:
@@ -833,20 +931,25 @@ export function SettingsModal({
             )}
           </div>
           <div className={styles.hint}>
-            Add deeper code analysis for specific languages.
+            Optional language servers for deeper semantic navigation and symbol
+            lookup.
           </div>
           {languagePacksError && (
             <ErrorBanner variant="text">{languagePacksError}</ErrorBanner>
           )}
-          {(languagePacks.length > 0 || languagePacksDir) && (
+          {languagePacks.length > 0 && (
             <div className={styles.registry}>
               {languagePacks.map((pack) => {
                 const isOpen = openPackDetails[pack.id] ?? false;
                 const isBusy = languagePackBusy === pack.id;
+                const isRechecking = languagePackBusy === `recheck:${pack.id}`;
+                const rowBusy = isBusy || isRechecking;
                 const missingPrereqs = pack.prerequisites.filter(
                   (prereq) => !prereq.found,
                 );
                 const detailsId = `language-pack-details-${pack.id}`;
+                const needsRecheck =
+                  pack.installed && pack.status === "missing_prerequisite";
                 return (
                   <div key={pack.id} className={styles.packRow}>
                     <div className={styles.packRowMain}>
@@ -869,17 +972,21 @@ export function SettingsModal({
                           </span>
                           <span className={styles.packRowSub}>
                             <span>{pack.server}</span>
-                            <span
-                              className={styles.packRowSep}
-                              aria-hidden="true"
-                            >
-                              ·
-                            </span>
-                            <span>{pack.distribution}</span>
+                            {pack.languages.length > 0 && (
+                              <>
+                                <span
+                                  className={styles.rowSep}
+                                  aria-hidden="true"
+                                >
+                                  ·
+                                </span>
+                                <span>{pack.languages.join(", ")}</span>
+                              </>
+                            )}
                             {missingPrereqs.length > 0 && (
                               <>
                                 <span
-                                  className={styles.packRowSep}
+                                  className={styles.rowSep}
                                   aria-hidden="true"
                                 >
                                   ·
@@ -900,25 +1007,36 @@ export function SettingsModal({
                       >
                         {packStatusLabel(pack)}
                       </Pill>
-                      {pack.installed ? (
-                        <Button
-                          size="xs"
-                          className={styles.packActionBtn}
-                          onClick={() => void handleRemovePack(pack.id)}
-                          disabled={isBusy}
-                        >
-                          {isBusy ? "Removing…" : "Remove"}
-                        </Button>
-                      ) : (
-                        <Button
-                          size="xs"
-                          className={styles.packActionBtn}
-                          onClick={() => void handleInstallPack(pack.id)}
-                          disabled={isBusy || !pack.can_install}
-                        >
-                          {isBusy ? "Installing…" : "Install"}
-                        </Button>
-                      )}
+                      <div className={styles.rowActions}>
+                        {needsRecheck && (
+                          <Button
+                            size="xs"
+                            onClick={() => void handleRecheckPack(pack.id)}
+                            disabled={rowBusy}
+                          >
+                            {isRechecking ? "Checking…" : "Recheck"}
+                          </Button>
+                        )}
+                        {pack.installed ? (
+                          <Button
+                            size="xs"
+                            className={`${styles.rowActionBtn} ${styles.rowRemoveBtn}`}
+                            onClick={() => void handleRemovePack(pack.id)}
+                            disabled={rowBusy}
+                          >
+                            {isBusy ? "Removing…" : "Remove"}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="xs"
+                            className={styles.rowActionBtn}
+                            onClick={() => void handleInstallPack(pack.id)}
+                            disabled={rowBusy || !pack.can_install}
+                          >
+                            {isBusy ? "Installing…" : "Install"}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     {isOpen && (
                       <div id={detailsId} className={styles.packDetailsWell}>
@@ -971,23 +1089,38 @@ export function SettingsModal({
                   </div>
                 );
               })}
-              {languagePacksDir && (
-                <div className={styles.registryFooter} title={languagePacksDir}>
-                  <span className={styles.registryFooterLabel}>Data dir</span>
-                  <span className={styles.registryFooterValue}>
-                    {languagePacksDir}
-                  </span>
-                </div>
-              )}
+            </div>
+          )}
+          {languagePacksDir && (
+            <div className={styles.dataDirRow}>
+              <span className={styles.dataDirLabel}>Data dir</span>
+              <span className={styles.dataDirValue} title={languagePacksDir}>
+                {middleTruncatePath(languagePacksDir, 68)}
+              </span>
+              <Button
+                size="xs"
+                className={styles.dataDirCopyBtn}
+                onClick={() => void handleCopyDataDir()}
+                aria-label="Copy language server data directory path"
+              >
+                {dataDirCopied ? (
+                  <>
+                    <Check size={ICON_SIZE.xs} aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy size={ICON_SIZE.xs} aria-hidden="true" />
+                    Copy
+                  </>
+                )}
+              </Button>
             </div>
           )}
         </section>
 
         {/* 4. Mapped Repos */}
-        <MappedReposList
-          currentRepo={currentRepo}
-          onSelectRepo={onSelectRepo}
-        />
+        <MappedReposList currentRepo={currentRepo} />
       </div>
     </Modal>
   );
