@@ -656,13 +656,6 @@ export const GitActions: React.FC<GitActionsProps> = ({
               variant="primary"
               disabled={commitBusy || !commitMessage.trim()}
             >
-              {commitBusy ? (
-                <Loader2
-                  size={ICON_SIZE.xs}
-                  className={styles.spin}
-                  aria-hidden="true"
-                />
-              ) : null}
               Commit
             </Button>
           </div>
