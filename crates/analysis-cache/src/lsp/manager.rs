@@ -2354,24 +2354,32 @@ fn request_position(
 /// Rewrites LSP UTF-8 ranges into UTF-16 character offsets for the public API and tree-sitter
 /// symbol mapping.
 fn normalize_locations_to_utf16(repo: &Path, locations: &mut [LspLocation]) {
+    if locations.is_empty() {
+        return;
+    }
+    let mut file_cache: HashMap<String, Option<String>> = HashMap::new();
     for location in locations {
-        let Ok(source) = std::fs::read_to_string(repo.join(&location.file)) else {
+        let Some(source) = file_cache
+            .entry(location.file.clone())
+            .or_insert_with(|| std::fs::read_to_string(repo.join(&location.file)).ok())
+            .as_deref()
+        else {
             continue;
         };
         let start_byte = lsp_position_to_byte(
-            &source,
+            source,
             location.range.start_line,
             location.range.start_character,
             true,
         );
         let end_byte = lsp_position_to_byte(
-            &source,
+            source,
             location.range.end_line,
             location.range.end_character,
             true,
         );
-        let (start_line, start_character) = byte_to_lsp_position(&source, start_byte, false);
-        let (end_line, end_character) = byte_to_lsp_position(&source, end_byte, false);
+        let (start_line, start_character) = byte_to_lsp_position(source, start_byte, false);
+        let (end_line, end_character) = byte_to_lsp_position(source, end_byte, false);
         location.range = LspRange {
             start_line,
             start_character,

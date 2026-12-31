@@ -52,6 +52,20 @@ pub fn get_neighborhood(
 
     let include_callers = matches!(direction, "callers" | "both");
     let include_callees = matches!(direction, "callees" | "both");
+    let mut file_cache: HashMap<String, Option<String>> = HashMap::new();
+    let mut snippet_for_span = |s: &SourceSpan| -> Option<String> {
+        let text = file_cache
+            .entry(s.file.clone())
+            .or_insert_with(|| std::fs::read_to_string(repo.join(&s.file)).ok())
+            .as_deref()?;
+        let lines: Vec<&str> = text.lines().collect();
+        let start = s.start_line.saturating_sub(1).min(lines.len());
+        let end = s.end_line.min(lines.len()).min(start + 12);
+        if start >= end {
+            return None;
+        }
+        Some(lines[start..end].join("\n"))
+    };
 
     for edge in &delta.edges {
         if include_callers && edge.to == symbol.id {
@@ -60,7 +74,7 @@ pub fn get_neighborhood(
                     .after_span
                     .clone()
                     .or_else(|| other.before_span.clone());
-                let snippet = span.as_ref().and_then(|s| read_span_snippet(repo, s));
+                let snippet = span.as_ref().and_then(&mut snippet_for_span);
                 neighbors.push(NeighborEntry {
                     direction: "caller".to_string(),
                     edge_kind: edge.kind,
@@ -81,7 +95,7 @@ pub fn get_neighborhood(
                     .after_span
                     .clone()
                     .or_else(|| other.before_span.clone());
-                let snippet = span.as_ref().and_then(|s| read_span_snippet(repo, s));
+                let snippet = span.as_ref().and_then(&mut snippet_for_span);
                 neighbors.push(NeighborEntry {
                     direction: "callee".to_string(),
                     edge_kind: edge.kind,

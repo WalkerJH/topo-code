@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::Mutex;
 
-pub(super) async fn tool_review_changes(
+pub(super) fn tool_review_changes(
     repo: &Path,
     index_cache: &Mutex<analysis_cache::RepoIndexCache>,
     args: &Value,

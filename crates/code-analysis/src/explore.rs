@@ -156,10 +156,9 @@ impl RepoIndex {
             }
         }
 
-        // Count per-symbol incoming references and file-to-file adjacency for PageRank.
+        // Count file-to-file adjacency for PageRank.
         let n = self.files.len().max(1);
         let mut out_edge_sets: Vec<HashSet<usize>> = vec![HashSet::new(); n];
-        let resolved_refs = self.resolved_ref_counts();
 
         for (src_idx, file) in self.files.iter().enumerate() {
             let targets = &mut out_edge_sets[src_idx];
@@ -321,8 +320,27 @@ impl RepoIndex {
         let _ = writeln!(out, "\n## Top Central Files & Symbols");
         lines_used += 2;
 
+        let mut planned_lines = lines_used;
+        let mut visible_files: Vec<&IndexedFile> = Vec::new();
+        for &(_, file) in &ranked_files {
+            if planned_lines + 2 > budget.saturating_sub(1) {
+                break;
+            }
+            visible_files.push(file);
+            planned_lines += 1;
+            if effective_max_syms > 0 {
+                let available = budget.saturating_sub(1).saturating_sub(planned_lines);
+                planned_lines += file.symbols.len().min(effective_max_syms).min(available);
+            }
+        }
+        let resolved_refs = if effective_max_syms > 0 && !visible_files.is_empty() {
+            self.resolved_ref_counts_for_files(&visible_files)
+        } else {
+            HashMap::new()
+        };
+
         let mut shown_files = 0usize;
-        for (_, file) in &ranked_files {
+        for file in visible_files {
             if lines_used + 2 > budget.saturating_sub(1) {
                 break;
             }
@@ -385,43 +403,63 @@ impl RepoIndex {
         out
     }
 
-    /// Counts unique resolved referencers per symbol canonical id.
+    /// Counts unique resolved referencers per symbol canonical id across the entire index.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn resolved_ref_counts(&self) -> HashMap<String, usize> {
-        let mut file_lang: HashMap<&str, LanguageId> = HashMap::new();
-        let mut sym_by_id: HashMap<String, &ExtractedSymbol> = HashMap::new();
-        let mut syms_by_name: HashMap<&str, Vec<&ExtractedSymbol>> = HashMap::new();
-        for file in &self.files {
-            file_lang.insert(file.path.as_str(), file.lang);
+        let all_files: Vec<&IndexedFile> = self.files.iter().collect();
+        self.resolved_ref_counts_for_files(&all_files)
+    }
+
+    /// Counts unique resolved referencers for symbols defined in `target_files` only.
+    fn resolved_ref_counts_for_files(
+        &self,
+        target_files: &[&IndexedFile],
+    ) -> HashMap<String, usize> {
+        let mut target_syms_by_name: HashMap<&str, Vec<(String, LanguageId, &ExtractedSymbol)>> =
+            HashMap::new();
+        for &file in target_files {
             for s in &file.symbols {
-                sym_by_id.insert(s.canonical_id(), s);
-                syms_by_name.entry(s.name.as_str()).or_default().push(s);
+                target_syms_by_name
+                    .entry(s.name.as_str())
+                    .or_default()
+                    .push((s.canonical_id(), file.lang, s));
             }
         }
+        if target_syms_by_name.is_empty() {
+            return HashMap::new();
+        }
 
-        let mut refs: HashMap<String, HashSet<String>> = HashMap::new();
+        let lookup = self.lookup();
+        let candidate_files = self.candidate_files_for_names(
+            target_syms_by_name.keys().copied(),
+            target_syms_by_name.keys().copied(),
+        );
+        let mut refs: HashMap<&str, HashSet<String>> = HashMap::new();
 
-        for file in &self.files {
+        for file in candidate_files {
             let imports: Vec<&str> = file.imports.iter().map(|i| i.source.as_str()).collect();
             let lang = file.lang;
+            let owner_by_id: HashMap<String, &str> = file
+                .symbols
+                .iter()
+                .filter_map(|s| s.owner_name.as_deref().map(|o| (s.canonical_id(), o)))
+                .collect();
+
             for call in &file.calls {
-                let Some(candidates) = syms_by_name.get(call.callee.as_str()) else {
+                let Some(candidates) = target_syms_by_name.get(call.callee.as_str()) else {
                     continue;
                 };
-                let unique_name = candidates.len() == 1;
+                let unique_name = lookup.symbols_named(&call.callee).len() == 1;
                 let enclosing_owner = call
                     .enclosing_symbol
                     .as_deref()
-                    .and_then(|id| sym_by_id.get(id))
-                    .and_then(|s| s.owner_name.as_deref());
+                    .and_then(|id| owner_by_id.get(id).copied());
                 let referencer = call
                     .enclosing_symbol
                     .clone()
                     .unwrap_or_else(|| format!("file:{}", file.path));
-                for sym in candidates {
-                    let Some(target_lang) = file_lang.get(sym.file.as_str()) else {
-                        continue;
-                    };
-                    if !lang.is_compatible_with(*target_lang) || sym.canonical_id() == referencer {
+                for (sym_id, target_lang, sym) in candidates {
+                    if !lang.is_compatible_with(*target_lang) || sym_id == &referencer {
                         continue;
                     }
                     if call_matches_symbol(
@@ -436,25 +474,22 @@ impl RepoIndex {
                         lang,
                         unique_name,
                     ) {
-                        refs.entry(sym.canonical_id())
+                        refs.entry(sym_id.as_str())
                             .or_default()
                             .insert(referencer.clone());
                     }
                 }
             }
             for tref in &file.type_refs {
-                let Some(candidates) = syms_by_name.get(tref.type_name.as_str()) else {
+                let Some(candidates) = target_syms_by_name.get(tref.type_name.as_str()) else {
                     continue;
                 };
                 let referencer = tref
                     .enclosing_symbol
                     .clone()
                     .unwrap_or_else(|| format!("file:{}", file.path));
-                for sym in candidates {
-                    let Some(target_lang) = file_lang.get(sym.file.as_str()) else {
-                        continue;
-                    };
-                    if !lang.is_compatible_with(*target_lang) || sym.canonical_id() == referencer {
+                for (sym_id, target_lang, sym) in candidates {
+                    if !lang.is_compatible_with(*target_lang) || sym_id == &referencer {
                         continue;
                     }
                     if type_ref_matches_symbol(
@@ -465,7 +500,7 @@ impl RepoIndex {
                         &self.package_roots,
                         lang,
                     ) {
-                        refs.entry(sym.canonical_id())
+                        refs.entry(sym_id.as_str())
                             .or_default()
                             .insert(referencer.clone());
                     }
@@ -474,7 +509,7 @@ impl RepoIndex {
         }
 
         refs.into_iter()
-            .map(|(id, refs)| (id, refs.len()))
+            .map(|(id, refs)| (id.to_string(), refs.len()))
             .collect()
     }
 
@@ -515,7 +550,9 @@ impl RepoIndex {
                 .is_some_and(|v| v.len() == 1);
 
             if include_callers {
-                for file in &self.files {
+                for file in
+                    self.candidate_files_for_names([sym.name.as_str()], [sym.name.as_str()])
+                {
                     if target_lang.is_some_and(|tl| !file.lang.is_compatible_with(tl)) {
                         continue;
                     }

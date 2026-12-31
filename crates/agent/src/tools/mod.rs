@@ -2,7 +2,7 @@ use crate::store::ResolvedSearchProvider;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 mod edit;
 mod list;
@@ -47,7 +47,7 @@ pub struct ToolExecResult {
 
 pub struct ToolContext<'a> {
     pub repo: &'a Path,
-    pub index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
+    pub index_cache: &'a Arc<Mutex<analysis_cache::RepoIndexCache>>,
     pub http_client: Option<&'a reqwest::Client>,
     pub search_provider: Option<&'a ResolvedSearchProvider>,
     pub dirty_buffers: Option<&'a Mutex<crate::editor::DirtyBuffers>>,
@@ -84,14 +84,41 @@ pub async fn execute_tool_with_context(
             record_touched_files(ctx, &res);
             res
         }
-        "grep" => wrap(tool_grep(ctx.repo, ctx.index_cache, &args), false),
-        "glob" => wrap(tool_glob(ctx.repo, &args), false),
+        "grep" => {
+            let repo = ctx.repo.to_path_buf();
+            let index_cache = Arc::clone(ctx.index_cache);
+            let res = tokio::task::spawn_blocking(move || tool_grep(&repo, &index_cache, &args))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("grep task failed: {e}")));
+            wrap(res, false)
+        }
+        "glob" => {
+            let repo = ctx.repo.to_path_buf();
+            let res = tokio::task::spawn_blocking(move || tool_glob(&repo, &args))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("glob task failed: {e}")));
+            wrap(res, false)
+        }
         "shell" => wrap(tool_shell(ctx.repo, &args).await, true),
-        "repo_outline" => wrap(tool_repo_outline(ctx.repo, ctx.index_cache, &args), false),
-        "review_changes" => wrap(
-            tool_review_changes(ctx.repo, ctx.index_cache, &args).await,
-            false,
-        ),
+        "repo_outline" => {
+            let repo = ctx.repo.to_path_buf();
+            let index_cache = Arc::clone(ctx.index_cache);
+            let res =
+                tokio::task::spawn_blocking(move || tool_repo_outline(&repo, &index_cache, &args))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("repo_outline task failed: {e}")));
+            wrap(res, false)
+        }
+        "review_changes" => {
+            let repo = ctx.repo.to_path_buf();
+            let index_cache = Arc::clone(ctx.index_cache);
+            let res = tokio::task::spawn_blocking(move || {
+                tool_review_changes(&repo, &index_cache, &args)
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("review_changes task failed: {e}")));
+            wrap(res, false)
+        }
         "web_search" => wrap_with_cost(tool_web_search(ctx, &args).await, false),
         "web_fetch" => wrap(tool_web_fetch(ctx, &args).await, false),
         _ => ToolExecResult {

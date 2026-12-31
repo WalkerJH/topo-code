@@ -2,12 +2,12 @@ use agent::store::{Store, UpsertModelProviderInput};
 use agent::tools::{ToolContext, ToolExecResult, execute_tool_with_context};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn execute_tool(
     repo: &std::path::Path,
-    index_cache: &Mutex<analysis_cache::RepoIndexCache>,
+    index_cache: &Arc<Mutex<analysis_cache::RepoIndexCache>>,
     name: &str,
     args_json: &str,
 ) -> ToolExecResult {
@@ -64,7 +64,7 @@ fn init_temp_repo(prefix: &str) -> PathBuf {
 async fn edit_and_write_tools_reject_dirty_editor_buffers() {
     let dir = init_temp_repo("dirty_guard");
     std::fs::write(dir.join("src/lib.rs"), "pub fn original() {}\n").unwrap();
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
     let dirty = Mutex::new(agent::DirtyBuffers::new());
     dirty.lock().unwrap().mark_dirty(&dir, "src/lib.rs");
 
@@ -150,7 +150,7 @@ async fn edit_and_write_results_report_standard_output() {
     .unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     let edit_res = execute_tool(
         &dir,
@@ -191,7 +191,7 @@ async fn tools_read_edit_write_grep_glob_and_topo_code_work() {
     .unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     let read_res = execute_tool(&dir, &cache, "read", r#"{"path":"src/math.ts"}"#).await;
     assert!(!read_res.is_error);
@@ -313,7 +313,7 @@ async fn read_truncated_outline_and_grep_annotations_work() {
 
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // 1. Truncated `read` without `offset` appends `File definitions` outline with continuation hint last
     let big_read = execute_tool(&dir, &cache, "read", r#"{"path":"src/big.ts"}"#).await;
@@ -474,7 +474,7 @@ fn store_persists_model_providers_masks_keys_and_switches_active() {
 #[tokio::test]
 async fn shell_truncates_large_output_inline() {
     let dir = init_temp_repo("shell_truncation");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // 1. Small shell output stays inline
     let small = execute_tool(&dir, &cache, "shell", r#"{"command":"echo hello_inline"}"#).await;
@@ -739,7 +739,7 @@ fn task_metadata_resolution_and_scope_receipt_persist_roundtrip() {
 #[test]
 fn batch_read_and_filtered_glob_grep_work() {
     let repo = init_temp_repo("batch_and_filter");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::default());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::default()));
 
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join("sub/target/debug")).unwrap();
@@ -883,7 +883,7 @@ fn batch_read_and_filtered_glob_grep_work() {
 #[tokio::test]
 async fn grep_include_uses_repo_relative_globs_and_search_paths_stay_in_repo() {
     let repo = init_temp_repo("grep_include_scope");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     std::fs::create_dir_all(repo.join("tests")).unwrap();
     std::fs::create_dir_all(repo.join("crates/pkg/src")).unwrap();
@@ -1075,7 +1075,7 @@ fn incremental_session_persistence_works() {
 #[test]
 fn ts_module_const_let_are_indexed() {
     let repo = init_temp_repo("ts_module_const_and_let");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::default());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::default()));
 
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(
@@ -1167,7 +1167,7 @@ async fn read_truncation_handles_tiny_tail_byte_cap_and_long_lines() {
     std::fs::write(dir.join("src/byte_heavy.ts"), byte_heavy).unwrap();
 
     commit_all(&dir, "init");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // Default read of 2050-line file includes all 2050 lines without truncation.
     let res_tail = execute_tool(&dir, &cache, "read", r#"{"path":"src/tiny_tail.ts"}"#).await;
@@ -1227,7 +1227,7 @@ async fn read_path_targets_cover_files_dirs_ranges_and_misses() {
     std::fs::create_dir_all(dir.join("src/empty_dir")).unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // 1. Whole-file read returns line-numbered source.
     let file_res = execute_tool(&dir, &cache, "read", r#"{"path": "src/lib.rs"}"#).await;
@@ -1348,7 +1348,7 @@ async fn read_tool_surface_path_suggestions_and_huge_files() {
     std::fs::write(dir.join("src/huge.json"), huge).unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // Tool surface exposes one simple path-based `read` tool.
     let defs = agent::tools::tool_definitions_with_options(false);
@@ -1459,7 +1459,7 @@ async fn list_tool_lists_dirs_respects_ignores_and_handles_errors() {
     }
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // Default path lists the repository root, skipping `.git`.
     let root_res = execute_tool(&dir, &cache, "list", r#"{}"#).await;
@@ -1726,7 +1726,7 @@ async fn edit_followed_immediately_by_review_changes_and_grep_sees_edit() {
     .unwrap();
     commit_all(&dir, "init");
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
     // Warm the snapshot, but there is no watcher in this test: only the freshness barrier can
     // make the edits visible to the very next snapshot-backed tool call.
     execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
@@ -1851,7 +1851,7 @@ async fn review_changes_returns_manifest_and_symbol_detail() {
     )
     .unwrap();
 
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
     let res = execute_tool(&dir, &cache, "review_changes", r#"{}"#).await;
     assert!(!res.is_error, "unexpected error: {}", res.output);
     assert!(res.output.contains("# System Delta (HEAD..working-tree)"));
@@ -1983,7 +1983,7 @@ fn edit_tool_schema_preserves_declared_property_order() {
 #[tokio::test]
 async fn grep_and_glob_emit_clear_truncation_footers_when_capped() {
     let dir = init_temp_repo("trunc_footers");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     for i in 0..6 {
         std::fs::write(
@@ -2060,7 +2060,7 @@ async fn grep_cold_cache_returns_raw_output_and_stays_cold() {
     )
     .unwrap();
     commit_all(&dir, "init");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
     assert!(!res.is_error, "{}", res.output);
@@ -2099,7 +2099,7 @@ async fn grep_after_agent_edit_sees_fresh_annotations_without_watcher_debounce()
     )
     .unwrap();
     commit_all(&dir, "init");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     // Warm the snapshot first; there is no filesystem watcher in this test.
     let warm = execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
@@ -2166,7 +2166,7 @@ async fn grep_enriches_code_hits_and_leaves_docs_and_ignored_plain() {
     )
     .unwrap();
     commit_all(&dir, "init");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
     execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"\\bgreet\\b"}"#).await;
@@ -2234,7 +2234,7 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
     }
     std::fs::write(dir.join("src/many.ts"), source).unwrap();
     commit_all(&dir, "init");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
     execute_tool(&dir, &cache, "repo_outline", r#"{}"#).await;
 
     let res = execute_tool(&dir, &cache, "grep", r#"{"pattern":"needle","limit":4}"#).await;
@@ -2259,7 +2259,7 @@ async fn grep_limit_footer_is_preserved_with_enriched_output() {
 #[tokio::test]
 async fn grep_and_glob_handle_path_relative_globs_literal_separator_and_comma_lists() {
     let repo = init_temp_repo("grep_glob_path_rel");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     std::fs::create_dir_all(repo.join("crates/pkg/src/nested")).unwrap();
     std::fs::write(repo.join("crates/pkg/src/lib.rs"), "pub fn shallow() {}\n").unwrap();
@@ -2374,7 +2374,7 @@ async fn grep_and_glob_handle_path_relative_globs_literal_separator_and_comma_li
 #[tokio::test]
 async fn grep_and_glob_explain_filtered_zero_matches_and_normalize_leading_slash() {
     let repo = init_temp_repo("grep_filter_diagnostics");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     std::fs::create_dir_all(repo.join("crates/pkg/src")).unwrap();
     std::fs::write(repo.join("crates/pkg/src/lib.rs"), "pub fn pkg_fn() {}\n").unwrap();
@@ -2542,7 +2542,7 @@ async fn grep_and_glob_explain_filtered_zero_matches_and_normalize_leading_slash
 #[tokio::test]
 async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_supports_multiline() {
     let repo = init_temp_repo("grep_multiline_binary_paths");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     std::fs::write(repo.join(".gitignore"), "ignored.ts\nignored_dir/\n").unwrap();
     std::fs::write(
@@ -2759,7 +2759,7 @@ async fn grep_skips_binary_errors_on_missing_or_ignored_explicit_path_and_suppor
 #[tokio::test]
 async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
     let repo = init_temp_repo("grep_dynamic_limit_sorted");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     let mut lines = String::new();
     for i in 1..=250 {
@@ -2810,7 +2810,7 @@ async fn grep_and_glob_dynamic_limit_footer_and_sorted_order() {
 #[tokio::test]
 async fn grep_validates_inputs_handles_trailing_slash_include_and_gates_dot_git() {
     let repo = init_temp_repo("grep_dot_git_trailing_slash_validation");
-    let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+    let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
 
     std::fs::create_dir_all(repo.join("crates/pkg/src")).unwrap();
     std::fs::write(repo.join("crates/pkg/src/lib.rs"), "pub fn pkg_fn() {}\n").unwrap();

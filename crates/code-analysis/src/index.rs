@@ -25,8 +25,8 @@ pub struct IndexedFile {
 
 #[derive(Debug, Default)]
 pub(crate) struct InvertedLookup {
-    callers_by_callee: HashMap<String, Vec<usize>>,
-    type_refs_by_name: HashMap<String, Vec<usize>>,
+    callers_by_callee: HashMap<String, HashSet<usize>>,
+    type_refs_by_name: HashMap<String, HashSet<usize>>,
     /// `name -> [(file_idx, symbol_idx)]` for position-based reference resolution.
     symbols_by_name: HashMap<String, Vec<(usize, usize)>>,
     /// `repo-relative path -> file_idx` for direct symbol/id lookups.
@@ -37,45 +37,47 @@ impl InvertedLookup {
     pub(crate) fn add_file(&mut self, idx: usize, file: &IndexedFile) {
         self.by_path.insert(file.path.clone(), idx);
         for call in &file.calls {
-            let list = self
-                .callers_by_callee
-                .entry(call.callee.clone())
-                .or_default();
-            if !list.contains(&idx) {
-                list.push(idx);
+            if let Some(set) = self.callers_by_callee.get_mut(&call.callee) {
+                set.insert(idx);
+            } else {
+                let mut set = HashSet::new();
+                set.insert(idx);
+                self.callers_by_callee.insert(call.callee.clone(), set);
             }
         }
         for tref in &file.type_refs {
-            let list = self
-                .type_refs_by_name
-                .entry(tref.type_name.clone())
-                .or_default();
-            if !list.contains(&idx) {
-                list.push(idx);
+            if let Some(set) = self.type_refs_by_name.get_mut(&tref.type_name) {
+                set.insert(idx);
+            } else {
+                let mut set = HashSet::new();
+                set.insert(idx);
+                self.type_refs_by_name.insert(tref.type_name.clone(), set);
             }
         }
         for (sym_idx, sym) in file.symbols.iter().enumerate() {
-            self.symbols_by_name
-                .entry(sym.name.clone())
-                .or_default()
-                .push((idx, sym_idx));
+            if let Some(list) = self.symbols_by_name.get_mut(&sym.name) {
+                list.push((idx, sym_idx));
+            } else {
+                self.symbols_by_name
+                    .insert(sym.name.clone(), vec![(idx, sym_idx)]);
+            }
         }
     }
 
     pub(crate) fn remove_file(&mut self, idx: usize, file: &IndexedFile) {
         self.by_path.remove(&file.path);
         for call in &file.calls {
-            if let Some(list) = self.callers_by_callee.get_mut(&call.callee) {
-                list.retain(|&entry| entry != idx);
-                if list.is_empty() {
+            if let Some(set) = self.callers_by_callee.get_mut(&call.callee) {
+                set.remove(&idx);
+                if set.is_empty() {
                     self.callers_by_callee.remove(&call.callee);
                 }
             }
         }
         for tref in &file.type_refs {
-            if let Some(list) = self.type_refs_by_name.get_mut(&tref.type_name) {
-                list.retain(|&entry| entry != idx);
-                if list.is_empty() {
+            if let Some(set) = self.type_refs_by_name.get_mut(&tref.type_name) {
+                set.remove(&idx);
+                if set.is_empty() {
                     self.type_refs_by_name.remove(&tref.type_name);
                 }
             }
@@ -181,7 +183,8 @@ impl RepoIndex {
     ) -> Option<(&IndexedFile, &ExtractedSymbol)> {
         let rest = canonical_id.strip_prefix("sym:")?;
         let (file_path, _) = rest.rsplit_once(':')?;
-        let file = self.files.iter().find(|file| file.path == file_path)?;
+        let &idx = self.lookup().by_path.get(file_path)?;
+        let file = self.files.get(idx)?;
         let symbol = file
             .symbols
             .iter()

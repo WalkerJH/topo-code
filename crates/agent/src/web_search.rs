@@ -1204,18 +1204,28 @@ fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
 }
 
 fn html_to_markdown(html: &str) -> String {
-    let re_strip_blocks =
-        Regex::new(r"(?is)<(?:script|style|noscript|svg|nav|footer|aside)\b[^>]*>(?:.*?</(?:script|style|noscript|svg|nav|footer|aside)\b[^>]*>)?").unwrap();
+    use std::sync::OnceLock;
+    static RE_STRIP_BLOCKS: OnceLock<Regex> = OnceLock::new();
+    static RE_HEADINGS: OnceLock<Regex> = OnceLock::new();
+    static RE_PRE: OnceLock<Regex> = OnceLock::new();
+    static RE_LI: OnceLock<Regex> = OnceLock::new();
+    static RE_BREAKS: OnceLock<Regex> = OnceLock::new();
+    static RE_MULTI_NL: OnceLock<Regex> = OnceLock::new();
+
+    let re_strip_blocks = RE_STRIP_BLOCKS.get_or_init(|| {
+        Regex::new(r"(?is)<(?:script|style|noscript|svg|nav|footer|aside)\b[^>]*>(?:.*?</(?:script|style|noscript|svg|nav|footer|aside)\b[^>]*>)?").unwrap()
+    });
     let without_blocks = re_strip_blocks.replace_all(html, "\n");
 
-    let re_headings = Regex::new(r"(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]\b[^>]*>").unwrap();
+    let re_headings =
+        RE_HEADINGS.get_or_init(|| Regex::new(r"(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]\b[^>]*>").unwrap());
     let with_headings = re_headings.replace_all(&without_blocks, |caps: &regex::Captures| {
         let level: usize = caps[1].parse().unwrap_or(2);
         let hashes = "#".repeat(level.min(6));
         format!("\n\n{hashes} {}\n\n", strip_tags(&caps[2]).trim())
     });
 
-    let re_pre = Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").unwrap();
+    let re_pre = RE_PRE.get_or_init(|| Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").unwrap());
     let with_pre = re_pre.replace_all(&with_headings, |caps: &regex::Captures| {
         format!(
             "\n\n```\n{}\n```\n\n",
@@ -1223,15 +1233,16 @@ fn html_to_markdown(html: &str) -> String {
         )
     });
 
-    let re_li = Regex::new(r"(?is)<li\b[^>]*>").unwrap();
+    let re_li = RE_LI.get_or_init(|| Regex::new(r"(?is)<li\b[^>]*>").unwrap());
     let with_li = re_li.replace_all(&with_pre, "\n- ");
 
-    let re_breaks =
-        Regex::new(r"(?is)</?(p|div|section|article|br|tr|blockquote)\b[^>]*>").unwrap();
+    let re_breaks = RE_BREAKS.get_or_init(|| {
+        Regex::new(r"(?is)</?(p|div|section|article|br|tr|blockquote)\b[^>]*>").unwrap()
+    });
     let with_breaks = re_breaks.replace_all(&with_li, "\n");
 
     let plain = decode_entities(&strip_tags(&with_breaks));
-    let re_multi_nl = Regex::new(r"\n{3,}").unwrap();
+    let re_multi_nl = RE_MULTI_NL.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
     let collapsed = re_multi_nl.replace_all(&plain, "\n\n");
     collapsed
         .lines()
@@ -1241,7 +1252,9 @@ fn html_to_markdown(html: &str) -> String {
 }
 
 fn strip_tags(s: &str) -> String {
-    let re_tags = Regex::new(r"(?s)<[^>]+>").unwrap();
+    use std::sync::OnceLock;
+    static RE_TAGS: OnceLock<Regex> = OnceLock::new();
+    let re_tags = RE_TAGS.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
     re_tags.replace_all(s, "").into_owned()
 }
 

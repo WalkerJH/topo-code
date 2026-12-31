@@ -1118,7 +1118,7 @@ impl AgentRuntime {
 
 struct ToolExecEnv<'a> {
     repo: &'a Path,
-    index_cache: &'a Mutex<analysis_cache::RepoIndexCache>,
+    index_cache: &'a Arc<Mutex<analysis_cache::RepoIndexCache>>,
     http_client: &'a reqwest::Client,
     search_provider: Option<&'a ResolvedSearchProvider>,
     dirty_buffers: &'a Mutex<crate::editor::DirtyBuffers>,
@@ -1518,7 +1518,7 @@ async fn run_agent_loop(
             .flatten();
         let env = ToolExecEnv {
             repo: repo.as_path(),
-            index_cache: index_cache.as_ref(),
+            index_cache: &index_cache,
             http_client: &http_client,
             search_provider: search_provider.as_ref(),
             dirty_buffers: dirty_buffers.as_ref(),
@@ -1654,7 +1654,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("note.txt"), "alpha\nbeta\n").unwrap();
 
-        let cache = Mutex::new(analysis_cache::RepoIndexCache::new());
+        let cache = Arc::new(Mutex::new(analysis_cache::RepoIndexCache::new()));
         let http = reqwest::Client::new();
         let dirty_buffers = Mutex::new(crate::editor::DirtyBuffers::new());
         let env = ToolExecEnv {
