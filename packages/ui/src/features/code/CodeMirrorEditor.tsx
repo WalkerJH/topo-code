@@ -67,6 +67,9 @@ import {
 import { tags as t } from "@lezer/highlight";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { Markdown } from "../../Markdown";
 import styles from "./CodeWorkspace.module.css";
 import { FindReplacePlate } from "./FindReplacePlate";
 
@@ -350,6 +353,9 @@ const editorTheme = EditorView.theme({
     color: "var(--text)",
     maxWidth: "520px",
   },
+  ".cm-tooltip.cm-tooltip-hover": {
+    maxWidth: "720px",
+  },
   ".cm-tooltip-section": {
     padding: "0",
   },
@@ -528,6 +534,33 @@ function tagVisibleCodeLines(view: EditorView, file: string): void {
   }
 }
 
+const IDENT_CHAR_RE = /[\p{L}\p{N}_$]/u;
+
+/// Narrows the tooltip anchor to the identifier under the pointer. Anchoring
+/// to the whole line (as `line.from`..`line.to` does) makes CodeMirror place
+/// the tooltip at the line's left edge instead of above the hovered text.
+function hoverAnchorRange(
+  line: { from: number; text: string },
+  pos: number,
+): { from: number; to: number } {
+  const text = line.text;
+  const rel = Math.max(0, Math.min(text.length, pos - line.from));
+  let start = rel;
+  let end = rel;
+  if (rel < text.length && IDENT_CHAR_RE.test(text[rel])) {
+    while (start > 0 && IDENT_CHAR_RE.test(text[start - 1])) start -= 1;
+    while (end < text.length && IDENT_CHAR_RE.test(text[end])) end += 1;
+  } else if (rel > 0 && IDENT_CHAR_RE.test(text[rel - 1])) {
+    while (start > 0 && IDENT_CHAR_RE.test(text[start - 1])) start -= 1;
+    while (end < text.length && IDENT_CHAR_RE.test(text[end])) end += 1;
+  } else if (rel < text.length) {
+    end = rel + 1;
+  } else if (rel > 0) {
+    start = rel - 1;
+  }
+  return { from: line.from + start, to: line.from + end };
+}
+
 function buildEditorState(
   file: string,
   initialContent: string,
@@ -546,15 +579,32 @@ function buildEditorState(
       try {
         const text = await editorBridge.fetchHover(line.number, column);
         if (!text) return null;
+        const anchor = hoverAnchorRange(line, pos);
         return {
-          pos: line.from,
-          end: line.to,
+          pos: anchor.from,
+          end: anchor.to,
           above: true,
           create() {
             const dom = document.createElement("div");
             dom.className = styles.hoverTooltip;
-            dom.textContent = text;
-            return { dom };
+            const root = createRoot(dom);
+            const content = (
+              <Markdown compact codeBlocks="plain">
+                {text}
+              </Markdown>
+            );
+            // CodeMirror measures the tooltip on the next animation frame.
+            // React's default root render is asynchronous, so the first
+            // measurement can see an empty tooltip and place it below the
+            // hovered line before a resize observer moves it above. Render
+            // synchronously so the initial measurement has the real size.
+            flushSync(() => root.render(content));
+            return {
+              dom,
+              destroy() {
+                root.unmount();
+              },
+            };
           },
         };
       } catch {

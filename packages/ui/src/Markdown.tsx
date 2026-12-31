@@ -66,7 +66,10 @@ export interface MarkdownLinkHandlers {
   resolveSymbol?: (symbol: string) => ResolvedSymbol | null;
 }
 
+export type MarkdownCodeBlockMode = "card" | "plain";
+
 const MarkdownLinksContext = createContext<MarkdownLinkHandlers>({});
+const MarkdownCodeBlocksContext = createContext<MarkdownCodeBlockMode>("card");
 
 function isKnownPathOnly(path: string): boolean {
   const dot = path.lastIndexOf(".");
@@ -188,6 +191,8 @@ function FencedCodeBlock({
   language: string | undefined;
   rawLanguage: string | undefined;
 }) {
+  const codeBlocks = useContext(MarkdownCodeBlocksContext);
+  const plain = codeBlocks === "plain";
   const lines = useMemo(() => {
     const trimmed = code.endsWith("\n") ? code.slice(0, -1) : code;
     let offset = 0;
@@ -198,6 +203,22 @@ function FencedCodeBlock({
     });
   }, [code]);
 
+  const content = (
+    <code>
+      {lines.map((line) => (
+        <span key={line.key} className={styles.codeLine}>
+          {renderHighlightedCode(line.text, language, undefined, undefined)}
+        </span>
+      ))}
+    </code>
+  );
+  if (plain) {
+    return (
+      <pre className={`${styles.codePre} ${styles.plainCodePre}`}>
+        {content}
+      </pre>
+    );
+  }
   return (
     <CodeBlock
       framed
@@ -206,13 +227,7 @@ function FencedCodeBlock({
       className={styles.codeBlock}
       preClassName={styles.codePre}
     >
-      <code>
-        {lines.map((line) => (
-          <span key={line.key} className={styles.codeLine}>
-            {renderHighlightedCode(line.text, language, undefined, undefined)}
-          </span>
-        ))}
-      </code>
+      {content}
     </CodeBlock>
   );
 }
@@ -578,18 +593,26 @@ export interface MarkdownProps extends MarkdownLinkHandlers {
   children: string;
   streaming?: boolean;
   className?: string;
+  compact?: boolean;
+  codeBlocks?: MarkdownCodeBlockMode;
 }
 
 export const Markdown: React.FC<MarkdownProps> = React.memo(function Markdown({
   children,
   streaming = false,
   className,
+  compact = false,
+  codeBlocks = "card",
   onOpenPath,
   resolveSymbol,
 }) {
-  const rootClassName = className
-    ? `${styles.markdown} ${className}`
-    : styles.markdown;
+  const rootClassName = [
+    styles.markdown,
+    compact ? styles.compact : null,
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const handlers = useMemo(
     () => ({ onOpenPath, resolveSymbol }),
     [onOpenPath, resolveSymbol],
@@ -601,7 +624,9 @@ export const Markdown: React.FC<MarkdownProps> = React.memo(function Markdown({
 
   return (
     <MarkdownLinksContext.Provider value={handlers}>
-      <div className={rootClassName}>{renderTokens(tokens, "md")}</div>
+      <MarkdownCodeBlocksContext.Provider value={codeBlocks}>
+        <div className={rootClassName}>{renderTokens(tokens, "md")}</div>
+      </MarkdownCodeBlocksContext.Provider>
     </MarkdownLinksContext.Provider>
   );
 });

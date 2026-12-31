@@ -319,14 +319,9 @@
 }
 
 .hoverTooltip {
-  max-width: 480px;
+  max-width: 720px;
   padding: var(--space-8) var(--space-12);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: var(--leading-snug);
   color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-word;
   overflow-y: auto;
   max-height: 260px;
 }

@@ -202,6 +202,19 @@
   min-height: 1.5em;
 }
 
+.plainCodePre {
+  margin: 0;
+  padding: var(--space-4);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-med);
+  line-height: var(--leading-normal);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  tab-size: 2;
+  white-space: pre;
+}
+
 .tableWrap {
   margin: 0.65em 0;
   overflow-x: auto;
@@ -274,5 +287,80 @@
 
   & :global(.hljs-meta) {
     color: var(--syntax-number);
+  }
+}
+
+/* Tighter typography and spacing for compact surfaces like hover popups. */
+.markdown.compact {
+  font-size: var(--text-med);
+  line-height: var(--leading-snug);
+
+  & p,
+  & ul,
+  & ol {
+    margin: 0 0 0.5em;
+  }
+
+  & h1,
+  & h2,
+  & h3,
+  & h4,
+  & h5,
+  & h6 {
+    margin: 0.65em 0 0.35em;
+  }
+
+  & h1 {
+    font-size: 1.12em;
+  }
+
+  & h2 {
+    font-size: 1.08em;
+  }
+
+  & h3,
+  & h4,
+  & h5,
+  & h6 {
+    font-size: 1em;
+  }
+
+  & li {
+    margin: 0.1em 0;
+  }
+
+  & blockquote {
+    margin: 0.5em 0;
+    padding: var(--space-6) var(--space-10);
+  }
+
+  & hr {
+    margin: 0.6em 0;
+  }
+
+  & table {
+    font-size: var(--text-sm);
+  }
+
+  & tr > th,
+  & tr > td {
+    padding: var(--space-4) var(--space-6);
+  }
+
+  & .codeBlock {
+    margin: 0.5em 0;
+  }
+
+  & .tableWrap {
+    margin: 0.5em 0;
+  }
+
+  & .codePre {
+    font-size: var(--text-sm);
+    line-height: var(--leading-snug);
+  }
+
+  & .codePre:not(.plainCodePre) {
+    padding: var(--space-8);
   }
 }
